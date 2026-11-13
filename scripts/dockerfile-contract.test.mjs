@@ -246,6 +246,37 @@ test("tauri-build path filters include the scripts desktop builds invoke", () =>
   }
 });
 
+test("tauri-build push triggers cover dev", () => {
+  // dev 是日常开发分支。此前 push 只监听 main 与 desktop 迁移分支，dev 上
+  // 的 desktop/ 改动从不构建、Rust 测试也从不执行。
+  //
+  // 这个 job 只检出仓库、不装依赖，所以不引入 yaml 解析库：本测试只关心
+  // `on.push.branches/paths` 这种两级块状列表，按缩进取段落即可。同一文件
+  // 里 pull_request 与 push 各有一份 paths，必须先切出 push 段再匹配。
+  const workflow = readRepoFile(".github/workflows/tauri-build.yml");
+  const push = workflow.match(/\n  push:\n([\s\S]*?)(?=\n  [a-z_]+:|\n[a-z])/);
+  assert.ok(push, "tauri-build 必须有 push 触发器");
+  // push 捕获段从 branches 行本身开始，前面没有缩进前缀。
+  const body = `\n${push[1]}`;
+  // paths 列表里允许夹杂注释行与空行，按行过滤出 "- xxx" 条目。
+  const items = (key) => {
+    const block = body.match(
+      new RegExp(`\\n    ${key}:\\n([\\s\\S]*?)(?=\\n    [a-z_]+:|$)`)
+    );
+    assert.ok(block, `push 必须声明 ${key} 列表`);
+    return block[1]
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("- "))
+      .map((line) => line.slice(2).replace(/^"|"$/g, ""));
+  };
+  assert.ok(items("branches").includes("dev"), "push.branches 必须包含 dev");
+  assert.ok(
+    items("paths").includes("desktop/tauri-app/**"),
+    "push.paths 必须包含 desktop/tauri-app/**，否则 dev 上的桌面改动仍不构建"
+  );
+});
+
 test("Dockerfile runs the container as a non-root user via the entrypoint", () => {
   // 直接写 USER 1000 会让既有部署在升级后写不了 root 属主的绑定挂载，
   // 因此改由 entrypoint 在启动时交接属主再降权。这里同时固定住三件事：

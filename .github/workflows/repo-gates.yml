@@ -46,6 +46,27 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           "$(go env GOPATH)/bin/govulncheck" ./...
 
+  # 乱序遍历单独成 job，与 go-tests 并行，不把常规全量跑两遍。
+  # 默认按文件顺序执行，跨测试状态泄漏（测试把全局句柄换成私有库却不还原）
+  # 只在特定顺序下暴露；2026-11-12 实测 model 包在 shuffle 下 119 个用例失败
+  # 而 CI 全绿。用固定 seed 而非 -shuffle=on：失败可原样复现，不会随机时红时绿。
+  shuffle-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.4'
+          cache: true
+      - name: stub embedded frontend dist
+        run: |
+          mkdir -p web/default/dist web/classic/dist
+          printf '<!doctype html><title>stub</title>\n' > web/default/dist/index.html
+          printf '<!doctype html><title>stub</title>\n' > web/classic/dist/index.html
+      - name: go test (shuffled, fixed seed)
+        run: ./scripts/go-test-all.sh -count=1 -shuffle=1
+
   frontend-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 40
