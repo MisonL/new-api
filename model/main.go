@@ -494,10 +494,27 @@ func acquireMigrationLock(db *gorm.DB, dsn string, isLog bool) (release func(), 
 		if err != nil {
 			return nil, false, err
 		}
+		// 持锁方可能正在对新列/索引做 DDL。用带超时的等待锁取代 try 锁：
+		// 拿到锁即在对方完成后执行一次幂等迁移；超时后仍视为未获取，由调用方
+		// 按原先语义跳过。参数为毫秒。
+		waitMs := common.GetEnvOrDefault("MIGRATION_LOCK_TIMEOUT_SECONDS", defaultMigrationLockTimeoutSecs) * 1000
 		var got bool
 		if err := conn.QueryRowContext(context.Background(), "SELECT pg_try_advisory_lock($1)", advisoryKey).Scan(&got); err != nil {
 			_ = conn.Close()
 			return nil, false, err
+		}
+		if !got {
+			deadline := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
+			for time.Now().Before(deadline) {
+				time.Sleep(migrationLockPollInterval)
+				if err := conn.QueryRowContext(context.Background(), "SELECT pg_try_advisory_lock($1)", advisoryKey).Scan(&got); err != nil {
+					_ = conn.Close()
+					return nil, false, err
+				}
+				if got {
+					break
+				}
+			}
 		}
 		if !got {
 			_ = conn.Close()
@@ -518,8 +535,9 @@ func acquireMigrationLock(db *gorm.DB, dsn string, isLog bool) (release func(), 
 		if err != nil {
 			return nil, false, err
 		}
+		waitSecs := common.GetEnvOrDefault("MIGRATION_LOCK_TIMEOUT_SECONDS", defaultMigrationLockTimeoutSecs)
 		var got *int
-		if err := conn.QueryRowContext(context.Background(), "SELECT GET_LOCK(?, 0)", lockName).Scan(&got); err != nil {
+		if err := conn.QueryRowContext(context.Background(), "SELECT GET_LOCK(?, ?)", lockName, waitSecs).Scan(&got); err != nil {
 			_ = conn.Close()
 			return nil, false, err
 		}
@@ -546,6 +564,9 @@ func acquireMigrationLock(db *gorm.DB, dsn string, isLog bool) (release func(), 
 
 const (
 	migrationBaseLockName = "new-api:migration"
+	// 等待另一 master 完成迁移的上限。超时仍走 skip 语义，保持原有启动行为。
+	defaultMigrationLockTimeoutSecs = 120
+	migrationLockPollInterval       = 500 * time.Millisecond
 )
 
 // migrationLockIdentity derives a stable per-database identifier from the

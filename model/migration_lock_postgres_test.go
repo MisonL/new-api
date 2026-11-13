@@ -1,8 +1,10 @@
 package model
 
 import (
+	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
@@ -70,4 +72,45 @@ func TestMigrationLockMainAndLogDoNotBlockEachOther(t *testing.T) {
 
 	releaseLog()
 	releaseMain()
+}
+
+// 另一会话持有 advisory lock 时，acquireMigrationLock 必须在
+// MIGRATION_LOCK_TIMEOUT_SECONDS 内等待而不是立即返回 acquired=false，
+// 对方释放后立刻取得锁。
+func TestAcquireMigrationLockOnPostgresWaitsForHolder(t *testing.T) {
+	dsn := os.Getenv("NEW_API_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("NEW_API_TEST_POSTGRES_DSN not set; PostgreSQL migration lock not covered by this run")
+	}
+	db, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{})
+	require.NoError(t, err)
+	previous := common.UsingPostgreSQL
+	common.UsingPostgreSQL = true
+	t.Cleanup(func() { common.UsingPostgreSQL = previous })
+	require.NoError(t, os.Setenv("MIGRATION_LOCK_TIMEOUT_SECONDS", "10"))
+	t.Cleanup(func() { _ = os.Unsetenv("MIGRATION_LOCK_TIMEOUT_SECONDS") })
+
+	key := migrationAdvisoryLockKeyFor("local")
+	holder, err := db.DB()
+	require.NoError(t, err)
+	holderConn, err := holder.Conn(context.Background())
+	require.NoError(t, err)
+	var held bool
+	require.NoError(t, holderConn.QueryRowContext(context.Background(), "SELECT pg_try_advisory_lock($1)", key).Scan(&held))
+	require.True(t, held)
+
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(2 * time.Second)
+		var ok bool
+		_ = holderConn.QueryRowContext(context.Background(), "SELECT pg_advisory_unlock($1)", key).Scan(&ok)
+		close(released)
+	}()
+
+	start := time.Now()
+	_, acquired, lockErr := acquireMigrationLock(db, "local", false)
+	require.NoError(t, lockErr)
+	<-released
+	require.True(t, acquired, "持锁方释放后必须取得锁")
+	require.GreaterOrEqual(t, time.Since(start), time.Second, "必须等待持锁方而不是立即跳过")
 }
