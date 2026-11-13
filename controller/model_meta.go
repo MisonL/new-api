@@ -24,7 +24,10 @@ func GetAllModelsMeta(c *gin.Context) {
 	// 批量填充附加字段，提升列表接口性能
 	enrichModels(modelsMeta)
 	var total int64
-	model.DB.Model(&model.Model{}).Count(&total)
+	if err := model.DB.Model(&model.Model{}).Count(&total).Error; err != nil {
+		common.ApiError(c, err)
+		return
+	}
 
 	// 统计供应商计数（全部数据，不受分页影响）
 	vendorCounts, _ := model.GetVendorModelCounts()

@@ -996,9 +996,12 @@ PRIMARY KEY (` + "`id`" + `)
 		existing[c.Name] = struct{}{}
 	}
 	required := []sqliteColumnDef{
-		{Name: "title", DDL: "`title` varchar(128) NOT NULL"},
+		// SQLite 拒绝给已有行的表追加无默认值的 NOT NULL 列（Cannot add a
+		// NOT NULL column with default value NULL），存量库会在启动迁移时失败。
+		// 两者都带默认值与模型定义一致（title 无默认值，故用空串）。
+		{Name: "title", DDL: "`title` varchar(128) NOT NULL DEFAULT ''"},
 		{Name: "subtitle", DDL: "`subtitle` varchar(255) DEFAULT ''"},
-		{Name: "price_amount", DDL: "`price_amount` decimal(10,6) NOT NULL"},
+		{Name: "price_amount", DDL: "`price_amount` decimal(10,6) NOT NULL DEFAULT 0"},
 		{Name: "currency", DDL: "`currency` varchar(8) NOT NULL DEFAULT 'USD'"},
 		{Name: "duration_unit", DDL: "`duration_unit` varchar(16) NOT NULL DEFAULT 'month'"},
 		{Name: "duration_value", DDL: "`duration_value` integer NOT NULL DEFAULT 1"},

@@ -41,10 +41,31 @@ func IsVendorNameDuplicated(id int, name string) (bool, error) {
 	return cnt > 0, err
 }
 
-// Update 更新供应商记录
+// Update 更新供应商记录。部分更新只提交 name，DB.Save 会把未提交的
+// description/icon/status 写成零值，因此先读存量行再合并显式给出的字段。
 func (v *Vendor) Update() error {
-	v.UpdatedTime = common.GetTimestamp()
-	return DB.Save(v).Error
+	var existing Vendor
+	if err := DB.First(&existing, v.Id).Error; err != nil {
+		return err
+	}
+	if v.Name != "" {
+		existing.Name = v.Name
+	}
+	if v.Description != "" {
+		existing.Description = v.Description
+	}
+	if v.Icon != "" {
+		existing.Icon = v.Icon
+	}
+	if v.Status != 0 {
+		existing.Status = v.Status
+	}
+	existing.UpdatedTime = common.GetTimestamp()
+	if err := DB.Save(&existing).Error; err != nil {
+		return err
+	}
+	*v = existing
+	return nil
 }
 
 // Delete 软删除供应商
