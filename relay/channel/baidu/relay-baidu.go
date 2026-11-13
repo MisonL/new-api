@@ -36,7 +36,7 @@ func requestOpenAI2Baidu(request dto.GeneralOpenAIRequest) (*BaiduChatRequest, e
 	}
 	baiduRequest := BaiduChatRequest{
 		Temperature:    request.Temperature,
-		TopP:           lo.FromPtrOr(request.TopP, 0),
+		TopP:           request.TopP,
 		PenaltyScore:   lo.FromPtrOr(request.FrequencyPenalty, 0),
 		Stream:         lo.FromPtrOr(request.Stream, false),
 		DisableSearch:  false,

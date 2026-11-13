@@ -1603,7 +1603,17 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		}
 
 		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
-			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *geminiResponse.PromptFeedback.BlockReason))
+			blockReason := *geminiResponse.PromptFeedback.BlockReason
+			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", blockReason))
+			// 内容审核拒绝是确定性结果，不是传输中断：报 PromptBlocked/400 并禁止
+			// 重试，否则会被当成 upstream_transport_interrupted 换渠道重放。
+			sr.Stop(types.NewOpenAIError(
+				fmt.Errorf("request blocked by Gemini API: %s", blockReason),
+				types.ErrorCodePromptBlocked,
+				http.StatusBadRequest,
+				types.ErrOptionWithSkipRetry(),
+			))
+			return
 		}
 
 		// 统计图片数量
@@ -1647,6 +1657,17 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	// Claude 侧一致：尚未提交内容就报可重试错误，让控制器换渠道。
 	if newAPIError := relaycommon.RetryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
 		return nil, newAPIError
+	}
+	// 回调里 Stop 的致命错误（例如 promptFeedback 审核拒绝）以 HandlerStop
+	// 记录在 StreamStatus 上；必须原样返回，否则会被当成成功空回复、按估算
+	// 用量计费，或者被误判成传输中断。
+	if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonHandlerStop {
+		if endErr, ok := info.StreamStatus.EndError.(*types.NewAPIError); ok && endErr != nil {
+			return nil, endErr
+		}
+		if info.StreamStatus.EndError != nil {
+			return nil, types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		}
 	}
 
 	if imageCount != 0 {

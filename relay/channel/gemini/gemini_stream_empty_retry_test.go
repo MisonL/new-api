@@ -108,3 +108,27 @@ func TestGeminiStreamHealthyWithFinishReasonSucceeds(t *testing.T) {
 
 	require.Nil(t, apiErr)
 }
+
+// 流式请求被内容审核拒绝时，Gemini 以 promptFeedback.blockReason 表达，
+// 随后断流。这是确定性拒绝而不是传输中断：必须报 PromptBlocked/400、禁止
+// 重试，不能变成 502 upstream_transport_interrupted 换渠道重放。
+func TestGeminiStreamBlockedPromptIsPromptBlockedNotInterrupted(t *testing.T) {
+	c := newGeminiStreamContext(t)
+	info := geminiStreamInfo()
+
+	blockReason := "SAFETY"
+	body := geminiFrameBody(t, dto.GeminiChatResponse{
+		PromptFeedback: &dto.GeminiChatPromptFeedback{BlockReason: &blockReason},
+	})
+	resp := &http.Response{Body: io.NopCloser(bytes.NewReader([]byte(body)))}
+
+	_, apiErr := geminiStreamHandler(c, info, resp, func(_ string, _ *dto.GeminiChatResponse) bool {
+		return true
+	})
+
+	require.NotNil(t, apiErr)
+	require.Equal(t, types.ErrorCodePromptBlocked, apiErr.GetErrorCode())
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.Equal(t, "gemini_block_reason=SAFETY",
+		common.GetContextKeyString(c, constant.ContextKeyAdminRejectReason))
+}
