@@ -28,10 +28,10 @@ on:
     paths:
       - ".github/workflows/tauri-build.yml"
       - "desktop/tauri-app/**"
-      # 桌面产物只内嵌 web/classic：dev 上几乎每个前端提交都会改 web/**，
-      # 若沿用上面的宽条件，三平台全矩阵（20 分钟起）会在每次提交时运行，
-      # 而 main 是合入后构建的最终校验，保持完整 paths。
-      - "web/classic/**"
+      # prepare:web 构建 web/classic，prepare:sidecar 在仓库根执行
+      # `go build .` 且 main.go 嵌入前端 dist：前端与 Go 源码都会改变桌面产物。
+      - "web/**"
+      - "**/*.go"
       - ".bun-version"
       - "go.mod"
       - "go.sum"
