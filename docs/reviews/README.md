@@ -100,6 +100,7 @@
 | 记录 | 内容 |
 | --- | --- |
 | [CR-CI-GATES-GREEN-2026-11-12.md](CR-CI-GATES-GREEN-2026-11-12.md) | Repo Gates 首次运行的三个失败与 secret scanning 告警收口：只读守卫改为逐次读取开关、Go 工具链钉到 1.27.4（GO-2026-6859）、relaykit 锚点在 CI 的取回步骤、额度覆盖用例断言对齐其不变量 |
+| [CR-SHUFFLE-LEAK-AND-CI-COVERAGE-2026-11-13.md](CR-SHUFFLE-LEAK-AND-CI-COVERAGE-2026-11-13.md) | 前一晚入库的会话世代用例把共享 `model.DB` 换成私有库、阶梯计费 cleanup 覆盖整张映射，导致 `-shuffle` 下 model 119 个、setting 全失败而 CI 全绿；relay/channel 的 doRequest 用例依赖他人初始化 client；修复后 model seed 1..31、setting 1..30、全量 `-shuffle=1` 全通过；repo-gates 新增固定 seed 的 shuffle job，tauri-build 补 dev 触发并执行全部三个 Rust 测试目标 |
 | [CR-MACOS-DOCKER-TUN-HARDENING-2026-08-23.md](CR-MACOS-DOCKER-TUN-HARDENING-2026-08-23.md) | macOS Docker TUN 加固 |
 
 ### 安全与认证
