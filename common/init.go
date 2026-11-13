@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -112,8 +111,10 @@ func InitEnv() {
 		}
 	}
 
-	// Parse requestInterval and set RequestInterval
-	requestInterval, _ = strconv.Atoi(os.Getenv("POLLING_INTERVAL"))
+	// Parse requestInterval and set RequestInterval。解析失败不能静默变成 0：
+	// RequestInterval 为 0 时批量渠道操作（余额刷新、渠道测试、上游模型同步）
+	// 的请求间隔被取消，部署者配置的上游节流失效且没有任何提示。
+	requestInterval = parseRequestIntervalSeconds(os.Getenv("POLLING_INTERVAL"))
 	RequestInterval = time.Duration(requestInterval) * time.Second
 
 	// Initialize variables with GetEnvOrDefault

@@ -145,6 +145,26 @@ func TestSSRFProtectionValidateURLRejectsPrivateAddressWhenDomainIPFilterDisable
 	}
 }
 
+func TestSSRFProtectionRejectsNAT64EmbeddedPrivateIPv4(t *testing.T) {
+	// 64:ff9b::/96 与 64:ff9b:1::/48 都是 IPv4/IPv6 转换前缀，低 32 位可嵌入
+	// 任意 IPv4；NAT64 设备会把 64:ff9b:1::c0a8:101 转成 192.168.1.1。两者
+	// 都必须按私网地址拒绝，否则解析到转换前缀即可绕过 SSRF 校验。
+	for _, raw := range []string{
+		"64:ff9b::a00:1",      // 10.0.0.1
+		"64:ff9b:1::a00:1",    // 10.0.0.1
+		"64:ff9b:1::c0a8:101", // 192.168.1.1
+		"64:ff9b:1::7f00:1",   // 127.0.0.1
+	} {
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			t.Fatalf("bad test address %q", raw)
+		}
+		if !isPrivateIP(ip) {
+			t.Fatalf("%s must be treated as private (NAT64 prefix)", raw)
+		}
+	}
+}
+
 func TestSSRFProtectionValidateURLRejectsOutOfRangePorts(t *testing.T) {
 	protection := &SSRFProtection{}
 	for _, url := range []string{
