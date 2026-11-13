@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strings"
 
 	"gorm.io/gorm"
 )
@@ -30,11 +31,21 @@ func migrateQuotaDataUniqueIndexWithExecutor(executor prefillGroupMigrationExecu
 	if !executor.HasTable(&QuotaData{}) {
 		return executor.AutoMigrate(&QuotaData{})
 	}
-	if executor.HasIndex(&QuotaData{}, quotaDataBucketIndex) {
-		return executor.AutoMigrate(&QuotaData{})
-	}
 
 	db := executor.DB()
+
+	// 存量库上的唯一索引不能交给 AutoMigrate：它对缺失索引发的是普通
+	// CREATE INDEX，PostgreSQL 上整条语句期间持写锁，十 GB 级的聚合表上
+	// 启动迁移即一次写阻塞。这里先按索引的最终状态判断，再按方言建索引：
+	// PostgreSQL 用 CREATE UNIQUE INDEX CONCURRENTLY，其余交给 migrator。
+	// INVALID 索引（并发建索引中途失败的残留）不承载约束，必须重建。
+	state, err := lookupIndexState(db, "quota_data", quotaDataBucketIndex)
+	if err != nil {
+		return fmt.Errorf("failed to inspect quota_data unique index: %w", err)
+	}
+	if state.exists && state.valid {
+		return executor.AutoMigrate(&QuotaData{})
+	}
 
 	// 合并查询读取全部模型列。旧库可能还没有 token_used（晚于本迁移引入的
 	// 模型版本），缺列会让合并直接报错、InitDB 中断，而补列的 AutoMigrate
@@ -67,10 +78,77 @@ func migrateQuotaDataUniqueIndexWithExecutor(executor prefillGroupMigrationExecu
 				bucket.UserID, bucket.Username, bucket.ModelName, bucket.CreatedAt, err)
 		}
 	}
-	if err := executor.AutoMigrate(&QuotaData{}); err != nil {
+
+	// 同名 INVALID 索引还在时 CREATE ... CONCURRENTLY IF NOT EXISTS 会直接
+	// 跳过它，唯一约束永远不会生效，因此先清掉残留再重建。
+	if state.exists {
+		if err := dropQuotaDataBucketIndex(db); err != nil {
+			return fmt.Errorf("failed to drop invalid quota_data unique index: %w", err)
+		}
+	}
+	if err := createQuotaDataBucketIndex(db); err != nil {
 		return fmt.Errorf("failed to create quota_data unique index: %w", err)
 	}
+	return executor.AutoMigrate(&QuotaData{})
+}
+
+// createQuotaDataBucketIndex 用与模型声明一致的名字、唯一性和列顺序建索引。
+//
+// PostgreSQL 上用 CREATE INDEX CONCURRENTLY：迁移不阻塞看板写入，也不阻塞
+// 线上请求。CONCURRENTLY 不能进事务块、不能被预处理，因此走 Exec 的字面
+// SQL；其他方言交给 migrator 的普通 DDL（表里还有重复桶的可能性由调用方
+// 先合并消除）。
+func createQuotaDataBucketIndex(db *gorm.DB) error {
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(&QuotaData{}); err != nil {
+		return err
+	}
+	index := stmt.Schema.LookIndex(quotaDataBucketIndex)
+	if index == nil {
+		return fmt.Errorf("quota_data model does not declare index %s", quotaDataBucketIndex)
+	}
+	if !strings.EqualFold(index.Class, "UNIQUE") {
+		// 这里的索引是看板去重的唯一兜底，声明一旦退化成普通索引，重复桶
+		// 会重新累积而没有任何报错。
+		return fmt.Errorf("index %s must be declared unique, got class %q", quotaDataBucketIndex, index.Class)
+	}
+
+	if !isPostgreSQL(db) {
+		return db.Migrator().CreateIndex(&QuotaData{}, quotaDataBucketIndex)
+	}
+
+	columns := make([]string, 0, len(index.Fields))
+	for _, field := range index.Fields {
+		if field.Expression != "" {
+			return fmt.Errorf("index %s uses an expression the explicit creation path does not support", quotaDataBucketIndex)
+		}
+		columns = append(columns, quoteIdentifier(field.DBName))
+	}
+
+	create := "CREATE " + index.Class + " INDEX CONCURRENTLY IF NOT EXISTS " +
+		quoteIdentifier(index.Name) + " ON " + quoteIdentifier(stmt.Table) +
+		" (" + strings.Join(columns, ", ") + ")"
+	if err := db.Exec(create).Error; err != nil {
+		// 多实例同时启动时，同名索引可能刚被另一个实例建完，PostgreSQL 对
+		// 并发同名 CREATE INDEX 会报重复键。按最终状态判断：索引存在且可用
+		// 就视为成功，其余错误原样返回。
+		state, stateErr := lookupIndexState(db, stmt.Table, quotaDataBucketIndex)
+		if stateErr == nil && state.exists && state.valid {
+			return nil
+		}
+		return fmt.Errorf("create quota_data unique index concurrently: %w", err)
+	}
 	return nil
+}
+
+// dropQuotaDataBucketIndex 删除残留索引。PostgreSQL 上走 CONCURRENTLY，
+// 避免在聚合表上持 ACCESS EXCLUSIVE 锁；其他方言本就不会出现 INVALID
+// 索引，普通 DropIndex 即可。
+func dropQuotaDataBucketIndex(db *gorm.DB) error {
+	if isPostgreSQL(db) {
+		return db.Exec("DROP INDEX CONCURRENTLY IF EXISTS " + quoteIdentifier(quotaDataBucketIndex)).Error
+	}
+	return db.Migrator().DropIndex(&QuotaData{}, quotaDataBucketIndex)
 }
 
 // mergeQuotaDataBucket sums every duplicate row of one bucket into the row with
