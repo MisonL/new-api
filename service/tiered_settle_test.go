@@ -937,3 +937,28 @@ func BenchmarkRatioBilling_Parallel(b *testing.B) {
 		}
 	})
 }
+
+// 上游若返回负数 prompt_tokens，len 会同步为负并匹配「小上下文」阶梯，而 p
+// 在下文被夹到 0，整次请求就按零输入计费。参数必须在进入阶梯判断前统一非负。
+func TestBuildTieredTokenParams_ClampsNegativeUsage(t *testing.T) {
+	expr := `len <= 200000 ? tier("standard", c) : tier("long", c * 2)`
+	negative := &dto.Usage{PromptTokens: -1, CompletionTokens: 100000}
+	control := &dto.Usage{PromptTokens: 200001, CompletionTokens: 100000}
+
+	// 负 prompt 与 0 等价（都被夹到 0），必须落在 standard 阶梯、且不少于
+	// 同一行输出在 0 输入下的取值；不得借负数 len 逃到更便宜的结果。
+	neg := tieredQuota(expr, negative, false, 1.0)
+	zero := tieredQuota(expr, &dto.Usage{PromptTokens: 0, CompletionTokens: 100000}, false, 1.0)
+	long := tieredQuota(expr, control, false, 1.0)
+	if neg != zero {
+		t.Fatalf("negative prompt quota = %f, want %f (same as zero input)", neg, zero)
+	}
+	if neg >= long {
+		t.Fatalf("negative prompt quota = %f must not reach the cheaper-than-long tier path, long = %f", neg, long)
+	}
+
+	params := BuildTieredTokenParams(negative, false, billingexpr.UsedVars(`p + c`))
+	if params.P != 0 || params.C != 100000 || params.Len != 0 {
+		t.Fatalf("params = %+v, want P=0 C=100000 Len=0", params)
+	}
+}

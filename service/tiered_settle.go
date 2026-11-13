@@ -47,6 +47,19 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	imgO := float64(usage.CompletionTokenDetails.ImageTokens)
 	ao := float64(usage.CompletionTokenDetails.AudioTokens)
 
+	// 上游返回的用法必须是有限非负值。负的 prompt_tokens 会让 len 变成负数，
+	// 从而匹配到更便宜的阶梯（例如 len <= N 的小上下文价），而 p 在下文被夹到
+	// 0，整次请求就按零输入计费。在进入任何阶梯判断前统一夹到 0。
+	p = max(p, 0)
+	c = max(c, 0)
+	cr = max(cr, 0)
+	cc5m = max(cc5m, 0)
+	cc1h = max(cc1h, 0)
+	img = max(img, 0)
+	ai = max(ai, 0)
+	imgO = max(imgO, 0)
+	ao = max(ao, 0)
+
 	// len = total input context length for tier condition evaluation.
 	// Non-Claude: prompt_tokens already includes everything.
 	// Claude: input_tokens is text-only, so add cache read + cache creation.
