@@ -12,10 +12,12 @@ import (
 // 写回去，而这条路径不递增 session_epoch：旧密码重新可登录，且被盗的会话不会
 // 因为这次改密失效。Update(false) 不得写 password 列。
 func TestUserUpdateWithoutPasswordDoesNotRestoreStalePassword(t *testing.T) {
-	t.Cleanup(func() {
-		DB = openTestDB(t, &User{})
-	})
+	// 还原成调用前的共享句柄。cleanup 里再 openTestDB 只迁 users 表，会把
+	// 全局 DB 换成缺 logs/channels 的私有库，污染同进程后续用例（-shuffle 下
+	// 大量 no such table）。
+	previous := DB
 	DB = openTestDB(t, &User{})
+	t.Cleanup(func() { DB = previous })
 	oldRedisEnabled := common.RedisEnabled
 	common.RedisEnabled = false
 	t.Cleanup(func() { common.RedisEnabled = oldRedisEnabled })
@@ -72,10 +74,9 @@ func TestUserUpdateWithoutPasswordDoesNotRestoreStalePassword(t *testing.T) {
 // 对照：把 Password 移出整对象回写之后，updatePassword=true 的显式写入必须
 // 真的落库，否则「陈旧快照不覆盖密码」会退化成「任何入口都改不了密码」。
 func TestUserUpdateWithPasswordWritesNewHash(t *testing.T) {
-	t.Cleanup(func() {
-		DB = openTestDB(t, &User{})
-	})
+	previous := DB
 	DB = openTestDB(t, &User{})
+	t.Cleanup(func() { DB = previous })
 	oldRedisEnabled := common.RedisEnabled
 	common.RedisEnabled = false
 	t.Cleanup(func() { common.RedisEnabled = oldRedisEnabled })

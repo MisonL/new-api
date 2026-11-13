@@ -12,10 +12,9 @@ import (
 // 改密码也无法把盗号者赶下线——账号恢复手段失效。这里用 SQLite trigger 让
 // 世代更新必然失败，验证密码写入被一并回滚。
 func TestPasswordChangeRollsBackWhenEpochBumpFails(t *testing.T) {
-	t.Cleanup(func() {
-		DB = openTestDB(t, &User{})
-	})
+	previous := DB
 	DB = openTestDB(t, &User{})
+	t.Cleanup(func() { DB = previous })
 	oldRedisEnabled := common.RedisEnabled
 	common.RedisEnabled = false
 	t.Cleanup(func() { common.RedisEnabled = oldRedisEnabled })

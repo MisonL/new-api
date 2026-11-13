@@ -523,16 +523,18 @@ func TestDeepSeekV4BillingAliasesUseThePublishedExpressions(t *testing.T) {
 }
 
 func TestDeepSeekV4LegacyProductionExpressionUpgrades(t *testing.T) {
+	// 必须恢复进入前的完整映射：原先的 cleanup 把 BillingExpr 写成只剩
+	// deepseek 两项的固定表，同进程后续用例（-shuffle 下任意顺序）查不到的
+	// 模型全部退化成 ratio 计费模式。t.Cleanup 在测试末尾执行，晚于本测试
+	// 内部的第二次覆盖，天然还原调用前状态。
+	originalExpr := billingSetting.BillingExpr
+	t.Cleanup(func() {
+		billingSetting.BillingExpr = originalExpr
+	})
 	billingSetting.BillingExpr = map[string]string{
 		"deepseek-v4-flash": DeepSeekV4FlashCurrentBillingExpr,
 		"deepseek-v4-pro":   DeepSeekV4ProCurrentBillingExpr,
 	}
-	t.Cleanup(func() {
-		billingSetting.BillingExpr = map[string]string{
-			"deepseek-v4-flash": DeepSeekV4FlashBillingExpr,
-			"deepseek-v4-pro":   DeepSeekV4ProBillingExpr,
-		}
-	})
 	flash, ok := GetBillingExpr("deepseek-ai/deepseek-v4-flash")
 	require.True(t, ok)
 	require.Equal(t, DeepSeekV4FlashBillingExpr, flash)

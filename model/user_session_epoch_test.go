@@ -12,7 +12,9 @@ import (
 // 密码也无法把它赶下线。这里要求密码变更递增会话世代，鉴权时比对世代，
 // 不匹配即视为已吊销。
 func TestUserPasswordChangeBumpsSessionEpoch(t *testing.T) {
+	previous := DB
 	DB = openTestDB(t, &User{})
+	t.Cleanup(func() { DB = previous })
 	oldRedisEnabled := common.RedisEnabled
 	common.RedisEnabled = false
 	t.Cleanup(func() { common.RedisEnabled = oldRedisEnabled })
