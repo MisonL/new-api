@@ -44,6 +44,7 @@ import {
   quotaToDisplayAmount,
   displayAmountToQuota,
 } from '../../../../helpers/quota';
+import { resolveSubscriptionPlanTotalAmount } from '../../../../helpers/subscriptionPlanAmount';
 import { useIsMobile } from '../../../../hooks/common/useIsMobile';
 
 const { Text, Title } = Typography;
@@ -79,6 +80,23 @@ const AddEditSubscriptionModal = ({
   const formApiRef = useRef(null);
   const isEdit = editingPlan?.plan?.id !== undefined;
   const formKey = isEdit ? `edit-${editingPlan?.plan?.id}` : 'create';
+
+  // 总额度以展示货币编辑，回填与提交之间只有两位小数的精度。展示金额未
+  // 修改时必须提交库里的原始额度，否则 quota=12345 这类非整额会在保存时
+  // 被截到 10000（换算细节见 helpers/subscriptionPlanAmount.js）。
+  const originalTotalAmountQuota = isEdit
+    ? Number(editingPlan.plan.total_amount || 0)
+    : null;
+  const initialTotalAmountDisplay = Number(
+    quotaToDisplayAmount(originalTotalAmountQuota ?? 0).toFixed(2),
+  );
+  const resolveTotalAmountQuota = (submittedDisplayAmount) =>
+    resolveSubscriptionPlanTotalAmount({
+      originalQuota: originalTotalAmountQuota,
+      initialDisplayAmount: initialTotalAmountDisplay,
+      submittedDisplayAmount,
+      displayAmountToQuota,
+    });
 
   const getInitValues = () => ({
     title: '',
@@ -117,9 +135,7 @@ const AddEditSubscriptionModal = ({
       enabled: p.enabled !== false,
       sort_order: Number(p.sort_order || 0),
       max_purchase_per_user: Number(p.max_purchase_per_user || 0),
-      total_amount: Number(
-        quotaToDisplayAmount(p.total_amount || 0).toFixed(2),
-      ),
+      total_amount: initialTotalAmountDisplay,
       upgrade_group: p.upgrade_group || '',
       stripe_price_id: p.stripe_price_id || '',
       creem_product_id: p.creem_product_id || '',
@@ -162,7 +178,7 @@ const AddEditSubscriptionModal = ({
               : 0,
           sort_order: Number(values.sort_order || 0),
           max_purchase_per_user: Number(values.max_purchase_per_user || 0),
-          total_amount: displayAmountToQuota(values.total_amount),
+          total_amount: resolveTotalAmountQuota(values.total_amount),
           upgrade_group: values.upgrade_group || '',
         },
       };
@@ -318,7 +334,7 @@ const AddEditSubscriptionModal = ({
                         extraText={`${t('0 表示不限')} · ${t(
                           '原生额度：{{value}}',
                           {
-                            value: displayAmountToQuota(values.total_amount),
+                            value: resolveTotalAmountQuota(values.total_amount),
                           },
                         )}`}
                         style={{ width: '100%' }}
