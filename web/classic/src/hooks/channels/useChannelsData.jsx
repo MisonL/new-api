@@ -435,7 +435,8 @@ export const useChannelsData = () => {
 
     const { searchKeyword, searchGroup, searchModel } = getFormValues();
     if (searchKeyword !== '' || searchGroup !== '' || searchModel !== '') {
-      setLoading(true);
+      // 不能在进入 searchChannels 前 setLoading(true)：withSearch 分支会在
+      // finally 里 setSearching(false)，loading 只属于本函数的列表请求。
       await searchChannels(
         enableTagMode,
         typeKey,
@@ -452,30 +453,40 @@ export const useChannelsData = () => {
     setLoading(true);
     const typeParam = typeKey !== 'all' ? `&type=${typeKey}` : '';
     const statusParam = statusF !== 'all' ? `&status=${statusF}` : '';
-    const res = await API.get(
-      `/api/channel/?p=${page}&page_size=${pageSize}&id_sort=${idSort}&tag_mode=${enableTagMode}${typeParam}${statusParam}`,
-    );
+    try {
+      const res = await API.get(
+        `/api/channel/?p=${page}&page_size=${pageSize}&id_sort=${idSort}&tag_mode=${enableTagMode}${typeParam}${statusParam}`,
+      );
 
-    if (res === undefined || reqId !== requestCounter.current) {
-      return;
-    }
-
-    const { success, message, data } = res.data;
-    if (success) {
-      const { items, total, type_counts } = data;
-      if (type_counts) {
-        const sumAll = Object.values(type_counts).reduce(
-          (acc, v) => acc + v,
-          0,
-        );
-        setTypeCounts({ ...type_counts, all: sumAll });
+      if (res === undefined || reqId !== requestCounter.current) {
+        return;
       }
-      setChannelFormat(items, enableTagMode);
-      setChannelCount(total);
-    } else {
-      showError(message);
+
+      const { success, message, data } = res.data;
+      if (success) {
+        const { items, total, type_counts } = data;
+        if (type_counts) {
+          const sumAll = Object.values(type_counts).reduce(
+            (acc, v) => acc + v,
+            0,
+          );
+          setTypeCounts({ ...type_counts, all: sumAll });
+        }
+        setChannelFormat(items, enableTagMode);
+        setChannelCount(total);
+      } else {
+        showError(message);
+      }
+    } catch (error) {
+      // 请求失败原先不复位 loading，表格会一直停在加载态。保持原数据并提示错误。
+      if (reqId === requestCounter.current) {
+        showError(error?.message || t('请求失败'));
+      }
+    } finally {
+      if (reqId === requestCounter.current) {
+        setLoading(false);
+      }
     }
-    setLoading(false);
   };
 
   // Search channels
@@ -506,9 +517,15 @@ export const useChannelsData = () => {
 
       const typeParam = typeKey !== 'all' ? `&type=${typeKey}` : '';
       const statusParam = statusF !== 'all' ? `&status=${statusF}` : '';
+      // 与 loadChannels 共用请求序号：快速切换分组/关键字时，先发出的搜索若
+      // 后返回，会把旧结果盖到新筛选上。序号过期即丢弃。
+      const searchReqId = ++requestCounter.current;
       const res = await API.get(
         `/api/channel/search?keyword=${searchKeyword}&group=${searchGroup}&model=${searchModel}&id_sort=${sortFlag}&tag_mode=${enableTagMode}&p=${page}&page_size=${pageSz}${typeParam}${statusParam}`,
       );
+      if (res === undefined || searchReqId !== requestCounter.current) {
+        return;
+      }
       const { success, message, data } = res.data;
       if (success) {
         const { items = [], total = 0, type_counts = {} } = data;

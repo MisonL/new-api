@@ -1114,8 +1114,9 @@ export function renderQuota(quota, digits = 2) {
     symbol = symbolCustom;
   }
   const fixedResult = value.toFixed(digits);
-  if (parseFloat(fixedResult) === 0 && quota > 0 && value > 0) {
-    const minValue = Math.pow(10, -digits);
+  if (parseFloat(fixedResult) === 0 && quota > 0 && value !== 0) {
+    // 只把「四舍五入后为零」夹到最小单位，且保留方向：负数不能显示成正金额。
+    const minValue = Math.pow(10, -digits) * Math.sign(value);
     return symbol + minValue.toFixed(digits);
   }
   return symbol + fixedResult;
