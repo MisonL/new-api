@@ -30,6 +30,10 @@ type BillingSession struct {
 	extraReserved    int  // 发送前补充预扣的额度（订阅退款时需要单独回滚）
 	trusted          bool // 是否命中信任额度旁路
 	fundingSettled   bool // funding.Settle 已成功，资金来源已提交
+	// 补充预扣的经费来源扣款已完成、但随后的令牌预扣失败或回滚失败时置位。
+	// 这笔钱不在 preConsumedQuota / tokenConsumed 里，NeedsRefund 原先看不到它，
+	// 请求被拒后钱包会少一笔额度且不会退还。
+	pendingFundingRollback int
 	settled          bool // Settle 全部完成（资金 + 令牌）
 	refunded         bool // Refund 已调用
 	mu               sync.Mutex
@@ -152,6 +156,9 @@ func (s *BillingSession) needsRefundLocked() bool {
 	if s.tokenConsumed > 0 {
 		return true
 	}
+	if s.pendingFundingRollback > 0 {
+		return true
+	}
 	// 订阅可能在 tokenConsumed=0 时仍预扣了额度
 	if sub, ok := s.funding.(*SubscriptionFunding); ok && sub.preConsumed > 0 {
 		return true
@@ -181,7 +188,12 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 		return err
 	}
 	if err := s.reserveToken(delta); err != nil {
-		s.rollbackFundingReserve(delta)
+		if !s.rollbackFundingReserve(delta) {
+			// 回滚失败时资金方自己的 consumed/preConsumed 仍包含这笔扣款，
+			// funding.Refund 会走同一条非幂等退还路径再试一次；这里也必须让
+			// NeedsRefund 看到它，否则 Refund 直接早退、这笔额度永久损失。
+			s.pendingFundingRollback += delta
+		}
 		return err
 	}
 
@@ -275,19 +287,25 @@ func (s *BillingSession) reserveFunding(delta int) error {
 	}
 }
 
-func (s *BillingSession) rollbackFundingReserve(delta int) {
+// rollbackFundingReserve 返回资金是否已成功退回。
+func (s *BillingSession) rollbackFundingReserve(delta int) bool {
 	switch funding := s.funding.(type) {
 	case *WalletFunding:
 		if err := model.IncreaseUserQuota(funding.userId, delta, false); err != nil {
 			common.SysLog("error rolling back wallet funding reserve: " + err.Error())
-		} else {
-			funding.consumed -= delta
+			// consumed 仍包含这笔扣款，Refund 会据此退还。
+			return false
 		}
+		funding.consumed -= delta
+		return true
 	case *SubscriptionFunding:
 		if err := model.PostConsumeUserSubscriptionDelta(funding.subscriptionId, -int64(delta)); err != nil {
 			common.SysLog("error rolling back subscription funding reserve: " + err.Error())
+			return false
 		}
+		return true
 	}
+	return true
 }
 
 func (s *BillingSession) reserveToken(delta int) error {
