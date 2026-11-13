@@ -159,6 +159,13 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 	if _, ok := cacheFields["Role"]; !ok {
 		return nil, fmt.Errorf("user cache is missing role")
 	}
+	// updateUserCache 先整对象 HSET（跳过 Quota/SessionEpoch）再 HSETNX Quota，
+	// 读者落在两条命令之间时会看到「字段齐了但 Quota 缺失」。Quota 字段是零值
+	// 反序列化出来的，与「真实额度就是 0」无法区分；若不拦这一态，鉴权与预扣
+	// 会按 0 额度判定。这里按未命中处理，让读路径回源数据库拿真实值。
+	if _, ok := cacheFields["Quota"]; !ok {
+		return nil, fmt.Errorf("user cache is missing quota")
+	}
 	var userCache UserBase
 	// Try getting from Redis first
 	err = common.RedisHGetObj(getUserCacheKey(userId), &userCache)
