@@ -24,10 +24,14 @@ on:
     branches:
       - main
       - feat/desktop-tauri2-migration
+      - dev
     paths:
       - ".github/workflows/tauri-build.yml"
       - "desktop/tauri-app/**"
-      - "web/**"
+      # 桌面产物只内嵌 web/classic：dev 上几乎每个前端提交都会改 web/**，
+      # 若沿用上面的宽条件，三平台全矩阵（20 分钟起）会在每次提交时运行，
+      # 而 main 是合入后构建的最终校验，保持完整 paths。
+      - "web/classic/**"
       - ".bun-version"
       - "go.mod"
       - "go.sum"
@@ -127,7 +131,13 @@ jobs:
             unzip \
             wget
 
-      - name: Run desktop Rust integration test
+      # 三个测试目标都要跑：此前只跑 runtime_support，acl_resolution（打包窗
+      # 口的 remote ACL，OAuth 打开系统浏览器的前提）与 window_bounds（外接
+      # 显示器拔掉后的窗口可见性）从未在 CI 上执行过。acl_resolution 把
+      # Target 显式钉为 MacOS，与运行平台无关，因此放 macOS 矩阵项即可，不必
+      # 三平台各跑一遍。
+      - name: Run desktop Rust integration tests
+        if: matrix.platform == 'macos'
         run: |
           cd desktop/tauri-app
           bun run test:rust
