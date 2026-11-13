@@ -9,7 +9,7 @@
     "check:version": "node ./scripts/check-version-sync.mjs",
     "prepare:web": "node ./scripts/build-web.mjs",
     "prepare:sidecar": "node ./scripts/prepare-sidecar.mjs",
-    "test:rust": "cargo test --manifest-path ./src-tauri/Cargo.toml --test runtime_support --test acl_resolution --test window_bounds",
+    "test:rust": "cargo test --manifest-path ./src-tauri/Cargo.toml --lib --test runtime_support --test acl_resolution --test window_bounds",
     "check:rust": "cargo check --manifest-path ./src-tauri/Cargo.toml",
     "smoke": "node ./scripts/smoke.mjs",
     "dev": "bun run prepare:version && bun run prepare:web && bun run prepare:sidecar && bunx @tauri-apps/cli@2.12.4 dev --config ./src-tauri/tauri.conf.json",
