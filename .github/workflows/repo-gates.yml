@@ -67,6 +67,31 @@ jobs:
       - name: go test (shuffled, fixed seed)
         run: ./scripts/go-test-all.sh -count=1 -shuffle=1
 
+  # 数据竞争门禁。常规与乱序 job 都不带 -race，缓存、计费会话、全局句柄上的
+  # 并发读写只有在竞态检测器下才会被报告，且多数不会让用例变红。
+  # 范围限定在并发最密集的包：全仓 -race 在本机与 ubuntu-latest 上都是一次性
+  # 数十分钟的构建，不适合放在每次推送的门禁里。
+  race-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.4'
+          cache: true
+      - name: stub embedded frontend dist
+        run: |
+          mkdir -p web/default/dist web/classic/dist
+          printf '<!doctype html><title>stub</title>\n' > web/default/dist/index.html
+          printf '<!doctype html><title>stub</title>\n' > web/classic/dist/index.html
+      # 竞态报告会让测试进程以非零状态退出，无需额外的失败判定。
+      # -timeout 覆盖默认的 10 分钟/包：竞态检测器让 service 与 model 的整包
+      # 耗时接近或超过默认上限（本机实测 service 约 8 分钟、model 约 8 分钟），
+      # 默认值会把慢误报成失败。
+      - name: go test (-race)
+        run: go test -race -count=1 -timeout 20m ./service ./model ./relay ./relay/common ./relay/helper
+
   frontend-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 40

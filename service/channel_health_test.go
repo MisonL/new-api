@@ -1790,9 +1790,21 @@ func TestChannelHealthConcurrentHalfOpenSelectionHasSingleProbe(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ctx, _ := gin.CreateTestContext(nil)
 			<-start
-			results <- EvaluateChannelHealthSelection(ctx, "coding", "gpt-5.6-sol", 206)
+			decision := ChannelHealthSelection{}
+			// miniredis 单线程执行 Lua：32 个并发 EVAL 排在一条 goroutine 上，
+			// 而每次调用的 250ms 命令超时从发出即开始计时。用例不变量是
+			// "半开期只有一次探测"，不是"Redis 在竞态检测器的负载下都能按时
+			// 回复"；redis_unavailable 是排队延迟的结果，不代表选中了渠道，
+			// 单独重试该竞争者不会放宽 probe/busy 的计数断言。
+			for attempt := 0; attempt < 3; attempt++ {
+				ctx, _ := gin.CreateTestContext(nil)
+				decision = EvaluateChannelHealthSelection(ctx, "coding", "gpt-5.6-sol", 206)
+				if decision.Action != ChannelHealthSelectionUnavailable {
+					break
+				}
+			}
+			results <- decision
 		}()
 	}
 	close(start)
@@ -1807,6 +1819,8 @@ func TestChannelHealthConcurrentHalfOpenSelectionHasSingleProbe(t *testing.T) {
 			probeCount++
 		case ChannelHealthSelectionHalfOpenBusy:
 			busyCount++
+		case ChannelHealthSelectionUnavailable:
+			t.Fatalf("contender never observed Redis under three 250ms command timeouts")
 		default:
 			t.Fatalf("unexpected concurrent selection action: %s", decision.Action)
 		}
