@@ -110,9 +110,16 @@ export const useUsersData = () => {
       return;
     }
     setSearching(true);
-    const res = await API.get(
-      `/api/user/search?keyword=${searchKeyword}&group=${searchGroup}&p=${startIdx}&page_size=${pageSize}`,
-    );
+    // 关键词与分组是用户输入，可能含 & # + 等字符；由 axios 的 params 统一编码，
+    // 手拼查询串会让搜索条件被截断或改写。
+    const res = await API.get('/api/user/search', {
+      params: {
+        keyword: searchKeyword,
+        group: searchGroup,
+        p: startIdx,
+        page_size: pageSize,
+      },
+    });
     const { success, message, data } = res.data;
     if (success) {
       const newPageData = data.items;

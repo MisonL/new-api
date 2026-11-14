@@ -32,9 +32,11 @@ export async function searchUsers(
   params: SearchUsersParams
 ): Promise<GetUsersResponse> {
   const { keyword = '', group = '', p = 1, page_size = 10 } = params
-  const res = await api.get(
-    `/api/user/search?keyword=${keyword}&group=${group}&p=${p}&page_size=${page_size}`
-  )
+  const res = await api.get('/api/user/search', {
+    // 关键词与分组来自用户输入，可能含 & # + 等字符，必须交由 axios 编码，
+    // 手拼查询串会让搜索条件被截断或改写。
+    params: { keyword, group, p, page_size },
+  })
   return res.data
 }
 
