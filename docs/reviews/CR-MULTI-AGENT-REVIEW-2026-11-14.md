@@ -48,6 +48,21 @@
 - 隔离环境三服务加 CPU/内存上限（此前 `docker inspect` 为 `memory=0 nano_cpus=0`），Redis 与 PostgreSQL 钉 digest，构建脚本转发 `GOPROXY` build arg。
 - 两个前端的用户搜索改由 axios `params` 编码；手拼查询串会让含 `&`、`#`、`+` 的关键词被截断或改写。
 
+### 2.7 后续修复（同日，按用户确认的顺序）
+
+- **Responses-via-Chat 前导帧缓冲**（`relay/channel/openai/responses_via_chat.go`）：`response.created` /
+  `response.in_progress` 不再立即写出，只有首个内容项下发前（`commitChannelCompatPrelude`）或走到终态时才 flush；
+  内容项之前中断则整体丢弃，下一次尝试不会重复生命周期帧。错误状态映射把「前导帧仍缓冲」视为尚未下发，
+  角色帧后收到上游错误现在返回真实的 429 而不是 200。新增 3 个用例：缓冲不下发、正常顺序、两次尝试只有一组帧；
+  另有原 `KeepsCommittedRateLimitTerminal` 用例按新语义改名并断言 429 + 空响应体。
+- **Redis 全局限流原子化**（`middleware/rate-limit.go`）：原实现 `LLen` 后 `LPush` 且有写错误被忽略。改为
+  Lua 脚本一次 EVAL 完成「读长度 + 判定 + 写入 + LTRIM + EXPIRE」，`EVAL` 失败明确 500；成员改为 Unix 毫秒并给
+  键加 `:v2` 后缀，避免与历史格式化时间串混用。用例用慢 `LPUSH` 钩子放大读写窗口：修复前 16 个并发请求全部
+  放行（期望 3），修复后严格 3 个；另有窗口滑出、TTL/长度封顶与 Retry-After 区间用例。
+- **Codex 复审后的修正**（Orca worker `task_2fe7e1976490`）：可重试标记改为在 flush 前清除，避免写到一半
+  失败后重试重复前导帧；新增 `helper.ResponseChunkDataChecked` 把 flush 错误传回调用方（gin 的 Render 无返回值，
+  flush 是唯一可观察信号）；限流脚本返回剩余秒数用于 Retry-After，并把键 TTL 下限设为 `duration+1`。
+
 ## 3. 复核后推翻或无需修改
 
 | 结论 | 复核 |
@@ -65,15 +80,16 @@
 ## 4. 未修项与边界（本轮只记录）
 
 1. Claude thinking 签名跨协议往返：OpenAI 形状没有签名字段，Claude→OpenAI 丢弃 `signature_delta`（有意），但历史里的 `reasoning_content` 再转 Claude 会生成无签名 thinking 块。真实 Anthropic 是否 400 需要真实上游验证；`service/convert.go` 对原生 Claude 输入是 fail-closed，OpenAI 输入方向未做同样处理。
-2. Responses-via-Chat 前导帧重试：只发过 `response.created`/`response.in_progress` 后断流仍可重试，下一次尝试会重置本地发送标志并重复生命周期事件。修复需要把前导帧缓冲到首个内容项，属于流式状态机改造，本轮未做。
-3. Gemini 未知 `finishReason`（如 `MALFORMED_FUNCTION_CALL`）被当作转换错误，最终以 `BadResponseBody` 500 收尾，真实原因被替换为 `gemini callback stopped`；需要产品层面决定映射成什么 `finish_reason`。
-4. Redis 全局限流是「读长度、再写入」的非原子实现，并发下可少量超额，且 `LPush`/`Expire` 错误被忽略。改成 Lua 会改变失败语义，本轮未做。
-5. `common.DataExportEnabled` 等包级开关在后台读取、更新时写入，`-race` 下属于数据竞争；同类开关遍布代码，统一改原子类型超出本轮范围。
-6. 迁移锁等待超时（默认 120s）后 `acquired=false` 仍按成功跳过迁移，可能让第二实例在对方 DDL 未完成时开始服务；这是有注释的可用性取舍。锁身份按 DSN 主机名派生，`localhost` 与 `127.0.0.1` 指向同一库会得到不同锁键——部署需保持 DSN 一致。
-7. `TRUSTED_PROXIES=auto` 在容器内信任整个网段；生产保持为空（既有决策）。
-8. 未认证的邮箱验证码端点对已占用/未占用邮箱响应不同，可枚举注册邮箱（有限流与 Turnstile 前置）。
-9. default 前端套餐 `total_amount` 按原生额度编辑，classic 按展示金额编辑；两个后台对同一字段的单位约定不一致，属于产品口径问题，已记录未改。
-10. default 的 i18n 门禁只扫 `t('literal')`，动态拼接的 `t(变量)` 与 `xxxKey` 常量仍有未登记键（中文界面会显示英文）。
+2. Gemini 未知 `finishReason`（如 `MALFORMED_FUNCTION_CALL`）被当作转换错误，最终以 `BadResponseBody` 500 收尾，真实原因被替换为 `gemini callback stopped`；需要产品层面决定映射成什么 `finish_reason`。
+3. `common.DataExportEnabled` 等包级开关在后台读取、更新时写入，`-race` 下属于数据竞争；同类开关遍布代码，统一改原子类型超出本轮范围。
+4. 迁移锁等待超时（默认 120s）后 `acquired=false` 仍按成功跳过迁移，可能让第二实例在对方 DDL 未完成时开始服务；这是有注释的可用性取舍。锁身份按 DSN 主机名派生，`localhost` 与 `127.0.0.1` 指向同一库会得到不同锁键——部署需保持 DSN 一致。
+5. `TRUSTED_PROXIES=auto` 在容器内信任整个网段；生产保持为空（既有决策）。
+6. 未认证的邮箱验证码端点对已占用/未占用邮箱响应不同，可枚举注册邮箱（有限流与 Turnstile 前置）。
+7. default 前端套餐 `total_amount` 按原生额度编辑，classic 按展示金额编辑；两个后台对同一字段的单位约定不一致，属于产品口径问题，已记录未改。
+8. default 的 i18n 门禁只扫 `t('literal')`，动态拼接的 `t(变量)` 与 `xxxKey` 常量仍有未登记键（中文界面会显示英文）。
+9. `middleware/model-rate-limit.go` 的成功计数仍是「先检查、请求成功后再写入」的分离实现（且带失败重试语义），
+   并发下可少量超限；原子化需要改成检查时预留、失败回滚，属于语义变更，本轮未做。
+10. 限流键的 `:v2` 后缀在部署后会新建空列表，当前窗口一次性重置（最多放行一个窗口的量），属于已知的发布期行为。
 
 ## 5. 验证记录（2026-11-14）
 
@@ -86,11 +102,17 @@
 | `web/default`：`bun run lint` / `bun run test` / `bun run build` | 0 errors、22 warnings（既有）；313 pass；构建通过 |
 | `web/classic`：`bun run eslint` / `bun run test:node` | 0 errors、5 warnings（既有）；167 pass |
 | `node scripts/readonly-proxy-contract.test.mjs` | 6/6 通过 |
+| 后续两项（2.7）：`go test ./relay/channel/openai ./controller ./middleware` | 全部通过 |
+| 后续两项（2.7）：`go test -race -count=1 -timeout 20m ./relay ./relay/common ./relay/helper ./relay/channel/openai ./middleware` | 全部通过（53.2s / 1.2s / 24.5s / 4.5s / 22.0s） |
+| 后续两项（2.7）：`./scripts/go-test-all.sh -count=1` | 退出码 0 |
 
 隔离开发环境已用本轮源码重建（镜像构建输出 `commit=8bb40733c`），`--build-info` 与 GitHub HEAD 一致；重建后 `/api/status` 200，健康检查 `healthy`，迁移日志 `main in 1.369s`、`main-log-cleanup in 2ms`，未出现错误。Redis 与 PostgreSQL 随后按新 compose 重建以应用资源上限，重建后三者 `docker stats` 上限分别为 2 GiB / 512 MiB / 2 GiB，均为 healthy，`/api/status` 仍为 200。
 
 ## 6. 覆盖边界
 
-- 未连接真实支付渠道、真实上游供应商与生产数据库；Claude 签名、Gemini `finishReason`、限流并发等结论停留在读码层面。
+- 未连接真实支付渠道、真实上游供应商与生产数据库；Claude 签名、Gemini `finishReason` 等结论停留在读码层面。
+- 限流的并发正确性用注入延迟的 miniredis 验证，未在真实 Redis 集群/代理上做压测。
 - 前端结论没有在浏览器中复现；classic 未跑 `build`。
 - 隔离环境的验证只覆盖 PostgreSQL + Redis 组合，MySQL 用例按 `NEW_API_TEST_MYSQL_DSN` 门控，本轮未运行。
+- 限流脚本要求 Redis 允许 `EVAL`（托管 Redis 的 ACL、代理模式需放行 EVALSHA/EVAL）；不允许时 `EVAL` 报错，
+  限流按既有读错误语义返回 500。已部署实例未做真实 Redis 故障切换验证。
