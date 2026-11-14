@@ -12,7 +12,8 @@ import { RouterProvider, createRouter } from '@tanstack/react-router'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
-import { getStatus } from '@/lib/api'
+import { getStatus, setSessionExpiredHandler } from '@/lib/api'
+import { resetSessionVerified } from '@/routes/_authenticated/route'
 import '@/lib/dayjs'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import { handleServerError, wasToastShown } from '@/lib/handle-server-error'
@@ -57,6 +58,9 @@ const queryClient = new QueryClient({
             toast.error(i18next.t('Session expired!'))
           }
           useAuthStore.getState().auth.reset()
+          // 请求可能发生在 router 初始化之前，必须由这里带上重定向目标；
+          // api 层的统一处理器只负责兜底其它调用路径。
+          resetSessionVerified()
           const redirect = `${router.history.location.href}`
           router.navigate({ to: '/sign-in', search: { redirect } })
         }
@@ -87,6 +91,17 @@ declare module '@tanstack/react-router' {
     router: typeof router
   }
 }
+
+// 任何接口返回 401 都意味着会话已失效。QueryCache 的 onError 只覆盖 TanStack
+// Query 发起的请求，axios 直调（充值、提交表单、静默轮询）不会走到那里；
+// 这里统一把用户送回登录页，并复位模块级的会话校验标记，让下一次登录重新
+// 调用 getSelf。
+setSessionExpiredHandler(() => {
+  resetSessionVerified()
+  const redirect = `${router.history.location.href}`
+  if (router.history.location.pathname.startsWith('/sign-in')) return
+  void router.navigate({ to: '/sign-in', search: { redirect } })
+})
 
 // Render the app
 const rootElement = document.getElementById('root')!

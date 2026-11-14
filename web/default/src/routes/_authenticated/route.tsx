@@ -3,8 +3,13 @@ import { useAuthStore } from '@/stores/auth-store'
 import { getSelf } from '@/lib/api'
 import { AuthenticatedLayout } from '@/components/layout'
 
-// 内存中的验证标记，避免同一会话中重复验证
+// 内存中的验证标记，避免同一会话中重复验证。换账号（登出、会话失效）后必须
+// 复位，否则新账号首次进入时不会调用 getSelf，直接信任本地残留的用户信息。
 let sessionVerified = false
+
+export function resetSessionVerified() {
+  sessionVerified = false
+}
 
 function statusOf(error: unknown): number | undefined {
   return (error as { response?: { status?: number } } | undefined)?.response

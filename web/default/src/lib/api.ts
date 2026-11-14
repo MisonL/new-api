@@ -80,6 +80,19 @@ api.get = ((url: string, config = {}) => {
 }) as typeof api.get
 
 // ============================================================================
+// Session Expiry
+// ============================================================================
+
+// 401 只重置 store 不导航时，页面上的轮询接口会继续 401，用户留在已登录布局的
+// 空壳里，只有下一次导航才会被踢出。main.tsx 注册的处理器负责离开受保护页面；
+// 由 api 层回调而不是直接 import router，避免 axios 实例与路由模块互相依赖。
+let sessionExpiredHandler: (() => void) | null = null
+
+export function setSessionExpiredHandler(handler: (() => void) | null) {
+  sessionExpiredHandler = handler
+}
+
+// ============================================================================
 // Response Interceptor
 // ============================================================================
 
@@ -115,6 +128,8 @@ api.interceptors.response.use(
         // eslint-disable-next-line no-console
         console.error('Auth reset failed:', resetError)
       }
+      // 会话已失效与是否弹提示无关：静默请求同样要离开受保护页面。
+      sessionExpiredHandler?.()
       if (!skip) {
         markToastShown(error)
         toast.error(i18next.t('Session expired!'))
