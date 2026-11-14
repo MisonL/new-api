@@ -343,7 +343,7 @@ func TokenOrUserAuth() func(c *gin.Context) {
 // TokenAuthReadOnly 宽松版本的令牌认证中间件，用于只读查询接口。
 // 只验证令牌 key 是否存在，不检查令牌状态、过期时间和额度。
 // 即使令牌已过期、已耗尽或已禁用，也允许访问。
-// 仍然检查用户是否被封禁。
+// 仍然检查用户是否被封禁，以及令牌的 IP 白名单。
 func TokenAuthReadOnly() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		key := c.Request.Header.Get("Authorization")
@@ -379,6 +379,12 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			c.Abort()
 			return
 		}
+		// 只读不改变「谁能用这把 key」：IP 白名单是令牌的访问边界，跳过它
+		// 等于让受限 key 从任意地址读取用量与日志。状态与额度白名单不在这里
+		// 校验（只读接口不消耗额度），IP 必须校验。
+		if abortIfTokenIPRestricted(c, token) {
+			return
+		}
 
 		userCache, err := model.GetUserCache(token.UserId)
 		if err != nil {
@@ -404,6 +410,27 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		c.Set("token_key", token.Key)
 		c.Next()
 	}
+}
+
+// abortIfTokenIPRestricted 在令牌配置了 IP 白名单而客户端不在名单内时写出
+// 拒绝并中止请求。只读鉴权与完整鉴权共用同一判定，避免两者对「谁能用这把
+// key」给出不同答案。
+func abortIfTokenIPRestricted(c *gin.Context, token *model.Token) bool {
+	allowIps := token.GetIpLimits()
+	if len(allowIps) == 0 {
+		return false
+	}
+	clientIp := c.ClientIP()
+	ip := net.ParseIP(clientIp)
+	if ip == nil {
+		abortWithOpenAiMessage(c, http.StatusForbidden, "无法解析客户端 IP 地址")
+		return true
+	}
+	if !common.IsIpInCIDRList(ip, allowIps) {
+		abortWithOpenAiMessage(c, http.StatusForbidden, "您的 IP 不在令牌允许访问的列表中", types.ErrorCodeAccessDenied)
+		return true
+	}
+	return false
 }
 
 func TokenAuth() func(c *gin.Context) {
