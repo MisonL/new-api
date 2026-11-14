@@ -73,6 +73,8 @@
   「`orderId` 恰等于本地 `trade_no`」→「provider + 外部单号」，映射失败回 500 让网关重试并留下日志。
   边界：`router/api-router.go` 里 Waffo Pancake 的 amount/pay/webhook 路由目前被注释（半下线状态），
   缺陷是潜在的；若网关创建会话不返回 `orderId`，映射仍无来源，现改为显式 warning + 回调 500，而非静默成功。
+  存量库仍保留旧的 `idx_top_ups_trade_no` 普通索引（AutoMigrate 不删既有索引），新库只建 unique 索引；
+  隔离环境实测已补 `external_order_id` 列与 `idx_top_ups_external_order_id`。
 - **表达式结果转 int 溢出（已闭合）**：worker 基线早于 `df4b7e0b2`；当前所有「表达式结果 → quota」的
   转换点都走 `QuotaRound`（`relay/helper/price.go`、`pkg/billingexpr/settle.go`、修复脚本），
   `RunExpr` 本身只返回有限非负 float。worker 的「目标架构可能得到负 MinInt」不再成立。
