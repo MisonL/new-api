@@ -16,6 +16,7 @@ docker build \
   --build-arg VCS_REF="$commit" \
   --build-arg BUILD_DATE="$build_date" \
   --build-arg SOURCE_URL="$source_url" \
+  --build-arg GOPROXY="${GOPROXY:-https://proxy.golang.org,direct}" \
   -t "$image" \
   .
 

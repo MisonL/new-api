@@ -4,6 +4,14 @@ services:
   new-api:
     image: ${DEV_NEW_API_IMAGE:-new-api-local:dev}
     init: true
+    # 资源上限：三个服务共享同一个 Docker VM（约 7.7 GiB），没有上限时一个
+    # 失控的构建或压测会耗尽整机内存，连带影响同机的正式容器。数值按开发
+    # 用途留足余量，仅作兜底。
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2g
     restart: always
     logging:
       driver: json-file
@@ -85,7 +93,14 @@ services:
       start_period: 60s
 
   redis:
-    image: redis:latest
+    # 钉 digest：latest 会随上游发布漂移主版本，同一份 compose 重建可能换掉 Redis，
+    # 隔离环境复现出的行为就不再可追溯。8.6.1 是当前运行实例。
+    image: redis@sha256:315270d166080f537bbdf1b489b603aaaa213cb55a544acfa51feb7481abb1c0
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
     restart: always
     logging:
       driver: json-file
@@ -106,7 +121,12 @@ services:
       retries: 5
 
   postgres:
-    image: postgres:15
+    image: postgres:15@sha256:c635fa3e3b7421a659d34abdfd6d492f679cbe8149e261a501237b55c5a94212
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2g
     restart: always
     logging:
       driver: json-file
