@@ -63,6 +63,32 @@
   失败后重试重复前导帧；新增 `helper.ResponseChunkDataChecked` 把 flush 错误传回调用方（gin 的 Render 无返回值，
   flush 是唯一可观察信号）；限流脚本返回剩余秒数用于 Retry-After，并把键 TTL 下限设为 `duration+1`。
 
+### 2.8 迟到的计费与结算审查（Codex worker `task_9231088d38ff`）
+
+该 worker 基于 `f333aa597` 读码，报告到达时本轮多数修复已入库；逐条复核如下。
+
+- **Waffo Pancake 外部单号映射（已修）**：创建 checkout 会话后未保存网关生成的 `orderId`，回调却拿
+  `Data.OrderID` 当本地 `trade_no` 查单，查不到时回 200，网关不再重试，已付款的充值永久不入账。
+  修复：`TopUp` 增加 `ExternalOrderID`（含索引，AutoMigrate 迁移），创建会话成功后写入映射；解析顺序为
+  「`orderId` 恰等于本地 `trade_no`」→「provider + 外部单号」，映射失败回 500 让网关重试并留下日志。
+  边界：`router/api-router.go` 里 Waffo Pancake 的 amount/pay/webhook 路由目前被注释（半下线状态），
+  缺陷是潜在的；若网关创建会话不返回 `orderId`，映射仍无来源，现改为显式 warning + 回调 500，而非静默成功。
+- **表达式结果转 int 溢出（已闭合）**：worker 基线早于 `df4b7e0b2`；当前所有「表达式结果 → quota」的
+  转换点都走 `QuotaRound`（`relay/helper/price.go`、`pkg/billingexpr/settle.go`、修复脚本），
+  `RunExpr` 本身只返回有限非负 float。worker 的「目标架构可能得到负 MinInt」不再成立。
+
+未修（已记录，均需故障注入或真实并发才能验收）：
+
+1. 任务轮询先 CAS 落库终态、后结算：进程在两步之间退出时任务已是终态、被未完成查询排除，成功交付只剩预扣；
+   钱包差额调整是非幂等 UPDATE，提交成功但响应丢失时会回退重试，可能重复扣/退。需要可恢复的结算账本与幂等键。
+2. 用户额度缓存 miss 回源时异步回填：充值提交并删缓存发生在回填之前时，`HSETNX` 会用旧快照重建额度，
+   最长 TTL（60s）内余额读错。需要给回填加世代栅栏。
+3. `MaxPurchasePerUser` 的计数与插入没有按 user+plan 串行化；同一用户同套餐两笔并发支付可都通过上限检查。
+4. `upgrade_group` 到期降级按「最近一条订阅」推算：先高后低到期时，较低订阅过期时 `currentGroup` 已不等于其
+   `upgrade_group`，会跳过降级，用户保留已过期的高组。
+5. `quota_data` 的 upsert 是 SQL 加法；数据库提交成功但客户端收到错误时，失败条目留在缓存下次重试，
+   同一增量会重复累计。需要每批聚合的持久幂等标识。
+
 ## 3. 复核后推翻或无需修改
 
 | 结论 | 复核 |
@@ -105,6 +131,8 @@
 | 后续两项（2.7）：`go test ./relay/channel/openai ./controller ./middleware` | 全部通过 |
 | 后续两项（2.7）：`go test -race -count=1 -timeout 20m ./relay ./relay/common ./relay/helper ./relay/channel/openai ./middleware` | 全部通过（53.2s / 1.2s / 24.5s / 4.5s / 22.0s） |
 | 后续两项（2.7）：`./scripts/go-test-all.sh -count=1` | 退出码 0 |
+| 2.8 Waffo Pancake 映射：`go test ./service -run 'TestResolveWaffoPancake' -count=1` | 通过（映射/回退/未知订单三个用例） |
+| 2.8 变更后：`go test ./model ./service ./controller -count=1` | 全部通过 |
 
 隔离开发环境已用本轮源码重建（镜像构建输出 `commit=8bb40733c`），`--build-info` 与 GitHub HEAD 一致；重建后 `/api/status` 200，健康检查 `healthy`，迁移日志 `main in 1.369s`、`main-log-cleanup in 2ms`，未出现错误。Redis 与 PostgreSQL 随后按新 compose 重建以应用资源上限，重建后三者 `docker stats` 上限分别为 2 GiB / 512 MiB / 2 GiB，均为 healthy，`/api/status` 仍为 200。
 
