@@ -150,6 +150,14 @@
 - 修复脚本（`bin/repair_channel_quota_logs.go`、`pkg/pricingrepair`）与在线计费的口径差异（OpenRouter Claude 的
   cache_creation、阶梯表达式只引用 `cc`、GroupRatio 缺省），只在管理员执行历史修正时生效，本轮未修。
 
+12. **日志统计接口无时间窗时全表聚合**：`/api/log/stat` 的 `sumLogTokenStats`（`model/log.go:1010-1025`）
+    在不传 `start_timestamp`/`end_timestamp` 时，`applyLogFilters`（`model/log.go:634-639`）不加 `created_at` 条件，
+    `SUM` 聚合对整张 `logs` 扫描；缓存 token 的第二遍还每批重新执行带 `LIKE` 的过滤。
+    属性能问题而非正确性问题，大日志表上会与写路径争抢 IO；需要产品决定是否要求必传时间窗或默认最近 N 天。
+
+迁移与模型维度复核后未发现新的启动失败或三库不兼容问题：`group`/`key` 列均经 `KeyColumn()`/`commonGroupCol` 引用；
+`channel_info` 在 SQLite 上建成 json 列但走 `driver.Valuer`，实测无读写失败；`price_amount` 有专用迁移覆盖。
+
 ## 3. 复核后推翻或无需修改
 
 | 结论 | 复核 |
