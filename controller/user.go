@@ -282,6 +282,11 @@ func Register(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUserRegisterFailed)
 		return
 	}
+	// 账户已落库，验证码不再可用：与 EmailBind 共用同一串码，不消费就能在
+	// 有效期内再注册其他账户。失败路径（占用冲突等）不消费，用户可修正后重试。
+	if common.EmailVerificationEnabled {
+		common.DeleteKey(user.Email, common.EmailVerificationPurpose)
+	}
 	// 生成默认令牌
 	if constant.GenerateDefaultToken {
 		key, err := common.GenerateKey()
@@ -1215,15 +1220,25 @@ func EmailBind(c *gin.Context) {
 	// 复查要排除调用者自己那一行：OAuth 登录会先把 IdP 的邮箱同步到本地账户，
 	// 用户随后走一次"绑定"确认属于幂等操作，用 IsEmailAlreadyTaken 会把自己
 	// 判成占用者而报冲突。
-	if model.IsEmailTakenByOther(email, user.Id) {
-		common.ApiError(c, errors.New("该邮箱已被其他账户绑定或注册"))
+	//
+	// 复查与落库必须持有与 Register 相同的邮箱锁：并发绑定同一地址时两边都
+	// 可能在对方写入前通过复查，邮箱非唯一索引也不会兜底。
+	bindErr := common.WithKeyLocks(c.Request.Context(), []string{"register:email:" + strings.ToLower(email)}, registerIdentityLockTimeout, registerIdentityLockTTL, func() error {
+		if model.IsEmailTakenByOther(email, user.Id) {
+			return errRegistrationIdentityTaken
+		}
+		return user.Update(false)
+	})
+	if bindErr != nil {
+		if errors.Is(bindErr, errRegistrationIdentityTaken) {
+			common.ApiError(c, errors.New("该邮箱已被其他账户绑定或注册"))
+			return
+		}
+		common.ApiError(c, bindErr)
 		return
 	}
-	err = user.Update(false)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
+	// 绑定成功即消费验证码：同一串码还用于注册，不消费就能在有效期内重放。
+	common.DeleteKey(email, common.EmailVerificationPurpose)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 两个并发注册请求使用同一邮箱（用户名不同）。旧实现先查后插，邮箱非唯一
-// 索引，两个请求都能通过 CheckUserExistOrDeleted 并各自落库；随后按邮箱
-// 重置密码会同时改写两个账户。注册必须把检查与落库串行化。
+// 两个并发注册请求同抢一个邮箱（用户名不同）：邮箱非唯一索引，先查后插
+// 会让两边都通过 CheckUserExistOrDeleted 并各自落库，随后按邮箱重置密码
+// 会同时改写两个账户。占用检查与落库必须串行；同一验证码只能成全一个请求。
 func TestRegisterDoesNotCreateDuplicateEmailConcurrently(t *testing.T) {
 	setupCustomOAuthJWTControllerTestDB(t)
 	gin.SetMode(gin.TestMode)
@@ -63,11 +63,7 @@ func TestRegisterDoesNotCreateDuplicateEmailConcurrently(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	for i := range codes {
-		require.Equal(t, http.StatusOK, codes[i], bodies[i])
-	}
-
 	var count int64
 	require.NoError(t, model.DB.Unscoped().Model(&model.User{}).Where("email = ?", email).Count(&count).Error)
-	require.Equal(t, int64(1), count, "concurrent registrations must not both claim the same email")
+	require.Equal(t, int64(1), count, "only one registration may claim the email: %v %v", codes, bodies)
 }

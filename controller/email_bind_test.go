@@ -207,3 +207,34 @@ func TestEmailBindStillRejectsAddressHeldByAnotherAccount(t *testing.T) {
 	require.NoError(t, model.DB.First(&reloaded, binder.Id).Error)
 	require.Empty(t, reloaded.Email, "the rejected bind must not persist the address")
 }
+
+// 验证码一经成功就不再可用：邮箱验证码也用于注册，可重放意味着持有一次码
+// 就能在有效期内反复绑定。用"重复绑定自己的邮箱"触发：这条路径不会命中
+// 占用检查，唯一能拦住第二次请求的就是验证码本身。
+func TestEmailBindConsumesVerificationCode(t *testing.T) {
+	setupCustomOAuthJWTControllerTestDB(t)
+	router := newEmailBindTestRouter(t)
+	server := httptest.NewServer(router)
+	defer server.Close()
+
+	const own = "bindonce@example.com"
+	createEmailBindTestUser(t, 4501, "bindonce", own)
+
+	client := newTestHTTPClient(t)
+	resp, err := client.Get(server.URL + "/test/login-as/4501")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+
+	code := "778899"
+	common.RegisterVerificationCodeWithKey(own, code, common.EmailVerificationPurpose)
+	t.Cleanup(func() {
+		common.DeleteKey(own, common.EmailVerificationPurpose)
+	})
+
+	first := performEmailBindRequest(t, client, server.URL, own, code)
+	require.True(t, first.Success, "first bind must succeed: %s", first.Message)
+
+	second := performEmailBindRequest(t, client, server.URL, own, code)
+	require.False(t, second.Success, "an already-used code must not be accepted again")
+}
