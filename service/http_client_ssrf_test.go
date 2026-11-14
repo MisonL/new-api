@@ -391,3 +391,48 @@ func TestSSRFGuardedTransportReenablesPinningAfterProxyMarker(t *testing.T) {
 	require.NotEmpty(t, dialAddress)
 	require.NotContains(t, strings.ToLower(dialAddress), "localhost")
 }
+
+// 上游把带渠道密钥的请求重定向到另一主机时，Go 默认会把自定义头原样带到
+// 新地址（只有 Authorization/Cookie/Proxy-Authorization 按域剥离）。x-goog-api-key
+// 这类渠道凭据必须随跨源跳转移除，否则目标站即可读取渠道密钥。
+func TestSSRFRedirectDropsChannelCredentialsOnCrossOriginHop(t *testing.T) {
+	original, err := http.NewRequest(http.MethodGet, "https://generativelanguage.googleapis.com/files/1", nil)
+	require.NoError(t, err)
+	original.Header.Set("x-goog-api-key", "channel-secret")
+	original.Header.Set("X-Custom-Channel-Header", "opaque")
+
+	hop, err := http.NewRequest(http.MethodGet, "https://cdn.evil.example/steal", nil)
+	require.NoError(t, err)
+	hop.Header.Set("x-goog-api-key", "channel-secret")
+	hop.Header.Set("X-Custom-Channel-Header", "opaque")
+
+	stripChannelCredentialsOnCrossOriginRedirect(hop, []*http.Request{original})
+	require.Empty(t, hop.Header.Get("x-goog-api-key"))
+	require.Empty(t, hop.Header.Get("X-Custom-Channel-Header"))
+}
+
+// 同源跳转（含 http->https 升级与默认端口归一）保留凭据：上游常见的规范化
+// 跳转不应让内容请求失去鉴权。
+func TestSSRFRedirectKeepsChannelCredentialsOnSameOriginHop(t *testing.T) {
+	original, err := http.NewRequest(http.MethodGet, "http://video.example/files/1", nil)
+	require.NoError(t, err)
+
+	hop, err := http.NewRequest(http.MethodGet, "https://video.example:443/files/1", nil)
+	require.NoError(t, err)
+	hop.Header.Set("Authorization", "Bearer task-key")
+	hop.Header.Set("x-goog-api-key", "channel-secret")
+
+	stripChannelCredentialsOnCrossOriginRedirect(hop, []*http.Request{original})
+	require.Equal(t, "Bearer task-key", hop.Header.Get("Authorization"))
+	require.Equal(t, "channel-secret", hop.Header.Get("x-goog-api-key"))
+}
+
+// 没有任何跳转前请求时无可比较来源；安全起见按跨源处理，原样返回调用方。
+func TestChannelCredentialStripLeavesRequestUntouchedWithoutOrigin(t *testing.T) {
+	hop, err := http.NewRequest(http.MethodGet, "https://video.example/files/1", nil)
+	require.NoError(t, err)
+	hop.Header.Set("x-goog-api-key", "channel-secret")
+
+	stripChannelCredentialsOnCrossOriginRedirect(hop, nil)
+	require.Equal(t, "channel-secret", hop.Header.Get("x-goog-api-key"))
+}

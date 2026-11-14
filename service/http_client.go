@@ -342,7 +342,44 @@ func checkRedirectWithRemoteDNS(req *http.Request, via []*http.Request) error {
 	return checkRedirectWithRemoteDNSMode(req, via, true)
 }
 
+// redirectSafeHeaders 是跨源跳转时保留的请求头白名单。其余头（渠道 API key、
+// 请求头模板里的自定义凭据、逐跳头）一律丢弃。
+var redirectSafeHeaders = map[string]struct{}{
+	"Accept":            {},
+	"Accept-Encoding":   {},
+	"Accept-Language":   {},
+	"User-Agent":        {},
+	"Range":             {},
+	"If-Range":          {},
+	"If-None-Match":     {},
+	"If-Modified-Since": {},
+	"Cache-Control":     {},
+	"Pragma":            {},
+	"Referer":           {},
+}
+
+// stripChannelCredentialsOnCrossOriginRedirect 在跳转目标主机与上一跳不同时
+// 只保留安全头。net/http 只按域剥离 Authorization/Cookie/Proxy-Authorization，
+// 渠道密钥常用的 x-goog-api-key、api-key、请求头模板里的任意自定义头都会
+// 被原样带到重定向目标：上游一个开放重定向就能换走渠道凭证。
+func stripChannelCredentialsOnCrossOriginRedirect(req *http.Request, via []*http.Request) {
+	if req == nil || req.URL == nil || len(via) == 0 || via[len(via)-1] == nil || via[len(via)-1].URL == nil {
+		return
+	}
+	previousHost := strings.ToLower(via[len(via)-1].URL.Hostname())
+	nextHost := strings.ToLower(req.URL.Hostname())
+	if previousHost == "" || nextHost == "" || previousHost == nextHost {
+		return
+	}
+	for name := range req.Header {
+		if _, ok := redirectSafeHeaders[http.CanonicalHeaderKey(name)]; !ok {
+			req.Header.Del(name)
+		}
+	}
+}
+
 func checkRedirectWithRemoteDNSMode(req *http.Request, via []*http.Request, remoteDNS bool) error {
+	stripChannelCredentialsOnCrossOriginRedirect(req, via)
 	if !common.RequiresSSRFValidation(req.Context()) {
 		if len(via) >= 10 {
 			return fmt.Errorf("stopped after 10 redirects")
