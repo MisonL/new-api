@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 )
 
 var timeFormat = "2006-01-02T15:04:05.000Z"
@@ -104,47 +105,63 @@ func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark st
 	redisRateLimiterWithKey(c, maxRequestNum, duration, "rateLimit:"+mark+c.ClientIP())
 }
 
+// rateLimitScript 在 Redis 内原子完成「读长度 + 判定 + 写入 + 续期」。
+// 先 LLen 再 LPush 分成两条命令时，并发请求会同时看到未满的计数并一起
+// 放行；写入失败也只在客户端被忽略，限流会静默失效。
+//
+// 成员是 Unix 毫秒（不是格式化时间串），旧键因此加了 :v2 后缀，避免与历史
+// 时间字符串混在同一个列表里；旧键按自身的 TTL 自然过期。
+//
+// 返回 {1, 0} 表示放行；{0, 剩余秒数} 表示窗口内已超限，剩余秒数用于
+// Retry-After（向上取整，至少 1 秒）。
+var rateLimitScript = redis.NewScript(`
+local key = KEYS[1]
+local maxRequests = tonumber(ARGV[1])
+local duration = tonumber(ARGV[2])
+local ttl = tonumber(ARGV[3])
+local now = tonumber(ARGV[4])
+local length = redis.call('LLEN', key)
+if length < maxRequests then
+  redis.call('LPUSH', key, now)
+  redis.call('EXPIRE', key, ttl)
+  return {1, 0}
+end
+local oldest = tonumber(redis.call('LINDEX', key, -1))
+if oldest and now - oldest < duration then
+  redis.call('EXPIRE', key, ttl)
+  return {0, math.ceil((duration - (now - oldest)) / 1000)}
+end
+redis.call('LPUSH', key, now)
+redis.call('LTRIM', key, 0, maxRequests - 1)
+redis.call('EXPIRE', key, ttl)
+return {1, 0}
+`)
+
 func redisRateLimiterWithKey(c *gin.Context, maxRequestNum int, duration int64, key string) {
 	ctx := context.Background()
 	rdb := common.RDB
-	listLength, err := rdb.LLen(ctx, key).Result()
+	ttlSeconds := int64(common.RateLimitKeyExpirationDuration / time.Second)
+	// TTL 必须覆盖整个窗口：运维把 duration 配得比全局过期时间长时，
+	// 键会先过期，限流窗口被提前重置。
+	if ttlSeconds <= duration {
+		ttlSeconds = duration + 1
+	}
+	result, err := rateLimitScript.Run(ctx, rdb, []string{key + ":v2"},
+		maxRequestNum, duration*1000, ttlSeconds, time.Now().UnixMilli()).Int64Slice()
 	if err != nil {
+		// Redis 不可用时不做静默放行：与原来读长度失败的处理保持一致，
+		// 明确返回 500，避免限流在故障期间整体失效。
 		fmt.Println(err.Error())
 		c.Status(http.StatusInternalServerError)
 		c.Abort()
 		return
 	}
-	if listLength < int64(maxRequestNum) {
-		rdb.LPush(ctx, key, time.Now().Format(timeFormat))
-		rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
-	} else {
-		oldTimeStr, _ := rdb.LIndex(ctx, key, -1).Result()
-		oldTime, err := time.Parse(timeFormat, oldTimeStr)
-		if err != nil {
-			fmt.Println(err)
-			c.Status(http.StatusInternalServerError)
-			c.Abort()
-			return
+	if len(result) == 0 || result[0] == 0 {
+		retryAfter := int(duration)
+		if len(result) > 1 && result[1] > 0 {
+			retryAfter = int(result[1])
 		}
-		nowTimeStr := time.Now().Format(timeFormat)
-		nowTime, err := time.Parse(timeFormat, nowTimeStr)
-		if err != nil {
-			fmt.Println(err)
-			c.Status(http.StatusInternalServerError)
-			c.Abort()
-			return
-		}
-		// time.Since will return negative number!
-		// See: https://stackoverflow.com/questions/50970900/why-is-time-since-returning-negative-durations-on-windows
-		if int64(nowTime.Sub(oldTime).Seconds()) < duration {
-			rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
-			abortRateLimited(c, int(duration))
-			return
-		} else {
-			rdb.LPush(ctx, key, time.Now().Format(timeFormat))
-			rdb.LTrim(ctx, key, 0, int64(maxRequestNum-1))
-			rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
-		}
+		abortRateLimited(c, retryAfter)
 	}
 }
 
