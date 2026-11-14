@@ -131,12 +131,16 @@
    没有挂 `DecompressRequestMiddleware`（`router/relay-router.go:15` 只作用于中继路由），
    而 `gzip.Gzip` 只处理响应方向。非 JSON、带 `Content-Encoding: gzip` 的请求体在 `GetRequestBody` 里按压缩流读入，
    上限 `MAX_REQUEST_BODY_MB`（默认 128MB）按压缩后计。影响取决于部署是否把该上限调小（隔离环境未设，按默认）。
-10. **Claude 流式 `message_delta` 的 usage 用 `> 0` 守卫**：`relay/channel/claude/relay-claude.go:1311-1332`，
+10. **Claude 流式 `message_delta` 的 input/cache usage 用 `> 0` 守卫**：`relay/channel/claude/relay-claude.go:1311-1332`，
    上游在 `message_delta` 回传显式 0 时不会覆盖 `message_start` 的值，`Done` 仍被置真，
    `HandleStreamFinalResponse` 因此不触发补算。原生 Anthropic 的 `message_delta.usage` 只含 `output_tokens`，
    input/cache 的显式 0 形态主要出现在兼容上游与自建代理；`CompletionTokens` 为 0 时由
    `HandleStreamFinalResponse` 的 `missingOutputUsage` 在有内容时补算，影响有限。多轮 `[DONE]` 形态的
    Gemini→Claude usage 丢失需要真实 Gemini 渠道才可验证，未列入。
+   **决定不改**：`> 0` 守卫是 `TestFormatClaudeResponseInfo_MessageDelta_OnlyOutputTokens` 钉住的
+   「Bedrock 省略字段」语义（message_delta 只带 output_tokens 时必须保留 message_start 的 input），
+   改成取最新值会让原生 Bedrock 的 input 变 0；显式 0 的应答（拒绝生成）最坏是把已报的输入
+   按缺失补算一次，代价远小于前者。
 11. **`TokenAuthReadOnly` 不做 IP 白名单校验**：`middleware/auth.go:347-407` 只校验 key 存在与用户状态，
    没有 `getIpLimits` 检查（对照 `TokenAuth` 的 `auth.go:484-498`）。`/api/usage/token/` 与 `/api/log/token`
    在设置了 IP 白名单的 key 上，仍可从任意 IP 读取用量与日志。
@@ -157,6 +161,31 @@
 
 迁移与模型维度复核后未发现新的启动失败或三库不兼容问题：`group`/`key` 列均经 `KeyColumn()`/`commonGroupCol` 引用；
 `channel_info` 在 SQLite 上建成 json 列但走 `driver.Valuer`，实测无读写失败；`price_amount` 有专用迁移覆盖。
+
+### 2.10 第二轮问题的修复（2026-11-15）
+
+用户确认「优化好」后，修复不需要产品决策的部分；Stripe 促销码与 Waffo 币种仍待口径确定。
+
+- **桌面端锁文件**：`desktop/tauri-app/bun.lock` 重新生成到 `@tauri-apps/cli` 2.12.4。判别证据：用 temp 副本
+  `bun install --frozen-lockfile`，修复前报 `@tauri-apps/cli changed from 2.10.1 to 2.12.4`，修复后
+  `Checked 2 installs ... (no changes)`。
+- **default 前端 401 离开受保护页面**：`lib/api.ts` 新增 `setSessionExpiredHandler`，401 分支在重置 store 后
+  无条件调用（含 `skipErrorHandler` 的静默请求）；`main.tsx` 注册处理器，导航到 `/sign-in` 并复位
+  `routes/_authenticated/route.tsx` 的模块级 `sessionVerified`，QueryCache 的 401 分支同样复位。
+  新增 `tests/api-session-expired-redirect.test.ts`：修复前 `setSessionExpiredHandler is not a function`，
+  修复后两个用例通过（含静默请求）。
+- **删除账号清理**：`delete-account-dialog.tsx` 与登出一样调用 `removeUserId()` 与 `clearOAuthIntent()`。
+- **`TokenAuthReadOnly` 校验 IP 白名单**：抽出 `abortIfTokenIPRestricted`，只读与完整鉴权共用判定；
+  `middleware/token_auth_ip_allowlist_test.go` 三个用例（白名单外 403、名单内放行、无白名单放行）。
+- **`/api` 压缩请求体**：`RequestBodyIngressLimit` 现在与 `DecompressRequestMiddleware` 一样按 Content-Encoding
+  解压后再套上限（gzip/br/zstd），构造失败时读取报错而非返回空体。判别用例
+  `TestRequestBodyIngressLimitCountsDecompressedBytes`：4MB 内容压缩后小于 1MB 上限，修复前返回 204，修复后 413。
+- **Bedrock 流式读取的取消与空闲超时**：新增 `awsStreamWatchdog`，客户端断开时关闭上游流、事件空闲超过
+  `StreamingTimeout` 时关闭并报 `awsStreamIdleTimeoutError`；两条自管读取循环（converse 与
+  InvokeModelWithResponseStream）都接入，所有提前返回路径都停止看门狗。`-race -count=3` 通过。
+- **Bedrock 未知 StopReason**：映射为 `stop` / `end_turn` 并留 warning，畸形输出仍报错；
+  判别用例在修复前返回 `is not supported`，修复后通过。
+- **Claude usage 守卫**：不改，理由见 2.9 第 10 条。
 
 ## 3. 复核后推翻或无需修改
 
@@ -202,6 +231,10 @@
 | 后续两项（2.7）：`./scripts/go-test-all.sh -count=1` | 退出码 0 |
 | 2.8 Waffo Pancake 映射：`go test ./service -run 'TestResolveWaffoPancake' -count=1` | 通过（映射/回退/未知订单三个用例） |
 | 2.8 变更后：`go test ./model ./service ./controller -count=1` | 全部通过 |
+| 2.10：`go test -race -count=1 ./relay/channel/aws ./relay/helper ./middleware` | 全部通过（3.7s / 24.5s / 23.6s） |
+| 2.10：`go test -count=1 ./relay/... ./middleware ./router ./controller ./service ./model` | 退出码 0 |
+| 2.10：`desktop/tauri-app` 副本 `bun install --frozen-lockfile` | 修复前 lockfile changed；修复后 no changes |
+| 2.10：`web/default`：`bun test tests/` / `bunx tsc -b` / eslint（改动文件） | 223 测试通过；类型检查退出码 0；lint 无输出 |
 
 隔离开发环境已用本轮源码重建（镜像构建输出 `commit=8bb40733c`），`--build-info` 与 GitHub HEAD 一致；重建后 `/api/status` 200，健康检查 `healthy`，迁移日志 `main in 1.369s`、`main-log-cleanup in 2ms`，未出现错误。Redis 与 PostgreSQL 随后按新 compose 重建以应用资源上限，重建后三者 `docker stats` 上限分别为 2 GiB / 512 MiB / 2 GiB，均为 healthy，`/api/status` 仍为 200。
 
