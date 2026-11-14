@@ -141,9 +141,9 @@ func TestEnsureLogIndexesRebuildsIndexWithWrongColumnsOnPostgres(t *testing.T) {
 		"an index whose columns differ from the model declaration must be rebuilt")
 }
 
-// 老库升级：logs 可能还没有模型里后来新增的列。并发建索引跑在 AutoMigrate
-// 之前，若直接建就会报列不存在、整个启动迁移失败。缺列的索引必须跳过，
-// 留给 AutoMigrate 补列后按普通路径建。
+// 老库升级：logs 可能还没有模型里后来新增的列。统一路径必须自己补齐列
+// 并用并发方式建出索引，而不是留给 AutoMigrate 补列后按普通 CREATE INDEX
+// 建（那种建法在 PostgreSQL 上整表持写锁）。
 func TestEnsureLogIndexesSkipsIndexesOnMissingColumns(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
@@ -164,16 +164,25 @@ func TestEnsureLogIndexesSkipsIndexesOnMissingColumns(t *testing.T) {
 	require.NoError(t, db.Exec(
 		`CREATE TABLE logs (id bigserial PRIMARY KEY, user_id bigint, created_at bigint)`).Error)
 
-	require.NoError(t, ensureLogIndexesMatchModel(db),
-		"缺列的索引必须跳过，而不是让启动迁移失败")
+	// 在事务里调用：只有并发建索引会报 CONCURRENTLY，普通 CREATE INDEX 不会。
+	// 缺列时若补完列后走普通路径，这里会"成功"，测试即失败。
+	err := db.Transaction(func(tx *gorm.DB) error {
+		return ensureLogIndexesMatchModel(tx)
+	})
+	require.ErrorContains(t, err, "CONCURRENTLY",
+		"补齐缺失列后仍必须走并发建索引路径")
+
+	require.NoError(t, ensureLogIndexesMatchModel(db))
 
 	state, err := lookupIndexState(db, "logs", "idx_logs_user_created_at")
 	require.NoError(t, err)
 	require.True(t, state.exists, "列齐全的索引仍要建出来")
 
+	require.True(t, db.Migrator().HasColumn(&Log{}, "upstream_request_id"))
 	state, err = lookupIndexState(db, "logs", "idx_logs_upstream_request_created_at_id")
 	require.NoError(t, err)
-	require.False(t, state.exists, "缺列的索引必须留给 AutoMigrate")
+	require.True(t, state.exists, "依赖新列的索引必须在补列后由统一路径并发建出")
+	require.True(t, state.valid)
 }
 
 // openBareLogsSchema 在独立 schema 里用裸 DDL 建出与 Log 模型列兼容的 logs

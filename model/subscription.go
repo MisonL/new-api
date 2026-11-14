@@ -210,7 +210,9 @@ type SubscriptionOrder struct {
 	PlanId int     `json:"plan_id" gorm:"index"`
 	Money  float64 `json:"money"`
 
-	TradeNo         string `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	// unique 自带唯一索引，不再叠加普通 index（重复声明会在三库上各多建一条
+	// 冗余索引；PG 上 users.username 的同款写法已能观察到这两条索引并存）。
+	TradeNo         string `json:"trade_no" gorm:"unique;type:varchar(255)"`
 	PaymentMethod   string `json:"payment_method" gorm:"type:varchar(50)"`
 	PaymentProvider string `json:"payment_provider" gorm:"type:varchar(50);default:''"`
 	Status          string `json:"status"`

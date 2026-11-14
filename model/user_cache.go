@@ -166,6 +166,13 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 	if _, ok := cacheFields["Quota"]; !ok {
 		return nil, fmt.Errorf("user cache is missing quota")
 	}
+	// SessionEpoch 由 HSET-if-greater 在整对象回写之后补写，同样存在
+	// 「字段齐了但世代缺失」的中间态。缺失时反序列化得到 0，而 0 恰好是
+	// 「从未改过密码」的会话世代：密码变更后旧 Cookie（世代 0）会被判为
+	// 未过期而放行。这里按未命中处理，回源数据库拿真实世代。
+	if _, ok := cacheFields["SessionEpoch"]; !ok {
+		return nil, fmt.Errorf("user cache is missing session epoch")
+	}
 	var userCache UserBase
 	// Try getting from Redis first
 	err = common.RedisHGetObj(getUserCacheKey(userId), &userCache)

@@ -94,3 +94,41 @@ func openLogIndexMySQLDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(&Log{}))
 	return db
 }
+
+// 从很老的版本升级时 logs 缺模型里的新列。缺列的索引当时建不出来，但
+// AutoMigrate 补完列后会用普通 CREATE INDEX 建（PostgreSQL 上整表持写锁）。
+// 补完列之后必须回到并发/统一路径重建。
+func TestEnsureLogIndexesMatchModelCatchesUpAfterAutoMigrateAddsColumns(t *testing.T) {
+	db := openTestDB(t)
+	previous := DB
+	DB = db
+	t.Cleanup(func() { DB = previous })
+
+	// 旧版 logs：没有 upstream_request_id 列，也就没有依赖它的索引。
+	require.NoError(t, db.Exec(`CREATE TABLE logs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER, created_at INTEGER, type INTEGER, content TEXT,
+		username TEXT, token_name TEXT, model_name TEXT, quota INTEGER,
+		prompt_tokens INTEGER, completion_tokens INTEGER, use_time INTEGER,
+		is_stream INTEGER, channel_id INTEGER, token_id INTEGER, "group" TEXT, ip TEXT, request_id TEXT
+	)`).Error)
+	legacyIndex := "idx_logs_upstream_request_created_at_id"
+	require.NoError(t, db.Exec("CREATE INDEX "+legacyIndex+" ON logs(user_id, created_at)").Error)
+
+	require.NoError(t, ensureLogIndexesMatchModel(db))
+
+	// 统一路径必须自己补齐列并重建索引，而不是留给 AutoMigrate 用普通
+	// CREATE INDEX 补（PostgreSQL 上整表持写锁）。
+	require.True(t, db.Migrator().HasColumn(&Log{}, "upstream_request_id"))
+	state, err := lookupIndexState(db, "logs", legacyIndex)
+	require.NoError(t, err)
+	require.True(t, state.exists, "index must be built by the explicit path, not AutoMigrate")
+	require.Equal(t, []string{"upstream_request_id", "created_at", "id"}, state.columns)
+
+	// AutoMigrate 随后应完全幂等。
+	require.NoError(t, db.AutoMigrate(&Log{}))
+	state, err = lookupIndexState(db, "logs", legacyIndex)
+	require.NoError(t, err)
+	require.True(t, state.exists)
+	require.Equal(t, []string{"upstream_request_id", "created_at", "id"}, state.columns)
+}

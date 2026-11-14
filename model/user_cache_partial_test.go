@@ -74,3 +74,37 @@ func TestUserCacheRejectsHashWithoutQuota(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 321, quota)
 }
+
+// updateUserCache 在整对象回写之后才补写 SessionEpoch（只增不减）。读者
+// 落在中间态时世代字段缺失，反序列化后是 0，而 0 恰好是「从未改过密码」
+// 的会话世代：密码变更后旧 Cookie 的世代 0 会被判为未过期。缺该字段必须
+// 按未命中回源数据库。
+//
+// 这里直接断言 cacheGetUserBase：GetUserCache 命中失败后会异步回填缓存，
+// 在 -race 下测试收尾还原全局 Redis 配置会与那个协程竞争。
+func TestUserCacheRejectsHashWithoutSessionEpoch(t *testing.T) {
+	setupUserCacheRedisProbe(t)
+
+	base := &UserBase{
+		Id: 78, Username: "partial-epoch", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", Quota: 100, SessionEpoch: 0,
+	}
+	require.NoError(t, common.RedisHSetObjSkippingFields(
+		getUserCacheKey(78), base, 3600, map[string]struct{}{"SessionEpoch": {}},
+	))
+	present, err := common.RDB.HExists(common.RDB.Context(), getUserCacheKey(78), "SessionEpoch").Result()
+	require.NoError(t, err)
+	require.False(t, present)
+
+	_, err = cacheGetUserBase(78)
+	require.Error(t, err, "世代字段缺失时必须按未命中处理，不能按 0 放行旧会话")
+
+	// 对照：字段齐全的缓存照常返回，世代值可读。
+	require.NoError(t, common.RedisHSetObj(getUserCacheKey(78), &UserBase{
+		Id: 78, Username: "partial-epoch", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", Quota: 100, SessionEpoch: 3,
+	}, 3600))
+	cache, err := cacheGetUserBase(78)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), cache.SessionEpoch)
+}

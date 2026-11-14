@@ -28,6 +28,21 @@ func ensureLogIndexesMatchModel(db *gorm.DB) error {
 		return err
 	}
 
+	// 先补齐缺失列再建索引。AutoMigrate 在补完列之后才按普通路径建索引，
+	// PostgreSQL 上对新列的整表 CREATE INDEX 同样持有写锁；在这里补列，
+	// 索引统一走下面的并发路径，老库升级不会被一次写阻塞卡住。
+	for _, field := range stmt.Schema.Fields {
+		if field.DBName == "" || field.IgnoreMigration {
+			continue
+		}
+		if db.Migrator().HasColumn(stmt.Table, field.DBName) {
+			continue
+		}
+		if err := db.Migrator().AddColumn(&Log{}, field.DBName); err != nil {
+			return fmt.Errorf("add logs column %s: %w", field.DBName, err)
+		}
+	}
+
 	tableColumns, err := tableColumnSet(db, stmt.Table)
 	if err != nil {
 		return err
