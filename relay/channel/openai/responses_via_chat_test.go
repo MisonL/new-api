@@ -510,7 +510,7 @@ func TestOaiChatToResponsesStreamHandlerReturnsRateLimitBeforeOutput(t *testing.
 	require.Empty(t, recorder.Body.String())
 }
 
-func TestOaiChatToResponsesStreamHandlerKeepsCommittedRateLimitTerminal(t *testing.T) {
+func TestOaiChatToResponsesStreamHandlerMapsRoleOnlyRateLimitError(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() {
@@ -546,8 +546,14 @@ func TestOaiChatToResponsesStreamHandlerKeepsCommittedRateLimitTerminal(t *testi
 	usage, apiErr := OaiChatToResponsesStreamHandler(c, info, resp)
 	require.Nil(t, usage)
 	require.NotNil(t, apiErr)
-	require.Equal(t, http.StatusOK, apiErr.StatusCode)
-	require.NotEmpty(t, recorder.Body.String())
+	// 只发过角色帧就出错时生命周期帧仍是缓冲态、从未写出：客户端没收到任何
+	// 字节，响应体未提交，错误必须按真实类型映射（429），而不是把已写出
+	// 上游成功状态码的 200 报给客户端。500 在这里同样可接受（上游异常），
+	// 但 200 意味着下游认为请求成功，属于误导。
+	require.NotEqual(t, http.StatusOK, apiErr.StatusCode,
+		"下游未收到任何字节时不得把错误流报成 200")
+	require.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	require.Empty(t, recorder.Body.String(), "缓冲中的前导帧不得在错误路径写出")
 }
 
 func TestOaiChatToResponsesHandlerMapsRateLimitErrorBody(t *testing.T) {

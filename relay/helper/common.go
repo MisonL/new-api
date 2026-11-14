@@ -159,6 +159,20 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 	_ = FlushWriter(c)
 }
 
+// ResponseChunkDataChecked 与 ResponseChunkData 相同，但把 flush 的错误交给
+// 调用方。缓冲型调用方（如 responses-via-chat 的前导帧）需要知道写入是否
+// 真的完成，否则请求已取消时失败会被当成已下发。gin 的 Render 没有返回值，
+// 可观察的失败信号就是 flush（请求已取消或 writer 不支持流式）。
+func ResponseChunkDataChecked(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
+	if c == nil || c.Writer == nil {
+		return errors.New("context or writer is nil")
+	}
+	service.MarkResponsesBootstrapPayloadStarted(c)
+	c.Render(-1, &common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
+	c.Render(-1, &common.CustomEvent{Data: fmt.Sprintf("data: %s", data)})
+	return FlushWriter(c)
+}
+
 // StringData writes a standard OpenAI-style SSE data event.
 func StringData(c *gin.Context, str string) error {
 	if c == nil || c.Writer == nil {

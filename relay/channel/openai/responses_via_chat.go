@@ -30,8 +30,9 @@ func sendResponsesCompatEvent(c *gin.Context, eventType string, event dto.Respon
 	if err != nil {
 		return err
 	}
-	helper.ResponseChunkData(c, event, string(jsonData))
-	return nil
+	// 前导帧缓冲后，写失败必须能传回调用方（否则会继续按成功路径收尾）；
+	// 原 ResponseChunkData 丢弃 Render/Flush 的错误。
+	return helper.ResponseChunkDataChecked(c, event, string(jsonData))
 }
 
 func sendResponsesCompatRawEvent(c *gin.Context, eventType string, payload any) error {
@@ -185,8 +186,14 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 	toolCalls := make(map[int]*chatToolCallState)
 	var streamErr *types.NewAPIError
 	finishReason := ""
-	responseCreatedSent := false
-	responseInProgressSent := false
+	// 生命周期帧先攒在内存里，不直接写进响应。
+	type preludeFrame struct {
+		eventType string
+		event     dto.ResponsesStreamResponse
+	}
+	var preludeFrames []preludeFrame
+	var preludeFlushed bool
+	var preludeStaged int
 	textContentPartAdded := false
 	allocateOutputIndex := func() int {
 		outputIndex := nextOutputIndex
@@ -194,16 +201,41 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		return outputIndex
 	}
 
+	// 前导帧（response.created / response.in_progress）在换渠道重试时会被下一次
+	// 尝试重发，所以只有确定不再重试时才写进响应：首个内容项下发前
+	// （commitChannelCompatPrelude），或者本次尝试已经走到终态（flushPrelude）。
+	// 内容项之前就中断时整体丢弃，客户端不会看到重复帧。
+	flushPrelude := func() bool {
+		if preludeFlushed {
+			return true
+		}
+		preludeFlushed = true
+		for _, frame := range preludeFrames {
+			if err := sendResponsesCompatEvent(c, frame.eventType, frame.event); err != nil {
+				streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+				return false
+			}
+		}
+		return true
+	}
+
+	stagePreludeFrame := func(eventType string, event dto.ResponsesStreamResponse) {
+		preludeFrames = append(preludeFrames, preludeFrame{eventType: eventType, event: event})
+	}
+
 	// 内容项一旦开始下发，就不能再换渠道重试：重放会重复输出。
-	commitChannelCompatPrelude := func() {
+	// 标记必须在第一次写入前就清掉：flush 写到一半失败时，响应里已经有字节，
+	// 若标记仍是 true，控制器会重试并在客户端重复前导帧。
+	commitChannelCompatPrelude := func() bool {
 		common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, false)
+		return flushPrelude()
 	}
 
 	sendResponseCreated := func() bool {
-		if responseCreatedSent {
+		if preludeStaged >= 1 {
 			return true
 		}
-		err := sendResponsesCompatEvent(c, "response.created", dto.ResponsesStreamResponse{
+		stagePreludeFrame("response.created", dto.ResponsesStreamResponse{
 			Response: &dto.OpenAIResponsesResponse{
 				ID:        responseID,
 				Object:    "response",
@@ -212,22 +244,18 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 				Model:     model,
 			},
 		})
-		if err != nil {
-			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
-			return false
-		}
-		responseCreatedSent = true
+		preludeStaged = 1
 		return true
 	}
 
 	sendResponseInProgress := func() bool {
-		if responseInProgressSent {
+		if preludeStaged >= 2 {
 			return true
 		}
 		if !sendResponseCreated() {
 			return false
 		}
-		err := sendResponsesCompatEvent(c, "response.in_progress", dto.ResponsesStreamResponse{
+		stagePreludeFrame("response.in_progress", dto.ResponsesStreamResponse{
 			Response: &dto.OpenAIResponsesResponse{
 				ID:        responseID,
 				Object:    "response",
@@ -236,11 +264,7 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 				Model:     model,
 			},
 		})
-		if err != nil {
-			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
-			return false
-		}
-		responseInProgressSent = true
+		preludeStaged = 2
 		return true
 	}
 
@@ -314,7 +338,9 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		if !sendResponseInProgress() {
 			return false
 		}
-		commitChannelCompatPrelude()
+		if !commitChannelCompatPrelude() {
+			return false
+		}
 		state := &responsesCompatReasoningState{
 			itemID:      fmt.Sprintf("rs_%d", len(reasoningStates)),
 			outputIndex: allocateOutputIndex(),
@@ -383,7 +409,9 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		if !sendResponseInProgress() {
 			return false
 		}
-		commitChannelCompatPrelude()
+		if !commitChannelCompatPrelude() {
+			return false
+		}
 		if textOutputIndex < 0 {
 			textOutputIndex = allocateOutputIndex()
 		}
@@ -436,7 +464,9 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		if !sendResponseInProgress() {
 			return false
 		}
-		commitChannelCompatPrelude()
+		if !commitChannelCompatPrelude() {
+			return false
+		}
 		if state.outputIndex < 0 {
 			state.outputIndex = allocateOutputIndex()
 		}
@@ -761,7 +791,9 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		if err := common.UnmarshalJsonStr(data, &errorResp); err == nil {
 			if oaiError := errorResp.GetOpenAIError(); responsesOpenAIErrorHasContent(oaiError) {
 				common.SetContextKey(c, constant.ContextKeyResponsesErrorEvent, "sse")
-				statusCode := responsesViaChatStreamErrorStatus(resp.StatusCode, oaiError, c.Writer.Written())
+				// 前导帧仍缓冲时响应体还没写：本次流以错误结束，缓冲帧不会被
+				// 下发，按"尚未开始下发"映射状态码，客户端拿到真实的错误类型。
+				statusCode := responsesViaChatStreamErrorStatus(resp.StatusCode, oaiError, c.Writer.Written() || preludeFlushed)
 				streamErr = types.WithOpenAIError(*oaiError, statusCode)
 				sr.Stop(streamErr)
 				return
@@ -937,6 +969,10 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 	}
 
 	if !sendResponseInProgress() {
+		return nil, streamErr
+	}
+	// 走到终态就不会再换渠道：前导帧照常下发，并清掉可重试标记。
+	if !commitChannelCompatPrelude() {
 		return nil, streamErr
 	}
 	for _, state := range reasoningStates {
