@@ -34,9 +34,9 @@ type BillingSession struct {
 	// 这笔钱不在 preConsumedQuota / tokenConsumed 里，NeedsRefund 原先看不到它，
 	// 请求被拒后钱包会少一笔额度且不会退还。
 	pendingFundingRollback int
-	settled          bool // Settle 全部完成（资金 + 令牌）
-	refunded         bool // Refund 已调用
-	mu               sync.Mutex
+	settled                bool // Settle 全部完成（资金 + 令牌）
+	refunded               bool // Refund 已调用
+	mu                     sync.Mutex
 }
 
 // Settle 根据实际消耗额度进行结算。
@@ -104,6 +104,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	isPlayground := s.relayInfo.IsPlayground
 	tokenConsumed := s.tokenConsumed
 	extraReserved := s.extraReserved
+	pendingFundingRollback := s.pendingFundingRollback
 	subscriptionId := s.relayInfo.SubscriptionId
 	funding := s.funding
 
@@ -120,6 +121,14 @@ func (s *BillingSession) Refund(c *gin.Context) {
 			if err := model.PostConsumeUserSubscriptionDelta(subscriptionId, -int64(extraReserved)); err != nil {
 				common.SysLog("error refunding subscription extra reserved quota: " + err.Error())
 				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "subscription_extra", extraReserved, s.relayInfo.TokenId, err)
+			}
+		}
+		// 补充预扣失败时已经落到订阅上的扣款不在预扣记录里：refundWithRetry 重试的是
+		// 同一个叠加型增量（不可回滚），这里直接退还，失败则留下对账记录。
+		if pendingFundingRollback > 0 && funding.Source() == BillingSourceSubscription && subscriptionId > 0 {
+			if err := model.PostConsumeUserSubscriptionDelta(subscriptionId, -int64(pendingFundingRollback)); err != nil {
+				common.SysLog("error refunding pending subscription funding rollback: " + err.Error())
+				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "subscription_pending_rollback", pendingFundingRollback, s.relayInfo.TokenId, err)
 			}
 		}
 		// 2) 退还令牌额度
