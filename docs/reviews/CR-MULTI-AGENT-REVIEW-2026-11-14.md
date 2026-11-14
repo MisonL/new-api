@@ -1,0 +1,96 @@
+# CR-MULTI-AGENT-REVIEW-2026-11-14
+
+多代理全维度审查（源码 + 隔离开发环境）与修复记录。
+
+## 1. 基线与执行方式
+
+- 审查基线：`f333aa597`（隔离环境当时运行的镜像），复核与修复在 `dev` 上进行；期间其他会话提交了 `d04941820`（仅 docs）。
+- 执行方式：
+  - 2 个本地只读子代理：中继协议与流式、两个前端。
+  - 7 个 Orca Codex worker：中继协议、计费、数据库迁移、安全、前端、运维与部署、综合。
+  - 主代理对每条结论独立读码或跑探针复核后再决定修复；代理给出的人名、行号只作为线索。
+- 只读约束：子代理与 worker 不修改仓库、不接触正式容器；修复均由主代理在本轮完成。
+
+## 2. 已确认并修复（8 个提交）
+
+### 2.1 中继协议（`644a4f105`）
+
+| 问题 | 结论 |
+| --- | --- |
+| 非流请求只按 `Content-Type` 判定 | 上游把 SSE 流标成 `application/json` 时整条流进入 JSON 解析并失败。改为先看正文前缀（`{`/`[` 为 JSON，`data:`/`event:`/`:` 为 SSE），前缀无法判定时回退到头部声明。`relay/helper/common_test.go` 新增 3 个用例，其中 2 个在修复前失败。 |
+| Opus 4.7 的 `reasoning_effort` 覆盖 adaptive | `thinking.type="enabled"` 会被 4.7 以 400 拒绝；`-thinking` 模型名分支已按 adaptive 处理，但 `reasoning_effort` 与 `reasoning.max_tokens` 会把它覆盖回 enabled。改为 4.7 一律 adaptive + `output_config.effort`（预算按 1536/3072 折算档位），非 4.7 保持 budget_tokens。新增 4 个测试，修复前 2 个 `expected adaptive, actual enabled` 失败。 |
+| `cache_control` 扩展丢失 | `dto.MediaContent.CacheControl` 在 OpenAI→Claude 重建 text/system 块时未复制（反向 `service/convert.go` 是保留的）。已透传，新增 2 个测试。 |
+| Gemini `n>1` 工具身份 | 启动帧只复制 choice 0 的身份，却清空了所有 choice 的 id/type/name。新增 `ClearToolCallsAt(choiceIdx)` 并只清理 0。 |
+
+### 2.2 计费（`df4b7e0b2`）
+
+- `QuotaRound` 对 NaN/±Inf 与超出 int64 的浮点饱和到边界；修复前 `int(math.Round(f))` 在 amd64 上溢出为 MinInt64。
+- `BillingSession.Refund` 消费 `pendingFundingRollback`：订阅补充预扣已落账、令牌预扣失败且资金回滚也失败时，这笔 delta 不在预扣记录里，原实现永远不会退。新增用例在修复前 `amount_used=100, want 70` 失败。
+
+### 2.3 认证（`23666ecf4`）
+
+- 邮箱验证码在 `Register` 落库成功后、`EmailBind` 绑定成功后删除；失败路径不消费。修复前同一串码可在 10 分钟内重放（用「重复绑定自己的邮箱」构造判别性用例，修复前第二次仍 `success`）。
+- `EmailBind` 的占用复查与落库放进 `Register` 使用的同一把 `register:email:` 锁，消除并发绑定同一地址时两边都通过复查的窗口。
+
+### 2.4 安全（`4a9ae1877`）
+
+- 跨源重定向只保留安全头白名单。`net/http` 只按域剥离 `Authorization`/`Cookie`/`Proxy-Authorization`，`x-goog-api-key` 与请求头模板里的自定义凭据会被带到重定向目标；上游开放重定向即可换走渠道密钥。同源（含 http→https 与默认端口归一）保留。
+
+### 2.5 数据模型与迁移（`644b7fa15`）
+
+- 用户缓存缺 `SessionEpoch` 字段按未命中回源。异步回填的两条命令之间读到缺失世代会解码成 0，密码变更后旧会话仍通过吊销判定。用例直接断言 `cacheGetUserBase`（`GetUserCache` 会异步回填，测试收尾还原全局配置会与协程竞争，`-race` 下已复现一次）。
+- `price_amount` 由 float 改 decimal 失败不再只记 Warning：返回错误阻断启动，避免继续以浮点列承载金额。
+- logs 老库缺列时先补列，再统一走 `CONCURRENTLY` 建索引；原实现把缺列索引留给 AutoMigrate，补列后用整表持写锁的普通 `CREATE INDEX`。SQLite 与真实 PostgreSQL 15 用例均验证：补列后索引由统一路径建出，事务内调用仍报 `CONCURRENTLY`（证明不是普通建法）。
+- `users.username` 与 `subscription_orders.trade_no` 去掉与 `unique` 重复的普通 index 声明。开发 PostgreSQL 上实测两条索引并存（`users_username_key` + `idx_users_username`）；模型侧去掉冗余声明只影响新库，存量库的重复索引需人工评估删除。
+
+### 2.6 部署与前端（`f5beaae02`、`8bb40733c`）
+
+- 隔离环境三服务加 CPU/内存上限（此前 `docker inspect` 为 `memory=0 nano_cpus=0`），Redis 与 PostgreSQL 钉 digest，构建脚本转发 `GOPROXY` build arg。
+- 两个前端的用户搜索改由 axios `params` 编码；手拼查询串会让含 `&`、`#`、`+` 的关键词被截断或改写。
+
+## 3. 复核后推翻或无需修改
+
+| 结论 | 复核 |
+| --- | --- |
+| SSRF 未拦截 NAT64 Local-Use `64:ff9b:1::/48` | 当前代码已包含该前缀与回归用例（`c33283479`）。推翻。 |
+| 只读守卫漏掉 `GET /api/status/test` | 该处理器只做 `PingDB` 与内存统计，不写库、不外呼；守卫拦的是「GET 但有副作用」。不属于缺口。 |
+| classic `useChannelsData` 请求失败后 loading 不复位、搜索无请求序号 | 当前代码已有 `finally` 与 `requestCounter`，代理基于旧基线。推翻。 |
+| classic 套餐总额度两位小数往返丢精度 | 已由 `0c9d72c4b` 修复（未修改时提交原始额度）。 |
+| 阶梯计费负数 prompt 选择便宜阶梯 | `BuildTieredTokenParams` 已统一夹到非负（`722785a1d`）。 |
+| Epay/Stripe 回调在入账事务前确认成功 | 已在 `0d2333a31` 修复：入账失败回 `fail`/非 200，由支付平台重试。 |
+| 补充预扣回滚失败钱包少退 | `pendingFundingRollback` 已覆盖（`NeedsRefund`）；本轮补上的只是订阅侧的退款消费。 |
+| `POLLING_INTERVAL` 解析失败静默为 0 | 已由 `c33283479` 修复（解析失败保留日志与默认值）。 |
+| `grep` 命中 `ShouldTreatAsEventStream` 的「正文 JSON + SSE 头」方向 | 该方向原本就正确；真正缺的是反方向，已修。 |
+
+## 4. 未修项与边界（本轮只记录）
+
+1. Claude thinking 签名跨协议往返：OpenAI 形状没有签名字段，Claude→OpenAI 丢弃 `signature_delta`（有意），但历史里的 `reasoning_content` 再转 Claude 会生成无签名 thinking 块。真实 Anthropic 是否 400 需要真实上游验证；`service/convert.go` 对原生 Claude 输入是 fail-closed，OpenAI 输入方向未做同样处理。
+2. Responses-via-Chat 前导帧重试：只发过 `response.created`/`response.in_progress` 后断流仍可重试，下一次尝试会重置本地发送标志并重复生命周期事件。修复需要把前导帧缓冲到首个内容项，属于流式状态机改造，本轮未做。
+3. Gemini 未知 `finishReason`（如 `MALFORMED_FUNCTION_CALL`）被当作转换错误，最终以 `BadResponseBody` 500 收尾，真实原因被替换为 `gemini callback stopped`；需要产品层面决定映射成什么 `finish_reason`。
+4. Redis 全局限流是「读长度、再写入」的非原子实现，并发下可少量超额，且 `LPush`/`Expire` 错误被忽略。改成 Lua 会改变失败语义，本轮未做。
+5. `common.DataExportEnabled` 等包级开关在后台读取、更新时写入，`-race` 下属于数据竞争；同类开关遍布代码，统一改原子类型超出本轮范围。
+6. 迁移锁等待超时（默认 120s）后 `acquired=false` 仍按成功跳过迁移，可能让第二实例在对方 DDL 未完成时开始服务；这是有注释的可用性取舍。锁身份按 DSN 主机名派生，`localhost` 与 `127.0.0.1` 指向同一库会得到不同锁键——部署需保持 DSN 一致。
+7. `TRUSTED_PROXIES=auto` 在容器内信任整个网段；生产保持为空（既有决策）。
+8. 未认证的邮箱验证码端点对已占用/未占用邮箱响应不同，可枚举注册邮箱（有限流与 Turnstile 前置）。
+9. default 前端套餐 `total_amount` 按原生额度编辑，classic 按展示金额编辑；两个后台对同一字段的单位约定不一致，属于产品口径问题，已记录未改。
+10. default 的 i18n 门禁只扫 `t('literal')`，动态拼接的 `t(变量)` 与 `xxxKey` 常量仍有未登记键（中文界面会显示英文）。
+
+## 5. 验证记录（2026-11-14）
+
+| 命令 | 结果 |
+| --- | --- |
+| `./scripts/go-test-all.sh -count=1` | 退出码 0，全部包通过（两次运行） |
+| `go test -race -count=1 -timeout 20m ./model ./service ./relay/helper ./relay/channel/claude ./relay/channel/gemini` | 全部通过；`./model` 第一次运行暴露本测试的协程竞争，修正用例后重跑 `93.120s` 通过 |
+| 真实 PostgreSQL 15（隔离实例）：`TestEnsureLogIndexes*OnPostgres`、`TestLookupIndexStateDetectsInvalidIndex` | 5 个用例全部通过（关键字 DSN；URL 形式会被 pgx 误解析 `+search_path`，与本轮改动无关） |
+| `go vet`（controller/model/service/relay/helper/relay 两渠道/dto/pkg） | 无输出 |
+| `web/default`：`bun run lint` / `bun run test` / `bun run build` | 0 errors、22 warnings（既有）；313 pass；构建通过 |
+| `web/classic`：`bun run eslint` / `bun run test:node` | 0 errors、5 warnings（既有）；167 pass |
+| `node scripts/readonly-proxy-contract.test.mjs` | 6/6 通过 |
+
+隔离开发环境已用本轮源码重建（镜像构建输出 `commit=8bb40733c`），`--build-info` 与 GitHub HEAD 一致；重建后 `/api/status` 200，健康检查 `healthy`，迁移日志 `main in 1.369s`、`main-log-cleanup in 2ms`，未出现错误。
+
+## 6. 覆盖边界
+
+- 未连接真实支付渠道、真实上游供应商与生产数据库；Claude 签名、Gemini `finishReason`、限流并发等结论停留在读码层面。
+- 前端结论没有在浏览器中复现；classic 未跑 `build`。
+- 隔离环境的验证只覆盖 PostgreSQL + Redis 组合，MySQL 用例按 `NEW_API_TEST_MYSQL_DSN` 门控，本轮未运行。

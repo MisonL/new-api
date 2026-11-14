@@ -111,6 +111,7 @@
 | [CR-CI-GATES-GREEN-2026-11-12.md](CR-CI-GATES-GREEN-2026-11-12.md) | Repo Gates 首次运行的三个失败与 secret scanning 告警收口：只读守卫改为逐次读取开关、Go 工具链钉到 1.27.4（GO-2026-6859）、relaykit 锚点在 CI 的取回步骤、额度覆盖用例断言对齐其不变量 |
 | [CR-SHUFFLE-LEAK-AND-CI-COVERAGE-2026-11-13.md](CR-SHUFFLE-LEAK-AND-CI-COVERAGE-2026-11-13.md) | 前一晚入库的会话世代用例把共享 `model.DB` 换成私有库、阶梯计费 cleanup 覆盖整张映射，导致 `-shuffle` 下 model 119 个、setting 全失败而 CI 全绿；relay/channel 的 doRequest 用例依赖他人初始化 client；修复后 model seed 1..31、setting 1..30、全量 `-shuffle=1` 全通过；repo-gates 新增固定 seed 的 shuffle job，tauri-build 补 dev 触发并执行全部三个 Rust 测试目标 |
 | [CR-MULTIDIM-AUDIT-2026-11-13.md](CR-MULTIDIM-AUDIT-2026-11-13.md) | 5 个本地只读子代理 + 6 个 Orca Codex worker 的全维度审查：主代理逐条复核后修复支付回调先确认成功、阶梯计费负数用量、存量 SQLite 迁移失败、部分更新覆盖、Gemini 流式审核拒绝误判、Baidu/Zhipu 显式 top_p:0、迁移锁跳过、NAT64 SSRF、用户缓存残缺哈希、Rust 库测试缺口等 11 个原子项；另记录复核后未修项与验证边界 |
+| [CR-MULTI-AGENT-REVIEW-2026-11-14.md](CR-MULTI-AGENT-REVIEW-2026-11-14.md) | 2 个本地只读子代理 + 7 个 Orca Codex worker 的全维度审查：主代理逐条复核后修复中继正文前缀判定、Opus 4.7 adaptive、cache_control 透传、Gemini 多候选工具身份、QuotaRound 饱和、订阅补充预扣回滚退款、验证码重放与绑定并发、跨源重定向凭据、用户缓存世代缺失、price_amount 迁移失败、logs 补列建索引、冗余索引、隔离环境资源上限；记录复核推翻的 9 条与未修的 10 项边界 |
 | [CR-REMAINING-ITEMS-2026-11-14.md](CR-REMAINING-ITEMS-2026-11-14.md) | 上一轮记录的三项收口：classic 套餐总额度两位小数往返丢精度（未修改时提交原始额度，含反向验证）、quota_data 唯一索引改 PostgreSQL 并发创建并对 INVALID 残留重建（真实 PG 15 一次性库验证）、repo-gates 新增受限范围的 `-race` job；另复核推翻「任务日志额度与扣费分叉」「usage 重算漏控制后缀」两条只读结论 |
 | [CR-MACOS-DOCKER-TUN-HARDENING-2026-08-23.md](CR-MACOS-DOCKER-TUN-HARDENING-2026-08-23.md) | macOS Docker TUN 加固 |
 
