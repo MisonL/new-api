@@ -401,7 +401,9 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	// 开始，否则上一轮的帧数会累积到本轮。
 	info.ReceivedResponseCount = 0
 
+	watchdog := newAwsStreamWatchdog(ctx, func() { _ = stream.Close() })
 	for event := range stream.Events() {
+		watchdog.touch()
 		switch v := event.(type) {
 		case *bedrockruntimeTypes.ResponseStreamMemberChunk:
 			info.SetFirstResponseTime()
@@ -410,18 +412,28 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 			info.ReceivedResponseCount++
 			respErr := claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes))
 			if respErr != nil {
+				_ = watchdog.stop()
 				return respErr, nil
 			}
 		case *bedrockruntimeTypes.UnknownUnionMember:
 			fmt.Println("unknown tag:", v.Tag)
+			_ = watchdog.stop()
 			return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
 		default:
 			fmt.Println("union is nil or unknown type")
+			_ = watchdog.stop()
 			return types.NewError(errors.New("nil or unknown response type"), types.ErrorCodeInvalidRequest), nil
 		}
 	}
 
-	if newAPIError := finishAwsStream(c, info, claudeInfo, stream.Err()); newAPIError != nil {
+	// 看门狗主动结束的流不会在 stream.Err() 上留痕，错误要由看门狗提供；
+	// 流自己出错时 stream.Err() 才是根因，优先保留。
+	watchErr := watchdog.stop()
+	streamReadErr := stream.Err()
+	if streamReadErr == nil {
+		streamReadErr = watchErr
+	}
+	if newAPIError := finishAwsStream(c, info, claudeInfo, streamReadErr); newAPIError != nil {
 		return newAPIError, claudeInfo.Usage
 	}
 	claude.HandleStreamFinalResponse(c, info, claudeInfo)

@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -987,7 +989,11 @@ func converseStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 	}
 	helper.SetEventStreamHeaders(c)
 	isClaude := info != nil && info.RelayFormat == apitypes.RelayFormatClaude
+	// SDK 的 for-range 不感知取消，也不感知上游静默：客户端断开或流空闲超过
+	// StreamingTimeout 时只能由看门狗关闭上游流，让循环退出。
+	watchdog := newAwsStreamWatchdog(ctx, func() { _ = stream.Close() })
 	for event := range stream.Events() {
+		watchdog.touch()
 		var eventErr error
 		if isClaude {
 			eventErr = handleConverseClaudeStreamEvent(c, info, state, event)
@@ -995,8 +1001,12 @@ func converseStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 			eventErr = handleConverseOpenAIStreamEvent(c, info, state, event)
 		}
 		if eventErr != nil {
+			_ = watchdog.stop()
 			return apitypes.NewOpenAIError(eventErr, apitypes.ErrorCodeBadResponseBody, http.StatusBadGateway), state.Usage
 		}
+	}
+	if watchErr := watchdog.stop(); watchErr != nil {
+		return apitypes.NewOpenAIError(fmt.Errorf("AWS ConverseStream event stream: %w", watchErr), apitypes.ErrorCodeBadResponseBody, http.StatusBadGateway), state.Usage
 	}
 	if err := stream.Err(); err != nil {
 		return apitypes.NewOpenAIError(fmt.Errorf("AWS ConverseStream event stream: %w", err), apitypes.ErrorCodeBadResponseBody, http.StatusBadGateway), state.Usage
@@ -1296,7 +1306,11 @@ func converseStopReasonToOpenAI(reason bedrocktypes.StopReason) (string, error) 
 	case bedrocktypes.StopReasonMalformedModelOutput, bedrocktypes.StopReasonMalformedToolUse:
 		return "", fmt.Errorf("AWS Converse stop reason %q indicates malformed model output", reason)
 	default:
-		return "", fmt.Errorf("AWS Converse stop reason %q is not supported", reason)
+		// StopReason 是开放枚举，AWS 会新增取值。终止帧到达时内容与 usage 都已
+		// 完整下发，把整个响应改写成 502 会让客户端丢弃已收到的结果；未知取值
+		// 按自然结束处理并留日志，终止原因由具体取值决定而不是协议失败。
+		logger.LogWarn(context.Background(), fmt.Sprintf("AWS Converse returned unmapped stop reason %q, reporting stop", reason))
+		return "stop", nil
 	}
 }
 
@@ -1309,7 +1323,10 @@ func converseStopReasonToClaude(reason bedrocktypes.StopReason) (string, error) 
 	case bedrocktypes.StopReasonModelContextWindowExceeded:
 		return "max_tokens", nil
 	default:
-		return "", fmt.Errorf("AWS Converse stop reason %q is not supported", reason)
+		// 同 converseStopReasonToOpenAI：未知取值不阻断已下发的 Claude 流，
+		// 按 end_turn 收尾，避免客户端收不到 message_delta/message_stop。
+		logger.LogWarn(context.Background(), fmt.Sprintf("AWS Converse returned unmapped stop reason %q, reporting end_turn", reason))
+		return "end_turn", nil
 	}
 }
 

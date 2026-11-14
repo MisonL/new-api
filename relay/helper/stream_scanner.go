@@ -156,6 +156,19 @@ type StreamScannerOptions struct {
 	FirstDataEventTimeout time.Duration
 }
 
+// StreamingTimeoutDuration returns the configured idle-stream limit. Callers
+// that read an event stream without StreamScannerHandler (SDK-managed streams)
+// must apply the same limit, otherwise an upstream that finishes its headers
+// and then goes silent holds a relay goroutine and an upstream connection
+// open until the socket dies.
+func StreamingTimeoutDuration() time.Duration {
+	limit := time.Duration(constant.StreamingTimeout) * time.Second
+	if limit <= 0 {
+		limit = DefaultStreamingTimeout
+	}
+	return limit
+}
+
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
 	StreamScannerHandlerWithOptions(c, resp, info, dataHandler, StreamScannerOptions{})
 }
