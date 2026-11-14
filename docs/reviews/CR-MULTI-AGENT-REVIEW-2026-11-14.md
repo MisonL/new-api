@@ -87,7 +87,7 @@
 | `web/classic`：`bun run eslint` / `bun run test:node` | 0 errors、5 warnings（既有）；167 pass |
 | `node scripts/readonly-proxy-contract.test.mjs` | 6/6 通过 |
 
-隔离开发环境已用本轮源码重建（镜像构建输出 `commit=8bb40733c`），`--build-info` 与 GitHub HEAD 一致；重建后 `/api/status` 200，健康检查 `healthy`，迁移日志 `main in 1.369s`、`main-log-cleanup in 2ms`，未出现错误。
+隔离开发环境已用本轮源码重建（镜像构建输出 `commit=8bb40733c`），`--build-info` 与 GitHub HEAD 一致；重建后 `/api/status` 200，健康检查 `healthy`，迁移日志 `main in 1.369s`、`main-log-cleanup in 2ms`，未出现错误。Redis 与 PostgreSQL 随后按新 compose 重建以应用资源上限，重建后三者 `docker stats` 上限分别为 2 GiB / 512 MiB / 2 GiB，均为 healthy，`/api/status` 仍为 200。
 
 ## 6. 覆盖边界
 
