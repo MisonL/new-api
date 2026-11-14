@@ -16,7 +16,11 @@ type TopUp struct {
 	UserId          int     `json:"user_id" gorm:"index"`
 	Amount          int64   `json:"amount"`
 	Money           float64 `json:"money"`
-	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255)"`
+	// ExternalOrderID 是支付网关自己生成的订单号（如 Waffo Pancake 的
+	// checkout orderId）。回调只带外部单号，创建会话后必须把映射落库，
+	// 否则回调查不到本地订单，已付款的充值永远不会入账。
+	ExternalOrderID string  `json:"external_order_id" gorm:"type:varchar(255);index"`
 	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
 	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
 	CreateTime      int64   `json:"create_time"`
@@ -65,6 +69,26 @@ func GetTopUpById(id int) *TopUp {
 		return nil
 	}
 	return topUp
+}
+
+// UpdateTopUpExternalOrderID 只写外部单号这一列：会话创建时订单可能已被
+// 并发回调改为 success，全字段 Save 会把它退回 pending。
+func UpdateTopUpExternalOrderID(tradeNo string, externalOrderID string) error {
+	return DB.Model(&TopUp{}).
+		Where("trade_no = ?", tradeNo).
+		Update("external_order_id", externalOrderID).Error
+}
+
+// GetTopUpByExternalOrderID 按支付网关 + 外部单号查本地订单。
+func GetTopUpByExternalOrderID(provider string, externalOrderID string) *TopUp {
+	if provider == "" || externalOrderID == "" {
+		return nil
+	}
+	var topUp TopUp
+	if err := DB.Where("payment_provider = ? AND external_order_id = ?", provider, externalOrderID).First(&topUp).Error; err != nil {
+		return nil
+	}
+	return &topUp
 }
 
 func GetTopUpByTradeNo(tradeNo string) *TopUp {

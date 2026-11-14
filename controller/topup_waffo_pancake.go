@@ -196,6 +196,20 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
 		return
 	}
+	// 回调只携带网关生成的 orderId；落库后 ResolveWaffoPancakeTradeNo 才能
+	// 把外部单号映射回本地 trade_no。映射写入失败必须让本次发起失败，
+	// 否则用户付款后回调无法入账。
+	if externalOrderID := strings.TrimSpace(session.OrderID); externalOrderID != "" {
+		if err := model.UpdateTopUpExternalOrderID(tradeNo, externalOrderID); err != nil {
+			logger.LogError(c.Request.Context(), fmt.Sprintf("Waffo Pancake 保存外部订单号失败 user_id=%d trade_no=%s order_id=%s error=%q", id, tradeNo, externalOrderID, err.Error()))
+			topUp.Status = common.TopUpStatusFailed
+			_ = topUp.Update()
+			c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
+			return
+		}
+	} else {
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("Waffo Pancake 会话未返回 orderId，回调将无法映射订单 user_id=%d trade_no=%s session_id=%s", id, tradeNo, session.SessionID))
+	}
 	logger.LogInfo(c.Request.Context(), fmt.Sprintf("Waffo Pancake 充值订单创建成功 user_id=%d trade_no=%s session_id=%s amount=%d money=%.2f", id, tradeNo, session.SessionID, req.Amount, payMoney))
 
 	c.JSON(http.StatusOK, gin.H{
@@ -241,8 +255,11 @@ func WaffoPancakeWebhook(c *gin.Context) {
 
 	tradeNo, err := service.ResolveWaffoPancakeTradeNo(event)
 	if err != nil {
-		logger.LogWarn(c.Request.Context(), fmt.Sprintf("Waffo Pancake webhook 订单号映射失败 event_id=%s order_id=%s error=%q", event.ID, event.Data.OrderID, err.Error()))
-		c.String(http.StatusOK, "OK")
+		// 已验签但查不到订单：可能是会话落库与回调的竞态，也可能配置错误。
+		// 回 200 会让网关不再重试，已付款的充值永久丢失；回 500 让网关重试，
+		// 每次重试都会留下日志供排查。
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Waffo Pancake webhook 订单号映射失败 event_id=%s order_id=%s error=%q", event.ID, event.Data.OrderID, err.Error()))
+		c.String(http.StatusInternalServerError, "retry")
 		return
 	}
 

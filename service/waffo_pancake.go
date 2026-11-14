@@ -167,15 +167,21 @@ func ResolveWaffoPancakeTradeNo(event *waffoPancakeWebhookEvent) (string, error)
 		return "", fmt.Errorf("missing webhook event")
 	}
 
-	if tradeNo := strings.TrimSpace(event.Data.OrderID); tradeNo != "" {
-		topUp := model.GetTopUpByTradeNo(tradeNo)
-		if topUp != nil && topUp.PaymentMethod == model.PaymentMethodWaffoPancake {
-			return tradeNo, nil
-		}
-		return "", fmt.Errorf("waffo pancake order not found for webhook orderId=%s", tradeNo)
+	orderID := strings.TrimSpace(event.Data.OrderID)
+	if orderID == "" {
+		return "", fmt.Errorf("missing webhook orderId")
 	}
-
-	return "", fmt.Errorf("missing webhook orderId")
+	// 回调通常携带网关自己生成的 orderId；创建会话后已写入
+	// external_order_id 映射。orderId 恰好等于本地 trade_no 的旧行为保留。
+	if topUp := model.GetTopUpByTradeNo(orderID); topUp != nil && topUp.PaymentMethod == model.PaymentMethodWaffoPancake {
+		return orderID, nil
+	}
+	if topUp := model.GetTopUpByExternalOrderID(model.PaymentProviderWaffoPancake, orderID); topUp != nil {
+		if topUp.PaymentMethod == model.PaymentMethodWaffoPancake {
+			return topUp.TradeNo, nil
+		}
+	}
+	return "", fmt.Errorf("waffo pancake order not found for webhook orderId=%s", orderID)
 }
 
 func normalizeRSAPrivateKey(raw string) (string, error) {
