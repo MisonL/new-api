@@ -187,6 +187,13 @@
   判别用例在修复前返回 `is not supported`，修复后通过。
 - **Claude usage 守卫**：不改，理由见 2.9 第 10 条。
 
+验证补充（2026-11-15）：隔离开发环境用 `362c2689b` 重建，`--build-info` 与 HEAD 一致，重建后 `healthy`、
+restart 0、`/api/status` 200，迁移日志 `main in 1.257s`、`main-log-cleanup in 2ms`，无报错；
+`go test -count=1 ./relay/... ./middleware ./router ./controller ./service ./model` 退出码 0；
+`web/default` 的 `bun run build` 通过（Safari 兼容性检查通过）。未提交线上验收的项：
+Stripe 促销码入账口径、Waffo 币种语义（待产品确定）、日志统计缺省时间窗、2FA 失败锁定、
+管理员建号身份锁、模型限流令牌桶 TTL、`go-test-all.sh` 过滤正则。
+
 ## 3. 复核后推翻或无需修改
 
 | 结论 | 复核 |
