@@ -91,6 +91,42 @@
 5. `quota_data` 的 upsert 是 SQL 加法；数据库提交成功但客户端收到错误时，失败条目留在缓存下次重试，
    同一增量会重复累计。需要每批聚合的持久幂等标识。
 
+## 2.9 第二轮前沿审查（2026-11-14，6 个只读代理）
+
+用户追问「还有其他问题吗」后按维度重审，主代理逐条读码复核。
+
+已坐实、尚未修复（按影响排序）：
+
+1. **桌面端 bun.lock 与 package.json 不同步**：`755d6b14d` 把 `@tauri-apps/cli` 升到 2.12.4，
+   `desktop/tauri-app/src-tauri` 之外的 `bun.lock` 仍锁 2.10.1（最后改动 `904a5a976`）。
+   `tauri-build.yml:98`、`tauri-release.yml:113` 都执行 `bun install --frozen-lockfile`，三个矩阵项都会在此失败，
+   正式桌面发布会卡在准备阶段；本地因 node_modules 停留在旧版本没有暴露。
+2. **Stripe 促销码可让实收少于入账**：`StripePromotionCodesEnabled` 可热更新（`setting/payment_stripe.go:8`），
+   但 `Recharge` 按订单 `Money` 入账（`model/topup.go:192`），回调里的 `amount_total` 只写日志不比对
+   （`controller/topup_stripe.go:298`）。开启促销码后 100% 折扣可零支付入账。需 Stripe 测试环境验证。
+3. **Waffo 币种配置与金额口径不一致**：`getWaffoPayMoney` 产出 USD（函数注释自述），
+   `getWaffoCurrency` 原样返回配置币种，`OrderAmount` 用同一数值按该币种提交（`controller/topup_waffo.go:190,245-250`），
+   零小数币种还会被 `formatWaffoAmount` 取整。配置非 USD 时实收与入账不对应。需 Waffo 沙箱确认网关语义。
+4. **default 前端 401 后不跳转登录**：`lib/api.ts` 的 401 分支只 `auth.reset()`，
+   不导航也不复位路由模块变量 `sessionVerified`（`routes/_authenticated/route.tsx:7,48` 只置 true 永不复位）。
+   停在页面上的轮询接口持续 401 时，用户留在空壳布局里并每轮弹一次过期提示，只有下一次导航才会被踢出。
+   长期会话（如打开数天）在服务端会话过期后同样如此。
+5. **删除账号不清 uid 与 OAuth intent**：`delete-account-dialog.tsx:52-70` 只 `reset()` + `removeItem('user')`，
+   没有像 `sign-out-dialog.tsx` 那样清 `uid` 与 `clearOAuthIntent()`；残留 uid 与新会话 ID 不一致时，
+   `middleware/auth.go:235` 会对每个请求返回 401。id 复用窗口需视数据库序列，未实测。
+6. **`scripts/go-test-all.sh` 非 rg 分支路径过滤过宽**：`filter_non_source` 的
+   `grep -vE '(^|/)(testdata|_[^/]*)/'` 会排除任意以 `_` 开头的目录（实测 `service/_internal/y.go` 被丢弃）。
+   当前仓库没有这类目录，且 CI 走 git 分支，所以未暴露；一旦把模块拷出 git 仓库运行就会静默少测。
+
+复核后不成立或降级：
+
+- 用户表 `queryKey` 与筛选条件不一致：`status/role/group` 本身就是纯前端列筛选，不参与请求；
+  仅带 `?filter=` 书签进入时会多一次未 trim 的请求，属可接受行为。
+- 充值入账幂等、`BillingSession` 双向操作、钱包预扣准入：复核后均无新缺口。
+- `pricingrepair.CalculateQuota` 未饱和：只对管理员配置的倍率生效，量级不可达，不构成风险。
+- 修复脚本（`bin/repair_channel_quota_logs.go`、`pkg/pricingrepair`）与在线计费的口径差异（OpenRouter Claude 的
+  cache_creation、阶梯表达式只引用 `cc`、GroupRatio 缺省），只在管理员执行历史修正时生效，本轮未修。
+
 ## 3. 复核后推翻或无需修改
 
 | 结论 | 复核 |
