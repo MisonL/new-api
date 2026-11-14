@@ -80,7 +80,7 @@
 | 命令 | 结果 |
 | --- | --- |
 | `./scripts/go-test-all.sh -count=1` | 退出码 0，全部包通过（两次运行） |
-| `go test -race -count=1 -timeout 20m ./model ./service ./relay/helper ./relay/channel/claude ./relay/channel/gemini` | 全部通过；`./model` 第一次运行暴露本测试的协程竞争，修正用例后重跑 `93.120s` 通过 |
+| `go test -race -count=1 -timeout 20m ./model ./service ./relay ./relay/common ./relay/helper ./relay/channel/claude ./relay/channel/gemini` | 全部通过；`./model` 第一次运行暴露本测试的协程竞争，修正用例后重跑 `93.120s` 通过；`./relay` `88.590s` 通过 |
 | 真实 PostgreSQL 15（隔离实例）：`TestEnsureLogIndexes*OnPostgres`、`TestLookupIndexStateDetectsInvalidIndex` | 5 个用例全部通过（关键字 DSN；URL 形式会被 pgx 误解析 `+search_path`，与本轮改动无关） |
 | `go vet`（controller/model/service/relay/helper/relay 两渠道/dto/pkg） | 无输出 |
 | `web/default`：`bun run lint` / `bun run test` / `bun run build` | 0 errors、22 warnings（既有）；313 pass；构建通过 |
