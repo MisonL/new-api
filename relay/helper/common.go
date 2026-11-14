@@ -94,18 +94,18 @@ type peekReadCloser struct {
 }
 
 // ShouldTreatAsEventStream inspects mislabelled upstream responses.
-// Some upstreams return a JSON body but mark the response as text/event-stream.
-// When the client did not request streaming, prefer the body prefix over the
-// header so non-stream requests still take the JSON response path.
+// Some upstreams return a JSON body but mark the response as text/event-stream,
+// and others do the reverse. For a non-stream request the body prefix decides:
+// a `{`/`[` prefix is JSON, `data:`/`event:`/`:` is SSE. Only when the prefix
+// cannot be told apart (empty or opaque body) does the declared Content-Type
+// decide, so normal non-SSE responses keep their existing path.
 func ShouldTreatAsEventStream(resp *http.Response, requestedStream bool) bool {
 	if requestedStream || resp == nil {
 		return requestedStream
 	}
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/event-stream") {
-		return false
-	}
+	declaredSSE := strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/event-stream")
 	if resp.Body == nil {
-		return true
+		return declaredSSE
 	}
 
 	reader := bufio.NewReader(resp.Body)
@@ -113,12 +113,12 @@ func ShouldTreatAsEventStream(resp *http.Response, requestedStream bool) bool {
 
 	peek, err := reader.Peek(512)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
-		return true
+		return declaredSSE
 	}
 
 	trimmed := bytes.TrimLeft(peek, " \t\r\n")
 	if len(trimmed) == 0 {
-		return true
+		return declaredSSE
 	}
 	if trimmed[0] == '{' || trimmed[0] == '[' {
 		return false
@@ -126,7 +126,7 @@ func ShouldTreatAsEventStream(resp *http.Response, requestedStream bool) bool {
 	if bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:")) || trimmed[0] == ':' {
 		return true
 	}
-	return true
+	return declaredSSE
 }
 
 // ClaudeData writes a Claude SSE event with a JSON payload.

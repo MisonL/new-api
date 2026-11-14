@@ -184,11 +184,21 @@ func (c *ChatCompletionsStreamResponse) ClearToolCalls() {
 		return
 	}
 	for choiceIdx := range c.Choices {
-		for callIdx := range c.Choices[choiceIdx].Delta.ToolCalls {
-			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].ID = ""
-			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Type = nil
-			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Function.Name = ""
-		}
+		c.ClearToolCallsAt(choiceIdx)
+	}
+}
+
+// ClearToolCallsAt 只清掉指定 choice 的工具调用身份。n>1 的流式转换先为
+// choice 0 单独下发了启动帧，其余 choice 的身份必须随各自增量帧下发；
+// 对全部 choice 统一清理会让未发送过的 choice 丢失 id/type/name。
+func (c *ChatCompletionsStreamResponse) ClearToolCallsAt(choiceIdx int) {
+	if choiceIdx < 0 || choiceIdx >= len(c.Choices) {
+		return
+	}
+	for callIdx := range c.Choices[choiceIdx].Delta.ToolCalls {
+		c.Choices[choiceIdx].Delta.ToolCalls[callIdx].ID = ""
+		c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Type = nil
+		c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Function.Name = ""
 	}
 }
 

@@ -1757,7 +1757,9 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 					return false
 				}
 
-				response.ClearToolCalls()
+				// 启动帧只带了 choice 0 的工具调用身份：其余 choice（n>1）的
+				// 身份必须保留在后续增量帧里，否则客户端收到没有 id/name 的调用。
+				response.ClearToolCallsAt(0)
 				if response.IsFinished() {
 					response.Choices[0].FinishReason = nil
 				}

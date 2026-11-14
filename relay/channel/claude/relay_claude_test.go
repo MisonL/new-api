@@ -867,3 +867,127 @@ func TestHandleStreamFinalResponseKeepsExplicitZeroUsage(t *testing.T) {
 		require.NotZero(t, claudeInfo.Usage.CompletionTokens)
 	})
 }
+
+// Opus 4.7 拒绝 thinking.type="enabled"。带 reasoning_effort 的请求若把它覆盖回
+// enabled，上游会 400；对 4.7 必须保留 adaptive，只把 effort 映射到 output_config。
+func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningEffortStaysAdaptive(t *testing.T) {
+	request := dto.GeneralOpenAIRequest{
+		Model:           "claude-opus-4-7",
+		ReasoningEffort: "high",
+		Messages: []dto.Message{
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.NoError(t, err)
+	require.NotNil(t, claudeRequest.Thinking)
+	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
+	require.JSONEq(t, `{"effort":"high"}`, string(claudeRequest.OutputConfig))
+	require.Nil(t, claudeRequest.Temperature)
+	require.Nil(t, claudeRequest.TopP)
+	require.Nil(t, claudeRequest.TopK)
+}
+
+func TestRequestOpenAI2ClaudeMessage_Opus47ThinkingModelReasoningEffortStaysAdaptive(t *testing.T) {
+	request := dto.GeneralOpenAIRequest{
+		Model:           "claude-opus-4-7-thinking",
+		ReasoningEffort: "low",
+		Messages: []dto.Message{
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.NoError(t, err)
+	require.Equal(t, "claude-opus-4-7", claudeRequest.Model)
+	require.NotNil(t, claudeRequest.Thinking)
+	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
+	require.JSONEq(t, `{"effort":"low"}`, string(claudeRequest.OutputConfig))
+}
+
+// 非 4.7 模型保持原有 budget_tokens 语义。
+func TestRequestOpenAI2ClaudeMessage_NonOpus47ReasoningEffortUsesBudget(t *testing.T) {
+	request := dto.GeneralOpenAIRequest{
+		Model:           "claude-sonnet-4-5",
+		ReasoningEffort: "medium",
+		Messages: []dto.Message{
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.NoError(t, err)
+	require.NotNil(t, claudeRequest.Thinking)
+	require.Equal(t, "enabled", claudeRequest.Thinking.Type)
+	require.NotNil(t, claudeRequest.Thinking.BudgetTokens)
+	require.Equal(t, 2048, *claudeRequest.Thinking.BudgetTokens)
+}
+
+// OpenRouter reasoning.max_tokens 在 4.7 上同样不能落成 enabled。
+func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningMaxTokensStaysAdaptive(t *testing.T) {
+	request := dto.GeneralOpenAIRequest{
+		Model:     "claude-opus-4-7",
+		Reasoning: []byte(`{"max_tokens":1280}`),
+		Messages: []dto.Message{
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.NoError(t, err)
+	require.NotNil(t, claudeRequest.Thinking)
+	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
+	require.JSONEq(t, `{"effort":"low"}`, string(claudeRequest.OutputConfig))
+	require.Nil(t, claudeRequest.Temperature)
+	require.Nil(t, claudeRequest.TopP)
+	require.Nil(t, claudeRequest.TopK)
+}
+
+// cache_control 是应用接受的 OpenRouter 扩展，用于标记可缓存前缀。重建
+// Claude 内容块时丢失它会让提示缓存静默失效、输入成本上升。
+func TestRequestOpenAI2ClaudeMessage_PreservesCacheControlOnTextBlocks(t *testing.T) {
+	cacheControl := []byte(`{"type":"ephemeral"}`)
+	content, err := common.Marshal([]dto.MediaContent{
+		{Type: "text", Text: "stable prefix", CacheControl: cacheControl},
+		{Type: "text", Text: "volatile suffix"},
+	})
+	require.NoError(t, err)
+	request := dto.GeneralOpenAIRequest{
+		Model: "claude-sonnet-4-5",
+		Messages: []dto.Message{
+			{Role: "system", Content: "You are concise."},
+			{Role: "user", Content: content},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.NoError(t, err)
+	require.Len(t, claudeRequest.Messages, 1)
+	blocks, ok := claudeRequest.Messages[0].Content.([]dto.ClaudeMediaMessage)
+	require.True(t, ok)
+	require.Len(t, blocks, 2)
+	require.JSONEq(t, `{"type":"ephemeral"}`, string(blocks[0].CacheControl))
+	require.Empty(t, blocks[1].CacheControl)
+}
+
+func TestRequestOpenAI2ClaudeMessage_PreservesCacheControlOnSystemBlocks(t *testing.T) {
+	content, err := common.Marshal([]dto.MediaContent{
+		{Type: "text", Text: "stable instructions", CacheControl: []byte(`{"type":"ephemeral","ttl":"1h"}`)},
+	})
+	require.NoError(t, err)
+	request := dto.GeneralOpenAIRequest{
+		Model: "claude-sonnet-4-5",
+		Messages: []dto.Message{
+			{Role: "system", Content: content},
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.NoError(t, err)
+	systemBlocks, ok := claudeRequest.System.([]dto.ClaudeMediaMessage)
+	require.True(t, ok)
+	require.Len(t, systemBlocks, 1)
+	require.JSONEq(t, `{"type":"ephemeral","ttl":"1h"}`, string(systemBlocks[0].CacheControl))
+}
