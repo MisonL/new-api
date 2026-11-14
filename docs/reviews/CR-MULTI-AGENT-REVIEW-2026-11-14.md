@@ -118,6 +118,23 @@
    `grep -vE '(^|/)(testdata|_[^/]*)/'` 会排除任意以 `_` 开头的目录（实测 `service/_internal/y.go` 被丢弃）。
    当前仓库没有这类目录，且 CI 走 git 分支，所以未暴露；一旦把模块拷出 git 仓库运行就会静默少测。
 
+中继与认证两维新增（同样已读码坐实，未修）：
+
+7. **Bedrock 流式读取绕开取消与超时**：`relay/channel/aws/converse.go:990` 与
+   `relay/channel/aws/relay-aws.go:404` 都是 `for event := range stream.Events()`，ctx 只用于建连，
+   读取阶段不感知客户端断开，也不走 `StreamScannerHandler` 的 `StreamingTimeout`。下游断开后 goroutine 与上游连接
+   要等上游自行结束才释放。Bedrock 渠道需要真实 AWS 才能验证恢复。
+8. **Bedrock Converse 未知 StopReason 让已下发的流变 502**：`converseStopReasonToOpenAI` 的 `default`
+   直接报错（`converse.go:1286-1313`），而 AWS 会持续新增枚举值；内容已完整下发后客户端仍收到 502。
+   Gemini 的同位置对 `OTHER` 是映射而非拒绝，两边口径不一致。修复需要产品决定兜底映射。
+9. **受保护 `/api` 路由接受压缩请求体但不解压计数**：`/api` 组挂了 `RequestBodyIngressLimit`（压缩后字节），
+   没有挂 `DecompressRequestMiddleware`（`router/relay-router.go:15` 只作用于中继路由），
+   而 `gzip.Gzip` 只处理响应方向。非 JSON、带 `Content-Encoding: gzip` 的请求体在 `GetRequestBody` 里按压缩流读入，
+   上限 `MAX_REQUEST_BODY_MB`（默认 128MB）按压缩后计。影响取决于部署是否把该上限调小（隔离环境未设，按默认）。
+10. **`TokenAuthReadOnly` 不做 IP 白名单校验**：`middleware/auth.go:347-407` 只校验 key 存在与用户状态，
+   没有 `getIpLimits` 检查（对照 `TokenAuth` 的 `auth.go:484-498`）。`/api/usage/token/` 与 `/api/log/token`
+   在设置了 IP 白名单的 key 上，仍可从任意 IP 读取用量与日志。
+
 复核后不成立或降级：
 
 - 用户表 `queryKey` 与筛选条件不一致：`status/role/group` 本身就是纯前端列筛选，不参与请求；
