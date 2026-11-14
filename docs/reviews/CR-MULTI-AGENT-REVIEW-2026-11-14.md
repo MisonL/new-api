@@ -131,7 +131,13 @@
    没有挂 `DecompressRequestMiddleware`（`router/relay-router.go:15` 只作用于中继路由），
    而 `gzip.Gzip` 只处理响应方向。非 JSON、带 `Content-Encoding: gzip` 的请求体在 `GetRequestBody` 里按压缩流读入，
    上限 `MAX_REQUEST_BODY_MB`（默认 128MB）按压缩后计。影响取决于部署是否把该上限调小（隔离环境未设，按默认）。
-10. **`TokenAuthReadOnly` 不做 IP 白名单校验**：`middleware/auth.go:347-407` 只校验 key 存在与用户状态，
+10. **Claude 流式 `message_delta` 的 usage 用 `> 0` 守卫**：`relay/channel/claude/relay-claude.go:1311-1332`，
+   上游在 `message_delta` 回传显式 0 时不会覆盖 `message_start` 的值，`Done` 仍被置真，
+   `HandleStreamFinalResponse` 因此不触发补算。原生 Anthropic 的 `message_delta.usage` 只含 `output_tokens`，
+   input/cache 的显式 0 形态主要出现在兼容上游与自建代理；`CompletionTokens` 为 0 时由
+   `HandleStreamFinalResponse` 的 `missingOutputUsage` 在有内容时补算，影响有限。多轮 `[DONE]` 形态的
+   Gemini→Claude usage 丢失需要真实 Gemini 渠道才可验证，未列入。
+11. **`TokenAuthReadOnly` 不做 IP 白名单校验**：`middleware/auth.go:347-407` 只校验 key 存在与用户状态，
    没有 `getIpLimits` 检查（对照 `TokenAuth` 的 `auth.go:484-498`）。`/api/usage/token/` 与 `/api/log/token`
    在设置了 IP 白名单的 key 上，仍可从任意 IP 读取用量与日志。
 
