@@ -30,6 +30,7 @@
 | [CR-PROD-LOG-RETENTION-2026-09-21.md](CR-PROD-LOG-RETENTION-2026-09-21.md) | 正式环境日志保留策略启用与历史日志清理 |
 | [CR-POSTGRES-TUNING-2026-09-21.md](CR-POSTGRES-TUNING-2026-09-21.md) | 正式 PostgreSQL 参数调优评估（未执行） |
 | [CR-DEV-ISOLATED-VERIFY-INDEX.md](CR-DEV-ISOLATED-VERIFY-INDEX.md) | 隔离开发环境验证记录索引（3 次，主次标注） |
+| [CR-DEV-ISOLATED-UPGRADE-2026-11-14.md](CR-DEV-ISOLATED-UPGRADE-2026-11-14.md) | 隔离开发环境用 `f333aa597` 重建：基础镜像补齐、构建与重建命令、build-info 与 HEAD 比对、迁移日志与存量数据核对 |
 | [CR-DEV-LATEST-SOURCE-VERIFY-2026-09-22.md](CR-DEV-LATEST-SOURCE-VERIFY-2026-09-22.md) | 最新源码全量验证；发现 model_mapping 字面量 null 使渠道被静默排除 |
 | [CR-MODEL-MAPPING-NULL-2026-09-22.md](CR-MODEL-MAPPING-NULL-2026-09-22.md) | model_mapping 字面量 null 归一化修复；静默失败补诊断 |
 | [CR-JSON-HELPER-MIGRATION-2026-09-22.md](CR-JSON-HELPER-MIGRATION-2026-09-22.md) | encoding/json 统一迁移至 common 包装；顺带修两处既有吞错 |
