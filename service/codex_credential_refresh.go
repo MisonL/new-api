@@ -51,7 +51,12 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 		return nil, nil, fmt.Errorf("channel type is not Codex")
 	}
 
-	oauthKey, err := parseCodexOAuthKey(strings.TrimSpace(ch.Key))
+	// 刷新是「读凭证 -> 外部换 token -> 写回」的三段式，中间可能有几秒。
+	// 期间管理员可能已经换成另一套凭证：无条件按 id 写回会把新凭证整块覆盖
+	// 成旧账号刷新后的结果，已切换的账号重新变回渠道凭证。写回必须比对原值。
+	originalKey := strings.TrimSpace(ch.Key)
+
+	oauthKey, err := parseCodexOAuthKey(originalKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -91,7 +96,7 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 		return nil, nil, err
 	}
 
-	if err := model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", string(encoded)).Error; err != nil {
+	if err := writeBackCodexCredential(ch.Id, originalKey, string(encoded)); err != nil {
 		return nil, nil, err
 	}
 
@@ -101,4 +106,31 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 	}
 
 	return oauthKey, ch, nil
+}
+
+var errCodexCredentialChangedDuringRefresh = errors.New("codex channel: 凭证在刷新期间已被修改，请重新发起刷新")
+
+// writeBackCodexCredential 只在渠道 key 仍是刷新开始时读到的那一份时才写回。
+// 条件由 SQL 的 WHERE 承担，不依赖先读后判（那是两步，仍有窗口）。
+func writeBackCodexCredential(channelID int, originalKey string, newKey string) error {
+	result := model.DB.Model(&model.Channel{}).
+		Where("id = ? AND key = ?", channelID, originalKey).
+		Update("key", newKey)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	// RowsAffected 为 0 有两种来源：条件没匹配（凭证已被改写）或新值与旧值
+	// 完全相同（MySQL 的「changed rows」语义）。重新读一次区分，避免把
+	// 「token 没变化」误报成冲突。
+	var stored string
+	if err := model.DB.Model(&model.Channel{}).Where("id = ?", channelID).Pluck("key", &stored).Error; err != nil {
+		return err
+	}
+	if stored == originalKey {
+		return nil
+	}
+	return errCodexCredentialChangedDuringRefresh
 }
