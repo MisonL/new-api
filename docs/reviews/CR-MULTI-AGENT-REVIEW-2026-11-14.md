@@ -380,6 +380,21 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | `./scripts/go-test-all.sh -count=1` | 退出码 0，全部包与嵌套模块通过；结尾打印 `skipped 38 test cases: NEW_API_TEST_MYSQL_DSN / NEW_API_TEST_POSTGRES_DSN 未设置` |
 | 反向验证（逐项改回原形态） | 全部按预期失败，见 7.2 表 |
 
+### 7.4.1 隔离开发环境部署（2026-11-15 22:17）
+
+| 检查 | 结果 |
+| --- | --- |
+| `git rev-parse HEAD` | `6e287bf414662b5fd3d7406dc7a21ee3146dbf6d` |
+| 镜像构建 | `scripts/build-docker-local.sh new-api-local:dev`，输出 `commit=6e287bf414662b5fd3d7406dc7a21ee3146dbf6d-dirty`（`-dirty` 来自其他会话的未跟踪 `setting/sensitive_test.go`，不含改动内容） |
+| `docker exec ... /new-api --build-info` | `commit=6e287bf414662b5fd3d7406dc7a21ee3146dbf6d-dirty`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 4.129s`、`main-log-cleanup in 3ms`；NewAPI 自动补列 `ALTER TABLE "top_ups" ADD "requested_quota" bigint NOT NULL DEFAULT 0` 成功（前一次重建的输出），随后重建无报错 |
+| 日志中的 panic/fatal | 0 条 |
+
+补记本节的提交只改文档，不改变镜像内容；因此部署镜像对应的代码提交是 `6e287bf41`，
+其后若出现 docs 提交，`--build-info` 与 HEAD 的差异仅为文档。
+
 ### 7.5 覆盖边界
 
 - 未连接真实 MySQL/PostgreSQL/Redis：三库语义仍按 `NEW_API_TEST_MYSQL_DSN` / `NEW_API_TEST_POSTGRES_DSN` 门控，本轮新增的跳过计数只是让「未覆盖」可见，不构成覆盖。
