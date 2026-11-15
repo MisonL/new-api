@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -255,7 +257,7 @@ func RequestEpay(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "创建订单失败"})
 		return
 	}
-	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 充值订单创建成功 user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f uri=%q params=%q", id, tradeNo, req.PaymentMethod, req.Amount, payMoney, uri, common.GetJsonString(params)))
+	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 充值订单创建成功 user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f uri=%q param_keys=%v", id, tradeNo, req.PaymentMethod, req.Amount, payMoney, uri, lo.Keys(params)))
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": params, "url": uri})
 }
 
@@ -328,7 +330,9 @@ func EpayNotify(c *gin.Context) {
 			return r
 		}, map[string]string{})
 	}
-	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 收到请求 path=%q client_ip=%s method=%s params=%q", c.Request.RequestURI, c.ClientIP(), c.Request.Method, common.GetJsonString(params)))
+	// 验签之前不落参数原文：这个端点匿名可达，错误签名的大载荷会被逐条写进
+	// 日志。只记参数名，既保留排查线索，又不把未经验证的支付载荷留档。
+	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 收到请求 path=%q client_ip=%s method=%s param_count=%d param_keys=%v", c.Request.RequestURI, c.ClientIP(), c.Request.Method, len(params), lo.Keys(params)))
 
 	if len(params) == 0 {
 		logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付 webhook 参数为空 path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
@@ -517,4 +521,13 @@ func AdminCompleteTopUp(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, nil)
+}
+
+// webhookBodySummary 把 webhook 正文压成可以安全落日志的摘要：只有字节数与
+// 内容哈希，不含原文。支付回调端点匿名可达，验签之前落原文等于把日志变成
+// 磁盘/I/O 放大面，并把未经确认的支付载荷原样留档；摘要仍能判断「是不是
+// 同一份载荷」。
+func webhookBodySummary(body []byte) string {
+	sum := sha256.Sum256(body)
+	return fmt.Sprintf("body_bytes=%d body_sha256=%s", len(body), hex.EncodeToString(sum[:6]))
 }

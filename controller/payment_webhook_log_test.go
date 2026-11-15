@@ -22,3 +22,36 @@ func TestPaymentWebhookBodyLogsAreMaskedAndBounded(t *testing.T) {
 		}
 	}
 }
+
+// Waffo 与易支付的回调此前在验签之前就把整份正文/参数写进日志：匿名请求
+// 反复送错误签名即可放大磁盘写入，合法载荷也会未经确认原样留档。这两个文件
+// 不允许再把 bodyStr/params 原文交给日志，只允许摘要（字节数 + 哈希）或参数名。
+func TestWaffoAndEpayWebhookLogsDoNotPersistRawPayload(t *testing.T) {
+	patterns := map[string]*regexp.Regexp{
+		"topup_waffo.go": regexp.MustCompile(`body=%q"[^\n]*(bodyStr)`),
+		"topup.go":       regexp.MustCompile(`params=%q"[^\n]*GetJsonString\(params\)`),
+	}
+	for file, pattern := range patterns {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		if loc := pattern.Find(src); loc != nil {
+			t.Fatalf("%s still logs the raw webhook payload: %s", file, loc)
+		}
+	}
+}
+
+func TestWebhookBodySummaryOmitsPayload(t *testing.T) {
+	body := []byte(`{"card":"4111111111111111","customer":"cus_secret"}`)
+	summary := webhookBodySummary(body)
+	if len(summary) == 0 {
+		t.Fatal("summary must not be empty")
+	}
+	if regexp.MustCompile(`4111|cus_secret`).MatchString(summary) {
+		t.Fatalf("summary must not contain payload content: %s", summary)
+	}
+	if !regexp.MustCompile(`^body_bytes=\d+ body_sha256=[0-9a-f]{12}$`).MatchString(summary) {
+		t.Fatalf("unexpected summary shape: %s", summary)
+	}
+}
