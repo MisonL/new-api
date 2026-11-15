@@ -63,10 +63,27 @@ func (l *InMemoryRateLimiter) Allow(key string, maxRequestNum int, duration int6
 	return now-(*queue)[0] >= duration
 }
 
+// normalizeRateLimit 把后台配置的限流参数钳到安全区间：负数上限会��� make
+// 拿到负容量而 panic，0 或负窗口会让每次请求都通过（限流被静默关闭）。
+func normalizeRateLimit(maxRequestNum int, duration int64) (int, int64) {
+	if maxRequestNum < 1 {
+		maxRequestNum = 1
+	}
+	if duration < 1 {
+		duration = 1
+	}
+	return maxRequestNum, duration
+}
+
 // Request parameter duration's unit is seconds
 func (l *InMemoryRateLimiter) Request(key string, maxRequestNum int, duration int64) bool {
+	maxRequestNum, duration = normalizeRateLimit(maxRequestNum, duration)
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	if l.store == nil {
+		// Init 尚未调用（或测试直接构造零值）时按空存储处理，不能写 nil map。
+		l.store = make(map[string]*[]int64)
+	}
 	// [old <-- new]
 	queue, ok := l.store[key]
 	now := time.Now().Unix()
