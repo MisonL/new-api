@@ -332,6 +332,9 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | `5d8a1241d` | 邀请赠额失败不再记成赠送成功。 |
 | `1b1f84867` | Stripe 回调重放按幂等成功处理，终止 500 无限重试。 |
 | `c1002637a` | `thinking_to_content` 按 choice 分别开闭 think 块，消除多 choice 推理串写。 |
+| `c8b555827` | default 前端 setup 状态请求失败不再写入已检查缓存（否则未初始化实例永久停在登录页）。 |
+| `4e8228b2d` | 升级文档的健康等待与 curl 探针加上限时，失败直接走回滚分支。 |
+| `4f061b44f` | Waffo/易支付回调验签前不再把原文写进日志（改为字节数 + 内容哈希摘要与参数名）。 |
 
 每个修复都带回归用例，并做过反向验证（把修复改回原形态，用例必须失败）：
 
@@ -357,7 +360,7 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 4. Tauri 发布流程无代码签名与 updater；`docker-compose.yml` 默认 `3000:3000` 绑定全部宿主地址（生产部署需反代/防火墙）。
 5. `docs/operations/upgrade-4527d7666-to-0440239e5.md` 的健康等待无超时、`curl` 无连接超时。
 6. 认证侧四项会话世代绑定缺口（桌面 OAuth 绑定跨改密、Passkey 并发写回、零计数 assertion 可重放、2FA pending 不绑定挑战时间）；注销不做服务端吊销（改密已通过 `SessionEpoch` 吊销，注销只清客户端 Cookie）。
-7. 支付 webhook 在验签前把原文落日志（未脱敏、未截断）；匿名请求可放大磁盘写入。
+7. ~~支付 webhook 在验签前把原文落日志~~ 已修（`4f061b44f`，Waffo 与易支付；Creem/Stripe/Pancake 原本已脱敏截断）。
 8. default 前端把 `getSelf` 的完整 setting（含 webhook/gotify/Bark 凭据）写入 `localStorage`。
 9. `RELAY_TIMEOUT=0`（默认）时非流式响应体读取只有字节上限、没有时间上限：上游返回响应头后不结束正文会一直等。是否加默认上限属于产品取舍（长完成请求会被误杀）。
 10. Stripe 报价、订单金额与 `StripePriceId × 数量` 的关系：分组倍率与 TOKENS 换算无法表达为整数 quantity，报价与实际收费仍可能不一致；实收以 webhook 的 `amount_total` 为准，差额进日志。已记录的取舍，未改。
