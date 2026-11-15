@@ -91,3 +91,51 @@ func TestBatchUpdateRequeuesFailedUserDelta(t *testing.T) {
 	require.NoError(t, db.First(&after, user.Id).Error)
 	require.Equal(t, 750, after.Quota)
 }
+
+// 关闭时的最后一批刷盘失败只会把增量放回内存，周期写入器此时已经停止：
+// 这份增量不会再有人消费，重启即永久丢失。此前 FlushBatchUpdates 返回 void，
+// main 无从知道并正常退出；现在必须把「刷盘后仍在内存里的条数」报出来。
+func TestFlushBatchUpdatesReportsPendingDeltasWhenWriteFails(t *testing.T) {
+	resetBatchUpdateStoresForTest()
+	t.Cleanup(resetBatchUpdateStoresForTest)
+
+	// 用独立内存库做失败注入：本包的 TestMain 共用同一个 :memory: 库，删表会
+	// 破坏后续所有用例（AutoMigrate 只在 TestMain 里跑一次）。
+	brokenDB := openTestDB(t, &User{})
+	user := User{
+		Username: "flush_pending_user",
+		Password: "password",
+		Quota:    1000,
+	}
+	require.NoError(t, brokenDB.Create(&user).Error)
+	require.NoError(t, brokenDB.Migrator().DropTable(&User{}))
+
+	previousDB := DB
+	DB = brokenDB
+	t.Cleanup(func() { DB = previousDB })
+
+	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -250)
+	pending := FlushBatchUpdatesReportingPending()
+	require.NotZero(t, pending, "a failed flush must report the deltas still held in memory")
+	require.Equal(t, pending, PendingBatchUpdateCount())
+}
+
+func TestFlushBatchUpdatesReportsZeroAfterSuccessfulFlush(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateStoresForTest()
+	t.Cleanup(resetBatchUpdateStoresForTest)
+
+	user := User{
+		Username: "flush_clean_user",
+		Password: "password",
+		Quota:    1000,
+	}
+	require.NoError(t, DB.Create(&user).Error)
+
+	addNewRecord(BatchUpdateTypeUserQuota, user.Id, -250)
+	require.Zero(t, FlushBatchUpdatesReportingPending())
+
+	var after User
+	require.NoError(t, DB.First(&after, user.Id).Error)
+	require.Equal(t, 750, after.Quota)
+}

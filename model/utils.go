@@ -147,22 +147,41 @@ func addNewRecord(type_ int, id int, value int) {
 // shutdown, so the wait is bounded: the in-flight write carries its own already
 // swapped deltas, and losing them is the same failure as that write failing.
 func FlushBatchUpdates() {
+	_ = FlushBatchUpdatesReportingPending()
+}
+
+// FlushBatchUpdatesReportingPending 与 FlushBatchUpdates 相同，但把「刷盘后仍
+// 留在内存里的增量条数」返回给调用方。关闭流程必须把这个数记成错误：periodic
+// writer 已经停止，留在内存里的增量不会再有人消费，重启即永久丢失，而此前这条
+// 路径是静默的。
+func FlushBatchUpdatesReportingPending() int64 {
 	deadline := time.Now().Add(batchUpdaterStopWaitUpperBound)
 	for {
 		if batchUpdateRunMu.TryLock() {
 			defer batchUpdateRunMu.Unlock()
 			batchUpdateOnce()
-			return
+			return PendingBatchUpdateCount()
 		}
 		if time.Now().After(deadline) {
 			common.SysError(fmt.Sprintf(
 				"flush skipped: previous batch write still running after %s",
 				batchUpdaterStopWaitUpperBound,
 			))
-			return
+			return PendingBatchUpdateCount()
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// PendingBatchUpdateCount 返回当前仍留在内存里的批量增量条数。
+func PendingBatchUpdateCount() int64 {
+	var pending int64
+	for i := 0; i < BatchUpdateTypeCount; i++ {
+		batchUpdateLocks[i].Lock()
+		pending += int64(len(batchUpdateStores[i]))
+		batchUpdateLocks[i].Unlock()
+	}
+	return pending
 }
 
 func batchUpdate() {

@@ -272,7 +272,11 @@ func main() {
 	// Quota charged during the last batch interval is still in memory at this
 	// point. Flushing after Shutdown drains the request path first, so no new
 	// deltas are produced while this write runs. A SIGKILL skips this entirely.
-	model.FlushBatchUpdates()
+	if pending := model.FlushBatchUpdatesReportingPending(); pending > 0 {
+		// 周期写入器已经停止，留在内存里的增量不会再有人消费：重启即永久
+		// 丢失。必须显式报错，而不是让关闭流程看起来正常结束。
+		common.SysError(fmt.Sprintf("batch updates still pending after final flush: %d entries will be lost", pending))
+	}
 	// 看板聚合缓存（CacheQuotaData）只在 DataExportInterval（默认 5 分钟）的
 	// 定时器里落盘；不在这里补一次，重启会丢掉最近一个窗口的聚合。放在
 	// FlushBatchUpdates 之后：请求路径已排空，不会再产生新聚合。
