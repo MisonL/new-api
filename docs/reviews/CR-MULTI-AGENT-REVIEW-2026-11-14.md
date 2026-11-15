@@ -354,7 +354,7 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 
 ### 7.3 复核后记录未改（需要产品决策或超出单点修复）
 
-1. 优雅关闭不等待异步退款与看板聚合生产者（`service/billing_session.go`、`model/utils.go` 批量刷盘）。最后一批刷盘失败只把增量放回内存即退出，账目丢失窗口真实存在；修复需要关闭顺序重构与可恢复记录，未纳入本轮。
+1. 优雅关闭不等待异步退款与看板聚合生产者（`service/billing_session.go`、`model/utils.go` 批量刷盘）。最后一批刷盘失败只把增量放回内存即退出，账目丢失窗口真实存在；本轮只让这条路径显式报错（`fda9f8bd4`），持久化恢复与关闭顺序重构仍未做。
 2. 订阅补充预扣退款不带 request ID（`service/billing_session.go`），跨周期重置后可能少计费；资金结算后 token quota 调整失败仅记日志仍置 settled。
 3. 桌面端退出最多等 10 秒即强杀，而 Go 侧排空默认 120 秒；sidecar 在父进程被 SIGKILL 后可能遗留，下次启动只做端口预检。
 4. Tauri 发布流程无代码签名与 updater；`docker-compose.yml` 默认 `3000:3000` 绑定全部宿主地址（生产部署需反代/防火墙）。
