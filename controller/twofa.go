@@ -437,6 +437,15 @@ func Verify2FALogin(c *gin.Context) {
 		return
 	}
 
+	// 按 pending 用户限制失败次数：单个 IP 的限流挡不住换出口 IP 的暴力尝试。
+	if !twoFAAttemptLimiter.Allow(user.Id) {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "2FA 尝试次数过多，请稍后再试",
+		})
+		return
+	}
+
 	// 获取2FA记录
 	twoFA, err := model.GetTwoFAByUserId(user.Id)
 	if err != nil {
@@ -474,12 +483,14 @@ func Verify2FALogin(c *gin.Context) {
 	}
 
 	if !isValidTOTP && !isValidBackup {
+		twoFAAttemptLimiter.RecordFailure(user.Id)
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "验证码或备用码错误，请重试",
 		})
 		return
 	}
+	twoFAAttemptLimiter.RecordSuccess(user.Id)
 
 	// 2FA验证成功，清理pending会话信息并完成登录。通过标记先于 setupLogin 写入：
 	// 门控在 setupLoginWithResult 内认领它，认领后它就与 id 一起进入同一个会话快照。
