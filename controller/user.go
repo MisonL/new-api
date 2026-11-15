@@ -999,8 +999,41 @@ func CreateUser(c *gin.Context) {
 		DisplayName: user.DisplayName,
 		Role:        user.Role, // 保持管理员设置的角色
 	}
-	if err := cleanUser.Insert(0); err != nil {
-		common.ApiError(c, err)
+	if strings.TrimSpace(user.Email) != "" {
+		cleanUser.Email = strings.TrimSpace(user.Email)
+	}
+	// 与自助注册走同一把身份锁：email 不是唯一索引，并发建号（或与注册并发）
+	// 可以不经过「已存在」检查就写出两个同邮箱账号，之后按邮箱重置密码会因
+	// 多行命中而 fail-closed，这个邮箱就再也无法重置密码。
+	emailLower := strings.ToLower(cleanUser.Email)
+	lockKeys := []string{"register:username:" + strings.ToLower(cleanUser.Username)}
+	if emailLower != "" {
+		lockKeys = append(lockKeys, "register:email:"+emailLower)
+	}
+	createErr := common.WithKeyLocks(c.Request.Context(), lockKeys, registerIdentityLockTimeout, registerIdentityLockTTL, func() error {
+		exist, err := model.CheckUserExistOrDeleted(cleanUser.Username, cleanUser.Email)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errRegistrationIdentityCheckFailed, err)
+		}
+		if exist {
+			return errRegistrationIdentityTaken
+		}
+		return cleanUser.Insert(0)
+	})
+	switch {
+	case createErr == nil:
+	case errors.Is(createErr, errRegistrationIdentityTaken):
+		common.ApiErrorI18n(c, i18n.MsgUserExists)
+		return
+	case errors.Is(createErr, errRegistrationIdentityCheckFailed):
+		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+		common.SysLog(createErr.Error())
+		return
+	case errors.Is(createErr, common.ErrKeyLockTimeout):
+		common.ApiErrorI18n(c, i18n.MsgUserRegisterFailed)
+		return
+	default:
+		common.ApiError(c, createErr)
 		return
 	}
 
