@@ -77,6 +77,12 @@ func AddRedemption(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgRedemptionCountMax)
 		return
 	}
+	// 负额度兑换码是扣款而不是赠额：管理员误填 -1000 就等于发出一张从用户
+	// 余额里扣 1000 的券。前端表单的 min(0) 只保护 UI，API 必须自己拒绝。
+	if redemption.Quota < 0 {
+		common.ApiErrorI18n(c, i18n.MsgRedemptionQuotaInvalid)
+		return
+	}
 	if valid, msg := validateExpiredTime(c, redemption.ExpiredTime); !valid {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": msg})
 		return
@@ -142,6 +148,10 @@ func UpdateRedemption(c *gin.Context) {
 	if statusOnly == "" {
 		if valid, msg := validateExpiredTime(c, redemption.ExpiredTime); !valid {
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": msg})
+			return
+		}
+		if redemption.Quota < 0 {
+			common.ApiErrorI18n(c, i18n.MsgRedemptionQuotaInvalid)
 			return
 		}
 		// If you add more fields, please also update redemption.Update()
