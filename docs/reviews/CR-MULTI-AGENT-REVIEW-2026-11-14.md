@@ -218,6 +218,24 @@ Stripe 促销码入账口径、Waffo 币种语义（待产品确定）、日志�
 `scripts/go-test-all-filter.test.sh` 通过；隔离开发环境用 `830e57d6e` 重建，`--build-info` 与 HEAD 一致，
 healthy、restart 0、`/api/status` 200、迁移 `main in 765ms` 无报错。
 
+### 2.12 支付口径决定（2026-11-15）
+
+用户授权由我决定两项待决口径，按「用户得到的额度不超过其实际支付」的原则落地：
+
+- **Stripe 按实收入账**：订单记录 `Money` 改为与网关同口径的报价（`getStripePayMoney`：
+  `StripeUnitPrice`、分组倍率、展示折扣、TOKENS 换算），此前漏掉单元价与折扣。
+  Webhook 把 `amount_total`（最小货币单位）换算成美元后入账：实收低于订单按实收，
+  高于订单按订单并留警告日志；金额缺失或币种不是 USD 时回退按订单金额入账并留日志。
+  - 边界：Stripe 促销码现在的效果是「付得少，到账也少」；如果希望促销码直接增发额度，
+    需要把折扣额度写进订单并在入账时区分「网关折扣」与「实收」，这属于产品策略。
+  - 金额换算逻辑：`stripePaidAmountUSD` 只接受 USD，其他币种回退订单金额，不做隐式汇率。
+- **Waffo 币种固定 USD**：`getWaffoCurrency` 恒返回 USD，订单金额是美元也能被正确理解。
+  前端两套界面的币种输入框原本就是 disabled，配置值不再影响下单币种。
+
+判别用例：`TestRechargeWithPaidAmountCreditsActualPayment`（修复前按订单金额入账）、
+`…CapsOverPaymentAtOrderTotal`、`…CreditsNothingForZeroPayment`、`TestStripePaidAmountUSD`、
+`TestWaffoOrderCurrencyIsAlwaysUSD`（修复前配置 CNY 时返回 CNY）、`TestFormatWaffoAmountForUSD`。
+
 ## 3. 复核后推翻或无需修改
 
 | 结论 | 复核 |
