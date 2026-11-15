@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1006,7 +1007,7 @@ func converseStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 		}
 	}
 	if watchErr := watchdog.stop(); watchErr != nil {
-		return apitypes.NewOpenAIError(fmt.Errorf("AWS ConverseStream event stream: %w", watchErr), apitypes.ErrorCodeBadResponseBody, http.StatusBadGateway), state.Usage
+		return converseStreamWatchdogError(info, watchErr, state.Usage)
 	}
 	if err := stream.Err(); err != nil {
 		return apitypes.NewOpenAIError(fmt.Errorf("AWS ConverseStream event stream: %w", err), apitypes.ErrorCodeBadResponseBody, http.StatusBadGateway), state.Usage
@@ -1018,6 +1019,17 @@ func converseStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 // 到达这里的成功路径必然见过 message_start 与 message_stop（Claude 还要求 metadata），
 // 因此终止标记为真；没有这一记录时，健康流会以零值 EndReason 结束，被
 // classifyStreamStatus 记成 "error"，渠道健康探针也永远无法标记成功。
+// converseStreamWatchdogError 把看门狗结束流的原因映射成结果。客户端主动断开
+// 不是上游故障：记录 client_gone 并返回 nil 错误，否则渠道健康探针会把每次断连
+// 都记成上游错误。
+func converseStreamWatchdogError(info *relaycommon.RelayInfo, watchErr error, usage *dto.Usage) (*apitypes.NewAPIError, *dto.Usage) {
+	if info != nil && info.StreamStatus != nil && errors.Is(watchErr, context.Canceled) {
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, watchErr)
+		return nil, usage
+	}
+	return apitypes.NewOpenAIError(fmt.Errorf("AWS ConverseStream event stream: %w", watchErr), apitypes.ErrorCodeBadResponseBody, http.StatusBadGateway), usage
+}
+
 func finishConverseStream(c *gin.Context, info *relaycommon.RelayInfo, state *converseStreamState, isClaude bool) (*apitypes.NewAPIError, *dto.Usage) {
 	if !state.MessageStarted {
 		return apitypes.NewOpenAIError(fmt.Errorf("AWS ConverseStream ended without message_start"), apitypes.ErrorCodeBadResponseBody, http.StatusBadGateway), state.Usage
