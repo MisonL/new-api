@@ -389,6 +389,20 @@ func HardDeleteUserById(id int) error {
 // maintained with SQL-level relative updates: a full-row DB.Save would write
 // the pre-read snapshot back and revert any settlement (quota = quota - ?)
 // that landed between the read and the write.
+// creditInviteeQuota 发放「使用邀请码注册」赠额。失败必须显式记录：此前
+// 错误被 `_ =` 丢弃、日志照样写「使用邀请码赠送 X」，用户实际一分没拿到，
+// 而这条赠送没有任何自动补发路径。
+func creditInviteeQuota(userId int, inviterId int) {
+	if inviterId == 0 || common.QuotaForInvitee <= 0 {
+		return
+	}
+	if err := IncreaseUserQuota(userId, common.QuotaForInvitee, true); err != nil {
+		common.SysError(fmt.Sprintf("failed to credit invitee %d with %d quota: %s", userId, common.QuotaForInvitee, err.Error()))
+		return
+	}
+	RecordLog(userId, LogTypeSystem, fmt.Sprintf("使用邀请码赠送 %s", logger.LogQuota(common.QuotaForInvitee)))
+}
+
 func inviteUser(inviterId int) (err error) {
 	if inviterId == 0 {
 		return errors.New("id 为空！")
@@ -500,10 +514,7 @@ func (user *User) Insert(inviterId int) error {
 		RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("新用户注册赠送 %s", logger.LogQuota(common.QuotaForNewUser)))
 	}
 	if inviterId != 0 {
-		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
-			RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("使用邀请码赠送 %s", logger.LogQuota(common.QuotaForInvitee)))
-		}
+		creditInviteeQuota(user.Id, inviterId)
 		if common.QuotaForInviter > 0 {
 			//_ = IncreaseUserQuota(inviterId, common.QuotaForInviter)
 			RecordLog(inviterId, LogTypeSystem, fmt.Sprintf("邀请用户赠送 %s", logger.LogQuota(common.QuotaForInviter)))
@@ -564,10 +575,7 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 		RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("新用户注册赠送 %s", logger.LogQuota(common.QuotaForNewUser)))
 	}
 	if inviterId != 0 {
-		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
-			RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("使用邀请码赠送 %s", logger.LogQuota(common.QuotaForInvitee)))
-		}
+		creditInviteeQuota(user.Id, inviterId)
 		if common.QuotaForInviter > 0 {
 			RecordLog(inviterId, LogTypeSystem, fmt.Sprintf("邀请用户赠送 %s", logger.LogQuota(common.QuotaForInviter)))
 			if err := inviteUser(inviterId); err != nil {
