@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
@@ -80,4 +81,21 @@ func TestAllowFallsBackToEvalAfterScriptFlush(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, exists, 1)
 	assert.True(t, exists[0])
+}
+
+// 令牌桶的 key 只由用户与分组组成，按用户增长；没有 TTL 时每个用户都会在
+// Redis 里留下一个永久的 hash，内存随注册用户数线性增长。
+func TestAllowSetsBucketExpiry(t *testing.T) {
+	ctx := context.Background()
+	redisServer, redisClient := useLimiterMiniRedis(t)
+
+	redisLimiter := New(ctx, redisClient)
+	allowed, err := redisLimiter.Allow(ctx, "rateLimit:ttl-probe", WithCapacity(10), WithRate(1), WithRequested(1))
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	ttl := redisServer.TTL("rateLimit:ttl-probe")
+	require.Greater(t, ttl, time.Duration(0), "token bucket keys must expire")
+	// 填满一个空桶需要 capacity/rate 秒；TTL 必须覆盖这段时间。
+	require.GreaterOrEqual(t, ttl, 10*time.Second)
 }
