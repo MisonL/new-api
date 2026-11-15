@@ -22,14 +22,14 @@ func TestRecordTaskBillingLogUpdatesQuotaData(t *testing.T) {
 		DB, LOG_DB = previousDB, previousLogDB
 		common.DataExportEnabled = previousExport
 		CacheQuotaDataLock.Lock()
-		CacheQuotaData = map[string]*QuotaData{}
+		CacheQuotaData = map[quotaDataBucketKey]*QuotaData{}
 		CacheQuotaDataLock.Unlock()
 	})
 
 	require.NoError(t, db.Create(&User{Id: 71, Username: "task-log-user", Status: common.UserStatusEnabled}).Error)
 
 	CacheQuotaDataLock.Lock()
-	CacheQuotaData = map[string]*QuotaData{}
+	CacheQuotaData = map[quotaDataBucketKey]*QuotaData{}
 	CacheQuotaDataLock.Unlock()
 
 	RecordTaskBillingLog(RecordTaskBillingLogParams{
@@ -73,11 +73,11 @@ func TestRecordTaskBillingLogRefundSkipsQuotaData(t *testing.T) {
 	})
 
 	CacheQuotaDataLock.Lock()
-	CacheQuotaData = map[string]*QuotaData{}
+	CacheQuotaData = map[quotaDataBucketKey]*QuotaData{}
 	CacheQuotaDataLock.Unlock()
 	t.Cleanup(func() {
 		CacheQuotaDataLock.Lock()
-		CacheQuotaData = map[string]*QuotaData{}
+		CacheQuotaData = map[quotaDataBucketKey]*QuotaData{}
 		CacheQuotaDataLock.Unlock()
 	})
 

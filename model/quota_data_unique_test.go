@@ -64,7 +64,7 @@ func TestSaveQuotaDataCacheUpsertsBucket(t *testing.T) {
 	t.Cleanup(func() {
 		DB = previousDB
 		CacheQuotaDataLock.Lock()
-		CacheQuotaData = map[string]*QuotaData{}
+		CacheQuotaData = map[quotaDataBucketKey]*QuotaData{}
 		CacheQuotaDataLock.Unlock()
 	})
 	require.NoError(t, migrateQuotaDataUniqueIndex())
@@ -74,7 +74,7 @@ func TestSaveQuotaDataCacheUpsertsBucket(t *testing.T) {
 	}).Error)
 
 	CacheQuotaDataLock.Lock()
-	CacheQuotaData["3-u3-m3-3600"] = &QuotaData{
+	CacheQuotaData[quotaDataBucketKey{userId: 3, username: "u3", modelName: "m3", createdAt: 3600}] = &QuotaData{
 		UserID: 3, Username: "u3", ModelName: "m3", CreatedAt: 3600, Count: 2, Quota: 30, TokenUsed: 5,
 	}
 	CacheQuotaDataLock.Unlock()
@@ -176,4 +176,32 @@ func TestMigrateDBMergesQuotaDataDuplicatesBeforeUniqueIndex(t *testing.T) {
 	require.Equal(t, 20, rows[0].Quota)
 	require.Equal(t, 8, rows[0].TokenUsed)
 	require.True(t, db.Migrator().HasIndex(&QuotaData{}, quotaDataBucketIndex))
+}
+
+// 小时桶的内存键必须是四个维度本身。此前用连字符拼字符串：用户 foo-bar
+// 的模型 baz 与用户 foo 的模型 bar-baz 生成同一个键 "17-foo-bar-baz-7200"，
+// 同一刷盘窗口内两笔用量并进一个桶，模型与用户名维度记错（总额仍累加）。
+func TestLogQuotaDataCacheKeepsHyphenatedDimensionsApart(t *testing.T) {
+	CacheQuotaDataLock.Lock()
+	previousCache := CacheQuotaData
+	CacheQuotaData = map[quotaDataBucketKey]*QuotaData{}
+	CacheQuotaDataLock.Unlock()
+	t.Cleanup(func() {
+		CacheQuotaDataLock.Lock()
+		CacheQuotaData = previousCache
+		CacheQuotaDataLock.Unlock()
+	})
+
+	LogQuotaData(17, "foo-bar", "baz", 100, 7200, 10)
+	LogQuotaData(17, "foo", "bar-baz", 200, 7200, 20)
+
+	CacheQuotaDataLock.Lock()
+	defer CacheQuotaDataLock.Unlock()
+	require.Len(t, CacheQuotaData, 2, "different (username, model) pairs must not share a bucket")
+
+	seen := map[string]int{}
+	for _, bucket := range CacheQuotaData {
+		seen[bucket.Username+"/"+bucket.ModelName] = bucket.Quota
+	}
+	require.Equal(t, map[string]int{"foo-bar/baz": 100, "foo/bar-baz": 200}, seen)
 }

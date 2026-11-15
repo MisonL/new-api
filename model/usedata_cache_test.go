@@ -16,12 +16,12 @@ func TestSaveQuotaDataCacheKeepsFailedEntries(t *testing.T) {
 	t.Cleanup(func() {
 		DB = previous
 		CacheQuotaDataLock.Lock()
-		CacheQuotaData = make(map[string]*QuotaData)
+		CacheQuotaData = make(map[quotaDataBucketKey]*QuotaData)
 		CacheQuotaDataLock.Unlock()
 	})
 
 	CacheQuotaDataLock.Lock()
-	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaData = make(map[quotaDataBucketKey]*QuotaData)
 	CacheQuotaDataLock.Unlock()
 
 	LogQuotaData(1, "alice", "gpt-4", 100, 3600, 10)

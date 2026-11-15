@@ -116,11 +116,21 @@ func UpdateQuotaData() {
 	}
 }
 
-var CacheQuotaData = make(map[string]*QuotaData)
+var CacheQuotaData = make(map[quotaDataBucketKey]*QuotaData)
 var CacheQuotaDataLock = sync.Mutex{}
 
+// quotaDataBucketKey 用小时桶的四个维度直接做 map key。此前用连字符拼成
+// 字符串：用户 foo-bar 的模型 baz 与用户 foo 的模型 bar-baz 生成同一个键，
+// 同一刷盘窗口内两笔用量会被并进同一个桶，总额虽在，模型与用户名维度记错。
+type quotaDataBucketKey struct {
+	userId    int
+	username  string
+	modelName string
+	createdAt int64
+}
+
 func logQuotaDataCache(userId int, username string, modelName string, quota int, createdAt int64, tokenUsed int) {
-	key := fmt.Sprintf("%d-%s-%s-%d", userId, username, modelName, createdAt)
+	key := quotaDataBucketKey{userId: userId, username: username, modelName: modelName, createdAt: createdAt}
 	quotaData, ok := CacheQuotaData[key]
 	if ok {
 		quotaData.Count += 1
@@ -161,7 +171,7 @@ func SaveQuotaDataCache() {
 	if size == 0 {
 		return
 	}
-	saved := make(map[string]*QuotaData, size)
+	saved := make(map[quotaDataBucketKey]*QuotaData, size)
 	for key, quotaData := range CacheQuotaData {
 		// 直接 upsert：先查再插在两个进程同时刷同一个小时桶时都会查不到行、
 		// 都执行 INSERT，落出两行重复聚合；此后 UPDATE 同时命中两行，看板
