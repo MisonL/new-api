@@ -724,6 +724,12 @@ func validateOptionValue(key string, value string) error {
 	case "InviteRebateRate":
 		_, err := normalizeInviteRebateRate(value)
 		return err
+	case "checkin_setting.min_quota", "checkin_setting.max_quota":
+		// 签到奖励直接加到用户 quota 上：负值是扣钱，min > max 会让实际发放
+		// 退化成固定 min。ConfigManager 对整数字段本身不做非负校验，前端
+		// 表单的 min(0) 也只保护 UI。
+		_, err := operation_setting.NormalizeCheckinQuota(strings.TrimPrefix(key, "checkin_setting."), value)
+		return err
 	case "general_setting.channel_health_enabled":
 		_, err := operation_setting.NormalizeChannelHealthEnabled(value)
 		return err
