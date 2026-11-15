@@ -53,10 +53,10 @@ func getWaffoUserEmail(user *model.User) string {
 	return fmt.Sprintf("%d@examples.com", user.Id)
 }
 
+// getWaffoCurrency 固定返回 USD。订单金额由 getWaffoPayMoney 换算成美元，
+// 币种若跟随 WaffoCurrency 配置变化，网关会按该币种理解这个美元数值，
+// 实收与入账就失去对应关系；跨币种计价需要单独的换算规则，这里不做隐式近似。
 func getWaffoCurrency() string {
-	if setting.WaffoCurrency != "" {
-		return setting.WaffoCurrency
-	}
 	return "USD"
 }
 
