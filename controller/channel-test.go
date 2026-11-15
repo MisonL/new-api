@@ -1394,6 +1394,12 @@ func testAllChannels(notify bool) error {
 	testAllChannelsLock.Unlock()
 	channels, getChannelErr := model.GetAllChannels(0, 0, true, false)
 	if getChannelErr != nil {
+		// 运行标记在查库前就置位，清理它的 defer 只在下面的 gopool 闭包里。
+		// 这里直接返回会让标记永久为 true：数据库恢复后自动与手动全量测试
+		// 都只会得到「测试已在运行中」，直到进程重启。
+		testAllChannelsLock.Lock()
+		testAllChannelsRunning = false
+		testAllChannelsLock.Unlock()
 		return getChannelErr
 	}
 	var disableThreshold = int64(common.ChannelDisableThreshold * 1000)
@@ -1485,8 +1491,13 @@ func AutomaticallyTestChannels() {
 				time.Sleep(time.Duration(int(math.Round(frequency))) * time.Minute)
 				common.SysLog(fmt.Sprintf("automatically test channels with interval %f minutes", frequency))
 				common.SysLog("automatically testing all channels")
-				_ = testAllChannels(false)
-				common.SysLog("automatically channel test finished")
+				if err := testAllChannels(false); err != nil {
+					// 调度器此前把错误整个丢掉还照打 finished：巡检停止（例如
+					// 运行标记未释放）在日志里完全看不出来。
+					common.SysError("automatically channel test failed: " + err.Error())
+				} else {
+					common.SysLog("automatically channel test finished")
+				}
 				if !operation_setting.MonitorSettingSnapshot().AutoTestChannelEnabled {
 					break
 				}
