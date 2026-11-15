@@ -1,0 +1,106 @@
+package model
+
+import (
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/stretchr/testify/require"
+)
+
+// TOKENS 模式下前端提交的是 token 数量，而订单 Amount 是 int64 美元。
+// 750000 tokens 折算成 1.50 美元会被截断成 1，入账只剩 500000 tokens：
+// 用户付了 1.50 美元却少拿 250000。订单必须记录精确额度，回调按它入账。
+func TestTopUpQuotaForDisplayAmountTokensModeKeepsFullAmount(t *testing.T) {
+	previousQuota := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	previousDisplay := operation_setting.GetQuotaDisplayType()
+	t.Cleanup(func() {
+		common.QuotaPerUnit = previousQuota
+		operation_setting.GetGeneralSetting().QuotaDisplayType = previousDisplay
+	})
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+
+	require.EqualValues(t, 750000, TopUpQuotaForDisplayAmount(750000))
+	require.EqualValues(t, 1, TopUpQuotaForDisplayAmount(1))
+	require.EqualValues(t, 0, TopUpQuotaForDisplayAmount(0))
+}
+
+func TestTopUpQuotaForDisplayAmountCurrencyModeScalesByQuotaPerUnit(t *testing.T) {
+	previousQuota := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	previousDisplay := operation_setting.GetQuotaDisplayType()
+	t.Cleanup(func() {
+		common.QuotaPerUnit = previousQuota
+		operation_setting.GetGeneralSetting().QuotaDisplayType = previousDisplay
+	})
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+
+	require.EqualValues(t, 2*500000, TopUpQuotaForDisplayAmount(2))
+}
+
+// 回调入账必须用订单记录的精确额度：TOKENS 模式下 750000 tokens 的订单
+// 实付 1.50 美元、Amount 落库为 750000，入账就是 750000 tokens。
+func TestRechargeEpayCreditsRequestedQuotaInTokensMode(t *testing.T) {
+	setupTopUpPaymentSecurityTestDB(t)
+	previousQuota := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	previousDisplay := operation_setting.GetQuotaDisplayType()
+	t.Cleanup(func() {
+		common.QuotaPerUnit = previousQuota
+		operation_setting.GetGeneralSetting().QuotaDisplayType = previousDisplay
+	})
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+
+	user := User{Username: "epay-tokens-user", Password: "Password123!", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(&user).Error)
+
+	topUp := &TopUp{
+		UserId:          user.Id,
+		Amount:          750000,
+		RequestedQuota:  TopUpQuotaForDisplayAmount(750000),
+		Money:           1.5,
+		TradeNo:         "epay-tokens-" + t.Name(),
+		PaymentMethod:   "alipay",
+		PaymentProvider: PaymentProviderEpay,
+		CreateTime:      common.GetTimestamp(),
+		Status:          common.TopUpStatusPending,
+	}
+	require.NoError(t, topUp.Insert())
+
+	require.NoError(t, RechargeEpay(topUp.TradeNo, "127.0.0.1"))
+	require.EqualValues(t, 750000, rechargeQuotaForTest(t, user.Id),
+		"tokens-mode topup must credit the requested token amount, not a truncated dollar conversion")
+}
+
+// 该列上线前创建的历史订单没有 RequestedQuota，只能按 Amount 还原；
+// 这条退路必须保持原语义，避免升级后老订单入账金额变化。
+func TestRechargeEpayFallsBackToAmountForLegacyOrders(t *testing.T) {
+	setupTopUpPaymentSecurityTestDB(t)
+	previousQuota := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	previousDisplay := operation_setting.GetQuotaDisplayType()
+	t.Cleanup(func() {
+		common.QuotaPerUnit = previousQuota
+		operation_setting.GetGeneralSetting().QuotaDisplayType = previousDisplay
+	})
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+
+	user := User{Username: "epay-legacy-user", Password: "Password123!", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(&user).Error)
+
+	topUp := &TopUp{
+		UserId:          user.Id,
+		Amount:          3,
+		Money:           3,
+		TradeNo:         "epay-legacy-" + t.Name(),
+		PaymentMethod:   "alipay",
+		PaymentProvider: PaymentProviderEpay,
+		CreateTime:      common.GetTimestamp(),
+		Status:          common.TopUpStatusPending,
+	}
+	require.NoError(t, topUp.Insert())
+
+	require.NoError(t, RechargeEpay(topUp.TradeNo, "127.0.0.1"))
+	require.EqualValues(t, 3*500000, rechargeQuotaForTest(t, user.Id))
+}

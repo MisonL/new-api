@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,6 +16,10 @@ func TestStripeOrderMoneyMatchesChargedPrice(t *testing.T) {
 	previousUnitPrice := setting.StripeUnitPrice
 	setting.StripeUnitPrice = 8
 	t.Cleanup(func() { setting.StripeUnitPrice = previousUnitPrice })
+	// 默认分组倍率在未配置时回退 1 并打 SysError，测试里显式钉住，避免噪音。
+	previousRatio := common.GetTopupGroupRatio("default")
+	t.Cleanup(func() { _ = common.UpdateTopupGroupRatioByJSONString(`{"default":` + strconv.FormatFloat(previousRatio, 'f', -1, 64) + `}`) })
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1.3}`))
 
 	for _, amount := range []int64{10, 50} {
 		got := getStripePayMoney(float64(amount), "default")

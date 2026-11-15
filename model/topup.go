@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -23,9 +24,14 @@ type TopUp struct {
 	ExternalOrderID string `json:"external_order_id" gorm:"type:varchar(255);index"`
 	PaymentMethod   string `json:"payment_method" gorm:"type:varchar(50)"`
 	PaymentProvider string `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64  `json:"create_time"`
-	CompleteTime    int64  `json:"complete_time"`
-	Status          string `json:"status"`
+	// RequestedQuota 是下单时承诺发放的额度（已按展示单位换算成 quota）。
+	// TOKENS 模式下 Amount 到货币的换算是有损的（int64 美元），只靠
+	// Amount × QuotaPerUnit 入账会把 750000 tokens 变成 500000；回调用这个
+	// 精确值入账。0 表示该列上线前创建的历史订单，按 Amount 换算还原。
+	RequestedQuota int64  `json:"-" gorm:"not null;default:0"`
+	CreateTime     int64  `json:"create_time"`
+	CompleteTime   int64  `json:"complete_time"`
+	Status         string `json:"status"`
 }
 
 const (
@@ -153,6 +159,31 @@ func UpdatePendingTopUpPaymentMethod(tradeNo string, expectedPaymentProvider str
 	return query.Update("payment_method", paymentMethod).Error
 }
 
+// TopUpQuotaForDisplayAmount 把前端提交的充值数量（按系统展示单位：
+// 货币数量或 token 数量）换算成入账额度。下单时必须把结果写进订单的
+// RequestedQuota，回调入账只认这个精确值。
+func TopUpQuotaForDisplayAmount(amount int64) int64 {
+	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+		if amount <= 0 {
+			return 0
+		}
+		return amount
+	}
+	return int64(decimal.NewFromInt(amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
+}
+
+// topUpQuotaToCredit 返回订单应发放的额度。RequestedQuota 为 0 的是新增该列
+// 之前创建的历史订单，只能按 Amount（货币数量）× QuotaPerUnit 还原。
+func topUpQuotaToCredit(topUp *TopUp) int64 {
+	if topUp == nil {
+		return 0
+	}
+	if topUp.RequestedQuota > 0 {
+		return topUp.RequestedQuota
+	}
+	return int64(decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
+}
+
 func Recharge(referenceId string, customerId string, callerIp string) (err error) {
 	return RechargeWithPaidAmount(referenceId, customerId, callerIp, -1)
 }
@@ -271,9 +302,7 @@ func RechargeEpay(tradeNo string, callerIp string) (err error) {
 			return errors.New("充值订单状态错误")
 		}
 
-		dAmount := decimal.NewFromInt(topUp.Amount)
-		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		quotaToAdd = int(dAmount.Mul(dQuotaPerUnit).IntPart())
+		quotaToAdd = int(topUpQuotaToCredit(topUp))
 		if quotaToAdd <= 0 {
 			return errors.New("无效的充值额度")
 		}
@@ -514,9 +543,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 			quotaToAdd = int(decimal.NewFromFloat(topUp.Money).Mul(dQuotaPerUnit).IntPart())
 		} else {
-			dAmount := decimal.NewFromInt(topUp.Amount)
-			dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-			quotaToAdd = int(dAmount.Mul(dQuotaPerUnit).IntPart())
+			quotaToAdd = int(topUpQuotaToCredit(topUp))
 		}
 		if quotaToAdd <= 0 {
 			return errors.New("无效的充值额度")
@@ -687,9 +714,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return errors.New("充值订单状态错误")
 		}
 
-		dAmount := decimal.NewFromInt(topUp.Amount)
-		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		quotaToAdd = int(dAmount.Mul(dQuotaPerUnit).IntPart())
+		quotaToAdd = int(topUpQuotaToCredit(topUp))
 		if quotaToAdd <= 0 {
 			return errors.New("无效的充值额度")
 		}
@@ -764,7 +789,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return errors.New("充值订单状态错误")
 		}
 
-		quotaToAdd = int(decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
+		quotaToAdd = int(topUpQuotaToCredit(topUp))
 		if quotaToAdd <= 0 {
 			return errors.New("无效的充值额度")
 		}

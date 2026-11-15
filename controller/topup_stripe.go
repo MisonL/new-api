@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
 	"github.com/stripe/stripe-go/v81/webhook"
@@ -71,8 +72,8 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("充值数量不能小于 %d", getStripeMinTopup()), "data": 10})
 		return
 	}
-	if req.Amount > 10000 {
-		c.JSON(http.StatusOK, gin.H{"message": "充值数量不能大于 10000", "data": 10})
+	if req.Amount > getStripeMaxTopup() {
+		c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("充值数量不能大于 %d", getStripeMaxTopup()), "data": 10})
 		return
 	}
 
@@ -93,9 +94,9 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "获取用户分组失败"})
 		return
 	}
-	// 订单金额必须与网关实际收费口径一致：此前 Money 只乘了分组倍率，
-	// 漏掉 StripeUnitPrice、展示折扣与 TOKENS 换算，与 Stripe 的收费不一致。
-	chargedMoney := getStripePayMoney(float64(req.Amount), group)
+	// 订单金额取网关实际收费口径：genStripeLink 只收 StripePriceId × 数量，
+	// 不扣后台配置的 AmountDiscount，订单里也不能扣。
+	chargedMoney := getStripeGatewayPrice(req.Amount, group)
 
 	reference := fmt.Sprintf("new-api-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
 	referenceId := "ref_" + common.Sha1([]byte(reference))
@@ -450,6 +451,35 @@ func getStripePayMoney(amount float64, group string) float64 {
 	}
 	payMoney := amount * setting.StripeUnitPrice * topupGroupRatio * discount
 	return payMoney
+}
+
+// getStripeGatewayPrice 是 Stripe 实际收取的金额：genStripeLink 只按
+// StripePriceId × 数量收费，不读取后台配置的 AmountDiscount。订单金额必须
+// 用这个口径，否则配置了折扣时用户按原价付款、系统只按折后价入账。
+func getStripeGatewayPrice(amount int64, group string) float64 {
+	topupGroupRatio := common.GetTopupGroupRatio(group)
+	if topupGroupRatio == 0 {
+		topupGroupRatio = 1
+	}
+	baseAmount := float64(amount)
+	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+		baseAmount = baseAmount / common.QuotaPerUnit
+	}
+	return baseAmount * setting.StripeUnitPrice * topupGroupRatio
+}
+
+// stripeMaxTopupCurrency 是单笔充值的上限（货币数量）。
+const stripeMaxTopupCurrency int64 = 10000
+
+// getStripeMaxTopup 与 getStripeMinTopup 同口径：TOKENS 模式下前端提交的是
+// token 数量，上限必须一起换算。此前只换算了最小值，500000 的下限配上 10000
+// 的上限让 TOKENS 模式下任何一笔 Stripe 充值都被拒绝。
+func getStripeMaxTopup() int64 {
+	maxTopup := stripeMaxTopupCurrency
+	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+		return int64(decimal.NewFromInt(maxTopup).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
+	}
+	return maxTopup
 }
 
 func getStripeMinTopup() int64 {
