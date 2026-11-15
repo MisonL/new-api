@@ -151,6 +151,8 @@ func StartDesktopOAuth(c *gin.Context) {
 	})
 }
 
+const desktopOAuthRequestGoneMessage = "桌面端 OAuth 登录请求不存在或已过期"
+
 func PollDesktopOAuth(c *gin.Context) {
 	handoffToken := strings.TrimSpace(c.Query("handoff_token"))
 	if handoffToken == "" {
@@ -174,11 +176,11 @@ func PollDesktopOAuth(c *gin.Context) {
 		return
 	}
 	if !found {
-		common.ApiErrorMsg(c, "桌面端 OAuth 登录请求不存在或已过期")
+		common.ApiErrorMsg(c, desktopOAuthRequestGoneMessage)
 		return
 	}
 	if request.ErrorMessage != "" {
-		if _, _, consumeErr := consumeDesktopOAuthRequest(handoffToken); consumeErr != nil {
+		if _, consumed, consumeErr := consumeDesktopOAuthRequest(handoffToken); consumeErr != nil {
 			if isDesktopOAuthStoreUnavailableError(consumeErr) {
 				c.JSON(http.StatusServiceUnavailable, gin.H{
 					"success": false,
@@ -187,6 +189,9 @@ func PollDesktopOAuth(c *gin.Context) {
 				return
 			}
 			common.ApiError(c, consumeErr)
+			return
+		} else if !consumed {
+			common.ApiErrorMsg(c, desktopOAuthRequestGoneMessage)
 			return
 		}
 		common.ApiErrorMsg(c, request.ErrorMessage)
@@ -207,7 +212,12 @@ func PollDesktopOAuth(c *gin.Context) {
 		return
 	}
 
-	if _, _, err := consumeDesktopOAuthRequest(handoffToken); err != nil {
+	// 一次性领取必须认 found：并发的多个 poll 会读到同一份 completed 快照，
+	// 但只有一个能真正消费。抢输的那些必须停止，不能继续用快照签发会话，
+	// 否则一次浏览器确认可以换出多个会话（或 2FA 挑战）。入账一律使用
+	// 消费返回的记录，而不是消费前读到的快照。
+	consumed, found, err := consumeDesktopOAuthRequest(handoffToken)
+	if err != nil {
 		if isDesktopOAuthStoreUnavailableError(err) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"success": false,
@@ -218,6 +228,11 @@ func PollDesktopOAuth(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if !found {
+		common.ApiErrorMsg(c, desktopOAuthRequestGoneMessage)
+		return
+	}
+	request = consumed
 	if request.Mode == desktopOAuthModeBind {
 		common.ApiSuccess(c, gin.H{
 			"status": "completed",
