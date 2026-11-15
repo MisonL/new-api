@@ -12,20 +12,20 @@ import (
 )
 
 type TopUp struct {
-	Id              int     `json:"id"`
-	UserId          int     `json:"user_id" gorm:"index"`
-	Amount          int64   `json:"amount"`
-	Money           float64 `json:"money"`
-	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255)"`
+	Id      int     `json:"id"`
+	UserId  int     `json:"user_id" gorm:"index"`
+	Amount  int64   `json:"amount"`
+	Money   float64 `json:"money"`
+	TradeNo string  `json:"trade_no" gorm:"unique;type:varchar(255)"`
 	// ExternalOrderID 是支付网关自己生成的订单号（如 Waffo Pancake 的
 	// checkout orderId）。回调只带外部单号，创建会话后必须把映射落库，
 	// 否则回调查不到本地订单，已付款的充值永远不会入账。
-	ExternalOrderID string  `json:"external_order_id" gorm:"type:varchar(255);index"`
-	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64   `json:"create_time"`
-	CompleteTime    int64   `json:"complete_time"`
-	Status          string  `json:"status"`
+	ExternalOrderID string `json:"external_order_id" gorm:"type:varchar(255);index"`
+	PaymentMethod   string `json:"payment_method" gorm:"type:varchar(50)"`
+	PaymentProvider string `json:"payment_provider" gorm:"type:varchar(50);default:''"`
+	CreateTime      int64  `json:"create_time"`
+	CompleteTime    int64  `json:"complete_time"`
+	Status          string `json:"status"`
 }
 
 const (
@@ -154,6 +154,16 @@ func UpdatePendingTopUpPaymentMethod(tradeNo string, expectedPaymentProvider str
 }
 
 func Recharge(referenceId string, customerId string, callerIp string) (err error) {
+	return RechargeWithPaidAmount(referenceId, customerId, callerIp, -1)
+}
+
+// RechargeWithPaidAmount 完成 Stripe 充值入账。paidAmount 是支付网关确认的
+// 实收金额，负数表示调用方没有提供、按订单金额入账。
+//
+// 促销码会让实收低于订单金额：按订单金额入账等于零支付换全额额度，所以
+// 实收更少时按实收换算。实收更多（例如上游多收）时不发放超过订单承诺的
+// 额度，差额需要人工处理。
+func RechargeWithPaidAmount(referenceId string, customerId string, callerIp string, paidAmount float64) (err error) {
 	if referenceId == "" {
 		return errors.New("未提供支付单号")
 	}
@@ -189,13 +199,19 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 			return err
 		}
 
-		quota = topUp.Money * common.QuotaPerUnit
+		creditedMoney := topUp.Money
+		if paidAmount >= 0 && paidAmount < creditedMoney {
+			creditedMoney = paidAmount
+		} else if paidAmount > creditedMoney {
+			common.SysLog(fmt.Sprintf("stripe topup paid %.2f exceeds order amount %.2f, crediting the order amount: trade_no=%s", paidAmount, topUp.Money, topUp.TradeNo))
+		}
+		quota = creditedMoney * common.QuotaPerUnit
 		err = tx.Model(&User{}).Where("id = ?", topUp.UserId).Updates(map[string]interface{}{"stripe_customer": customerId, "quota": gorm.Expr("quota + ?", quota)}).Error
 		if err != nil {
 			return err
 		}
 
-		creditedQuota := int(decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
+		creditedQuota := int(decimal.NewFromFloat(creditedMoney).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
 		inviterId, rebateQuota, err = RewardInviterForTopUpWithMeta(tx, topUp.UserId, creditedQuota, InvitationRewardMeta{
 			Source:    topUp.PaymentMethod,
 			SourceRef: topUp.TradeNo,

@@ -88,7 +88,14 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 
 	id := c.GetInt("id")
 	user, _ := model.GetUserById(id, false)
-	chargedMoney := GetChargedAmount(float64(req.Amount), *user)
+	group, groupErr := model.GetUserGroup(id, true)
+	if groupErr != nil {
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "获取用户分组失败"})
+		return
+	}
+	// 订单金额必须与网关实际收费口径一致：此前 Money 只乘了分组倍率，
+	// 漏掉 StripeUnitPrice、展示折扣与 TOKENS 换算，与 Stripe 的收费不一致。
+	chargedMoney := getStripePayMoney(float64(req.Amount), group)
 
 	reference := fmt.Sprintf("new-api-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
 	referenceId := "ref_" + common.Sha1([]byte(reference))
@@ -289,7 +296,16 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 		return false, err
 	}
 
-	err := model.Recharge(referenceId, customerId, callerIp)
+	// 促销码会让实收低于订单金额：按 amount_total（Stripe 的最小货币单位）换算
+	// 实收美元入账，而不是按订单金额。金额缺失时按订单金额入账（与旧行为一致），
+	// 但留日志便于核对。
+	paidAmount, paidKnown := stripePaidAmountUSD(event.GetObjectValue("amount_total"), event.GetObjectValue("currency"))
+	if !paidKnown {
+		logger.LogWarn(ctx, fmt.Sprintf("Stripe 回调缺少可用金额，按订单金额入账 trade_no=%s amount_total=%q currency=%q", referenceId, event.GetObjectValue("amount_total"), event.GetObjectValue("currency")))
+		paidAmount = -1
+	}
+
+	err := model.RechargeWithPaidAmount(referenceId, customerId, callerIp, paidAmount)
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("Stripe 充值处理失败 trade_no=%s event_type=%s client_ip=%s error=%q", referenceId, string(event.Type), callerIp, err.Error()))
 		return false, err
@@ -299,6 +315,24 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 	currency := strings.ToUpper(event.GetObjectValue("currency"))
 	logger.LogInfo(ctx, fmt.Sprintf("Stripe 充值成功 trade_no=%s amount_total=%.2f currency=%s event_type=%s client_ip=%s", referenceId, total/100, currency, string(event.Type), callerIp))
 	return true, nil
+}
+
+// stripePaidAmountUSD 把 Stripe 的 amount_total（最小货币单位）换算成美元。
+// 只接受零小数与两位小数币种；其他币种或非法值返回 paidKnown=false，由调用方
+// 回退到订单金额入账，而不是按错误汇率计算。
+func stripePaidAmountUSD(rawTotal string, rawCurrency string) (float64, bool) {
+	total, err := strconv.ParseInt(strings.TrimSpace(rawTotal), 10, 64)
+	if err != nil || total < 0 {
+		return 0, false
+	}
+	switch strings.ToUpper(strings.TrimSpace(rawCurrency)) {
+	case "USD":
+		return float64(total) / 100, true
+	case "JPY", "KRW", "VND", "IDR":
+		return 0, false
+	default:
+		return 0, false
+	}
 }
 
 func sessionExpired(ctx context.Context, event stripe.Event) {
@@ -395,15 +429,6 @@ func genStripeLink(referenceId string, customerId string, email string, amount i
 	}
 
 	return result.URL, nil
-}
-
-func GetChargedAmount(count float64, user model.User) float64 {
-	topUpGroupRatio := common.GetTopupGroupRatio(user.Group)
-	if topUpGroupRatio == 0 {
-		topUpGroupRatio = 1
-	}
-
-	return count * topUpGroupRatio
 }
 
 func getStripePayMoney(amount float64, group string) float64 {
