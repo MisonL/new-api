@@ -26,7 +26,9 @@ func TestGetLogsSelfStatScopesByUserID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/log/self/stat?type=2", nil)
+	// 统计接口现在给缺省时间窗补 30 天边界；这里用显式 0 保持「不设边界」，
+	// 只验证归属过滤本身（日志的 created_at 由 GORM 自动填充时间戳）。
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/log/self/stat?type=2&start_timestamp=0&end_timestamp=0", nil)
 	c.Set("username", "shared")
 	c.Set("id", 41)
 

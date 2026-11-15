@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -101,10 +102,50 @@ func GetLogByKey(c *gin.Context) {
 	})
 }
 
+// LogStatDefaultWindow 是统计接口未传时间窗时的统计范围。没有 created_at 边界的
+// SUM 会扫描整张 logs 表，与写路径争抢 IO；30 天覆盖看板与常见对账周期。
+const LogStatDefaultWindow = 30 * 24 * time.Hour
+
+// logStatTimeRange 把 HTTP 参数换成统计用的时间窗。参数缺省时补默认窗口，保证
+// 聚合带 created_at 边界；显式传入的值原样使用（显式 0 仍表示不设该端边界），
+// 结束早于开始按调用方错误处理。
+func logStatTimeRange(c *gin.Context) (int64, int64, error) {
+	now := time.Now().Unix()
+	startParam, endParam := c.Query("start_timestamp"), c.Query("end_timestamp")
+
+	var startTimestamp, endTimestamp int64
+	if startParam == "" {
+		startTimestamp = now - int64(LogStatDefaultWindow.Seconds())
+	} else {
+		value, err := strconv.ParseInt(startParam, 10, 64)
+		if err != nil {
+			return 0, 0, errors.New("start_timestamp must be a Unix timestamp")
+		}
+		startTimestamp = value
+	}
+	if endParam == "" {
+		endTimestamp = now
+	} else {
+		value, err := strconv.ParseInt(endParam, 10, 64)
+		if err != nil {
+			return 0, 0, errors.New("end_timestamp must be a Unix timestamp")
+		}
+		endTimestamp = value
+	}
+
+	if startTimestamp != 0 && endTimestamp != 0 && endTimestamp < startTimestamp {
+		return 0, 0, errors.New("end_timestamp must not be earlier than start_timestamp")
+	}
+	return startTimestamp, endTimestamp, nil
+}
+
 func GetLogsStat(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
-	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
-	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	startTimestamp, endTimestamp, rangeErr := logStatTimeRange(c)
+	if rangeErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": rangeErr.Error()})
+		return
+	}
 	tokenName := c.Query("token_name")
 	username := c.Query("username")
 	modelName := c.Query("model_name")
@@ -112,7 +153,7 @@ func GetLogsStat(c *gin.Context) {
 	group := c.Query("group")
 	requestId := c.Query("request_id")
 	upstreamRequestId := c.Query("upstream_request_id")
-	stat, err := model.SumUsedQuotaByFilterContext(c.Request.Context(), model.LogFilter{
+	stat, statErr := model.SumUsedQuotaByFilterContext(c.Request.Context(), model.LogFilter{
 		LogType:           logType,
 		StartTimestamp:    startTimestamp,
 		EndTimestamp:      endTimestamp,
@@ -125,8 +166,8 @@ func GetLogsStat(c *gin.Context) {
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
 	})
-	if err != nil {
-		common.ApiError(c, err)
+	if statErr != nil {
+		common.ApiError(c, statErr)
 		return
 	}
 	//tokenNum := model.SumUsedToken(logType, startTimestamp, endTimestamp, modelName, username, "")
@@ -149,8 +190,11 @@ func GetLogsStat(c *gin.Context) {
 
 func GetLogsSelfStat(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
-	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
-	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	startTimestamp, endTimestamp, rangeErr := logStatTimeRange(c)
+	if rangeErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": rangeErr.Error()})
+		return
+	}
 	tokenName := c.Query("token_name")
 	modelName := c.Query("model_name")
 	channel, _ := strconv.Atoi(c.Query("channel"))
