@@ -137,6 +137,9 @@ func RequestBodyIngressLimit() gin.HandlerFunc {
 // 400 并在读取时暴露为错误的 reader，交给 handler 的分类逻辑处理。
 func decodeCompressedRequestBody(c *gin.Context, body io.ReadCloser, maxBytes int64) io.ReadCloser {
 	encoding := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Encoding")))
+	// 解压后请求体长度与 Content-Encoding 都变了；把 ContentLength 置为 -1，
+	// 让依赖它的下游知道真实长度未知，而不是继续看到压缩后的长度。
+	c.Request.ContentLength = -1
 	switch encoding {
 	case "gzip":
 		reader, err := gzip.NewReader(body)
@@ -146,7 +149,12 @@ func decodeCompressedRequestBody(c *gin.Context, body io.ReadCloser, maxBytes in
 		}
 		c.Request.Header.Del("Content-Encoding")
 		return &errorBody{reader: io.LimitReader(reader, maxBytes+1), closer: closerFunc(func() error {
-			_ = reader.Close()
+			// gzip.Reader.Close 会报告截断流在读到末尾时发现的完整性错误，
+			// 吞掉它等于把损坏的请求当作正常结束。
+			if closeErr := reader.Close(); closeErr != nil {
+				_ = body.Close()
+				return closeErr
+			}
 			return body.Close()
 		})}
 	case "br":
@@ -160,6 +168,7 @@ func decodeCompressedRequestBody(c *gin.Context, body io.ReadCloser, maxBytes in
 		}
 		c.Request.Header.Del("Content-Encoding")
 		return &errorBody{reader: io.LimitReader(reader, maxBytes+1), closer: closerFunc(func() error {
+			// zstd 的 Close 只释放资源、不返回错误；解码完整性由 Read 报告。
 			reader.Close()
 			return body.Close()
 		})}

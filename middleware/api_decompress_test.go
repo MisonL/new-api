@@ -95,3 +95,28 @@ func TestRequestBodyIngressLimitSurfacesUndecodableBody(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
 }
+
+// 解压后请求体长度不再等于线上的 Content-Length；必须置为 -1，否则下游按
+// 压缩前长度判断空体、限长或转发时会读到与实际不符的值。
+func TestRequestBodyIngressLimitResetsContentLengthAfterDecode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	payload := []byte(`{"model":"gpt-5.5","input":"hello"}`)
+	compressed := compressZstdForTest(t, payload)
+
+	router := gin.New()
+	router.Use(RequestBodyIngressLimit())
+	var contentLength int64
+	router.POST("/api/x", func(c *gin.Context) {
+		contentLength = c.Request.ContentLength
+		c.Status(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/x", bytes.NewReader(compressed))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Encoding", "zstd")
+	require.Positive(t, req.ContentLength)
+	router.ServeHTTP(httptest.NewRecorder(), req)
+
+	require.EqualValues(t, -1, contentLength, "ContentLength must not describe the compressed body")
+}
