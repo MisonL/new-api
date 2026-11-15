@@ -27,6 +27,47 @@ type ThinkingContentInfo struct {
 	IsFirstThinkingContent  bool
 	SendLastThinkingContent bool
 	HasSentThinkingContent  bool
+	// OpenedChoices / ClosedChoices 记录哪些 choice 已经开过 / 闭合过 think 块。
+	// 一帧可以携带多个 choice（n > 1），think 块必须按 choice 分别开闭：只按
+	// 全局标志处理时，一个 choice 的推理会被写进所有 choice，或者给从未出现
+	// 推理的 choice 补一个没有 <think> 的 </think>。
+	OpenedChoices map[int]struct{}
+	ClosedChoices map[int]struct{}
+}
+
+// MarkOpened 记录某个 choice 已开出 think 块，返回这次是否为该 choice 的首次开启。
+func (t *ThinkingContentInfo) MarkOpened(index int) bool {
+	if t.OpenedChoices == nil {
+		t.OpenedChoices = make(map[int]struct{}, 1)
+	}
+	if _, ok := t.OpenedChoices[index]; ok {
+		return false
+	}
+	t.OpenedChoices[index] = struct{}{}
+	return true
+}
+
+// OpenedAndNotClosed 报告该 choice 的 think 块是否还需要闭合。
+func (t *ThinkingContentInfo) OpenedAndNotClosed(index int) bool {
+	if t.OpenedChoices == nil {
+		return false
+	}
+	if _, ok := t.OpenedChoices[index]; !ok {
+		return false
+	}
+	if t.ClosedChoices == nil {
+		return true
+	}
+	_, closed := t.ClosedChoices[index]
+	return !closed
+}
+
+// MarkClosed 记录某个 choice 的 think 块已闭合。
+func (t *ThinkingContentInfo) MarkClosed(index int) {
+	if t.ClosedChoices == nil {
+		t.ClosedChoices = make(map[int]struct{}, 1)
+	}
+	t.ClosedChoices[index] = struct{}{}
 }
 
 const (

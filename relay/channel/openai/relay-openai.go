@@ -45,17 +45,24 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	hasThinkingContent := false
 	hasContent := false
 	hasFinishReason := false
-	var thinkingContent strings.Builder
-	for _, choice := range lastStreamResponse.Choices {
-		if len(choice.Delta.GetReasoningContent()) > 0 {
+	// 一帧可能带多个 choice（n > 1），每个 choice 有各自的推理文本。此前把
+	// 所有 choice 的推理拼进同一个 builder 再写回每一个 choice：同一帧里
+	// choice 0 与 choice 1 的推理会互相串写，两条候选都拿到两份推理。
+	// 推理必须按 choice 索引分开收集。
+	reasoningByChoice := make(map[int]string, len(lastStreamResponse.Choices))
+	contentOrFinishChoice := make(map[int]bool, len(lastStreamResponse.Choices))
+	for i, choice := range lastStreamResponse.Choices {
+		if reasoning := choice.Delta.GetReasoningContent(); len(reasoning) > 0 {
 			hasThinkingContent = true
-			thinkingContent.WriteString(choice.Delta.GetReasoningContent())
+			reasoningByChoice[i] = reasoning
 		}
 		if len(choice.Delta.GetContentString()) > 0 {
 			hasContent = true
+			contentOrFinishChoice[i] = true
 		}
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			hasFinishReason = true
+			contentOrFinishChoice[i] = true
 		}
 	}
 
@@ -75,33 +82,55 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	// 推理流的 think 块永不闭合）。
 	if hasThinkingContent {
 		thinkFrame := lastStreamResponse.Copy()
-		prefix := ""
+		firstPrefix := ""
 		if thinkingInfo.IsFirstThinkingContent {
-			prefix = "<think>\n"
+			firstPrefix = "<think>\n"
 			thinkingInfo.IsFirstThinkingContent = false
 		}
 		thinkingInfo.HasSentThinkingContent = true
 		for i := range thinkFrame.Choices {
-			thinkFrame.Choices[i].Delta.SetContentString(prefix + thinkingContent.String())
-			thinkFrame.Choices[i].Delta.ReasoningContent = nil
-			thinkFrame.Choices[i].Delta.ThinkingContent = nil
-			thinkFrame.Choices[i].Delta.Reasoning = nil
-			thinkFrame.Choices[i].FinishReason = nil
+			reasoning, ok := reasoningByChoice[i]
+			if !ok {
+				// 该 choice 本帧没有推理：不动它的 content，只清推理字段。
+				clearChoiceReasoning(&thinkFrame.Choices[i])
+				continue
+			}
+			// <think> 只在每个 choice 的首次推理前补一次：多 choice 帧下每个
+			// choice 是独立的候选，各自的 think 块必须能独立开闭。
+			opened := thinkingInfo.MarkOpened(i)
+			choicePrefix := ""
+			if opened {
+				choicePrefix = firstPrefix
+				firstPrefix = ""
+			}
+			thinkFrame.Choices[i].Delta.SetContentString(choicePrefix + reasoning)
+			clearChoiceReasoning(&thinkFrame.Choices[i])
 		}
 		if err := helper.ObjectData(c, thinkFrame); err != nil {
 			return err
 		}
 	}
 
-	if thinkingInfo.HasSentThinkingContent && !thinkingInfo.SendLastThinkingContent &&
-		(hasContent || hasFinishReason) {
+	// 闭合帧：只闭合那些「开过 think 块、现在有正文或终止词、还没闭合」的
+	// choice。给从未推理的 choice 补 </think> 是凭空造标签；重复闭合同一个
+	// choice 会让客户端看到两个闭合标签。
+	closeNeeded := false
+	if hasContent || hasFinishReason {
+		for i := range lastStreamResponse.Choices {
+			if contentOrFinishChoice[i] && thinkingInfo.OpenedAndNotClosed(i) {
+				closeNeeded = true
+				break
+			}
+		}
+	}
+	if closeNeeded {
 		closeFrame := lastStreamResponse.Copy()
 		for i := range closeFrame.Choices {
-			closeFrame.Choices[i].Delta.SetContentString("\n</think>\n")
-			closeFrame.Choices[i].Delta.ReasoningContent = nil
-			closeFrame.Choices[i].Delta.ThinkingContent = nil
-			closeFrame.Choices[i].Delta.Reasoning = nil
-			closeFrame.Choices[i].FinishReason = nil
+			if contentOrFinishChoice[i] && thinkingInfo.OpenedAndNotClosed(i) {
+				closeFrame.Choices[i].Delta.SetContentString("\n</think>\n")
+				thinkingInfo.MarkClosed(i)
+			}
+			clearChoiceReasoning(&closeFrame.Choices[i])
 		}
 		thinkingInfo.SendLastThinkingContent = true
 		if err := helper.ObjectData(c, closeFrame); err != nil {
@@ -121,6 +150,15 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 		lastStreamResponse.Choices[i].Delta.Reasoning = nil
 	}
 	return helper.ObjectData(c, lastStreamResponse)
+}
+
+// clearChoiceReasoning 清掉一个 choice 的所有推理别名并去掉终止词：推理已经
+// 被转换成正文或即将由主帧交付，这些字段不能跟着重复下发。
+func clearChoiceReasoning(choice *dto.ChatCompletionsStreamResponseChoice) {
+	choice.Delta.ReasoningContent = nil
+	choice.Delta.ThinkingContent = nil
+	choice.Delta.Reasoning = nil
+	choice.FinishReason = nil
 }
 
 func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
