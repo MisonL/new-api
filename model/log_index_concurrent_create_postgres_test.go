@@ -19,7 +19,7 @@ import (
 func TestEnsureLogIndexesMatchModelOnPostgres(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL concurrent-create test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	db, cleanup := openBareLogsSchema(t, dsn, "log_index_create_test_")
@@ -60,7 +60,7 @@ func TestEnsureLogIndexesMatchModelOnPostgres(t *testing.T) {
 func TestLookupIndexStateDetectsInvalidIndex(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL index-state test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	db, cleanup := openBareLogsSchema(t, dsn, "log_index_state_test_")
@@ -88,7 +88,7 @@ func TestLookupIndexStateDetectsInvalidIndex(t *testing.T) {
 func TestEnsureLogIndexesRecreatesInvalidIndexOnPostgres(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL self-heal test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	db, cleanup := openBareLogsSchema(t, dsn, "log_index_heal_test_")
@@ -118,7 +118,7 @@ func TestEnsureLogIndexesRecreatesInvalidIndexOnPostgres(t *testing.T) {
 func TestEnsureLogIndexesRebuildsIndexWithWrongColumnsOnPostgres(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL index-shape test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	db, cleanup := openBareLogsSchema(t, dsn, "log_index_shape_test_")
@@ -147,7 +147,7 @@ func TestEnsureLogIndexesRebuildsIndexWithWrongColumnsOnPostgres(t *testing.T) {
 func TestEnsureLogIndexesSkipsIndexesOnMissingColumns(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL missing-column test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	schemaName := "log_index_missing_col_test_" + strconv.FormatInt(time.Now().UnixNano(), 10)

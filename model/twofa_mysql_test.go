@@ -22,7 +22,7 @@ func openTwoFAMySQLDB(t *testing.T) *gorm.DB {
 
 	dsn := os.Getenv("NEW_API_TEST_MYSQL_DSN")
 	if dsn == "" {
-		t.Skip("NEW_API_TEST_MYSQL_DSN not set; MySQL TOTP conditional-update semantics not covered by this run")
+		skipWithoutDSN(t, []string{"NEW_API_TEST_MYSQL_DSN"}, "MySQL TOTP 条件更新语义未覆盖")
 	}
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)

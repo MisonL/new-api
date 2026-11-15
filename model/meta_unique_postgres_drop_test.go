@@ -17,7 +17,7 @@ import (
 func TestLegacySoftDeleteCompositeIndexDroppedOnPostgres(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL legacy index drop test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	db, cleanup := openBareLogsSchema(t, dsn, "meta_drop_test_")

@@ -24,7 +24,7 @@ func TestQuoteIdentifierEscapesEmbeddedQuotes(t *testing.T) {
 func TestDropLogIndexConcurrentlyRemovesIndexOnPostgres(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL concurrent-drop test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	schemaName := "log_index_concurrent_test_" + strconv.FormatInt(time.Now().UnixNano(), 10)
@@ -60,7 +60,7 @@ func TestDropLogIndexConcurrentlyRemovesIndexOnPostgres(t *testing.T) {
 func TestGormExecutorDropsIndexOnPostgres(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL executor test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	schemaName := "log_index_executor_test_" + strconv.FormatInt(time.Now().UnixNano(), 10)
@@ -97,7 +97,7 @@ func TestGormExecutorDropsIndexOnPostgres(t *testing.T) {
 func TestGormExecutorRoutesPostgresThroughConcurrentDrop(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL routing test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	schemaName := "log_index_routing_test_" + strconv.FormatInt(time.Now().UnixNano(), 10)

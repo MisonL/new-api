@@ -17,7 +17,7 @@ import (
 func TestQuotaDataUniqueIndexCreationIsConcurrentOnPostgres(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL concurrent index test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	db, cleanup := openBareQuotaDataSchema(t, dsn, "quota_data_index_test_")

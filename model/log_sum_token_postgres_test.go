@@ -26,7 +26,7 @@ func TestSumUsedTokenQueryRunsOnSQLite(t *testing.T) {
 func TestSumUsedTokenQueryRunsOnPostgres(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL check")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	db := openPostgresSequenceTestDB(t, dsn)

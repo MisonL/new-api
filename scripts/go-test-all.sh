@@ -71,9 +71,14 @@ cd "$module_root"
 
 package_file="$(mktemp)"
 file_list="$(mktemp)"
-trap 'rm -f "$package_file" "$file_list"' EXIT
-trap 'rm -f "$package_file" "$file_list"; exit 130' INT
-trap 'rm -f "$package_file" "$file_list"; exit 143' TERM
+# 缺 DSN 时跳过的三库语义用例在默认输出里完全不可见（没有 -v 就没有 --- SKIP
+# 行）。各包 TestMain 通过这个文件把跳过数交回脚本，结尾汇总打印，门禁不能
+# 因为「没报错」就当成覆盖了真实数据库语义。
+skip_file="$(mktemp)"
+export NEW_API_TEST_SKIP_COUNT_FILE="$skip_file"
+trap 'rm -f "$package_file" "$file_list" "$skip_file"' EXIT
+trap 'rm -f "$package_file" "$file_list" "$skip_file"; exit 130' INT
+trap 'rm -f "$package_file" "$file_list" "$skip_file"; exit 143' TERM
 
 # 嵌套 Go 模块（子目录自带 go.mod，如 tools/relaykit-dto-compat）不能按主模块
 # 的包路径枚举，否则 go test 报 "does not contain package" 整体 FAIL。先找出
@@ -146,4 +151,17 @@ if [ "${#nested_module_dirs[@]}" -gt 0 ]; then
     echo "testing nested module $module_dir"
     (cd "$module_dir" && go test ./... "$@")
   done
+fi
+
+skipped=0
+if [ -s "$skip_file" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    skipped=$((skipped + line))
+  done < "$skip_file"
+fi
+if [ "$skipped" -gt 0 ]; then
+  echo "skipped $skipped test cases: NEW_API_TEST_MYSQL_DSN / NEW_API_TEST_POSTGRES_DSN 未设置，真实数据库语义本轮未覆盖"
 fi

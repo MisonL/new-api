@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -38,7 +39,18 @@ func TestMain(m *testing.M) {
 		panic("failed to migrate: " + err.Error())
 	}
 
-	os.Exit(m.Run())
+	code := m.Run()
+	// 缺 DSN 跳过的三库语义用例在 CI 的日志里不可见；把跳过数写给脚本，
+	// 让门禁能显示「本机未覆盖 N 个用例」。
+	common.RecordTestSkip()
+	os.Exit(code)
+}
+
+// skipWithoutDSN 在缺少一次性测试库 DSN 时跳过用例并计入跳过数。
+func skipWithoutDSN(t *testing.T, envNames []string, reason string) {
+	t.Helper()
+	common.CountTestSkip()
+	t.Skipf("%s not set: %s", strings.Join(envNames, " / "), reason)
 }
 
 // truncateTables 在测试开始与结束各清一次主库。只在结束时清，任何忘记

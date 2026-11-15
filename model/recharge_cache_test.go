@@ -15,7 +15,7 @@ func openIsolatedRedis(t *testing.T) *redis.Client {
 	addr := os.Getenv("NEW_API_REDIS_TEST_ADDR")
 	pass := os.Getenv("NEW_API_REDIS_TEST_PASSWORD")
 	if addr == "" {
-		t.Skip("NEW_API_REDIS_TEST_ADDR not set")
+		skipWithoutDSN(t, []string{"NEW_API_REDIS_TEST_ADDR"}, "三库语义未覆盖，本机无真实数据库")
 	}
 	client := redis.NewClient(&redis.Options{Addr: addr, Password: pass, DB: 15})
 	require.NoError(t, client.FlushDB(client.Context()).Err())

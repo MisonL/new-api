@@ -27,7 +27,7 @@ import (
 func TestDisableChannelByTagRollsBackOnMySQL(t *testing.T) {
 	dsn := os.Getenv("NEW_API_TEST_MYSQL_DSN")
 	if dsn == "" {
-		t.Skip("NEW_API_TEST_MYSQL_DSN not set; MySQL rollback semantics not covered by this run")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Discard})

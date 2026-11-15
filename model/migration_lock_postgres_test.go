@@ -19,7 +19,7 @@ import (
 func TestAcquireMigrationLockOnPostgres(t *testing.T) {
 	dsn := os.Getenv("NEW_API_TEST_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("NEW_API_TEST_POSTGRES_DSN not set; PostgreSQL migration lock not covered by this run")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 	db, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{})
 	require.NoError(t, err)
@@ -48,7 +48,7 @@ func TestMigrationLockMainAndLogDoNotBlockEachOther(t *testing.T) {
 	mainDSN := os.Getenv("NEW_API_TEST_POSTGRES_DSN")
 	logDSN := os.Getenv("NEW_API_TEST_POSTGRES_LOG_DSN")
 	if mainDSN == "" || logDSN == "" {
-		t.Skip("NEW_API_TEST_POSTGRES_DSN / NEW_API_TEST_POSTGRES_LOG_DSN not set")
+		skipWithoutDSN(t, []string{"NEW_API_TEST_POSTGRES_DSN", "NEW_API_TEST_POSTGRES_LOG_DSN"}, "三库语义未覆盖，本机无真实数据库")
 	}
 	mainDB, err := gorm.Open(postgres.New(postgres.Config{DSN: mainDSN, PreferSimpleProtocol: true}), &gorm.Config{})
 	require.NoError(t, err)
@@ -80,7 +80,7 @@ func TestMigrationLockMainAndLogDoNotBlockEachOther(t *testing.T) {
 func TestAcquireMigrationLockOnPostgresWaitsForHolder(t *testing.T) {
 	dsn := os.Getenv("NEW_API_TEST_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("NEW_API_TEST_POSTGRES_DSN not set; PostgreSQL migration lock not covered by this run")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 	db, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{})
 	require.NoError(t, err)

@@ -20,7 +20,7 @@ func useRetryStatusCodesMigrationMySQLDB(t *testing.T) {
 	t.Helper()
 	dsn := os.Getenv("NEW_API_TEST_MYSQL_DSN")
 	if dsn == "" {
-		t.Skip("NEW_API_TEST_MYSQL_DSN not set; MySQL key-column quoting not covered by this run")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 	db, err := gorm.Open(MySQLDialector(dsn), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
@@ -54,7 +54,7 @@ func useRetryStatusCodesMigrationPostgresDB(t *testing.T) {
 	t.Helper()
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run the PostgreSQL migration test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 	schemaName := "retry_status_codes_migration_test_" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	rootDB := openPostgresSequenceTestDB(t, dsn)
