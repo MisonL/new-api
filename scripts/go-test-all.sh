@@ -31,9 +31,13 @@ list_files() {
 
 # 与 rg 分支等价的路径过滤（stdin -> stdout）。前缀列表与 rg 分支的
 # -g '!xxx/**' 一一对应，改一处要同步另一处。
+#
+# 只排除 testdata 目录与根目录的 bin；以 _ 开头的 Go 目录（如 _internal）
+# 是合法包，不能被排除，否则没有 rg 的环境会静默少测，且 package_count
+# 仍非零而不会报错。scripts/go-test-all-filter.test.sh 钉住这条语义。
 filter_non_source() {
   grep -vE '^(bin|node_modules|web/node_modules|web/default/node_modules|web/classic/node_modules|web/default/dist|web/classic/dist|\.claude|\.worktrees)/' |
-    grep -vE '(^|/)(testdata|_[^/]*)/'
+    grep -vE '(^|/)testdata/'
 }
 
 find_module_root() {
@@ -94,7 +98,6 @@ if command -v rg >/dev/null 2>&1; then
     -g '!.claude/worktrees/**'
     -g '!.worktrees/**'
     -g '!**/testdata/**'
-    -g '!**/_*/**'
     -g '!node_modules/**'
   )
   for module_dir in "${nested_module_dirs[@]}"; do
