@@ -219,6 +219,12 @@ func RechargeWithPaidAmount(referenceId string, customerId string, callerIp stri
 			return ErrPaymentMethodMismatch
 		}
 
+		if topUp.Status == common.TopUpStatusSuccess {
+			// 幂等：Stripe 会对同一个事件重放（回调超时、手动重发）。此前这里
+			// 返回错误，处理器据此回 500，Stripe 继续重试，形成无限重试循环。
+			// 已入账的订单直接当作成功，不重复发放。
+			return nil
+		}
 		if topUp.Status != common.TopUpStatusPending {
 			return errors.New("充值订单状态错误")
 		}

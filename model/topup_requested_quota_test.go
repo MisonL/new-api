@@ -104,3 +104,25 @@ func TestRechargeEpayFallsBackToAmountForLegacyOrders(t *testing.T) {
 	require.NoError(t, RechargeEpay(topUp.TradeNo, "127.0.0.1"))
 	require.EqualValues(t, 3*500000, rechargeQuotaForTest(t, user.Id))
 }
+
+// Stripe 会重放同一个事件（回调超时、手动重发）。已入账的订单必须按成功
+// 幂等返回：此前返回「充值订单状态错误」，处理器据此回 500，Stripe 就一直
+// 重试下去，日志和告警被刷屏。重复入账也必须避免。
+func TestRechargeWithPaidAmountIsIdempotentOnReplay(t *testing.T) {
+	setupTopUpPaymentSecurityTestDB(t)
+	previousQuota := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = previousQuota })
+
+	user := User{Username: "stripe-replay-user", Password: "Password123!", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(&user).Error)
+	topUp := createPendingStripeTopUpForTest(t, user, 10, 5)
+
+	require.NoError(t, RechargeWithPaidAmount(topUp.TradeNo, "cus_replay", "127.0.0.1", 5))
+	credited := rechargeQuotaForTest(t, user.Id)
+	require.EqualValues(t, 5*500000, credited)
+
+	require.NoError(t, RechargeWithPaidAmount(topUp.TradeNo, "cus_replay", "127.0.0.1", 5),
+		"a replayed webhook for an already-credited order must not fail")
+	require.EqualValues(t, credited, rechargeQuotaForTest(t, user.Id), "a replay must not credit twice")
+}
