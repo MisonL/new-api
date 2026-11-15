@@ -236,6 +236,11 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 765ms` 无报错。
 `…CapsOverPaymentAtOrderTotal`、`…CreditsNothingForZeroPayment`、`TestStripePaidAmountUSD`、
 `TestWaffoOrderCurrencyIsAlwaysUSD`（修复前配置 CNY 时返回 CNY）、`TestFormatWaffoAmountForUSD`。
 
+验证（2026-11-15）：`go test -race -count=1 ./controller ./model` 全部通过（85.0s / 91.4s）；
+`./scripts/go-test-all.sh -count=1` 退出码 0；隔离开发环境用 `37bcd1d51` 重建，`--build-info` 与 HEAD 一致，
+healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。Stripe 与 Waffo 未接真实网关，
+实收换算的端到端行为仍需要沙箱验证。
+
 ## 3. 复核后推翻或无需修改
 
 | 结论 | 复核 |
