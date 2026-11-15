@@ -228,8 +228,14 @@ export interface TopupRecord {
   id: number
   /** User ID */
   user_id: number
-  /** Topup amount (quota) */
+  /** Topup amount in currency units (TOKENS display truncates this) */
   amount: number
+  /**
+   * Exact quota the order was created for (stored as tokens).
+   * Prefer this over `amount` for display: in TOKENS display mode `amount` is a
+   * truncated dollar conversion and understates what was actually credited.
+   */
+  requested_quota?: number
   /** Payment amount (actual money paid) */
   money: number
   /** Trade/order number */

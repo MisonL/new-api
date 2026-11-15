@@ -322,7 +322,7 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | `5a593cdb2` | AWS Converse/InvokeModelWithResponseStream 看门狗取消归为 `client_gone`，不再记成上游 502。 |
 | `4a438ba09` | 内存限流器夹紧 `maxRequestNum`/`duration` 非法值并惰性初始化 `store`。 |
 | `89ccfdd7b` | 三库 DSN 门控的 33 个跳过用例计入 `scripts/go-test-all.sh`，门禁打印 `skipped N`。 |
-| `24fd775da` | TOKENS 模式按精确额度入账（新增 `TopUp.RequestedQuota`）；Stripe 订单金额改用网关口径 `getStripeGatewayPrice`，并让上限随 TOKENS 换算。 |
+| `24fd775da` | TOKENS 模式按精确额度入账（新增 `TopUp.RequestedQuota`）；Stripe 订单金额改用网关口径 `getStripeGatewayPrice`，并让上限随 TOKENS 换算。`Amount` 列保持货币语义（账单页按美元再换算展示），精确额度以 `requested_quota` 下发。 |
 | `d30ee902d` | 桌面 handoff 轮询只认消费成功的那次领取，一次浏览器确认不能换出多个会话。 |
 | `1ab32b17d` | 拒绝负额度兑换码（前端 `min(0)` 不保护 API）。 |
 | `7d18b6202` | 看板小时桶改用结构化键，消除 `a-b` / `a`+`b-` 的拼接碰撞。 |

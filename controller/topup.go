@@ -174,6 +174,16 @@ func getPayMoney(amount int64, group string) float64 {
 	return payMoney.InexactFloat64()
 }
 
+// topUpAmountInCurrency 把前端提交的充值数量（展示单位）折算成订单 Amount
+// 列使用的货币数量。该列是 int64，TOKENS 模式下折算必然截断，所以它只用于
+// 展示与历史订单还原；真正入账的额度存在 RequestedQuota。
+func topUpAmountInCurrency(amount int64) int64 {
+	if operation_setting.GetQuotaDisplayType() != operation_setting.QuotaDisplayTypeTokens {
+		return amount
+	}
+	return decimal.NewFromInt(amount).Div(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart()
+}
+
 func getMinTopup() int64 {
 	minTopup := operation_setting.MinTopUp
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
@@ -237,12 +247,12 @@ func RequestEpay(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
 		return
 	}
-	// Amount 保存前端提交的原始数量（展示单位），入账额度单独存精确值：
-	// TOKENS 模式下把 token 数折算成整数美元会截断（750000 -> 1 美元 ->
-	// 500000 tokens），用户按 1.50 美元付款却只拿到 500000 tokens。
+	// Amount 保持「货币数量」语义（TOKENS 模式下折算成整数美元，历史列与
+	// 前端展示都按它理解）；入账额度另存精确值：折算会截断（750000 tokens
+	// -> 1 美元 -> 500000 tokens），用户按 1.50 美元付款却只拿到 500000。
 	topUp := &model.TopUp{
 		UserId:          id,
-		Amount:          req.Amount,
+		Amount:          topUpAmountInCurrency(req.Amount),
 		RequestedQuota:  model.TopUpQuotaForDisplayAmount(req.Amount),
 		Money:           payMoney,
 		TradeNo:         tradeNo,

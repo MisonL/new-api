@@ -28,7 +28,8 @@ type TopUp struct {
 	// TOKENS 模式下 Amount 到货币的换算是有损的（int64 美元），只靠
 	// Amount × QuotaPerUnit 入账会把 750000 tokens 变成 500000；回调用这个
 	// 精确值入账。0 表示该列上线前创建的历史订单，按 Amount 换算还原。
-	RequestedQuota int64  `json:"-" gorm:"not null;default:0"`
+	// json 暴露给前端展示：TOKENS 模式下 Amount 是折算后的整数美元，展示会失真。
+	RequestedQuota int64  `json:"requested_quota" gorm:"not null;default:0"`
 	CreateTime     int64  `json:"create_time"`
 	CompleteTime   int64  `json:"complete_time"`
 	Status         string `json:"status"`

@@ -197,11 +197,12 @@ func RequestWaffoPay(c *gin.Context) {
 	merchantOrderId := fmt.Sprintf("WAFFO-%d-%d-%s", id, time.Now().UnixMilli(), randstr.String(6))
 	paymentRequestId := merchantOrderId
 
-	// Amount 保存前端提交的原始数量（展示单位）；入账额度存精确值，避免
-	// TOKENS 模式折算成整数美元时的截断和「不足 1 美元按 1 美元入账」。
+	// Amount 保持货币数量语义，入账额度存精确值：TOKENS 模式下折算成整数
+	// 美元会截断，此前还会把不足 1 美元强制按 1 美元入账（10000 tokens 的
+	// 订单收 0.02 美元却发 500000 tokens）。
 	topUp := &model.TopUp{
 		UserId:          id,
-		Amount:          req.Amount,
+		Amount:          topUpAmountInCurrency(req.Amount),
 		RequestedQuota:  model.TopUpQuotaForDisplayAmount(req.Amount),
 		Money:           payMoney,
 		TradeNo:         merchantOrderId,

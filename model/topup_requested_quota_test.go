@@ -57,7 +57,8 @@ func TestRechargeEpayCreditsRequestedQuotaInTokensMode(t *testing.T) {
 
 	topUp := &TopUp{
 		UserId:          user.Id,
-		Amount:          750000,
+		// Amount 是折算后的整数美元（1.5 美元截断成 1），精确额度在 RequestedQuota。
+		Amount:          1,
 		RequestedQuota:  TopUpQuotaForDisplayAmount(750000),
 		Money:           1.5,
 		TradeNo:         "epay-tokens-" + t.Name(),
