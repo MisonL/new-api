@@ -314,7 +314,7 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 
 基线：`dev` 分支 HEAD `dfee50248`（含此前 dirty 改动）。
 
-### 7.2 已确认并修复（14 个提交）
+### 7.2 已确认并修复（18 个修复提交）
 
 | 提交 | 结论 |
 | --- | --- |
@@ -335,6 +335,8 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | `c8b555827` | default 前端 setup 状态请求失败不再写入已检查缓存（否则未初始化实例永久停在登录页）。 |
 | `4e8228b2d` | 升级文档的健康等待与 curl 探针加上限时，失败直接走回滚分支。 |
 | `4f061b44f` | Waffo/易支付回调验签前不再把原文写进日志（改为字节数 + 内容哈希摘要与参数名）。 |
+| `48238a963` | 订单 `Amount` 恢复货币语义，精确额度通过 `requested_quota` 下发，default 与 classic 账单页优先展示它。 |
+| `fda9f8bd4` | 关闭流程最终刷盘仍有残留增量时显式报错（含条数），不再静默退出。 |
 
 每个修复都带回归用例，并做过反向验证（把修复改回原形态，用例必须失败）：
 
@@ -351,6 +353,8 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | `TestCreditInviteeQuotaSkipsLogWhenCreditFails` | 修复前失败仍写「使用邀请码赠送」日志 |
 | `TestRechargeWithPaidAmountIsIdempotentOnReplay` | 修复前重放返回错误（网关 500 重试） |
 | `TestSendStreamDataKeepsPerChoiceReasoningSeparate` | 修复前每条 choice 拿到两份推理 |
+| `TestFlushBatchUpdatesReportsPendingDeltasWhenWriteFails` | 修复前刷盘失败返回 0，调用方无从得知 |
+| `TestWaffoAndEpayWebhookLogsDoNotPersistRawPayload` | 修复前 Waffo/易支付在验签前落整份载荷 |
 
 ### 7.3 复核后记录未改（需要产品决策或超出单点修复）
 
