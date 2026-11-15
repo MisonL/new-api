@@ -300,3 +300,81 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 - 隔离环境的验证只覆盖 PostgreSQL + Redis 组合，MySQL 用例按 `NEW_API_TEST_MYSQL_DSN` 门控，本轮未运行。
 - 限流脚本要求 Redis 允许 `EVAL`（托管 Redis 的 ACL、代理模式需放行 EVALSHA/EVAL）；不允许时 `EVAL` 报错，
   限流按既有读错误语义返回 500。已部署实例未做真实 Redis 故障切换验证。
+
+## 7. 第四轮：全维度审查与修复（2026-11-15）
+
+### 7.1 执行方式
+
+用户要求「本项目还有其他问题吗」并要求 Codex 也参与全维度全场景审查。本轮的输入来自两路：
+
+- 本地只读审查代理（前端/后端各维度），结论逐条在本地复核后才动手。
+- Orca orchestration 起来的 Codex worker（`run_329afc6df5bb`，五个 dispatch：中继协议、
+  计费与结算、认证安全、数据一致性、运维/桌面端/前端），报告经 `orca orchestration check`
+  收齐后在本地逐条复核。
+
+基线：`dev` 分支 HEAD `dfee50248`（含此前 dirty 改动）。
+
+### 7.2 已确认并修复（14 个提交）
+
+| 提交 | 结论 |
+| --- | --- |
+| `da0d12245` | 压缩请求体按解压体积计限并重置 `ContentLength`；gzip `Close` 错误不再丢弃（尾部校验和）。 |
+| `5a593cdb2` | AWS Converse/InvokeModelWithResponseStream 看门狗取消归为 `client_gone`，不再记成上游 502。 |
+| `4a438ba09` | 内存限流器夹紧 `maxRequestNum`/`duration` 非法值并惰性初始化 `store`。 |
+| `89ccfdd7b` | 三库 DSN 门控的 33 个跳过用例计入 `scripts/go-test-all.sh`，门禁打印 `skipped N`。 |
+| `24fd775da` | TOKENS 模式按精确额度入账（新增 `TopUp.RequestedQuota`）；Stripe 订单金额改用网关口径 `getStripeGatewayPrice`，并让上限随 TOKENS 换算。 |
+| `d30ee902d` | 桌面 handoff 轮询只认消费成功的那次领取，一次浏览器确认不能换出多个会话。 |
+| `1ab32b17d` | 拒绝负额度兑换码（前端 `min(0)` 不保护 API）。 |
+| `7d18b6202` | 看板小时桶改用结构化键，消除 `a-b` / `a`+`b-` 的拼接碰撞。 |
+| `fb987b599` | 全量渠道测试查库失败也释放运行标记；调度器记录错误。 |
+| `acbe47022` | Codex 凭证刷新写回比对原值，不覆盖期间保存的新凭证。 |
+| `3dc1d70fc` | 后台拒绝负签到额度与倒置区间。 |
+| `5d8a1241d` | 邀请赠额失败不再记成赠送成功。 |
+| `1b1f84867` | Stripe 回调重放按幂等成功处理，终止 500 无限重试。 |
+| `c1002637a` | `thinking_to_content` 按 choice 分别开闭 think 块，消除多 choice 推理串写。 |
+
+每个修复都带回归用例，并做过反向验证（把修复改回原形态，用例必须失败）：
+
+| 用例 | 反向验证结果 |
+| --- | --- |
+| `TestTopUpQuotaForDisplayAmountTokensModeKeepsFullAmount`、`TestRechargeEpayCreditsRequestedQuotaInTokensMode` | 修复前 750000 tokens 订单入账 500000 |
+| `TestDesktopHandoffPollClaimsSessionOnlyOnceUnderConcurrentPolls` | 修复前两个并发 poll 都签发会话（`got 2`） |
+| `TestDesktopHandoffPollStopsWhenAnotherPollConsumedTheRequest` | 修复前抢输的 poll 仍返回会话 |
+| `TestAddRedemptionRejectsNegativeQuota`、`TestUpdateRedemptionRejectsNegativeQuota` | 修复前 `-1000` 兑换码创建成功、更新成功 |
+| `TestLogQuotaDataCacheKeepsHyphenatedDimensionsApart` | 修复前两笔用量并进同一个桶 |
+| `TestTestAllChannelsReleasesRunningFlagWhenChannelQueryFails` | 修复前运行标记残留（首次尝试因 root 用户未播种而「为错误理由通过」，已补播种） |
+| `TestWriteBackCodexCredentialSkipsWhenKeyChanged` | 修复前管理员新凭证被旧刷新结果覆盖 |
+| `TestValidateOptionValueRejectsNegativeCheckinQuota`、`...InvertedCheckinRange` | 修复前负额度与倒置区间均放行 |
+| `TestCreditInviteeQuotaSkipsLogWhenCreditFails` | 修复前失败仍写「使用邀请码赠送」日志 |
+| `TestRechargeWithPaidAmountIsIdempotentOnReplay` | 修复前重放返回错误（网关 500 重试） |
+| `TestSendStreamDataKeepsPerChoiceReasoningSeparate` | 修复前每条 choice 拿到两份推理 |
+
+### 7.3 复核后记录未改（需要产品决策或超出单点修复）
+
+1. 优雅关闭不等待异步退款与看板聚合生产者（`service/billing_session.go`、`model/utils.go` 批量刷盘）。最后一批刷盘失败只把增量放回内存即退出，账目丢失窗口真实存在；修复需要关闭顺序重构与可恢复记录，未纳入本轮。
+2. 订阅补充预扣退款不带 request ID（`service/billing_session.go`），跨周期重置后可能少计费；资金结算后 token quota 调整失败仅记日志仍置 settled。
+3. 桌面端退出最多等 10 秒即强杀，而 Go 侧排空默认 120 秒；sidecar 在父进程被 SIGKILL 后可能遗留，下次启动只做端口预检。
+4. Tauri 发布流程无代码签名与 updater；`docker-compose.yml` 默认 `3000:3000` 绑定全部宿主地址（生产部署需反代/防火墙）。
+5. `docs/operations/upgrade-4527d7666-to-0440239e5.md` 的健康等待无超时、`curl` 无连接超时。
+6. 认证侧四项会话世代绑定缺口（桌面 OAuth 绑定跨改密、Passkey 并发写回、零计数 assertion 可重放、2FA pending 不绑定挑战时间）；注销不做服务端吊销（改密已通过 `SessionEpoch` 吊销，注销只清客户端 Cookie）。
+7. 支付 webhook 在验签前把原文落日志（未脱敏、未截断）；匿名请求可放大磁盘写入。
+8. default 前端把 `getSelf` 的完整 setting（含 webhook/gotify/Bark 凭据）写入 `localStorage`。
+9. `RELAY_TIMEOUT=0`（默认）时非流式响应体读取只有字节上限、没有时间上限：上游返回响应头后不结束正文会一直等。是否加默认上限属于产品取舍（长完成请求会被误杀）。
+10. Stripe 报价、订单金额与 `StripePriceId × 数量` 的关系：分组倍率与 TOKENS 换算无法表达为整数 quantity，报价与实际收费仍可能不一致；实收以 webhook 的 `amount_total` 为准，差额进日志。已记录的取舍，未改。
+11. compact 状态过期清理只按已选 ID 删除（PG 需 `READ COMMITTED` 交错）、上游模型同步与能力表重建分两个事务、订阅/兑换等其余 Codex 报告项中属于「需真实三库/真实网关验证」的条目。
+
+### 7.4 验证记录（2026-11-15）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./controller ./model ./common ./middleware ./relay/channel/aws -count=1` | 全部通过 |
+| `go test ./relay/... ./service -count=1` | 全部通过 |
+| `go test -race -count=1 ./controller -run TestDesktopHandoffPoll` | 通过（并发用例） |
+| `./scripts/go-test-all.sh -count=1` | 退出码 0，全部包与嵌套模块通过；结尾打印 `skipped 38 test cases: NEW_API_TEST_MYSQL_DSN / NEW_API_TEST_POSTGRES_DSN 未设置` |
+| 反向验证（逐项改回原形态） | 全部按预期失败，见 7.2 表 |
+
+### 7.5 覆盖边界
+
+- 未连接真实 MySQL/PostgreSQL/Redis：三库语义仍按 `NEW_API_TEST_MYSQL_DSN` / `NEW_API_TEST_POSTGRES_DSN` 门控，本轮新增的跳过计数只是让「未覆盖」可见，不构成覆盖。
+- 未连接真实 Stripe/Waffo/Epay 网关：`RequestedQuota` 的端到端行为需要沙箱复核；`RequestedQuota` 列由 `AutoMigrate` 添加（`not null default 0`），历史订单走 `Amount × QuotaPerUnit` 的还原路径，语义与本轮之前一致。
+- Codex 报告中标注「源码推断」的攻击与故障场景未做真实环境复现，本轮只修了能在本地用用例坐实的那部分。
