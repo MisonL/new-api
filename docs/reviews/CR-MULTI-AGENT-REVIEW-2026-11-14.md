@@ -194,6 +194,25 @@ restart 0、`/api/status` 200，迁移日志 `main in 1.257s`、`main-log-cleanu
 Stripe 促销码入账口径、Waffo 币种语义（待产品确定）、日志统计缺省时间窗、2FA 失败锁定、
 管理员建号身份锁、模型限流令牌桶 TTL、`go-test-all.sh` 过滤正则。
 
+### 2.11 第三轮优化（2026-11-15）
+
+用户要求「能优化的都优化好」后，修复剩余不需要产品决策的项：
+
+- **测试脚本过滤**（`17a7c4604`）：`go-test-all.sh` 非 rg 分支不再排除 `_` 开头的 Go 目录，
+  rg 分支同步去掉 `!**/_*/**`；新增 `scripts/go-test-all-filter.test.sh`，修复前
+  `service/_internal`、`pkg/billingexpr/_gen` 被丢。
+- **令牌桶 TTL**（`ac2904c47`）：`common/limiter/lua/rate_limit.lua` 恢复 `EXPIRE`，
+  TTL 为「空桶填满时间 + 60 秒」。用例修复前 `miniredis.TTL` 为 0。
+- **日志统计缺省时间窗**（`a2fa1946a`）：`/api/log/stat` 与 `/api/log/self/stat` 缺省补最近 30 天，
+  显式参数原样使用，结束早于开始回 400。两套前端看板原本都显式传窗，不受影响；
+  归属测试改为显式 0（日志 `created_at` 由 GORM 自动填充当前时间，测试不再依赖历史时间戳）。
+- **管理员建号身份锁**（`1e47464d4`）：`POST /api/user` 与注册共用 username/email 锁与存在性检查；
+  并发用例修复前建出 2 个同邮箱账号。
+- **2FA 失败锁定**（`8059bab79`）：按 pending 用户 5 次 / 15 分钟计数，成功清零。
+  进程内实现：多实例部署时各实例独立计数，抬高的是换 IP 后的尝试成本，不是全局硬上限。
+
+仍待产品口径（未改）：Stripe 促销码按订单金额还是实收入账；Waffo 币种与金额口径。
+
 ## 3. 复核后推翻或无需修改
 
 | 结论 | 复核 |
