@@ -213,6 +213,11 @@ Stripe 促销码入账口径、Waffo 币种语义（待产品确定）、日志�
 
 仍待产品口径（未改）：Stripe 促销码按订单金额还是实收入账；Waffo 币种与金额口径。
 
+验证（2026-11-15）：`go test -race -count=1 ./controller ./common/limiter ./model` 全部通过（70.7s / 1.1s / 73.2s）；
+`./scripts/go-test-all.sh -count=1`（使用修复后的过滤逻辑）退出码 0，含嵌套模块；
+`scripts/go-test-all-filter.test.sh` 通过；隔离开发环境用 `830e57d6e` 重建，`--build-info` 与 HEAD 一致，
+healthy、restart 0、`/api/status` 200、迁移 `main in 765ms` 无报错。
+
 ## 3. 复核后推翻或无需修改
 
 | 结论 | 复核 |
