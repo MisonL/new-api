@@ -114,11 +114,13 @@ func (s *BillingSession) Refund(c *gin.Context) {
 			common.SysLog("error refunding billing source: " + err.Error())
 			recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, funding.Source(), s.preConsumedQuota, s.relayInfo.TokenId, err)
 		}
-		// 补充预扣不写入预扣记录，其发生时间晚于预扣记录，无法用预扣记录的
-		// 创建时间判断周期归属；这里保持直接回滚，跨周期的补充预扣退款仍是
-		// 已知的窄窗口边界。
+		// 补充预扣走 requestId 感知的退款：周期归属仍用本请求预扣记录的创建
+		// 时间判断。请求在周期 A 预扣、周期重置、随后在周期 B 失败退款时，
+		// 重置已经把 A 周期的用量归零，再按负 delta 退款只会冲掉 B 周期已经
+		// 产生的用量（平台少计费）。补充预扣发生在预扣记录之后，用它判断是
+		// 保守一侧：跨周期时宁可不退，也不冲掉新周期用量。
 		if extraReserved > 0 && funding.Source() == BillingSourceSubscription && subscriptionId > 0 {
-			if err := model.PostConsumeUserSubscriptionDelta(subscriptionId, -int64(extraReserved)); err != nil {
+			if err := model.PostConsumeUserSubscriptionDeltaForRequest(s.relayInfo.RequestId, subscriptionId, -int64(extraReserved)); err != nil {
 				common.SysLog("error refunding subscription extra reserved quota: " + err.Error())
 				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "subscription_extra", extraReserved, s.relayInfo.TokenId, err)
 			}

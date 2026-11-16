@@ -1368,8 +1368,12 @@ func applyUserSubscriptionDeltaForRequest(requestId string, userSubscriptionId i
 	})
 }
 
-// preConsumeRecordCreatedAt 读取该请求预扣记录的创建时间。没有记录、记录已退款
-// 或不属于该订阅时 hasRecord 为 false，调用方保持不带跨周期守卫的原行为。
+// preConsumeRecordCreatedAt 读取该请求预扣记录的创建时间。没有记录或不属于
+// 该订阅时 hasRecord 为 false，调用方保持不带跨周期守卫的原行为。
+//
+// 已退款（status=refunded）的记录同样参与判断：同一请求的退款可能分几步
+// （预扣记录退款 + 补充预扣回滚），前一步会把记录置为 refunded，后一步若因此
+// 失去守卫，跨周期时仍会冲掉新周期的用量。周期归属只看记录的创建时间。
 func preConsumeRecordCreatedAt(requestId string, userSubscriptionId int) (createdAt int64, hasRecord bool, err error) {
 	if requestId == "" {
 		return 0, false, nil
@@ -1379,7 +1383,10 @@ func preConsumeRecordCreatedAt(requestId string, userSubscriptionId int) (create
 	if err != nil {
 		return 0, false, err
 	}
-	if record.Id == 0 || record.Status != "consumed" || record.UserSubscriptionId != userSubscriptionId {
+	if record.Id == 0 || record.UserSubscriptionId != userSubscriptionId {
+		return 0, false, nil
+	}
+	if record.Status != "consumed" && record.Status != "refunded" {
 		return 0, false, nil
 	}
 	return record.CreatedAt, true, nil
