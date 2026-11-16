@@ -69,9 +69,11 @@ func (s *BillingSession) Settle(actualQuota int) error {
 			tokenErr = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -delta)
 		}
 		if tokenErr != nil {
-			// 资金来源已提交，令牌调整失败只能记录日志；标记 settled 防止 Refund 误退资金
-			common.SysLog(fmt.Sprintf("error adjusting token quota after funding settled (userId=%d, tokenId=%d, delta=%d): %s",
-				s.relayInfo.UserId, s.relayInfo.TokenId, delta, tokenErr.Error()))
+			// 资金来源已提交，令牌调整失败只能记录；标记 settled 防止 Refund 误退
+			// 资金。这会让该令牌的剩余额度多记 delta（可超出配额使用），必须按错误
+			// 级别带 requestId 留痕，便于对账，而不是混在普通日志里。
+			common.SysError(fmt.Sprintf("token quota adjust failed after funding settled, token quota now over-credited by %d (userId=%d, tokenId=%d, requestId=%s): %s",
+				delta, s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.RequestId, tokenErr.Error()))
 		}
 	}
 	// 3) 更新 relayInfo 上的订阅 PostDelta（用于日志）

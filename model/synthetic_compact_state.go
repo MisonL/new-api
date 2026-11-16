@@ -246,6 +246,12 @@ func PruneExpiredSyntheticCompactStateRecords(ctx context.Context, now int64) (i
 		now = time.Now().Unix()
 	}
 	var totalDeleted int64
+	// noProgressStreak 统计连续「选出过期行但一行也没删掉」的轮次。并发重存会
+	// 让某一轮合法地删掉 0 行（选中的行在删除前被刷新），但这种情况下一轮会
+	// 选出别的过期行；只有连续多轮都毫无进展才是真的卡住（例如删除被挡住），
+	// 那时才报错退出，避免无 sleep 的紧循环。
+	const maxNoProgressStreak = 3
+	noProgressStreak := 0
 	for {
 		ids := make([]string, 0, SyntheticCompactStatePruneBatchSize)
 		var deleted int64
@@ -260,7 +266,12 @@ func PruneExpiredSyntheticCompactStateRecords(ctx context.Context, now int64) (i
 			if len(ids) == 0 {
 				return nil
 			}
-			result := tx.Where("id IN ?", ids).Delete(&SyntheticCompactStateRecord{})
+			// 删除条件必须复核过期时间：先选 ID 再删的两步之间，另一个请求可能
+			// 对同一 opaque responseID 重存并把 expires_at 更新到未来（ID 由
+			// instanceID 与输入哈希派生，重存会复用同一行）。只按 ID 删会把刚
+			// 存好的有效记录删掉。
+			result := tx.Where("id IN ? AND expires_at > 0 AND expires_at <= ?", ids, now).
+				Delete(&SyntheticCompactStateRecord{})
 			deleted = result.RowsAffected
 			return result.Error
 		})
@@ -271,8 +282,13 @@ func PruneExpiredSyntheticCompactStateRecords(ctx context.Context, now int64) (i
 			return totalDeleted, nil
 		}
 		if deleted == 0 {
-			return totalDeleted, errors.New("expired synthetic compact state prune made no progress")
+			noProgressStreak++
+			if noProgressStreak >= maxNoProgressStreak {
+				return totalDeleted, errors.New("expired synthetic compact state prune made no progress")
+			}
+			continue
 		}
+		noProgressStreak = 0
 		totalDeleted += deleted
 	}
 }
