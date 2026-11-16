@@ -40,6 +40,33 @@ interface AuthState {
   }
 }
 
+/**
+ * 写入 localStorage 前剔除的通知凭据字段。
+ *
+ * 登录后 auth.user 的整份 setting 会被持久化到 localStorage（同源脚本可读）。
+ * 其中 webhook_secret / gotify_token / bark_url（URL 里带设备 key）是可直接
+ * 用于向外部服务发送消息的凭据：本站 Cookie 失效后它们依然有效。这些字段在
+ * 通知设置页由服务端重新拉取，不需要从本地缓存恢复。
+ */
+const NOTIFICATION_SECRET_SETTING_FIELDS = [
+  'webhook_secret',
+  'gotify_token',
+  'bark_url',
+  'webhook_url',
+  'gotify_url',
+] as const
+
+export function sanitizeUserForStorage(user: AuthUser): AuthUser {
+  if (!user.setting || typeof user.setting === 'string') {
+    return user
+  }
+  const setting: Record<string, unknown> = { ...user.setting }
+  for (const field of NOTIFICATION_SECRET_SETTING_FIELDS) {
+    delete setting[field]
+  }
+  return { ...user, setting }
+}
+
 export const useAuthStore = create<AuthState>()((set) => {
   // Restore user info from localStorage
   const initUser = (() => {
@@ -68,7 +95,10 @@ export const useAuthStore = create<AuthState>()((set) => {
           if (typeof window !== 'undefined') {
             try {
               if (user) {
-                window.localStorage.setItem('user', JSON.stringify(user))
+                window.localStorage.setItem(
+                  'user',
+                  JSON.stringify(sanitizeUserForStorage(user))
+                )
               } else {
                 window.localStorage.removeItem('user')
               }
