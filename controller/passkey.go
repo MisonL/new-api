@@ -168,10 +168,17 @@ func PasskeyDelete(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// 删除凭证与递增会话世代放在一起：用户选择解绑 Passkey，通常是因为担心
+	// 上一条路径被绕过。此前只删凭证、不吊销会话，已窃取的会话 Cookie 仍能
+	// 继续访问，直到自然过期；与改密/重置的行为保持一致，解绑即吊销全部会话。
+	if err := model.BumpUserSessionEpoch(user.Id); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"message": "Passkey 已解绑",
+		"message": "Passkey 已解绑，其他设备上的登录已失效",
 	})
 }
 

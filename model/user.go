@@ -609,6 +609,12 @@ var userUpdateOmittedColumns = append(append([]string{}, billingColumns...), "Se
 
 // bumpUserSessionEpoch 递增用户的会话世代，使该用户此前签发的会话全部失效。
 // 用 SQL 相对更新而不是读写快照：并发改密码时两次递增都必须生效。
+// BumpUserSessionEpoch 递增会话世代，吊销该用户已签发的全部会话。改密/重置
+// 走 bumpUserSessionEpoch（内部路径），安全相关的解绑类操作走这条公开入口。
+func BumpUserSessionEpoch(userId int) error {
+	return bumpUserSessionEpoch(userId)
+}
+
 func bumpUserSessionEpoch(userId int) error {
 	return bumpUserSessionEpochTx(DB, userId)
 }
