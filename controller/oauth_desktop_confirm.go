@@ -428,6 +428,12 @@ func applyDesktopOAuthPendingBind(request *desktopOAuthRequest) error {
 	if err := user.FillUserById(); err != nil {
 		return err
 	}
+	// 回调到确认之间同样可能发生改密：真正写入绑定前再比对一次会话世代。
+	if request.Mode == desktopOAuthModeBind {
+		if err := ensureDesktopBindSessionStillCurrent(request, user); err != nil {
+			return err
+		}
+	}
 	oauthUser := &oauth.OAuthUser{ProviderUserID: request.PendingProviderUserID}
 	if err := ensureProviderBindingAvailableForUser(user, provider, oauthUser); err != nil {
 		return err

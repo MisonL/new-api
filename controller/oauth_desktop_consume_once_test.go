@@ -42,7 +42,7 @@ func TestDesktopHandoffPollClaimsSessionOnlyOnceUnderConcurrentPolls(t *testing.
 	setupTwoFAGateTestDB(t)
 
 	user := createUserForBindTest(t, "handoff-race-user")
-	request, err := createDesktopOAuthRequest("handoff-race", desktopOAuthModeLogin, 0, "")
+	request, err := createDesktopOAuthRequest("handoff-race", desktopOAuthModeLogin, 0, 0, "")
 	if err != nil {
 		t.Fatalf("failed to create desktop oauth request: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestDesktopHandoffPollStopsWhenAnotherPollConsumedTheRequest(t *testing.T) 
 	setupTwoFAGateTestDB(t)
 
 	user := createUserForBindTest(t, "handoff-lost-consume-user")
-	request, err := createDesktopOAuthRequest("handoff-lost-consume", desktopOAuthModeLogin, 0, "")
+	request, err := createDesktopOAuthRequest("handoff-lost-consume", desktopOAuthModeLogin, 0, 0, "")
 	if err != nil {
 		t.Fatalf("failed to create desktop oauth request: %v", err)
 	}

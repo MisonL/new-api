@@ -158,7 +158,7 @@ func TestHandleOAuthMarksDesktopRequestFailedWhenProviderReturnsError(t *testing
 		oauth.Unregister(providerSlug)
 	})
 
-	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, "")
+	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, 0, "")
 	if err != nil {
 		t.Fatalf("failed to create desktop oauth request: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestHandleOAuthDesktopLoginIgnoresExistingBrowserSession(t *testing.T) {
 		oauth.Unregister(providerSlug)
 	})
 
-	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, "")
+	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, 0, "")
 	if err != nil {
 		t.Fatalf("failed to create desktop oauth request: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestDesktopOAuthRedisLoginFlowCompletesViaPoll(t *testing.T) {
 		oauth.Unregister(providerSlug)
 	})
 
-	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, "")
+	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, 0, "")
 	if err != nil {
 		t.Fatalf("failed to create desktop oauth request: %v", err)
 	}
@@ -528,7 +528,7 @@ func TestDesktopOAuthProviderErrorMessageIsNotReflected(t *testing.T) {
 		oauth.Unregister(providerSlug)
 	})
 
-	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, "")
+	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, 0, "")
 	require.NoError(t, err)
 
 	router := gin.New()
@@ -578,7 +578,7 @@ func TestDesktopOAuthUpstreamErrorRawTextIsNotReflected(t *testing.T) {
 		oauth.Unregister(providerSlug)
 	})
 
-	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, "")
+	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, 0, "")
 	require.NoError(t, err)
 
 	router := gin.New()

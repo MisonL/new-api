@@ -458,7 +458,7 @@ func TestDesktopHandoffPollChallengesTwoFactorUser(t *testing.T) {
 	user := createUserForBindTest(t, "gate-desktop-user")
 	secret := enableTwoFAForTest(t, user)
 
-	request, err := createDesktopOAuthRequest("twofa-gate-oauth", desktopOAuthModeLogin, 0, "")
+	request, err := createDesktopOAuthRequest("twofa-gate-oauth", desktopOAuthModeLogin, 0, 0, "")
 	if err != nil {
 		t.Fatalf("failed to create desktop oauth request: %v", err)
 	}

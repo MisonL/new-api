@@ -328,6 +328,16 @@ func handleDesktopOAuthBind(c *gin.Context, provider oauth.Provider, request *de
 		common.ApiErrorI18n(c, i18n.MsgOAuthUserBanned)
 		return
 	}
+	// 发起绑定只校验了当时的会话世代；回调发生在 10 分钟 TTL 内，这段时间里
+	// 用户可能已经改密。改密前的会话签发的请求不能把第三方账号绑进账户。
+	if err := ensureDesktopBindSessionStillCurrent(request, &user); err != nil {
+		if storeErr := failDesktopOAuthRequest(request.State, err.Error()); storeErr != nil {
+			common.ApiError(c, storeErr)
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
 	if err := ensureProviderBindingAvailableForUser(&user, provider, oauthUser); err != nil {
 		if storeErr := failDesktopOAuthRequest(request.State, desktopOAuthFailureMessage(c, err)); storeErr != nil {
 			common.ApiError(c, storeErr)

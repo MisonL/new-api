@@ -51,7 +51,7 @@ func TestDesktopOAuthLoginCallbackDoesNotIssueBrowserSession(t *testing.T) {
 	const providerSlug = "desktop-csrf-provider"
 	registerDesktopLoginTestProvider(t, providerSlug)
 
-	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, "")
+	request, err := createDesktopOAuthRequest(providerSlug, desktopOAuthModeLogin, 0, 0, "")
 	if err != nil {
 		t.Fatalf("failed to create desktop oauth request: %v", err)
 	}

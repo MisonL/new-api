@@ -50,11 +50,15 @@ type desktopOAuthRequest struct {
 	State        string
 	HandoffToken string
 	BindUserID   int
-	AffCode      string
-	CreatedAt    time.Time
-	CompletedAt  time.Time
-	ResultUserID int
-	ErrorMessage string
+	// BindSessionEpoch 是发起绑定时用户的会话世代。回调与确认页只保存用户 ID，
+	// 发起后用户改密会递增世代：确认之前必须比对，否则改密前窃取的会话可以在
+	// 改密后把自己的第三方账号绑进目标账户（未开 2FA 时等于持久接管）。
+	BindSessionEpoch int64
+	AffCode          string
+	CreatedAt        time.Time
+	CompletedAt      time.Time
+	ResultUserID     int
+	ErrorMessage     string
 
 	// ConfirmCode 在发起时生成，桌面端把它显示给用户；用户在网关的确认页面
 	// 里输入它，handoff 才完成。ConfirmBrowserToken 只下发给打开过确认页的
@@ -113,6 +117,7 @@ func StartDesktopOAuth(c *gin.Context) {
 	}
 
 	bindUserID := 0
+	var bindSessionEpoch int64
 	if mode == desktopOAuthModeBind {
 		// 与网页端绑定回调同一套会话判定：直接读 session id 的路径必须
 		// 校验账号状态与会话世代，否则改密码后被吊销的会话仍能发起绑定。
@@ -129,9 +134,10 @@ func StartDesktopOAuth(c *gin.Context) {
 			return
 		}
 		bindUserID = bindUser.Id
+		bindSessionEpoch = bindUser.SessionEpoch
 	}
 
-	request, err := createDesktopOAuthRequest(providerSlug, mode, bindUserID, c.Query("aff"))
+	request, err := createDesktopOAuthRequest(providerSlug, mode, bindUserID, bindSessionEpoch, c.Query("aff"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -259,17 +265,36 @@ func PollDesktopOAuth(c *gin.Context) {
 	}
 }
 
-func createDesktopOAuthRequest(providerSlug string, mode string, bindUserID int, affCode string) (*desktopOAuthRequest, error) {
+var errDesktopBindSessionRevoked = errors.New("会话已失效，请重新登录后再绑定")
+
+// ensureDesktopBindSessionStillCurrent 校验绑定请求发起时的会话世代仍是用户
+// 当前的世代。改密/重置会递增世代，发起绑定后发生改密时，这个请求必须作废：
+// 否则改密前窃取的会话可以在改密后完成绑定，把自己的 IdP 账号挂进目标账户。
+func ensureDesktopBindSessionStillCurrent(request *desktopOAuthRequest, user *model.User) error {
+	if request == nil || user == nil {
+		return errDesktopBindSessionRevoked
+	}
+	if request.Mode != desktopOAuthModeBind {
+		return nil
+	}
+	if user.SessionEpoch != request.BindSessionEpoch {
+		return errDesktopBindSessionRevoked
+	}
+	return nil
+}
+
+func createDesktopOAuthRequest(providerSlug string, mode string, bindUserID int, bindSessionEpoch int64, affCode string) (*desktopOAuthRequest, error) {
 	now := time.Now()
 	request := &desktopOAuthRequest{
-		ProviderSlug: providerSlug,
-		Mode:         mode,
-		State:        common.GetRandomString(24),
-		HandoffToken: common.GetRandomString(40),
-		ConfirmCode:  generateDesktopOAuthConfirmCode(),
-		BindUserID:   bindUserID,
-		AffCode:      strings.TrimSpace(affCode),
-		CreatedAt:    now,
+		ProviderSlug:     providerSlug,
+		Mode:             mode,
+		State:            common.GetRandomString(24),
+		HandoffToken:     common.GetRandomString(40),
+		ConfirmCode:      generateDesktopOAuthConfirmCode(),
+		BindUserID:       bindUserID,
+		BindSessionEpoch: bindSessionEpoch,
+		AffCode:          strings.TrimSpace(affCode),
+		CreatedAt:        now,
 	}
 
 	if err := currentDesktopOAuthStore().Create(request); err != nil {
