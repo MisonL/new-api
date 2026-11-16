@@ -347,7 +347,10 @@ func PasskeyLoginFinish(c *gin.Context) {
 	}
 	now := time.Now()
 	updatedCredential.LastUsedAt = &now
-	if err := model.UpsertPasskeyCredential(updatedCredential); err != nil {
+	// 登录回写只更新本次已验证的那条凭证：验证期间若管理员已重置或用户已换绑，
+	// 旧凭证不得被重新插回（UpsertPasskeyCredential 的「按 user_id 删了再插」
+	// 会撤销那次重置）。
+	if err := model.UpdatePasskeyCredentialUsage(updatedCredential); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -517,7 +520,7 @@ func PasskeyVerifyFinish(c *gin.Context) {
 		// 更新凭证的最后使用时间
 		now := time.Now()
 		persisted.LastUsedAt = &now
-		if err := model.UpsertPasskeyCredential(persisted); err != nil {
+		if err := model.UpdatePasskeyCredentialUsage(persisted); err != nil {
 			common.ApiError(c, err)
 			return
 		}
