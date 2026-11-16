@@ -277,6 +277,12 @@ func PasskeyLoginFinish(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// 同一个挑战只能成功完成一次：旧 Cookie 里仍带着完整挑战，双零签名计数
+	// 也不会触发克隆警告，不拦住就等于允许无限重放。
+	if passkeysvc.SessionChallengeConsumed(c, sessionData.Challenge) {
+		common.ApiErrorMsg(c, "该 Passkey 挑战已被使用，请重新发起登录")
+		return
+	}
 
 	handler := func(rawID, userHandle []byte) (webauthnlib.User, error) {
 		// 首先通过凭证ID查找用户
@@ -355,6 +361,10 @@ func PasskeyLoginFinish(c *gin.Context) {
 		return
 	}
 
+	if err := passkeysvc.MarkSessionChallengeConsumed(c, sessionData.Challenge); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	setupLogin(modelUser, c)
 	return
 }
