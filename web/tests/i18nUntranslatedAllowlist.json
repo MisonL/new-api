@@ -99,6 +99,28 @@
     "20 / page",
     "50 / page",
     "100 / page",
-    "Top {{count}}"
+    "Top {{count}}",
+    "Failed to load channels",
+    "Failed to load data",
+    "The request did not complete. Check your connection and try again.",
+    "Sign in again"
+  ],
+  "default:ja": [
+    "Failed to load channels",
+    "Failed to load data",
+    "The request did not complete. Check your connection and try again.",
+    "Sign in again"
+  ],
+  "default:ru": [
+    "Failed to load channels",
+    "Failed to load data",
+    "The request did not complete. Check your connection and try again.",
+    "Sign in again"
+  ],
+  "default:vi": [
+    "Failed to load channels",
+    "Failed to load data",
+    "The request did not complete. Check your connection and try again.",
+    "Sign in again"
   ]
 }

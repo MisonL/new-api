@@ -41,6 +41,18 @@ export function wasToastShown(error: unknown): boolean {
   )
 }
 
+/**
+ * 取失败的 HTTP 状态码：axios 抛出的 AxiosError 是 Error 子类，不能像查询
+ * 数据那样用 `instanceof Error` 区分「接口失败」和「网络/超时失败」，只能用
+ * 状态码。非 HTTP 失败（超时、断网）返回 null。
+ */
+export function errorStatus(error: unknown): number | null {
+  if (error instanceof AxiosError) {
+    return error.response?.status ?? null
+  }
+  return null
+}
+
 export function handleServerError(error: unknown) {
   if (wasToastShown(error)) {
     return

@@ -16,6 +16,9 @@ interface MobileCardListProps<TData> {
   isLoading?: boolean
   emptyTitle?: string
   emptyDescription?: string
+  /** 请求失败时的渲染分支。区分「没有数据」与「加载失败」，避免把服务端故障
+   *  显示成空列表、引导用户去改筛选。 */
+  errorState?: React.ReactNode
   getRowKey?: (row: Row<TData>) => string | number
   getRowClassName?: (row: Row<TData>) => string | undefined
 }
@@ -238,6 +241,7 @@ export function MobileCardList<TData>(props: MobileCardListProps<TData>) {
     isLoading = false,
     emptyTitle,
     emptyDescription,
+    errorState,
     getRowKey,
     getRowClassName,
   } = props
@@ -253,6 +257,10 @@ export function MobileCardList<TData>(props: MobileCardListProps<TData>) {
 
   if (isLoading) {
     return hasCompactMeta ? <ListSkeleton /> : <FallbackListSkeleton />
+  }
+
+  if (errorState) {
+    return errorState
   }
 
   const rows = table.getRowModel().rows

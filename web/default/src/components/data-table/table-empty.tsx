@@ -33,6 +33,10 @@ interface TableEmptyProps {
    * Additional content to display (e.g., buttons)
    */
   children?: React.ReactNode
+  /**
+   * 额外的操作区，例如加载失败时的「重试」按钮
+   */
+  action?: React.ReactNode
 }
 
 /**
@@ -45,6 +49,7 @@ export function TableEmpty({
   description,
   icon,
   children,
+  action,
 }: TableEmptyProps) {
   const { t } = useTranslation()
   const resolvedTitle = title ?? t('No Data')
@@ -61,6 +66,7 @@ export function TableEmpty({
             <EmptyTitle>{resolvedTitle}</EmptyTitle>
             <EmptyDescription>{resolvedDescription}</EmptyDescription>
           </EmptyHeader>
+          {action}
           {children}
         </Empty>
       </TableCell>

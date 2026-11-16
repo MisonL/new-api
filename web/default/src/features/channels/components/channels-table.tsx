@@ -33,10 +33,12 @@ import {
   DataTableToolbar,
   TableSkeleton,
   TableEmpty,
+  TableError,
   MobileCardList,
 } from '@/components/data-table'
 import { DataTablePagination } from '@/components/data-table/pagination'
 import { PageFooterPortal } from '@/components/layout'
+import { ErrorState } from '@/components/error-state'
 import {
   getChannels,
   searchChannels,
@@ -233,7 +235,7 @@ export function ChannelsTable() {
   )
 
   // Fetch channels data
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: channelsQueryKeys.list({
       ...(shouldSearch ? channelSearchFilters : channelQueryFilters),
       ...sortParams,
@@ -241,21 +243,27 @@ export function ChannelsTable() {
       page_size: pagination.pageSize,
     }),
     queryFn: async () => {
-      if (shouldSearch) {
-        return searchChannels({
-          ...channelSearchFilters,
-          ...sortParams,
-          p: pagination.pageIndex + 1,
-          page_size: pagination.pageSize,
-        })
-      } else {
-        return getChannels({
-          ...channelQueryFilters,
-          ...sortParams,
-          p: pagination.pageIndex + 1,
-          page_size: pagination.pageSize,
-        })
+      const result = shouldSearch
+        ? await searchChannels({
+            ...channelSearchFilters,
+            ...sortParams,
+            p: pagination.pageIndex + 1,
+            page_size: pagination.pageSize,
+          })
+        : await getChannels({
+            ...channelQueryFilters,
+            ...sortParams,
+            p: pagination.pageIndex + 1,
+            page_size: pagination.pageSize,
+          })
+
+      if (!result.success) {
+        const message = result.message || t('Failed to load channels')
+        toast.error(message)
+        // 必须抛出：返回空列表会让「请求失败」和「确实没有渠道」渲染成同一个空态。
+        throw new Error(message)
       }
+      return result
     },
     placeholderData: (previousData) => previousData,
   })
@@ -451,6 +459,11 @@ export function ChannelsTable() {
           <MobileCardList
             table={table}
             isLoading={isLoading}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
             emptyTitle='No Channels Found'
             emptyDescription='No channels available. Create your first channel to get started.'
             getRowClassName={(row) =>
@@ -490,6 +503,12 @@ export function ChannelsTable() {
                 <TableBody>
                   {isLoading ? (
                     <TableSkeleton table={table} keyPrefix='channel-skeleton' />
+                  ) : isError ? (
+                    <TableError
+                      colSpan={columns.length}
+                      onRetry={() => refetch()}
+                      error={error}
+                    />
                   ) : table.getRowModel().rows.length === 0 ? (
                     <TableEmpty
                       colSpan={columns.length}

@@ -33,9 +33,11 @@ import {
   DataTableToolbar,
   TableSkeleton,
   TableEmpty,
+  TableError,
   MobileCardList,
 } from '@/components/data-table'
 import { PageFooterPortal } from '@/components/layout'
+import { ErrorState } from '@/components/error-state'
 import { getUsers, searchUsers } from '../api'
 import {
   USER_STATUS,
@@ -84,7 +86,7 @@ export function UsersTable() {
   })
 
   // Fetch data with React Query
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [
       'users',
       pagination.pageIndex + 1,
@@ -104,10 +106,11 @@ export function UsersTable() {
         : await getUsers(params)
 
       if (!result.success) {
-        toast.error(
+        const message =
           result.message || `Failed to ${hasFilter ? 'search' : 'load'} users`
-        )
-        return { items: [], total: 0 }
+        toast.error(message)
+        // 必须抛出：返回空列表会让「请求失败」和「确实没有用户」渲染成同一个空态。
+        throw new Error(message)
       }
 
       return {
@@ -195,6 +198,11 @@ export function UsersTable() {
           <MobileCardList
             table={table}
             isLoading={isLoading}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
             emptyTitle={t('No Users Found')}
             emptyDescription={t(
               'No users available. Try adjusting your search or filters.'
@@ -231,6 +239,12 @@ export function UsersTable() {
                 <TableBody>
                   {isLoading ? (
                     <TableSkeleton table={table} keyPrefix='users-skeleton' />
+                  ) : isError ? (
+                    <TableError
+                      colSpan={columns.length}
+                      onRetry={() => refetch()}
+                      error={error}
+                    />
                   ) : table.getRowModel().rows.length === 0 ? (
                     <TableEmpty
                       colSpan={columns.length}
