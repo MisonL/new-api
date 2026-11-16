@@ -412,6 +412,65 @@ func acquireMidjourneyChannelConcurrency(c *gin.Context, channel *model.Channel)
 	return &dto.MidjourneyResponse{Code: 31, Description: "channel_concurrency_unavailable"}
 }
 
+// midjourneySubmitShouldCharge reports whether an accepted submit is billable.
+// Only code 1 (submit accepted, including the normalized 21) costs the fixed
+// price; provider rejections that still arrive with HTTP 200 (for example code
+// 24 sensitive word or 23 queue full) must not charge the caller. Follow-up
+// actions in consumeQuota=false (inpaint/custom zoom) are handled by the caller.
+func midjourneySubmitShouldCharge(consumeQuota bool, code int) bool {
+	return consumeQuota && code == 1
+}
+
+// applyMidjourneyExistingTaskResult normalizes code 21 (task already exists:
+// processing or finished) to code 1 and copies the image/status fields onto the
+// task row, so billing and the caller see the same code. A 21 without
+// image/status stays 21 and is not billable.
+func applyMidjourneyExistingTaskResult(midjResponse *dto.MidjourneyResponse, midjourneyTask *model.Midjourney) {
+	if midjResponse == nil || midjourneyTask == nil || midjResponse.Code != 21 {
+		return
+	}
+	properties, ok := midjResponse.Properties.(map[string]interface{})
+	if !ok {
+		return
+	}
+	imageUrl, ok1 := properties["imageUrl"].(string)
+	status, ok2 := properties["status"].(string)
+	if !ok1 || !ok2 {
+		return
+	}
+	midjourneyTask.ImageUrl = imageUrl
+	midjourneyTask.Status = status
+	if status == "SUCCESS" {
+		midjourneyTask.Progress = "100%"
+		midjourneyTask.StartTime = time.Now().UnixNano() / int64(time.Millisecond)
+		midjourneyTask.FinishTime = time.Now().UnixNano() / int64(time.Millisecond)
+	}
+	midjResponse.Code = 1
+}
+
+// chargeMidjourneySubmit debits the fixed price for an accepted submit and
+// records the consumption log. The Midjourney path does not go through
+// BillingSession, so a failed debit only leaves an error log — it must never be
+// skipped silently.
+func chargeMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo, action string, result string, priceData types.PriceData, modelName string) {
+	if err := service.PostConsumeQuota(relayInfo, priceData.Quota, 0, true); err != nil {
+		common.SysLog("error consuming token remain quota: " + err.Error())
+	}
+	other := service.GenerateMjOtherInfo(relayInfo, priceData)
+	usageStatsErr := service.RecordUsageStats(relayInfo.UserId, relayInfo.ChannelId, priceData.Quota)
+	service.MarkUsageStatsFailure(c, relayInfo, priceData.Quota, usageStatsErr, other)
+	model.RecordConsumeLog(c, relayInfo.UserId, model.RecordConsumeLogParams{
+		ChannelId: relayInfo.ChannelId,
+		ModelName: modelName,
+		TokenName: c.GetString("token_name"),
+		Quota:     priceData.Quota,
+		Content:   fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s，ID %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, action, result),
+		TokenId:   relayInfo.TokenId,
+		Group:     relayInfo.UsingGroup,
+		Other:     other,
+	})
+}
+
 func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 	var midjRequest dto.MidjourneyDto
 	err := common.UnmarshalBodyReusable(c, &midjRequest)
@@ -1015,30 +1074,6 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	requestSucceeded = midjourneyResponseSucceeded(midjResponseWithStatus)
 	midjResponse := &midjResponseWithStatus.Response
 
-	defer func() {
-		if consumeQuota && midjResponseWithStatus.StatusCode == 200 {
-			err := service.PostConsumeQuota(relayInfo, priceData.Quota, 0, true)
-			if err != nil {
-				common.SysLog("error consuming token remain quota: " + err.Error())
-			}
-			tokenName := c.GetString("token_name")
-			logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s，ID %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, midjRequest.Action, midjResponse.Result)
-			other := service.GenerateMjOtherInfo(relayInfo, priceData)
-			usageStatsErr := service.RecordUsageStats(relayInfo.UserId, relayInfo.ChannelId, priceData.Quota)
-			service.MarkUsageStatsFailure(c, relayInfo, priceData.Quota, usageStatsErr, other)
-			model.RecordConsumeLog(c, relayInfo.UserId, model.RecordConsumeLogParams{
-				ChannelId: relayInfo.ChannelId,
-				ModelName: modelName,
-				TokenName: tokenName,
-				Quota:     priceData.Quota,
-				Content:   logContent,
-				TokenId:   relayInfo.TokenId,
-				Group:     relayInfo.UsingGroup,
-				Other:     other,
-			})
-		}
-	}()
-
 	// 文档：https://github.com/novicezk/midjourney-proxy/blob/main/docs/api.md
 	//1-提交成功
 	// 21-任务已存在（处理中或者有结果了） {"code":21,"description":"任务已存在","result":"0741798445574458","properties":{"status":"SUCCESS","imageUrl":"https://xxxx"}}
@@ -1090,32 +1125,22 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	// row.
 	midjourneyTask.Quota = midjourneyTaskQuotaForRow(consumeQuota, priceData.Quota)
 
-	if midjResponse.Code == 21 { //21-任务已存在（处理中或者有结果了）
-		// 将 properties 转换为一个 map
-		properties, ok := midjResponse.Properties.(map[string]interface{})
-		if ok {
-			imageUrl, ok1 := properties["imageUrl"].(string)
-			status, ok2 := properties["status"].(string)
-			if ok1 && ok2 {
-				midjourneyTask.ImageUrl = imageUrl
-				midjourneyTask.Status = status
-				if status == "SUCCESS" {
-					midjourneyTask.Progress = "100%"
-					midjourneyTask.StartTime = time.Now().UnixNano() / int64(time.Millisecond)
-					midjourneyTask.FinishTime = time.Now().UnixNano() / int64(time.Millisecond)
-					midjResponse.Code = 1
-				}
-			}
-		}
-		//修改返回值
-		if midjRequest.Action != constant.MjActionInPaint && midjRequest.Action != constant.MjActionCustomZoom {
-			newBody := strings.Replace(string(responseBody), `"code":21`, `"code":1`, -1)
-			responseBody = []byte(newBody)
-		}
-	}
 	if midjResponse.Code == 1 && midjRequest.Action == "UPLOAD" {
 		midjourneyTask.Progress = "100%"
 		midjourneyTask.Status = "SUCCESS"
+	}
+	applyMidjourneyExistingTaskResult(midjResponse, midjourneyTask)
+	if midjResponse.Code == 1 && midjRequest.Action != constant.MjActionInPaint && midjRequest.Action != constant.MjActionCustomZoom {
+		// 任务已存在（原 code 21）时，下游按 code 1 处理该提交。
+		responseBody = []byte(strings.Replace(string(responseBody), `"code":21`, `"code":1`, -1))
+	}
+	// 只有真正被上游受理的提交才计费。此前按 HTTP 200 判定：上游以 200 返回
+	// code=24（敏感词）、23（队列已满）等拒绝时照样扣钱包与令牌，而这条路径
+	// 不经过 BillingSession，没有任何退款入口，用户为被拒任务付了全款。
+	if midjourneySubmitShouldCharge(consumeQuota, midjResponse.Code) {
+		// 运行时状态已经确定，计费与消费日志在返回前同步执行：异步 defer 不能
+		// 读到之后才确定的 code 21 -> 1 归一化结果，会在 21 场景下漏记费用。
+		chargeMidjourneySubmit(c, relayInfo, midjRequest.Action, midjResponse.Result, priceData, modelName)
 	}
 	err = midjourneyTask.Insert()
 	if err != nil {
