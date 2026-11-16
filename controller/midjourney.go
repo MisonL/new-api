@@ -34,13 +34,22 @@ func UpdateMidjourneyTaskBulk() {
 	//imageModel := "midjourney"
 	ctx := context.TODO()
 	common.SleepBeforeMaintenanceLoop(common.MidjourneyTaskPollingInitialDelay)
+	// 与视频任务轮询同一套游标：固定取 id 最小的 N 条时，一批卡住的非终态
+	// 行会长期占满窗口，id 更大的新任务直到那批结束都轮不到；取不满窗口
+	// 说明已到队尾，下一轮从头开始。
+	var cursor int64
 	for {
 		time.Sleep(common.MidjourneyTaskPollingInterval)
 		sweepTimedOutMidjourneyTasks(ctx, time.Now())
 
-		tasks, queryErr := model.GetAllUnFinishTasksWithError(constant.TaskQueryLimit)
+		tasks, queryErr := model.GetUnfinishTasksAfterIDWithError(cursor, constant.TaskQueryLimit)
 		if queryErr != nil {
 			logger.LogError(ctx, fmt.Sprintf("Midjourney polling query/row error; continuing with valid tasks: %v", queryErr))
+		}
+		if len(tasks) < constant.TaskQueryLimit {
+			cursor = 0
+		} else {
+			cursor = int64(tasks[len(tasks)-1].Id)
 		}
 		if len(tasks) == 0 {
 			continue

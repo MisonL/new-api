@@ -126,6 +126,15 @@ func GetAllUnFinishTasks(limit int) []*Midjourney {
 // with any database or private-data decoding error. Polling must surface the
 // error so a malformed task row is not interpreted as an empty queue.
 func GetAllUnFinishTasksWithError(limit int) ([]*Midjourney, error) {
+	return GetUnfinishTasksAfterIDWithError(0, limit)
+}
+
+// GetUnfinishTasksAfterIDWithError returns non-terminal Midjourney tasks with
+// id greater than afterID, ordered by id. The poller walks the queue with a
+// rotating cursor: a fixed "id order, limit N" window is permanently occupied
+// by rows that cannot finish (for example a task whose channel keeps failing),
+// so every newer task would never be polled and would stay queued forever.
+func GetUnfinishTasksAfterIDWithError(afterID int64, limit int) ([]*Midjourney, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -133,8 +142,11 @@ func GetAllUnFinishTasksWithError(limit int) ([]*Midjourney, error) {
 	// already report 100% progress while still having no terminal status; such
 	// a row must remain visible to the poller instead of becoming permanently
 	// invisible.
-	query := backgroundDB().Model(&Midjourney{}).Where("COALESCE(status, '') NOT IN ?", []string{"FAILURE", "SUCCESS"}).
-		Order("id")
+	query := backgroundDB().Model(&Midjourney{}).Where("COALESCE(status, '') NOT IN ?", []string{"FAILURE", "SUCCESS"})
+	if afterID > 0 {
+		query = query.Where("id > ?", afterID)
+	}
+	query = query.Order("id")
 	return loadMidjourneyWithPrivateDataIsolation(query, limit)
 }
 
