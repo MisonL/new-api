@@ -1,9 +1,14 @@
 {
   "translation": {
     "360": "360",
+    "No content to copy": "No content to copy",
+    "Please wait for the current generation to complete": "Please wait for the current generation to complete",
+    "Failed to create {{count}} API Key(s)": "Failed to create {{count}} API Key(s)",
     "1000": "1000",
+    "Send reset email": "Send reset email",
     "10000": "10000",
     "Failed to load channels": "Failed to load channels",
+    "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?": "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?",
     "Failed to load data": "Failed to load data",
     "The request did not complete. Check your connection and try again.": "The request did not complete. Check your connection and try again.",
     "{{percent}}% OFF": "{{percent}}% OFF",

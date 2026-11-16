@@ -103,24 +103,40 @@
     "Failed to load channels",
     "Failed to load data",
     "The request did not complete. Check your connection and try again.",
-    "Sign in again"
+    "Sign in again",
+    "Failed to create {{count}} API Key(s)",
+    "Send reset email",
+    "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?",
+    "Please wait for the current generation to complete"
   ],
   "default:ja": [
     "Failed to load channels",
     "Failed to load data",
     "The request did not complete. Check your connection and try again.",
-    "Sign in again"
+    "Sign in again",
+    "Failed to create {{count}} API Key(s)",
+    "Send reset email",
+    "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?",
+    "Please wait for the current generation to complete"
   ],
   "default:ru": [
     "Failed to load channels",
     "Failed to load data",
     "The request did not complete. Check your connection and try again.",
-    "Sign in again"
+    "Sign in again",
+    "Failed to create {{count}} API Key(s)",
+    "Send reset email",
+    "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?",
+    "Please wait for the current generation to complete"
   ],
   "default:vi": [
     "Failed to load channels",
     "Failed to load data",
     "The request did not complete. Check your connection and try again.",
-    "Sign in again"
+    "Sign in again",
+    "Failed to create {{count}} API Key(s)",
+    "Send reset email",
+    "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?",
+    "Please wait for the current generation to complete"
   ]
 }

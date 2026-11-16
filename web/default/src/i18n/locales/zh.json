@@ -1,9 +1,14 @@
 {
   "translation": {
     "360": "360",
+    "No content to copy": "没有可复制的内容",
+    "Please wait for the current generation to complete": "请等待当前生成完成",
+    "Failed to create {{count}} API Key(s)": "有 {{count}} 个 API 密钥创建失败",
     "1000": "1000",
+    "Send reset email": "发送重置邮件",
     "10000": "10000",
     "Failed to load channels": "加载渠道失败",
+    "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?": "将把标签 \"{{tag}}\" 下全部 {{count}} 个渠道的权重更新为 {{value}}。是否继续？",
     "Failed to load data": "加载失败",
     "The request did not complete. Check your connection and try again.": "请求未能完成，请检查网络连接后重试。",
     "{{percent}}% OFF": "减 {{percent}}%",

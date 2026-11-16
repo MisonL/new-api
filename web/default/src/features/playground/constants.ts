@@ -78,6 +78,8 @@ export const MESSAGE_ACTION_BUTTON_STYLES = {
 } as const
 
 // Message action labels
+// 值是 i18n 键（与英文文案同形）：按钮与 toast 必须经 t() 渲染，
+// 否则中文界面会原样显示英文。
 export const MESSAGE_ACTION_LABELS = {
   COPY: 'Copy',
   COPIED: 'Copied!',

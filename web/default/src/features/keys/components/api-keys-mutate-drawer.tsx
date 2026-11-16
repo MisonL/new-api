@@ -192,7 +192,10 @@ export function ApiKeysMutateDrawer({
         // Create mode - handle batch creation
         const count = data.tokenCount || 1
         let successCount = 0
+        let firstError: string | undefined
 
+        // 单个创建失败不中断整批，成功与失败分别如实汇报：此前首个失败即
+        // break，其余密钥被静默放弃，同时又弹出成功提示，结果不可预期。
         for (let i = 0; i < count; i++) {
           const result = await createApiKey({
             ...basePayload,
@@ -203,9 +206,8 @@ export function ApiKeysMutateDrawer({
           })
           if (result.success) {
             successCount++
-          } else {
-            toast.error(result.message || t(ERROR_MESSAGES.CREATE_FAILED))
-            break
+          } else if (firstError == null) {
+            firstError = result.message || t(ERROR_MESSAGES.CREATE_FAILED)
           }
         }
 
@@ -217,6 +219,14 @@ export function ApiKeysMutateDrawer({
           )
           onOpenChange(false)
           triggerRefresh()
+        }
+        if (successCount < count) {
+          toast.error(
+            firstError ||
+              t('Failed to create {{count}} API Key(s)', {
+                count: count - successCount,
+              })
+          )
         }
       }
     } catch (_error) {

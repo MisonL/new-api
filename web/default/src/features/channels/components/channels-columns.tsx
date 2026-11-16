@@ -359,7 +359,10 @@ function WeightCell({
             open={confirmOpen}
             onOpenChange={setConfirmOpen}
             title={t('Confirm Batch Update')}
-            desc={`This will update the weight to ${pendingValue} for all ${channelCount} channel(s) with tag "${tag}". Continue?`}
+            desc={t(
+              'This will update the weight to {{value}} for all {{count}} channel(s) with tag "{{tag}}". Continue?',
+              { value: pendingValue, count: channelCount, tag }
+            )}
             confirmText='Update'
             handleConfirm={() => {
               if (pendingValue !== null) {
@@ -422,7 +425,7 @@ function BalanceCell({ channel }: { channel: Channel }) {
   if (isTagRow) {
     return (
       <StatusBadge
-        label={`Used: ${usedDisplay}`}
+        label={`${t('Used:')} ${usedDisplay}`}
         variant='neutral'
         size='sm'
         copyable={false}

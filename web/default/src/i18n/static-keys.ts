@@ -3,6 +3,10 @@
 // Enforced by scripts/i18nDefaultCoverageGate.mjs: every entry here must exist
 // in en.json (the fallback locale), so a registered-but-missing key fails CI.
 export const STATIC_I18N_KEYS = [
+  // Playground message actions（MESSAGE_ACTION_LABELS，运行时经 t()）
+  'Please wait for the current generation to complete',
+  // Playground message actions（MESSAGE_ACTION_LABELS，运行时经 t()）
+  'No content to copy',
   // Header navigation
   'Home',
   'Console',
