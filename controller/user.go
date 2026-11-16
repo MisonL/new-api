@@ -75,6 +75,9 @@ func Login(c *gin.Context) {
 const (
 	sessionKeyPendingUsername = "pending_username"
 	sessionKeyPendingUserID   = "pending_user_id"
+	// sessionKeyPendingSessionEpoch 是发出 2FA 挑战时的会话世代，完成阶段与当前
+	// 世代比对，改密即作废这个挑战。
+	sessionKeyPendingSessionEpoch = "pending_session_epoch"
 	// sessionKeyTwoFAVerifiedUserID 的生命周期与会话一致：同一个会话再次登录同一
 	// 用户不再重复索要验证码；换成别的账号登录时会被丢弃。
 	sessionKeyTwoFAVerifiedUserID = "twofa_verified_user_id"
@@ -124,6 +127,10 @@ func setupLoginWithResult(user *model.User, c *gin.Context) (bool, string) {
 			session.Delete(sessionKeyTwoFAVerifiedUserID)
 			session.Set(sessionKeyPendingUsername, user.Username)
 			session.Set(sessionKeyPendingUserID, user.Id)
+			// 记录发出挑战时的会话世代：挑战 Cookie 默认活得比改密更久，
+			// 完成阶段必须据此拒绝「改密前拿到 pending、改密后才交第二因素」
+			// 的登录，否则旧密码仍能走通整条链路。
+			session.Set(sessionKeyPendingSessionEpoch, user.SessionEpoch)
 			if err := session.Save(); err != nil {
 				common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
 				return false, "session_save_failed"

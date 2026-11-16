@@ -398,6 +398,20 @@ func RegenerateBackupCodes(c *gin.Context) {
 	})
 }
 
+// twoFAPendingSessionEpoch 读取挑战期间记录的会话世代。旧版本签发的会话没有
+// 这个键（值为 nil），一律视为过期：没有世代就无法证明挑战是改密之前还是之后
+// 发出的，放行等于保留缺口。
+func twoFAPendingSessionEpoch(session sessions.Session) (int64, bool) {
+	switch v := session.Get(sessionKeyPendingSessionEpoch).(type) {
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	default:
+		return 0, false
+	}
+}
+
 // Verify2FALogin 登录时验证2FA
 func Verify2FALogin(c *gin.Context) {
 	var req Verify2FARequest
@@ -433,6 +447,19 @@ func Verify2FALogin(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "用户不存在",
+		})
+		return
+	}
+
+	// 挑战必须由当前世代的会话完成：改密/重置后旧 pending 立即作废，不能再用
+	// 旧密码拿到的 pending 加上后来取得的有效第二因素完成登录。
+	if pendingEpoch, ok := twoFAPendingSessionEpoch(session); !ok || pendingEpoch != user.SessionEpoch {
+		session.Delete(sessionKeyPendingUsername)
+		session.Delete(sessionKeyPendingUserID)
+		session.Delete(sessionKeyPendingSessionEpoch)
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "会话已过期，请重新登录",
 		})
 		return
 	}
@@ -496,6 +523,7 @@ func Verify2FALogin(c *gin.Context) {
 	// 门控在 setupLoginWithResult 内认领它，认领后它就与 id 一起进入同一个会话快照。
 	session.Delete(sessionKeyPendingUsername)
 	session.Delete(sessionKeyPendingUserID)
+	session.Delete(sessionKeyPendingSessionEpoch)
 	session.Set(sessionKeyTwoFAVerifiedUserID, user.Id)
 	setupLogin(user, c)
 }
