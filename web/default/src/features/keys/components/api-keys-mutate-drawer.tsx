@@ -174,10 +174,9 @@ export function ApiKeysMutateDrawer({
           id: currentRow.id,
         }
         // 未改动额度：不提交该字段，服务端保持当前余额（含已消耗部分）。
-        if (
-          !form.formState.dirtyFields.remain_quota_dollars &&
-          !data.unlimited_quota
-        ) {
+        // 判定只看额度字段本身是否被改动：此前额外要求「非无限额度」，
+        // 无限额度的密钥在手动填写额度后仍被删掉该字段，编辑被静默忽略。
+        if (!form.formState.dirtyFields.remain_quota_dollars) {
           delete (payload as Partial<typeof payload>).remain_quota
         }
         const result = await updateApiKey(payload)
@@ -459,10 +458,14 @@ export function ApiKeysMutateDrawer({
                       <FormLabel>{quotaLabel}</FormLabel>
                       <FormControl>
                         <Input
-                          {...field}
                           type='number'
-                          step={tokensOnly ? 1 : 0.01}
+                          step={tokensOnly ? 1 : 'any'}
+                          min={0}
                           placeholder={quotaPlaceholder}
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
                           onChange={(e) =>
                             field.onChange(parseFloat(e.target.value) || 0)
                           }
