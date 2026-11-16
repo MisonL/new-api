@@ -400,3 +400,84 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 - 未连接真实 MySQL/PostgreSQL/Redis：三库语义仍按 `NEW_API_TEST_MYSQL_DSN` / `NEW_API_TEST_POSTGRES_DSN` 门控，本轮新增的跳过计数只是让「未覆盖」可见，不构成覆盖。
 - 未连接真实 Stripe/Waffo/Epay 网关：`RequestedQuota` 的端到端行为需要沙箱复核；`RequestedQuota` 列由 `AutoMigrate` 添加（`not null default 0`），历史订单走 `Amount × QuotaPerUnit` 的还原路径，语义与本轮之前一致。
 - Codex 报告中标注「源码推断」的攻击与故障场景未做真实环境复现，本轮只修了能在本地用用例坐实的那部分。
+
+## 8. 第五轮：继续审查与修复（2026-11-16）
+
+用户再次要求「本项目还有其他问题吗」。基线 `dev` HEAD `214ea0d37` 之前即为第四轮收尾提交，
+本轮在空工作区（除其他会话的未跟踪 `setting/sensitive_test.go`）上继续，逐条在本地复核后修复。
+
+### 8.1 已确认并修复
+
+| 提交 | 结论 |
+| --- | --- |
+| `cd511e0be` | 订阅补充预扣退款走 `PostConsumeUserSubscriptionDeltaForRequest`（带 requestId），跨周期重置后不再冲掉新周期用量；此前按「当前周期」退款，`LastResetTime > record.CreatedAt` 时直接丢弃，差额永远不还。`preConsumeRecordCreatedAt` 同时接受 `refunded` 状态，避免退款记录提前退场把守卫短路。 |
+| `2e6c687df` | compact 状态过期清理的 DELETE 带 `expires_at > 0 AND expires_at <= ?` 复核条件，删前被并发刷新的记录不会被误删；连续 3 轮「选中了却没有可删行」视为冲突结束本轮，而不是滑向下一个 ID。 |
+| `01ca064af` | Creem 回调重放（订单已 success）返回幂等成功，与 Stripe 一致，不再让网关 500 重试。 |
+| `20b9e30c8` | Passkey 登录回写只更新 `credential_id + user_id` 命中的凭证（`UpdatePasskeyCredentialUsage`），不再「删除该用户全部凭证再写回」——验证期间被删除的凭证不会被复活，多设备凭证也不会被单条登录记录覆盖。 |
+| `11d2df69e` | 同一 WebAuthn 挑战只能成功完成一次：`FinishPasskeyLogin` 在解析后、校验前检查服务端记录的挑战是否已消费，成功后写入 `passkey_consumed:` 标记。旧会话 Cookie 携带同一 assertion 重放时直接拒绝。 |
+| `733f0f56e` | default 前端持久化用户对象前剔除通知凭据（`webhook_secret`、`gotify_token`、`bark_url`、`webhook_url`、`gotify_url`），`localStorage.user` 不再带明文通知密钥。 |
+| `f0d4f3abb` | 桌面端 OAuth 绑定记录发起时的 `SessionEpoch`，回调与浏览器确认都校验当前世代：改密后 10 分钟 TTL 内遗留的绑定请求一律作废（未开 2FA 时否则等于持久接管）。 |
+| `6cb1eae04` | 2FA 挑战记录发出时的 `SessionEpoch`，改密后旧 pending 会话完成登录时被拒绝（「会话已过期，请重新登录」）。 |
+| `336f0a8d7` | 解绑 Passkey 时递增会话世代，其他设备上的会话立即失效（与改密同一吊销路径）。 |
+| `214ea0d37` | 上游模型同步把 `channels.models/settings` 写入与能力表重建放进同一事务：能力表重建失败时 models 回滚，避免下一轮巡检用已更新的 models 算出空差集、新模型永远拿不到能力。 |
+| `0d48b3b29` | 列表请求失败被渲染成「没有数据」空态：users / api-keys / channels / usage-logs 四个列表的 `queryFn` 在 `success=false` 时返回空数组，用户看到「没有用户/没有渠道，尝试调整筛选」。改为抛错，表格新增 `TableError` 失败态（`ErrorState` 图标 + 文案 + 重试；401 时改为「重新登录」），`MobileCardList` 新增 `errorState` 分支。`errorStatus` 为 AxiosError 读状态码（不能用 `instanceof Error` 区分，AxiosError 是 Error 子类）。 |
+
+反向验证（把修复改回原形态，用例必须失败）：
+
+| 用例 | 反向验证结果 |
+| --- | --- |
+| `TestBillingSessionExtraReservedRefundSkipsAcrossReset` | 修复前跨周期退款丢失（`amount_used` 少计） |
+| `TestPruneExpiredSyntheticCompactStateRecordsRechecksExpiryInDelete` | 修复前 DELETE 不带 `expires_at` 复核 |
+| `TestRechargeCreemIsIdempotentOnReplay` | 修复前重放返回错误 |
+| `TestUpdatePasskeyCredentialUsageDoesNotResurrectRemovedCredential` | 修复前删除的凭证被写回 |
+| `TestPasskeyLoginFinishRejectsReplayedChallenge` | 修复前同一 challenge 第二次仍成功 |
+| `web/default/tests/auth-store-persistence.test.ts` | 修复前 `localStorage.user` 含 `webhook_secret` |
+| `TestEnsureDesktopBindSessionStillCurrent` | 修复前改密后绑定仍可完成 |
+| `TestTwoFAPendingSessionRejectsStaleEpochAfterPasswordChange` | 修复前旧 pending 仍能登录 |
+| `TestPasskeyDeleteRevokesSessions` | 修复前解绑后世代不变 |
+| `TestUpdateChannelUpstreamModelSettingsRollsBackModelsWhenAbilitiesFail` | 修复前 models 不回滚 |
+| `web/default/tests/error-status.test.ts` | 新增 `errorStatus` 的 401/500/网络失败/非 axios 错误分支 |
+
+### 8.2 验证记录（2026-11-16）
+
+| 命令 | 结果 |
+| --- | --- |
+| `./scripts/go-test-all.sh -count=1` | 退出码 0，全部包与嵌套模块通过；结尾 `skipped 38 test cases: NEW_API_TEST_MYSQL_DSN / NEW_API_TEST_POSTGRES_DSN 未设置，真实数据库语义本轮未覆盖` |
+| `go test ./controller -race -count=1 -run 'Passkey'` | `ok ... 2.604s`（含 `TestPasskeyLoginFinishRejectsReplayedChallenge`、`TestPasskeyDeleteRevokesSessions`） |
+| `go test ./controller -race -count=1 -run 'TwoFA\|Desktop'` | `ok ... 19.212s`（含 `TestTwoFAPendingSessionRejectsStaleEpochAfterPasswordChange`、`TestEnsureDesktopBindSessionStillCurrent`、并发轮询用例） |
+| `go test ./model -count=1 -run 'TestPruneExpiredSyntheticCompactStateRecordsRechecksExpiryInDelete\|TestRechargeCreemIsIdempotentOnReplay\|TestUpdatePasskeyCredentialUsageDoesNotResurrectRemovedCredential'` | `ok github.com/QuantumNous/new-api/model` |
+| `go test ./service -count=1 -run 'TestBillingSessionExtraReservedRefundSkipsAcrossReset'` | `ok github.com/QuantumNous/new-api/service` |
+| `go test ./controller -count=1 -run 'TestUpdateChannelUpstreamModelSettingsRollsBackModelsWhenAbilitiesFail'` | `ok ... 0.103s` |
+| `cd web/default && bunx eslint <改动文件>` | 0 error（3 条为既有 `react-hooks/set-state-in-effect` 警告） |
+| `cd web/default && bunx prettier --check <改动文件>` | 首次检查发现 5 个文件格式漂移，`prettier --write` 后通过；格式修正并入 `0d48b3b29` |
+| `cd web/default && bunx tsc -b` | 退出码 0（格式化前、格式化后各跑一次） |
+| `cd web/default && bun test tests/` | 229 pass / 0 fail（29 个文件，含新增 `error-status.test.ts`） |
+| `node web/scripts/i18nDefaultCoverageGate.mjs` | 通过（3798 个字面量键 × 6 个语言文件） |
+| `node web/scripts/i18nTranslationCompletenessGate.mjs` | 通过（新增 4 条文案在 fr/ja/ru/vi 暂留英文，已登记允许清单） |
+| `cd web/default && bun run lint` | 1 个 error，位于 `src/features/wallet/components/gift-code-card.tsx:105`（本任务未触碰的既有 `react-hooks/set-state-in-effect` 报错），已记录未修 |
+
+### 8.4 隔离开发环境部署（2026-11-16 18:48）
+
+| 检查 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `232db315e669e6efd9a16ea0cd73dbc2a607bf9d`（后仅追加本小节文档提交） |
+| 镜像构建 | `scripts/build-docker-local.sh new-api-local:dev`，输出 `commit=232db315e...-dirty`（`-dirty` 来自其他会话的未跟踪 `setting/sensitive_test.go`） |
+| `docker exec ... /new-api --build-info` | `commit=232db315e669e6efd9a16ea0cd73dbc2a607bf9d-dirty`，与构建时 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 15.316s`、`main-log-cleanup in 99ms` |
+| 日志中的 panic/fatal | 0 条 |
+
+本小节的构建包含本轮全部修复。用户可见变化是前端四个列表的失败态；该分支只在接口返回
+`success=false` 时出现，本次部署探针（`/api/status`、迁移、健康）不触发它，因此本小节只证明
+服务在新代码上正常启动，不证明失败态的真实渲染，后者只由 `error-status.test.ts` 与类型检查覆盖。
+
+### 8.3 复核后记录未改
+
+1. `RELAY_TIMEOUT=0` 时非流式响应体无时间上限（§7.3 第 9 条，产品取舍）。
+2. Stripe 报价与实收差额（§7.3 第 10 条，产品取舍）。
+3. 优雅关闭不等待异步退款与看板聚合生产者（§7.3 第 1 条，需重构关闭顺序）。
+4. models / deployments / subscriptions / redemptions 四个列表的 `queryFn` 不检查 `success`，`success=false` 时会把 `{items: []}` 当空数据（同上语义）。本轮逐个核实了 `queryFn` 返回空数组的四个列表（users / api-keys / channels / usage-logs）并已修复；其余四个是同一模式的后续任务，未在本轮扩散，也未逐个确认其实际返回形态。
+5. classic 前端不在本轮范围。
+6. `src/features/wallet/components/dialogs/billing-history-dialog.tsx:238` 的「支付金额」无条件用 `text-red-600` 显示，正数金额也一直在报错色里；这是既有样式，未在 `0d48b3b29` 一并改。
+7. `cd web/default && bun run lint` 在 HEAD 上已有 1 个 error（`gift-code-card.tsx:105`，`react-hooks/set-state-in-effect`）与 22 个 warning，均非本轮引入；lint 因此整体为红，按门禁口径需要单独清理。

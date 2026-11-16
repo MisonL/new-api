@@ -36,8 +36,8 @@ import {
   TableError,
   MobileCardList,
 } from '@/components/data-table'
-import { PageFooterPortal } from '@/components/layout'
 import { ErrorState } from '@/components/error-state'
+import { PageFooterPortal } from '@/components/layout'
 import { getUsers, searchUsers } from '../api'
 import {
   USER_STATUS,

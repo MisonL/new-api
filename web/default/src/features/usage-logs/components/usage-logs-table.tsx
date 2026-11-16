@@ -32,8 +32,8 @@ import {
   TableError,
   MobileCardList,
 } from '@/components/data-table'
-import { PageFooterPortal } from '@/components/layout'
 import { ErrorState } from '@/components/error-state'
+import { PageFooterPortal } from '@/components/layout'
 import { DEFAULT_LOGS_DATA, LOG_TYPE_ENUM } from '../constants'
 import { useColumnsByCategory } from '../lib/columns'
 import { fetchLogsByCategory } from '../lib/utils'

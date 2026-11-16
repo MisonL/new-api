@@ -1,7 +1,7 @@
 import { AlertTriangle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Button } from '@/components/ui/button'
 import { errorStatus } from '@/lib/handle-server-error'
+import { Button } from '@/components/ui/button'
 import { TableEmpty } from './table-empty'
 
 interface TableErrorProps {

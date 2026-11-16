@@ -46,8 +46,8 @@ import {
   TableEmpty,
   TableError,
 } from '@/components/data-table'
-import { PageFooterPortal } from '@/components/layout'
 import { ErrorState } from '@/components/error-state'
+import { PageFooterPortal } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
 import { getApiKeys, searchApiKeys } from '../api'
 import {
@@ -270,7 +270,9 @@ export function ApiKeysTable() {
         const message =
           result.message ||
           t(
-            shouldSearch ? ERROR_MESSAGES.SEARCH_FAILED : ERROR_MESSAGES.LOAD_FAILED
+            shouldSearch
+              ? ERROR_MESSAGES.SEARCH_FAILED
+              : ERROR_MESSAGES.LOAD_FAILED
           )
         toast.error(message)
         // 必须抛出：返回空列表会让「请求失败」和「确实没有密钥」渲染成同一个空态。
