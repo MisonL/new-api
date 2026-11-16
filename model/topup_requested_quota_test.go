@@ -127,3 +127,33 @@ func TestRechargeWithPaidAmountIsIdempotentOnReplay(t *testing.T) {
 		"a replayed webhook for an already-credited order must not fail")
 	require.EqualValues(t, credited, rechargeQuotaForTest(t, user.Id), "a replay must not credit twice")
 }
+
+// Creem 也会重投同一个事件：已入账订单必须幂等成功，不重复发额度，也不能
+// 让网关因为「订单状态错误」一直回 500 重试。
+func TestRechargeCreemIsIdempotentOnReplay(t *testing.T) {
+	setupTopUpPaymentSecurityTestDB(t)
+
+	user := User{Username: "creem-replay-user", Password: "Password123!", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(&user).Error)
+
+	topUp := &TopUp{
+		UserId:          user.Id,
+		Amount:          500000,
+		RequestedQuota:  500000,
+		Money:           1.0,
+		TradeNo:         "creem-replay-" + t.Name(),
+		PaymentMethod:   PaymentMethodCreem,
+		PaymentProvider: PaymentProviderCreem,
+		CreateTime:      common.GetTimestamp(),
+		Status:          common.TopUpStatusPending,
+	}
+	require.NoError(t, topUp.Insert())
+
+	require.NoError(t, RechargeCreem(topUp.TradeNo, "buyer@example.com", "Buyer", "127.0.0.1"))
+	credited := rechargeQuotaForTest(t, user.Id)
+	require.EqualValues(t, 500000, credited)
+
+	require.NoError(t, RechargeCreem(topUp.TradeNo, "buyer@example.com", "Buyer", "127.0.0.1"),
+		"a replayed Creem webhook for an already-credited order must not fail")
+	require.EqualValues(t, credited, rechargeQuotaForTest(t, user.Id), "a replay must not credit twice")
+}

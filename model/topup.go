@@ -624,6 +624,11 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			return ErrPaymentMethodMismatch
 		}
 
+		if topUp.Status == common.TopUpStatusSuccess {
+			// 幂等：Creem 会重投同一个事件（超时、手动重发）。此前返回错误让
+			// 处理器回 500，网关继续重试，形成无限重试与错误日志刷屏。
+			return nil
+		}
 		if topUp.Status != common.TopUpStatusPending {
 			return errors.New("充值订单状态错误")
 		}
