@@ -125,6 +125,9 @@ func GetAllUnFinishTasks(limit int) []*Midjourney {
 // GetAllUnFinishTasksWithError returns non-terminal Midjourney tasks together
 // with any database or private-data decoding error. Polling must surface the
 // error so a malformed task row is not interpreted as an empty queue.
+//
+// Deprecated: GetAllUnFinishTasksWithError 总是从 id 最小值开始取，长轮询请使用
+// GetUnfinishTasksAfterIDWithError 并按游标翻页，否则卡住的非终态行会占满窗口。
 func GetAllUnFinishTasksWithError(limit int) ([]*Midjourney, error) {
 	return GetUnfinishTasksAfterIDWithError(0, limit)
 }
