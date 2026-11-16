@@ -35,6 +35,13 @@ func getDuration() time.Duration {
 // startCleanupTask starts a background task to clean up expired entries
 func startCleanupTask() {
 	gopool.Go(func() {
+		// 清理协程一旦因 panic 退出，过期计数将永久留在内存里，
+		// 受限通知类型会一直被限流。单轮异常只记录，下一轮继续。
+		defer func() {
+			if r := recover(); r != nil {
+				common.SysError(fmt.Sprintf("notify limit cleanup task panicked, loop stopped: %v", r))
+			}
+		}()
 		for {
 			time.Sleep(time.Hour)
 			now := time.Now()

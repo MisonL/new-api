@@ -339,6 +339,13 @@ func ExecuteLogRetention(c *gin.Context) {
 
 func StartLogRetentionTask() {
 	gopool.Go(func() {
+		// 常驻循环里的单次 panic 若不被拦住，会直接终止整个清理协程，
+		// 之后日志与载荷再也不会有任何轮次被执行。按轮次兜底，下一轮照常运行。
+		defer func() {
+			if r := recover(); r != nil {
+				common.SysError(fmt.Sprintf("log retention task panicked, loop stopped: %v", r))
+			}
+		}()
 		common.SleepBeforeMaintenanceLoop(logRetentionInitialDelay)
 		for {
 			setting := log_retention_setting.GetLogRetentionSetting()

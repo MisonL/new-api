@@ -45,12 +45,17 @@ func StartSubscriptionQuotaResetTask() {
 			defer ticker.Stop()
 
 			common.SleepBeforeMaintenanceLoop(common.SubscriptionResetInitialDelay)
-			runSubscriptionQuotaResetOnce()
+			safeRunSubscriptionQuotaReset()
 			for range ticker.C {
-				runSubscriptionQuotaResetOnce()
+				safeRunSubscriptionQuotaReset()
 			}
 		})
 	})
+}
+
+func safeRunSubscriptionQuotaReset() {
+	defer recoverLoopPanic("subscription quota reset task")
+	runSubscriptionQuotaResetOnce()
 }
 
 func runSubscriptionQuotaResetOnce() {

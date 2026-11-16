@@ -57,12 +57,23 @@ func StartNpmCLIVersionRefreshTask() {
 			ticker := time.NewTicker(npmCliVersionRefreshInterval)
 			defer ticker.Stop()
 
-			runNpmCLIVersionScheduledTick()
+			safeRunNpmCLIVersionScheduledTick()
 			for range ticker.C {
-				runNpmCLIVersionScheduledTick()
+				safeRunNpmCLIVersionScheduledTick()
 			}
 		})
 	})
+}
+
+func recoverLoopPanic(loopName string) {
+	if r := recover(); r != nil {
+		logger.LogError(context.Background(), fmt.Sprintf("%s panicked, continuing next tick: %v", loopName, r))
+	}
+}
+
+func safeRunNpmCLIVersionScheduledTick() {
+	defer recoverLoopPanic("npm cli version refresh task")
+	runNpmCLIVersionScheduledTick()
 }
 
 func runNpmCLIVersionScheduledTick() {
