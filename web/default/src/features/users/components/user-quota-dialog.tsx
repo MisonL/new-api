@@ -38,8 +38,13 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
 
   const amountValue = parseFloat(amount) || 0
   const quotaValue = parseQuotaFromDollars(Math.abs(amountValue))
+  // 扣减额超过当前余额时服务端的结果取决于其钳制方式，前端不做猜测，
+  // 直接阻止提交，避免把负余额或无效扣减静默发出去。
+  const invalidSubtract = mode === 'subtract' && quotaValue > props.currentQuota
 
   const getPreviewText = () => {
+    // currentQuota 是额度单位，输入框里的金额是显示单位，预览先换算到同一单位，
+    // 否则非 USD 展示（例如 CNY 汇率 7）时算式结果差一个汇率倍率。
     const current = props.currentQuota
     const val = quotaValue
     switch (mode) {
@@ -59,6 +64,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const handleConfirm = async () => {
     if (!amount && mode !== 'override') return
     if (quotaValue <= 0 && mode !== 'override') return
+    if (invalidSubtract) return
 
     setLoading(true)
     try {
@@ -153,13 +159,18 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
                 if (e.key === 'Enter') handleConfirm()
               }}
             />
+            {invalidSubtract && (
+              <p className='text-destructive text-sm'>
+                {t('The amount to subtract exceeds the current quota.')}
+              </p>
+            )}
           </div>
         </div>
         <DialogFooter>
           <Button variant='outline' onClick={handleCancel}>
             {t('Cancel')}
           </Button>
-          <Button onClick={handleConfirm} disabled={loading}>
+          <Button onClick={handleConfirm} disabled={loading || invalidSubtract}>
             {loading ? t('Processing...') : t('Confirm')}
           </Button>
         </DialogFooter>

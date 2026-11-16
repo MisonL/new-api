@@ -3763,6 +3763,7 @@
     "Text Input": "Текстовый вход",
     "Text Output": "Текстовый выход",
     "Text to Video": "Текст в видео",
+    "The amount to subtract exceeds the current quota.": "Сумма для вычитания превышает текущую квоту.",
     "The active oneapi log file is always skipped.": "Активный файл журнала oneapi всегда пропускается.",
     "The administrator account is already initialized. You can keep your existing credentials and continue to the next step.": "Учетная запись администратора уже инициализирована. Вы можете сохранить существующие учетные данные и перейти к следующему шагу.",
     "The administrator configured an external link for this document.": "Администратор настроил внешнюю ссылку для этого документа.",

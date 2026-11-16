@@ -3763,6 +3763,7 @@
     "Text Input": "テキスト入力",
     "Text Output": "テキスト出力",
     "Text to Video": "テキストから動画",
+    "The amount to subtract exceeds the current quota.": "差し引く金額が現在のクォータを超えています。",
     "The active oneapi log file is always skipped.": "現在アクティブな oneapi ログファイルは常にスキップされます。",
     "The administrator account is already initialized. You can keep your existing credentials and continue to the next step.": "管理者アカウントはすでに初期化されています。既存の認証情報を保持して、次のステップに進むことができます。",
     "The administrator configured an external link for this document.": "管理者がこのドキュメントの外部リンクを設定しました。",

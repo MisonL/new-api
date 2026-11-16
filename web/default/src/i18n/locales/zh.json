@@ -3763,6 +3763,7 @@
     "Text Input": "文字输入",
     "Text Output": "文字输出",
     "Text to Video": "文生视频",
+    "The amount to subtract exceeds the current quota.": "扣减金额超过当前额度。",
     "The active oneapi log file is always skipped.": "当前正在写入的 oneapi 日志文件始终会被跳过。",
     "The administrator account is already initialized. You can keep your existing credentials and continue to the next step.": "管理员账户已初始化。您可以保留现有凭据并继续下一步。",
     "The administrator configured an external link for this document.": "管理员为此文档配置了外部链接。",
