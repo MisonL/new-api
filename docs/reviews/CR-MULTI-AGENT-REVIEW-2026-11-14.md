@@ -456,6 +456,16 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | `node web/scripts/i18nTranslationCompletenessGate.mjs` | 通过（新增 4 条文案在 fr/ja/ru/vi 暂留英文，已登记允许清单） |
 | `cd web/default && bun run lint` | 1 个 error，位于 `src/features/wallet/components/gift-code-card.tsx:105`（本任务未触碰的既有 `react-hooks/set-state-in-effect` 报错），已记录未修 |
 
+### 8.3 复核后记录未改
+
+1. `RELAY_TIMEOUT=0` 时非流式响应体无时间上限（§7.3 第 9 条，产品取舍）。
+2. Stripe 报价与实收差额（§7.3 第 10 条，产品取舍）。
+3. 优雅关闭不等待异步退款与看板聚合生产者（§7.3 第 1 条，需重构关闭顺序）。
+4. models / deployments / subscriptions / redemptions 四个列表的 `queryFn` 不检查 `success`，`success=false` 时会把 `{items: []}` 当空数据（同上语义）。本轮逐个核实了 `queryFn` 返回空数组的四个列表（users / api-keys / channels / usage-logs）并已修复；其余四个是同一模式的后续任务，未在本轮扩散，也未逐个确认其实际返回形态。
+5. classic 前端不在本轮范围。
+6. `src/features/wallet/components/dialogs/billing-history-dialog.tsx:238` 的「支付金额」无条件用 `text-red-600` 显示，正数金额也一直在报错色里；这是既有样式，未在 `0d48b3b29` 一并改。
+7. `cd web/default && bun run lint` 在 HEAD 上已有 1 个 error（`gift-code-card.tsx:105`，`react-hooks/set-state-in-effect`）与 22 个 warning，均非本轮引入；lint 因此整体为红，按门禁口径需要单独清理。
+
 ### 8.4 隔离开发环境部署（2026-11-16 18:48）
 
 | 检查 | 结果 |
@@ -472,12 +482,56 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 `success=false` 时出现，本次部署探针（`/api/status`、迁移、健康）不触发它，因此本小节只证明
 服务在新代码上正常启动，不证明失败态的真实渲染，后者只由 `error-status.test.ts` 与类型检查覆盖。
 
-### 8.3 复核后记录未改
+## 9. 第六轮：多维审查与修复（2026-11-16）
 
-1. `RELAY_TIMEOUT=0` 时非流式响应体无时间上限（§7.3 第 9 条，产品取舍）。
-2. Stripe 报价与实收差额（§7.3 第 10 条，产品取舍）。
-3. 优雅关闭不等待异步退款与看板聚合生产者（§7.3 第 1 条，需重构关闭顺序）。
-4. models / deployments / subscriptions / redemptions 四个列表的 `queryFn` 不检查 `success`，`success=false` 时会把 `{items: []}` 当空数据（同上语义）。本轮逐个核实了 `queryFn` 返回空数组的四个列表（users / api-keys / channels / usage-logs）并已修复；其余四个是同一模式的后续任务，未在本轮扩散，也未逐个确认其实际返回形态。
-5. classic 前端不在本轮范围。
-6. `src/features/wallet/components/dialogs/billing-history-dialog.tsx:238` 的「支付金额」无条件用 `text-red-600` 显示，正数金额也一直在报错色里；这是既有样式，未在 `0d48b3b29` 一并改。
-7. `cd web/default && bun run lint` 在 HEAD 上已有 1 个 error（`gift-code-card.tsx:105`，`react-hooks/set-state-in-effect`）与 22 个 warning，均非本轮引入；lint 因此整体为红，按门禁口径需要单独清理。
+用户再次要求「本项目还有其他问题吗」。本轮同时起了 4 个只读审查代理（计费/额度、认证与会话、
+中继协议、default 前端），结论逐条回到代码复核后才动手；复核阶段推翻了 3 条代理结论（见 9.3）。
+
+### 9.1 已确认并修复
+
+| 提交 | 结论 |
+| --- | --- |
+| `dc804e7da` | Midjourney 提交此前只看 HTTP 200 就扣固定价格：上游以 200 返回 code=24（敏感词）/23（队列已满）时照样扣钱包与令牌，而该路径不经过 `BillingSession`，没有任何退款入口。改为只对被受理的提交（code 1，含 code 21 归一化成的 1）计费，并把计费与消费日志移到返回值确定之后同步执行；code 21 -> 1 的归一化抽成 `applyMidjourneyExistingTaskResult`，缺 imageUrl/status 的 21 不再被当成成功。 |
+| `ad1bd7827` | 新建 API 密钥的额度输入框按显示单位取值，但默认值写死为 `10`：CNY（汇率 7）下创建的是 ¥10，tokens 模式下是 10 个 token。改为始终代表 10 美元，按 `quotaPerUnit` 与当前汇率换算成显示单位。 |
+| `60bdd8b29` | 「删除无效兑换码」此前挂在批量工具栏里（只有选中行时才出现），但它调用的是不带任何过滤条件的全局删除。已移到页面级按钮，语义与行为一致。 |
+| `60bdd8b29` | 后端 `DeleteUser` 一律是硬删除（物理删除 + 释放邮箱/OAuth 绑定），但正常行的确认框只写「此操作无法撤销」，释放身份的说明只对软删行显示。现在两种行都明确说明。 |
+| `60bdd8b29` | 批量创建在首个失败时 `break`，其余密钥被静默放弃，同时又弹出成功提示。改为逐个尝试并分别汇报成功数与失败数。 |
+| `60bdd8b29` | 忘记密码页的 `Email` / `Send reset email` / `Resend (Ns)`、渠道标签批量改权重的确认文案、标签行 `Used:`、Playground 消息动作按钮与 toast 都绕过了 `t()`，中文界面显示英文。已接入 `t()` 并补齐 6 个语言文件的键与静态键登记。 |
+
+### 9.2 验证记录（2026-11-16）
+
+| 命令 | 结果 |
+| --- | --- |
+| `./scripts/go-test-all.sh -count=1` | 退出码 0；结尾 `skipped 38 test cases: NEW_API_TEST_MYSQL_DSN / NEW_API_TEST_POSTGRES_DSN 未设置` |
+| `go test ./relay ./relay/helper -count=1` | `ok` 两个包 |
+| `go build ./...` | 通过 |
+| `go test ./relay -run Midjourney -count=1` | 通过（含新增 `TestMidjourneySubmitChargeConditionRequiresAcceptedCode`、`TestApplyMidjourneyExistingTaskResultOnlyBillsCompleteCode21`） |
+| 反向验证（MJ） | 把判定改回 `consumeQuota`（忽略 code）后用例失败；把计费条件改回 `StatusCode == 200` 时实现即回到原缺陷形态 |
+| `cd web/default && bun test tests/` | 231 pass / 0 fail（30 个文件，含新增 `api-key-form-defaults.test.ts`） |
+| 反向验证（密钥默认额度） | 去掉按 `quotaPerUnit` 换算后两条用例失败 |
+| `bunx tsc -b` | 退出码 0 |
+| `bunx eslint <改动文件>` | 0 error |
+| `bunx prettier --check <改动文件>` | 通过 |
+| `node web/scripts/i18nDefaultCoverageGate.mjs` | 通过 |
+| `node web/scripts/i18nTranslationCompletenessGate.mjs` | 通过（新增文案在 fr/ja/ru/vi 暂留英文，已登记允许清单，与仓库现状一致） |
+
+### 9.2.1 隔离开发环境部署（2026-11-16 22:32）
+
+| 检查 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `a003745cf1df48ecd1f6e1c09cae08b2effb762e`（docs 提交；其后代码提交为 `60bdd8b29`） |
+| 镜像构建 | `scripts/build-docker-local.sh new-api-local:dev`，输出 `commit=a003745cf1df...-dirty`（`-dirty` 来自其他会话的未跟踪 `setting/sensitive_test.go`） |
+| `docker exec ... /new-api --build-info` | `commit=a003745cf1df48ecd1f6e1c09cae08b2effb762e-dirty`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 1.489s`、`main-log-cleanup in 2ms` |
+| 日志中的 panic/fatal | 0 条 |
+
+### 9.3 复核后推翻或记录未改
+
+1. 计费代理称「bootstrap 恢复后 `FinalPreConsumedQuota` 被清零会导致重复扣费」——推翻：每次 attempt 之前 `relay.go` 都会在 `Billing == nil` 时重新 `PreConsumeBilling`，清零只是把预扣并入新会话，`Settle` 按新会话的 `preConsumedQuota` 计算差额，没有二次扣费。
+2. 计费代理的订阅结算失败回滚与任务退款并发假设无法在本地构造确定性失败（需要事务中途断连或多进程竞争），未修，记录在案。
+3. 认证代理的「管理员可以重新绑定被解绑的第三方登录」——复核：绑定回调要求当前登录会话属于同一用户并有会话世代校验（`resolveEnabledBindUser`），管理员解绑不会让第三方回调落到他人账户。未修。
+4. 中继代理的 Gemini 空 part / `fileData` 校验、SSE 帧非法 UTF-8 丢失、OpenAI->Claude `disable_parallel_tool_use`、Claude cache-creation 字段名、请求头覆盖 `Host`：均为代码推断，未在真实上游或本地用例中复现，本轮未改。
+5. `RELAY_TIMEOUT=0` 非流式无时间上限、Stripe 报价与实收差额、优雅关闭不等待异步生产者、models/deployments/subscriptions/redemptions 四个列表的失败态（§8.3 第 4 条）、classic 前端：延续此前记录。
+6. `bun run lint` 全量仍有既有的 `gift-code-card.tsx` 报错（§8.3 第 7 条）。
