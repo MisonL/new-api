@@ -1932,6 +1932,64 @@ func BatchSetChannelTag(c *gin.Context) {
 	return
 }
 
+// GetTagGroups 返回带该标签的全部渠道共同拥有的分组（交集）。
+// 按标签批量编辑会整列覆盖 group，前端表单必须回填当前值，否则操作员
+// 只勾选新增分组时，其余分组会被静默删除。
+func GetTagGroups(c *gin.Context) {
+	tag := c.Query("tag")
+	if tag == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "tag不能为空",
+		})
+		return
+	}
+
+	channels, err := model.GetChannelsByTag(tag, false, false)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	var shared []string
+	for i, channel := range channels {
+		groups := channel.GetGroups()
+		if i == 0 {
+			shared = groups
+			continue
+		}
+		shared = intersectStringList(shared, groups)
+		if len(shared) == 0 {
+			break
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    shared,
+	})
+	return
+}
+
+func intersectStringList(a, b []string) []string {
+	keep := make(map[string]struct{}, len(b))
+	for _, v := range b {
+		keep[v] = struct{}{}
+	}
+	result := make([]string, 0, len(a))
+	for _, v := range a {
+		if _, ok := keep[v]; ok {
+			result = append(result, v)
+			delete(keep, v)
+		}
+	}
+	return result
+}
+
 func GetTagModels(c *gin.Context) {
 	tag := c.Query("tag")
 	if tag == "" {

@@ -682,6 +682,18 @@ export async function editTagChannels(
 }
 
 /**
+ * Get the groups shared by every channel carrying a tag. The tag endpoints
+ * overwrite the whole group column, so callers must show the current value
+ * instead of an empty list.
+ */
+export async function getTagGroups(
+  tag: string
+): Promise<{ success: boolean; message?: string; data?: string[] }> {
+  const res = await api.get('/api/channel/tag/groups', { params: { tag } })
+  return res.data
+}
+
+/**
  * Get models for a specific tag
  */
 export async function getTagModels(

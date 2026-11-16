@@ -20,6 +20,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { MultiSelect } from '@/components/multi-select'
 import {
   getTagModels,
+  getTagGroups,
   editTagChannels,
   getAllModels,
   getGroups,
@@ -75,6 +76,13 @@ export function TagBatchEditDialog({
       const tagModelsResponse = await getTagModels(currentTag)
       if (tagModelsResponse.success && tagModelsResponse.data) {
         setModels(tagModelsResponse.data)
+      }
+
+      // 分组选择是整列覆盖：必须回填该标签下所有渠道共同的分组，
+      // 否则表单看起来是空的，操作员只勾新增分组时其余分组会被删除。
+      const tagGroupsResponse = await getTagGroups(currentTag)
+      if (tagGroupsResponse.success && tagGroupsResponse.data) {
+        setGroups(tagGroupsResponse.data)
       }
 
       // Fetch all available models (for future use if needed)
