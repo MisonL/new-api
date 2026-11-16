@@ -535,3 +535,58 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 4. 中继代理的 Gemini 空 part / `fileData` 校验、SSE 帧非法 UTF-8 丢失、OpenAI->Claude `disable_parallel_tool_use`、Claude cache-creation 字段名、请求头覆盖 `Host`：均为代码推断，未在真实上游或本地用例中复现，本轮未改。
 5. `RELAY_TIMEOUT=0` 非流式无时间上限、Stripe 报价与实收差额、优雅关闭不等待异步生产者、models/deployments/subscriptions/redemptions 四个列表的失败态（§8.3 第 4 条）、classic 前端：延续此前记录。
 6. `bun run lint` 全量仍有既有的 `gift-code-card.tsx` 报错（§8.3 第 7 条）。
+
+## 10. 第七轮：异步任务、缓存并发、选渠与前端表单（2026-11-17）
+
+用户再次要求「本项目还有其他问题吗」。本轮同时起了 4 个只读审查代理（异步/后台任务、数据库与缓存并发、
+渠道选择与分发、default 前端表单与弹窗），结论逐条回到代码复核后才动手；复核阶段推翻了若干条代理结论
+（见 10.3）。
+
+### 10.1 已确认并修复
+
+| 提交 | 结论 |
+| --- | --- |
+| `1fec004d3` | Midjourney 轮询固定取「id 最小的 N 条未完成」。一批长期无法结束的行（渠道持续出错等）会永久占满窗口，id 更大的新任务一直轮不到、停在排队状态。改为 id 游标翻页（`GetUnfinishTasksAfterIDWithError`），取满才推进游标，取不满说明到队尾、下一轮从头开始；新增 `TestGetUnfinishMidjourneyTasksAfterIDWalksPastStuckWindow`。 |
+| `ea971809f` | 旧查询 `GetAllUnFinishTasksWithError` 保留但标注 Deprecated，避免新长轮询再踩固定窗口。 |
+| `f777728ab` | 按标签批量编辑的分组选择器初始值为空，而后端按标签编辑整列覆盖 `group`：操作员只勾新增分组时，其余现有分组被从该标签下所有渠道静默删除。新增 `GET /api/channel/tag/groups` 返回标签下所有渠道的共同分组（交集），弹窗打开时回填；附带控制器测试。 |
+| `e834a72fd` | 密钥额度输入框写死 `step=0.01`，而初始值是精确换算结果（如 1.23456）。HTML 数字输入在值不满足 step 时 `e.target.value` 为空串，`parseFloat('') \|\| 0` 把额度改成 0，保存即清零；改为货币模式 `step=any`。同一提交还修了「无限额度密钥手动填额度被忽略」：是否提交 `remain_quota` 额外要求非无限额度，改为只看额度字段是否 dirty。 |
+| `a4369d022` | 额度调整弹窗收到的 `currentQuota` 已换算成显示单位，输入金额又换算成额度单位，预览里两者相加重复换算（CNY 汇率 7 下差 7 倍）。改为传原始额度单位；扣减超过当前余额时禁用确认并提示。 |
+| `af28796f4` | 套餐 `total_amount` 以额度单位存储，管理列表与购买弹窗打印原始数字（500000），钱包套餐卡却用 `formatQuota` 显示为 $1。列表、购买弹窗、用户订阅记录统一 `formatQuota`；套餐表单进/出按显示单位换算；新增 `plan-total-amount-units.test.ts` 覆盖 USD/CNY 双向换算。 |
+| `7a9b00c27` | 日志留存、通知限流计数清理、订阅额度重置、npm CLI 版本刷新四个常驻协程没有 recover：轮次内 panic 会终止整个协程，该维护任务从此不再执行。按轮次兜底并记录错误，单轮异常不影响下一轮。 |
+| `e4d02477f` | `useTableUrlState.ensurePageInRange` 每次渲染都是新函数，调用方 `useEffect(..., [pageCount, ensurePageInRange])` 因此在每次渲染执行一次分页校正，与分页/筛选写入抢占 URL 状态。改为 `useCallback`（`navigate` 为路由级稳定引用，最新 `search` 经 `useLayoutEffect` 写入 ref 后读取），引用在未翻页时保持不变。边界：bun test 的 `react-dom/server` 每次渲染都会重建 hook 状态，无法在现有测试框架内稳定观察 `useCallback` 的跨渲染复用，本轮未加自动化用例，改动依据是对所有调用点 `useEffect` 依赖写法的代码复核。 |
+
+### 10.2 验证记录（2026-11-17）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./model -run TestGetUnfinishMidjourneyTasksAfterIDWalksPastStuckWindow` | 通过；反向验证（忽略 afterID）后失败于「游标必须越过卡住窗口」断言 |
+| `go test ./controller -run TestGetTagGroupsReturnsSharedGroupsAcrossTag` | 通过；反向验证（改为并集）后失败，返回中出现 `svip`/`default` |
+| `bun test tests/plan-total-amount-units.test.ts` | 2 pass；反向验证（去掉表单换算）后 2 条均失败 |
+| `./scripts/go-test-all.sh -count=1` | 退出码 0，88 个包与嵌套模块无 FAIL；结尾 `skipped 38 test cases: NEW_API_TEST_MYSQL_DSN / NEW_API_TEST_POSTGRES_DSN 未设置` |
+| `cd web/default && bun test tests/` | 233 pass / 0 fail（31 个文件，含新增 `plan-total-amount-units.test.ts`） |
+| `bunx tsc -b` | 退出码 0 |
+| `bunx eslint <改动文件>` | 0 error（`user-subscriptions-dialog.tsx` 有既有 `react-hooks/set-state-in-effect` 警告，非本次改动） |
+| `node web/scripts/i18nDefaultCoverageGate.mjs` | 通过：3798 个字面量键 × 6 个语言文件 |
+| `node web/scripts/i18nTranslationCompletenessGate.mjs` | 通过（新增文案已补 fr/ja/ru/vi 译文） |
+
+### 10.3 复核后推翻或记录未改
+
+1. 缓存代理称「批量更新失败重排负数增量令 `RedisHIncrBy` 重建 key 并重置 TTL」——推翻：`RedisHIncrBy` 只在 `token:` 缓存上使用，重建出的是残缺哈希 `Id=0, Status=0`，`cacheGetTokenByKey` 已把这种哈希判为缺失并回源数据库（`token_cache_integrity_test.go` 覆盖），不会造成令牌永久失效。负增量与 `DecreaseTokenQuota`/`IncreaseTokenQuota` 的符号约定一致（SQL 相对更新与缓存同向）。
+2. 缓存代理称「预扣与结算重复扣减缓存约 2 倍」——推翻：`PreConsume` 扣预扣值、`Settle` 只扣 `实际 - 预扣` 的差额，两次调用方向与大小都正确。
+3. 渠道代理的 P2「凭证复查进入冷却时半开探针未释放」「钉住渠道落入非严格并发重选」：仅代码推断，未复现，本轮未改。
+4. 异步代理的「realtime 任务结算丢失」「`private_data` 行无法解码」：`relay/relay_task.go` 已有 CAS 赢家守卫与 `RevertTaskTerminalTransition` 回退，`loadMidjourneyWithPrivateDataIsolation` 会把解码错误作为错误返回而不是当作空队列；未找到可复现路径，未改。
+5. 渠道代理的 `acCache`（`AcSearch` 对任意字典无界缓存）在 `AutomaticDisableKeywords` 为空也不会返回 nil，因此每个上游报错字符串都会新建并永久缓存一棵 AC 自动机。实测 2,000 词字典单次构建约 29 ms、20,000 词约 449 ms，内存随报错文本条数线性增长。修复需要改动 `AcSearch` 的调用契约（空字典返回 nil 会改变服务端默认行为），属于设计决策，本轮只记录。
+6. `common/payload_audit.go` 会把请求/响应内容（16KB 预览）写入日志 `other` 字段，涉及用户隐私，需要产品先确认留存策略，本轮只记录。
+7. 清理/刷新类常驻协程（日志留存、通知限流计数清理、订阅额度重置、npm CLI 版本刷新）没有 recover：轮次内任意 panic 会终止整个协程，之后该维护任务再也不执行（例如过期通知计数永久滞留导致限流）。已为这四处按轮次兜底并记录日志；任务轮询等其他 `gopool.Go` 调用点本轮未逐一核查。
+
+### 10.4 隔离开发环境部署（2026-11-17 01:34）
+
+| 检查 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `e4d02477f`（工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`） |
+| 镜像构建 | `scripts/build-docker-local.sh new-api-local:dev`，`commit=e4d02477f9ce...-dirty` |
+| `docker exec ... /new-api --build-info` | `commit=e4d02477f9ce4faa9f306536610cdf8e002427f6-dirty`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 3.279s`、`main-log-cleanup in 12ms` |
+| 日志中的 panic/fatal | 0 条 |
