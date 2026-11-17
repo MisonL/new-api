@@ -1180,14 +1180,17 @@ func newIncompleteResponsesTerminalResponse(response *dto.OpenAIResponsesRespons
 }
 
 func responsesChatFinishReason(response *dto.OpenAIResponsesResponse, sawToolCall bool) string {
-	if sawToolCall {
-		return "tool_calls"
-	}
+	// incomplete 优先于 tool_calls：输出被截断时客户端必须知道这一点，
+	// 否则会把被截断的工具调用当成正常轮次继续执行。与非流式转换
+	// （service/openaicompat/responses_to_chat.go）保持同一优先级。
 	if response != nil && strings.EqualFold(strings.TrimSpace(common.JsonRawMessageToString(response.Status)), "incomplete") {
 		if response.IncompleteDetails != nil && strings.EqualFold(response.IncompleteDetails.EffectiveReason(), "content_filter") {
 			return "content_filter"
 		}
 		return "length"
+	}
+	if sawToolCall {
+		return "tool_calls"
 	}
 	return "stop"
 }
