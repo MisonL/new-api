@@ -691,3 +691,16 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 1. **Cloudflare 转写/翻译「恒定失败」不成立**：`c.Request.FormFile` 在 `MultipartForm` 为空时会自行解析 `c.Request.Body`，而入口 `UnmarshalBodyReusable` 结束时把 body 重置回 0 位置，旧实现实际能拿到文件；我最初按代理结论写的用例在旧实现上直接 PASS，因此改测真实缺陷（FormFile 隐式解析出的临时文件从不清理），旧实现保留文件、新实现清理，测试才具备区分力。
 2. **前端「多数分页表在翻页窗口内显示上一页行」不成立**：`api-keys-table` 等表的 `queryFn` 走当前 `pagination.pageIndex`，`placeholderData` 只是把旧行当占位；是否真正错行依赖各表渲染细节，未逐一复现，只保留渠道表搜索/列表共用缓存键这一条（已修）。
 3. **系统设置「任意修改整表回写」不成立**：分节只提交脏字段，见 12.3 第 4 条。
+
+### 12.5 隔离开发环境部署（2026-11-18 00:21）
+
+| 检查 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `076508e70`（工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`） |
+| 镜像构建 | `scripts/build-docker-local.sh new-api-local:dev`，`commit=076508e70448...-dirty` |
+| `docker exec ... /new-api --build-info` | 与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `main in 2.568s`、`main-log-cleanup in 7ms`，无 panic/fatal |
+| 真实 PostgreSQL 建表 | `users.schema_version bigint not null default 0` 已由 AutoMigrate 创建；10 个存量用户全部为 0 |
+| Redis | 重启后仅剩 1 个键（启动期写入），旧缓存未残留 |
