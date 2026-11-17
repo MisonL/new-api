@@ -590,3 +590,42 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 3.279s`、`main-log-cleanup in 12ms` |
 | 日志中的 panic/fatal | 0 条 |
+
+## 11. 第八轮：中继转换、日志聚合、认证会话（2026-11-17）
+
+用户再次要求「本项目还有其他问题吗」。本轮起了 3 个只读审查代理（中继请求转换、日志与额度聚合、认证与会话），
+每条结论都回到代码复核，并在修复后用反向验证确认测试确实能捕获缺陷。
+
+### 11.1 已确认并修复
+
+| 提交 | 结论 |
+| --- | --- |
+| `98642b200` | Chat→Responses 桥接同时收到 `max_tokens=100` 与 `max_completion_tokens=10` 时取两者最大值，发给上游的输出上限变成 100；网关自身 `GetMaxTokens()` 与原生 OpenAI 适配都以 `max_completion_tokens` 为准，输出长度与计费被放大 10 倍。改为直接使用 `GetMaxTokens()`。 |
+| `e7eb11e0f` | 同一桥接静默丢弃 `stop`、`frequency_penalty`、`presence_penalty`、`seed`（Responses API 不支持），客户端以为停止条件生效而输出完全不同。改为显式拒绝，只放行未携带内容的 `stop`，与仓库里其他渠道「不支持的采样参数显式拒绝」的约定一致。 |
+| `5c74f665c` | Responses 流式转换在 `status=incomplete` 且已发出 function_call 时先返回 `tool_calls`，截断原因丢失，客户端把被截断结果当作正常工具轮次。改为 incomplete 优先，与非流式转换 `responses_to_chat.go` 一致。 |
+| `32e49ccbf` | `web_search_options` 存在时网关自行注入 web_search 工具，上游返回的 `server_tool_use` / `web_search_tool_result` 块让 OpenAI Chat 转换器直接报错，客户端连同已生成正文一起收到 502。流式与非流式都跳过这些网关自有块及其 delta。 |
+| `4b52b2042` | Claude 相邻消息合并用 `strings.Trim(..., "\"")` 修剪结果，正文首尾的引号（引用语、代码片段）被吞掉，发给上游的指令与客户端原文不一致。改为纯拼接。 |
+| `99d8216e9` | `GetUserCache` 的异步回填在管理员禁用用户之后执行时，整对象 HSET 把 `Status` 改回启用，鉴权在缓存 TTL 内继续放行该用户的会话与令牌。读库回填改走 `backfillUserCacheSnapshot`：`Status` 不参与整对象回写，改用 Lua「只增不减」比较写（启用=1 < 禁用=2）；管理端权威写入仍整值覆盖，重新启用立即可见。 |
+| `1030f4fca` | 管理员重置 Passkey 既不写审计日志也不吊销会话：目标用户只剩 Passkey 一种登录方式时，旧会话 Cookie 与 AccessToken 仍然有效。现在记录操作人；目标用户无密码、无第三方绑定时递增会话世代立即吊销，仍保留密码的用户不受影响。同提交把 `FillUserById` 改为不读取 `password` 列（携旧哈希的快照被整对象回写会覆盖新密码）。 |
+
+### 11.2 验证记录（2026-11-17）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./service/openaicompat` | 通过（新增 max tokens 与不支持参数两组用例）；反向验证恢复取最大值、去掉拒绝后各自失败 |
+| `go test ./relay/channel/openai` | 通过（新增 finish_reason 用例，修复前实测 `tool_calls`） |
+| `go test ./relay/channel/claude` | 通过（新增 web_search 块容忍与引号保留用例）；反向验证恢复报错 / 恢复 Trim 后失败 |
+| `go test ./model -run 'TestUserCache'` | 通过（新增「禁用后旧快照不得复活」「重新启用立即生效」两条）；两种反向改动（不排除 Status / 不写 Status）分别失败 |
+| `go test ./controller -run 'TestAdminResetPasskey'` | 通过（新增「无其他登录方式时吊销并留审计」「有密码时不动会话」）；反向禁用吊销后失败 |
+| `go test ./model ./controller ./service ./middleware -count=1` | 四个包全部 ok |
+| `./scripts/go-test-all.sh -count=1` | 退出码 0，无 FAIL；`skipped 38`（MySQL/PG 未设置） |
+
+### 11.3 复核后记录未改（需要产品决策或跨端改动）
+
+1. **AccessToken 不参与会话吊销**：`/api/user/token` 签发的系统访问令牌长期有效，改密、解绑 Passkey、递增会话世代都不会使它失效；`passkey.go` 的解绑提示「其他设备上的登录已失效」对持有该令牌的调用方并不成立。改成会失效属于产品语义变更（很多脚本依赖长期令牌）。
+2. **`GET /api/user/token` 是带副作用的 GET**：每次调用都会轮换令牌；会话 Cookie 为 `SameSite=Strict`，跨站请求不会带上会话，但同站子域投递的请求仍可触发轮换。改成 POST + step-up 需要两份前端与文档同步修改，本轮只记录。
+3. **排行页「上一周期供应商」口径**：`buildRankedVendors` 用当前周期出现的供应商做集合，上一周期有流量、本周期无流量的供应商会被计入总量但不展示，share 可能超 100%。需要产品确认是否展示「已退出」供应商。
+4. **任务终态结算失败时的差额日志**：`RecalculateTaskQuota` 在资金来源调整失败时直接返回，不会写差额消费日志与 `RecordUsageStats`；重试成功后才有记录。需要持久化失败才能观测，本轮只记录。
+5. **关闭「记录消费日志」后的回算**：`LogConsumeEnabled=false` 期间不计消费日志，但 `used_quota` 照常增长；之后按 type=2 日志重算会把这段用量抹掉。属于运维约定，只记录。
+6. **Codex 渠道强制 `parallel_tool_calls=false`**：注释说明是 Responses-Lite 上游限制，属已知取舍，本轮只记录。
+7. **TrustedHeader 的 OAuth state 未按 provider 绑定**、**缓存失效与回填的窗口（除已修复的 Status 外）**：影响有限或需要跨模块改造，只记录。
