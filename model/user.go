@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -60,19 +61,24 @@ type User struct {
 	// 密码修改或重置会递增它，使该用户此前在所有设备上签发的会话立即失效。
 	// 不需要在任何响应里出现，json:"-" 避免它进入用户序列化输出。
 	SessionEpoch int64 `json:"-" gorm:"not null;default:0;column:session_epoch"`
+	// SchemaVersion 是用户行每次权威变更的单调版本号，不参与序列化。用户缓存
+	// 用它（而不是「读库时刻」）判断回填快照是否仍是最新：权威写库的同一事务
+	// 里递增它，回填比对缓存里的版本号，严格更大才允许整体重建缓存。
+	SchemaVersion int64 `json:"-" gorm:"not null;default:0;column:schema_version"`
 }
 
 func (user *User) ToBaseUser() *UserBase {
 	cache := &UserBase{
-		Id:           user.Id,
-		Group:        user.Group,
-		Quota:        user.Quota,
-		Role:         user.Role,
-		Status:       user.Status,
-		Username:     user.Username,
-		Setting:      user.Setting,
-		Email:        user.Email,
-		SessionEpoch: user.SessionEpoch,
+		Id:            user.Id,
+		Group:         user.Group,
+		Quota:         user.Quota,
+		Role:          user.Role,
+		Status:        user.Status,
+		Username:      user.Username,
+		Setting:       user.Setting,
+		Email:         user.Email,
+		SessionEpoch:  user.SessionEpoch,
+		SchemaVersion: user.SchemaVersion,
 	}
 	return cache
 }
@@ -616,7 +622,22 @@ func BumpUserSessionEpoch(userId int) error {
 }
 
 func bumpUserSessionEpoch(userId int) error {
-	return bumpUserSessionEpochTx(DB, userId)
+	if err := bumpUserSessionEpochTx(DB, userId); err != nil {
+		return err
+	}
+	if !common.RedisEnabled {
+		return nil
+	}
+	// 吊销类入口没有随后的整对象回写；缓存里的世代与版本号必须在事务提交后
+	// 单独提升，否则回填会拿提交前的旧行把已吊销的会话写回缓存。
+	var row User
+	if err := DB.Select("session_epoch", "schema_version").First(&row, userId).Error; err != nil {
+		return err
+	}
+	if _, err := common.RedisHSetFieldIfGreater(getUserCacheKey(userId), "SessionEpoch", row.SessionEpoch, time.Duration(common.RedisKeyCacheSeconds())*time.Second); err != nil {
+		return err
+	}
+	return raiseUserCacheSchemaVersionIfPresent(userId, row.SchemaVersion)
 }
 
 // bumpUserSessionEpochTx 是 bumpUserSessionEpoch 的事务内版本。改密码与递增
@@ -627,7 +648,37 @@ func bumpUserSessionEpochTx(tx *gorm.DB, userId int) error {
 		return nil
 	}
 	return tx.Model(&User{}).Where("id = ?", userId).
-		UpdateColumn("session_epoch", gorm.Expr("session_epoch + 1")).Error
+		Updates(map[string]interface{}{
+			"session_epoch":  gorm.Expr("session_epoch + 1"),
+			"schema_version": gorm.Expr("schema_version + 1"),
+		}).Error
+}
+
+// bumpUserSchemaVersionTx 在权威变更的同一事务里递增缓存版本号，缓存回填据此
+// 识别过期快照。放在事务内是必须的：与数据变更分两次提交时，两次提交之间读库
+// 的回填看到的仍是旧版本号，却可能读到还没提交的旧数据，随后被整体重建。
+//
+// 只负责提升缓存里的版本号：哈希不存在时什么都不写，由下次读库回填按数据库
+// 版本建立。步骤顺序也不能反——若先写版本号再写字段，读者会看到「新版本 +
+// 旧内容」，回填反而会被版本号挡住，旧内容一直留到 TTL 结束。
+func bumpUserSchemaVersionTx(tx *gorm.DB, userId int) error {
+	if userId <= 0 {
+		return nil
+	}
+	return tx.Model(&User{}).Where("id = ?", userId).
+		UpdateColumn("schema_version", gorm.Expr("schema_version + 1")).Error
+}
+
+// raiseUserCacheSchemaVersionIfPresent 把缓存哈希里的版本号提升到新值，
+// 哈希不存在时不创建它。数据行已读回、但要改的字段这次没变（权威写入不会
+// 重写该字段）时，用它让缓存里的旧值失效。
+func raiseUserCacheSchemaVersionIfPresent(userId int, schemaVersion int64) error {
+	if !common.RedisEnabled {
+		return nil
+	}
+	ttl := time.Duration(common.RedisKeyCacheSeconds()) * time.Second
+	_, err := common.RedisHSetFieldIfGreater(getUserCacheKey(userId), "SchemaVersion", schemaVersion, ttl)
+	return err
 }
 
 func (user *User) Update(updatePassword bool) error {
@@ -658,14 +709,18 @@ func (user *User) Update(updatePassword bool) error {
 			if err := tx.Model(user).UpdateColumn("password", newUser.Password).Error; err != nil {
 				return err
 			}
-			return bumpUserSessionEpochTx(tx, user.Id)
+			if err := bumpUserSessionEpochTx(tx, user.Id); err != nil {
+				return err
+			}
 		}
-		return nil
+		return bumpUserSchemaVersionTx(tx, user.Id)
 	})
 	if err != nil {
 		return err
 	}
-	// Updates 后再读一次，缓存写的是更新后的整行状态，而不是更新前快照。
+	// 缓存版本号（数据库事务里）与缓存内容（下一行整对象回写）必须按这个顺序：
+	// 版本号先提升，整对象回写才能绕过回填的「严格更大」判定；反过来先写内容
+	// 再升版本，两个版本相同，回填会拒绝建立缓存。
 	if err = DB.First(user, user.Id).Error; err != nil {
 		return err
 	}
@@ -705,9 +760,11 @@ func (user *User) Edit(updatePassword bool) error {
 			return err
 		}
 		if updatePassword {
-			return bumpUserSessionEpochTx(tx, user.Id)
+			if err := bumpUserSessionEpochTx(tx, user.Id); err != nil {
+				return err
+			}
 		}
-		return nil
+		return bumpUserSchemaVersionTx(tx, user.Id)
 	})
 	if err != nil {
 		return err
@@ -715,6 +772,7 @@ func (user *User) Edit(updatePassword bool) error {
 	if err = DB.First(user, user.Id).Error; err != nil {
 		return err
 	}
+	// 同上：版本号先于整对象回写提升。
 
 	// Update cache
 	return updateUserCache(*user)
@@ -740,7 +798,12 @@ func (user *User) ClearBinding(bindingType string) error {
 		return errors.New("invalid binding type")
 	}
 
-	if err := DB.Model(&User{}).Where("id = ?", user.Id).Update(column, "").Error; err != nil {
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update(column, "").Error; err != nil {
+			return err
+		}
+		return bumpUserSchemaVersionTx(tx, user.Id)
+	}); err != nil {
 		return err
 	}
 
@@ -748,6 +811,11 @@ func (user *User) ClearBinding(bindingType string) error {
 		return err
 	}
 
+	// ClearBinding 不经过 Update/Edit，事务里已提升版本号；这里再把缓存里的
+	// 版本号提高，让随后的整对象回写绕过回填判定。
+	if err := raiseUserCacheSchemaVersionIfPresent(user.Id, user.SchemaVersion); err != nil {
+		return err
+	}
 	return updateUserCache(*user)
 }
 
@@ -954,6 +1022,9 @@ func ResetUserPasswordByEmail(email string, password string) error {
 	// 已吊销的会话。
 	var updated User
 	if err := DB.First(&updated, users[0].Id).Error; err != nil {
+		return err
+	}
+	if err := raiseUserCacheSchemaVersionIfPresent(updated.Id, updated.SchemaVersion); err != nil {
 		return err
 	}
 	return updateUserCache(updated)

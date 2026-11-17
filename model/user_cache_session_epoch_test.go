@@ -41,27 +41,32 @@ func readCachedSessionEpoch(t *testing.T, client *redis.Client, userId int) stri
 func TestUpdateUserCacheNeverLowersSessionEpoch(t *testing.T) {
 	client := useUserCacheRedisForTest(t)
 
+	previousDB := DB
+	DB = openTestDB(t, &User{})
+	require.NoError(t, DB.Create(&User{Id: 901, Username: "epoch-user", Role: common.RoleCommonUser, SessionEpoch: 3, SchemaVersion: 1}).Error)
+	t.Cleanup(func() { DB = previousDB })
+
 	require.NoError(t, updateUserCache(User{
-		Id: 901, Username: "epoch-user", Role: common.RoleCommonUser, SessionEpoch: 3,
+		Id: 901, Username: "epoch-user", Role: common.RoleCommonUser, SessionEpoch: 3, SchemaVersion: 1,
 	}))
 	require.Equal(t, "3", readCachedSessionEpoch(t, client, 901))
 
 	// 旧快照不得覆盖已递增的世代。
 	require.NoError(t, updateUserCache(User{
-		Id: 901, Username: "epoch-user", Role: common.RoleCommonUser, SessionEpoch: 1,
+		Id: 901, Username: "epoch-user", Role: common.RoleCommonUser, SessionEpoch: 1, SchemaVersion: 1,
 	}))
 	require.Equal(t, "3", readCachedSessionEpoch(t, client, 901),
 		"更旧的快照不得把会话世代调低")
 
 	// 相等值保持原值。
 	require.NoError(t, updateUserCache(User{
-		Id: 901, Username: "epoch-user", Role: common.RoleCommonUser, SessionEpoch: 3,
+		Id: 901, Username: "epoch-user", Role: common.RoleCommonUser, SessionEpoch: 3, SchemaVersion: 1,
 	}))
 	require.Equal(t, "3", readCachedSessionEpoch(t, client, 901))
 
 	// 递增后的世代必须生效。
 	require.NoError(t, updateUserCache(User{
-		Id: 901, Username: "epoch-user", Role: common.RoleCommonUser, SessionEpoch: 7,
+		Id: 901, Username: "epoch-user", Role: common.RoleCommonUser, SessionEpoch: 7, SchemaVersion: 1,
 	}))
 	require.Equal(t, "7", readCachedSessionEpoch(t, client, 901),
 		"递增后的会话世代必须写入缓存")

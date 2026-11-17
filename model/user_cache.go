@@ -27,6 +27,9 @@ type UserBase struct {
 	// SessionEpoch 参与会话吊销判定，必须随缓存一起回读，否则密码变更后
 	// 在缓存 TTL 内仍会用旧的世代放行被吊销的会话。
 	SessionEpoch int64 `json:"session_epoch"`
+	// SchemaVersion 是建立/重建这份缓存时用户行的版本号，只用于 Redis 侧的
+	// 过期快照判定，不参与序列化后比对。
+	SchemaVersion int64 `json:"-"`
 }
 
 func (user *UserBase) WriteContext(c *gin.Context) {
@@ -68,55 +71,55 @@ func InvalidateUserCache(userId int) error {
 	return invalidateUserCache(userId)
 }
 
-// updateUserCache updates all user cache fields using hash.
+// 用户缓存哈希的写入规则。
 //
-// Quota 不在整对象回写里：它由 HINCRBY 增量维护，用读库快照覆盖会把
-// 已扣减的额度在缓存里复活（最长一个 TTL）。额度只在字段缺失时用
-// HSETNX 建立基数，已有值一律保留。
+// 读者一旦看到「哈希存在但关键字段缺失」就回源数据库，所以缺失任何字段都是
+// 安全方向；危险的是把字段写成过期的值。按字段区分：
+//   - Quota 由 HINCRBY 增量维护，只能 HSETNX 建基数，整值覆盖会让已扣额度复活；
+//   - SessionEpoch 只在改密时递增，用 Lua 只增不减比较，防止旧快照把世代调低；
+//   - 其余字段（含 Status）随整对象写入，但仅当调用方读库时那一行的
+//     SchemaVersion 不比缓存里的旧：权威变更在同一事务里递增数据库版本号，
+//     缓存里的版本更新就说明手上这份快照已经过期，只能补写缺失字段。
+//     这样既不会让旧快照把「禁用」写回「启用」，也不会让旧快照挡住「重新启用」，
+//     因为两个方向都靠版本号判定，而不是靠 Status 数值大小。
 //
-// SessionEpoch 同理不能整对象回写，但它需要的是「只增不减」而不是「只写一次」：
-// 世代只会在改密码时递增，而这里可能写入调用方更早读到的旧快照。整值覆盖会把
-// 已递增的世代调低，令刚被吊销的旧会话重新通过 stored == current 判定。
-//
-// 权威调用方（管理端改状态、改密等）都会先重读数据库，因此 Status 照常整值
-// 写入；只有读库后异步回填的快照路径需要额外保护，见 backfillUserCacheSnapshot。
+// 数据库版本号与缓存内容必须按顺序推进：先（事务内）提升数据库版本，再读整行
+// 写缓存；缓存写入本身不回退缓存里的版本号。
 func updateUserCache(user User) error {
+	return writeUserCacheSnapshot(user)
+}
+
+// backfillUserCacheSnapshot 用于「读库后异步回填」路径。与权威写入共用同一套
+// 版本判定：回填期间发生过权威写入时，缓存版本更新，快照只补缺失字段。
+func backfillUserCacheSnapshot(user User) error {
+	return writeUserCacheSnapshot(user)
+}
+
+func writeUserCacheSnapshot(user User) error {
 	if !common.RedisEnabled {
 		return nil
 	}
-
-	return writeUserCache(user, false)
-}
-
-// backfillUserCacheSnapshot 用于「读库后异步回填」路径。快照可能早于并发
-// 发生的账号状态变更（例如管理员禁用），因此 Status 不能整值覆盖：数值越大
-// 越严重（启用=1 < 禁用=2），只允许向更严重的方向更新，避免刚被禁用的用户
-// 在缓存 TTL 内重新通过鉴权。管理端等权威写入仍走 updateUserCache，状态变更
-// 立即可见。
-func backfillUserCacheSnapshot(user User) error {
-	return writeUserCache(user, true)
-}
-
-func writeUserCache(user User, staleSnapshot bool) error {
-	base := user.ToBaseUser()
 	ttl := time.Duration(common.RedisKeyCacheSeconds()) * time.Second
+	base := user.ToBaseUser()
+	// Quota 与 SessionEpoch 由下面的增量写入负责，整对象写入必须跳过它们：
+	// 否则旧快照会直接覆盖这两列，Lua 比较根本轮不到。
 	skip := map[string]struct{}{"Quota": {}, "SessionEpoch": {}}
-	if staleSnapshot {
-		skip["Status"] = struct{}{}
-	}
-	if err := common.RedisHSetObjSkippingFields(getUserCacheKey(user.Id), base, ttl, skip); err != nil {
+	if err := common.RedisHSetObjV2(getUserCacheKey(user.Id), base, ttl, skip, true, true); err != nil {
 		return err
 	}
+	return writeUserCacheVolatileFields(user, ttl)
+}
+
+// writeUserCacheVolatileFields 写入并发敏感的字段：调用方必须保证不晚于对应的
+// 状态变更读取数据库；字段缺失时的行为由 Lua 脚本决定（Quota 只建基数、
+// SessionEpoch 只增不减）。
+func writeUserCacheVolatileFields(user User, ttl time.Duration) error {
+	base := user.ToBaseUser()
 	if _, err := common.RedisHSetFieldIfAbsent(getUserCacheKey(user.Id), "Quota", base.Quota, ttl); err != nil {
 		return err
 	}
 	if _, err := common.RedisHSetFieldIfGreater(getUserCacheKey(user.Id), "SessionEpoch", base.SessionEpoch, ttl); err != nil {
 		return err
-	}
-	if staleSnapshot {
-		if _, err := common.RedisHSetFieldIfGreater(getUserCacheKey(user.Id), "Status", int64(base.Status), ttl); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -192,6 +195,11 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 	// 未过期而放行。这里按未命中处理，回源数据库拿真实世代。
 	if _, ok := cacheFields["SessionEpoch"]; !ok {
 		return nil, fmt.Errorf("user cache is missing session epoch")
+	}
+	// Status 缺失时反序列化成 0，而鉴权只拒绝 Status=2：被禁用用户的旧 Cookie
+	// 会借此通过鉴权。与 Quota 一样把缺字段当作未命中。
+	if _, ok := cacheFields["Status"]; !ok {
+		return nil, fmt.Errorf("user cache is missing status")
 	}
 	var userCache UserBase
 	// Try getting from Redis first

@@ -77,6 +77,32 @@ func RedisHSetObj(key string, obj interface{}, expiration time.Duration) error {
 // 用于把“只能增量维护”的字段（例如用户额度）从整对象回写里排除，
 // 避免旧快照覆盖并发 HINCRBY 的结果。
 func RedisHSetObjSkippingFields(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}) error {
+	return redisHSetObj(key, obj, expiration, skip, false, false, false)
+}
+
+// RedisHSetObjUpdateOnly 与 RedisHSetObjSkippingFields 相同，但只在哈希已存在时
+// 写入。用于「读库后回填」路径：哈希已被权威写入（管理员禁用/重新启用、吊销
+// 会话）建立时，回填携带的是可能更早的数据库快照，不能把任何字段改回去。
+func RedisHSetObjUpdateOnly(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}) error {
+	return redisHSetObj(key, obj, expiration, skip, true, false, false)
+}
+
+// RedisHSetObjV2 写入整对象哈希，并按调用方角色控制两个并发保护字段：
+//   - writeSchemaVersion：与带有 schemaVersion 字段的权威写入同一条命令，
+//     原子地把哈希的 SchemaVersion 提升到该值；
+//   - requireGreaterSchemaVersion：只有哈希不存在，或哈希里的 SchemaVersion
+//     严格小于写入值时，才整体写入；否则只补写缺失字段。
+//
+// 需要保护时，对象必须携带 int64 类型的 SchemaVersion 字段；两条命令都会把
+// 它从整对象写入里排除，统一由脚本更新。
+func RedisHSetObjV2(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}, writeSchemaVersion bool, requireGreaterSchemaVersion bool) error {
+	if !writeSchemaVersion && !requireGreaterSchemaVersion {
+		return redisHSetObj(key, obj, expiration, skip, false, false, false)
+	}
+	return redisHSetObj(key, obj, expiration, skip, true, writeSchemaVersion, requireGreaterSchemaVersion)
+}
+
+func redisHSetObj(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}, updateOnly bool, writeSchemaVersion bool, requireGreaterSchemaVersion bool) error {
 	if DebugEnabled {
 		// 缓存对象里可能有凭据（UserBase.Setting 的 webhook_secret/gotify_token
 		// 等），DEBUG 日志不能原样落盘。
@@ -120,12 +146,39 @@ func RedisHSetObjSkippingFields(key string, obj interface{}, expiration time.Dur
 		data[field.Name] = fmt.Sprintf("%v", value.Interface())
 	}
 
-	txn := RDB.TxPipeline()
-	txn.HSet(ctx, key, data)
+	var schemaVersion int64
+	if writeSchemaVersion || requireGreaterSchemaVersion {
+		fv := v.FieldByName("SchemaVersion")
+		if fv.Kind() != reflect.Int64 {
+			return fmt.Errorf("RedisHSetObjV2 requires an int64 SchemaVersion field on %T", obj)
+		}
+		schemaVersion = fv.Int()
+		delete(data, "SchemaVersion")
+	}
 
-	// 只有在 expiration 大于 0 时才设置过期时间
-	if expiration > 0 {
-		txn.Expire(ctx, key, expiration)
+	txn := RDB.TxPipeline()
+	if requireGreaterSchemaVersion {
+		args := []interface{}{"EVAL", hSetObjIfNotOlderSchemaVersionScriptSource, 1, key, writeBoolFlag(writeSchemaVersion), strconv.FormatInt(schemaVersion, 10)}
+		args = append(args, hSetObjArgs(data, expiration)...)
+		txn.Do(ctx, args...)
+	} else if writeSchemaVersion {
+		args := []interface{}{"EVAL", hSetObjWithSchemaVersionScriptSource, 1, key, strconv.FormatInt(schemaVersion, 10)}
+		args = append(args, hSetObjArgs(data, expiration)...)
+		txn.Do(ctx, args...)
+	} else if updateOnly {
+		// 整对象 HSET 必须与「哈希键存在」判定原子完成，否则在判定之后键被
+		// 删除会重建出一个只含回填值的半对象；EXPIRE 也只在键存在时才做，
+		// 不能把已删除的键重新带出来。
+		args := []interface{}{"EVAL", hSetObjIfExistsScriptSource, 1, key}
+		args = append(args, hSetObjArgs(data, expiration)...)
+		txn.Do(ctx, args...)
+	} else {
+		txn.HSet(ctx, key, data)
+
+		// 只有在 expiration 大于 0 时才设置过期时间
+		if expiration > 0 {
+			txn.Expire(ctx, key, expiration)
+		}
 	}
 
 	_, err := txn.Exec(ctx)
@@ -133,6 +186,92 @@ func RedisHSetObjSkippingFields(key string, obj interface{}, expiration time.Dur
 		return fmt.Errorf("failed to execute transaction: %w", err)
 	}
 	return nil
+}
+
+// 权威写入：整对象 HSET，随后把 SchemaVersion 提升到写值（只升不降）。
+const hSetObjWithSchemaVersionScriptSource = `
+local raw = redis.call('HGET', KEYS[1], 'SchemaVersion')
+local current = 0
+if raw then current = tonumber(raw) end
+local version = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[#ARGV])
+for i = 2, #ARGV - 1, 2 do
+  redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
+end
+if version > current then
+  redis.call('HSET', KEYS[1], 'SchemaVersion', ARGV[1])
+end
+if ttl > 0 then
+  redis.call('EXPIRE', KEYS[1], ttl)
+end
+return 1
+`
+
+// 重建写入（回填、权威写入的缓存内容）：写值来自刚读到的行。
+//   - 哈希里的版本号严格小于写值：整对象重建；
+//   - 相等：整对象重建（回填读库与建缓存之间没有权威写入，两者版本一致；
+//     权威写入在事务里提升数据库版本后读的是同一版本的行）；
+//   - 写值严格更小：并发权威写入已把缓存提升到更新的版本，快照必然过期，
+//     只补缺失字段（缺失时读者回源，是安全方向）。
+//
+// 所有路径都不回退版本号：能否重建由读库时那一行的版本决定。
+const hSetObjIfNotOlderSchemaVersionScriptSource = `
+local raw = redis.call('HGET', KEYS[1], 'SchemaVersion')
+local current = 0
+if raw then current = tonumber(raw) end
+local version = tonumber(ARGV[2])
+local writeVersion = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[#ARGV])
+local lastFieldIndex = #ARGV - 2
+if version >= current then
+  for i = 3, lastFieldIndex, 2 do
+    redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
+  end
+  if writeVersion == 1 and version > current then
+    redis.call('HSET', KEYS[1], 'SchemaVersion', ARGV[2])
+  end
+else
+  for i = 3, lastFieldIndex, 2 do
+    if redis.call('HEXISTS', KEYS[1], ARGV[i]) == 0 then
+      redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
+    end
+  end
+end
+if ttl > 0 then
+  redis.call('EXPIRE', KEYS[1], ttl)
+end
+return 1
+`
+
+func writeBoolFlag(value bool) interface{} {
+	if value {
+		return "1"
+	}
+	return "0"
+}
+
+const hSetObjIfExistsScriptSource = `
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  return 0
+end
+redis.call('HSET', KEYS[1], unpack(ARGV, 1, #ARGV - 1))
+if tonumber(ARGV[#ARGV]) > 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[#ARGV])
+end
+return 1
+`
+
+func hSetObjArgs(data map[string]interface{}, expiration time.Duration) []interface{} {
+	args := make([]interface{}, 0, len(data)*2+1)
+	for field, value := range data {
+		args = append(args, field, value)
+	}
+	ttlSeconds := int64(0)
+	if expiration > 0 {
+		ttlSeconds = int64(expiration / time.Second)
+	}
+	args = append(args, ttlSeconds)
+	return args
 }
 
 var hSetFieldIfAbsentScript = redis.NewScript(`
