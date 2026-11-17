@@ -700,7 +700,9 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 			!hasReasoningOrToolCalls &&
 			!lastHasReasoningOrToolCalls {
 			if lastMessage.IsStringContent() && message.IsStringContent() {
-				fmtMessage.SetStringContent(strings.Trim(fmt.Sprintf("%s %s", lastMessage.StringContent(), message.StringContent()), "\""))
+				// 只做拼接，不修剪任何字符：Trim(..., "\"") 会吞掉正文首尾的
+				// 引号（引用语、代码片段），改写指令语义。
+				fmtMessage.SetStringContent(fmt.Sprintf("%s %s", lastMessage.StringContent(), message.StringContent()))
 				// delete last message
 				formatMessages = formatMessages[:len(formatMessages)-1]
 			}
