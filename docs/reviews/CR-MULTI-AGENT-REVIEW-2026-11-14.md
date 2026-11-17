@@ -640,3 +640,54 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | 容器健康 | `healthy`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `main in 1.293s`、`main-log-cleanup in 3ms`，无 panic/fatal |
+
+## 12. 第九轮：Codex 复审与四条只读审查线（2026-11-17）
+
+用户再次要求「本项目还有其他问题吗」，并追加「也让codexs们评审」。本轮同时进行：
+四个 Claude 只读审查代理（图片/媒体端点、管理端与模型同步、前端数据与路由、部署脚本与编排），
+以及一个 Orca Codex 工人（`task_4817f64dff39`）只读复审第八轮的 7 个提交。两边给出的结论逐条回到代码复核，
+只有已复现或被代码证据确认的才修。Codex 的 7 条全部成立（其中 1 条是 P1），四个 Claude 代理的结论多数成立，
+但有两条被推翻或改写了表述，见 12.4。
+
+### 12.1 已确认并修复
+
+| 提交 | 结论 |
+| --- | --- |
+| `7dfa0f666` | Codex P1：读库回填先 HSET 其余字段、最后才补写 `Status`，读者（或该步失败）会看到「哈希完整但缺 Status」，反序列化成 0，而鉴权只拒绝 `Status=2`，被禁用用户可用旧 Cookie 通过。同时「禁用=2 > 启用=1」的只增规则反方向失效：管理员重新启用后，更早读到的禁用快照仍会把缓存改回禁用。改为 `users.schema_version` 版本号：权威变更在事务内递增，缓存写入只在该版本不比缓存旧时整体重建，否则只补缺失字段；`cacheGetUserBase` 把缺 `Status` 视为未命中。整对象写入跳过 `Quota`/`SessionEpoch`，增量语义仍由 HSETNX 与只增不减的 Lua 负责。 |
+| `d19c8dbbb` | Codex P2 + 管理端代理 P1：`hasAlternativeLoginMethod` 只查 `user` 行的内置绑定，漏掉自定义 OAuth 所在的 `user_oauth_bindings` 表，只有自定义 OAuth 登录方式的用户被误判为「无登录方式」并连带吊销会话。另：`QuotaPerUnit`/`ChannelDisableThreshold` 直接 `ParseFloat`，`NaN`/`Inf`/`0` 落进全局变量，计价失真或通道延迟阈值恒真导致自动禁用。两处都在落库前拒绝。 |
+| `c4917e58b` | 预扣费 `meta.MaxTokens`（`GetTokenCountMeta` 与 `fastTokenCountMetaForPricing`）取两个输出上限字段最大值，`max_tokens=1000` + `max_completion_tokens=100` 预扣按 1000 计，余额不足的正确请求被 403；改为与 `GetMaxTokens` 一致。Chat→Responses 桥接按指针非 nil 拒绝惩罚参数，默认带 0 的 Playground 全部 400：0 等价于不惩罚，放行。`stop="\n"` 等空白停止序列被 `TrimSpace` 判空放行后丢弃，改为与非空 stop 一样显式拒绝。 |
+| `acf295fc4` | Claude 流式转换的 `serverToolBlockIndexes` 每帧新建，`server_tool_use` 块开始被忽略后同 index 的 `input_json_delta` 仍走客户端工具分支，产出没有 id/name 的伪 `tool_calls`；改为随 `ClaudeResponseInfo` 跨帧保留。Cloudflare 音频转换依赖 `c.Request.FormFile` 隐式解析，它创建的多媒体临时文件从不清理（FormFile 阈值 32MB、请求体上限 128MB，中间这段都在 TMPDIR 留下完整音频）；改为从请求体缓存自行解析并 `RemoveAll`。`stream_format=sse` 的 TTS 响应是 SSE 音频事件，按 chat chunk 重包会改坏事件结构，改为按字节透传。 |
+| `47faa7862` | `Model.Insert`/`Vendor.Insert` 的 Create 与状态回写两步不在同一事务里，第二步失败留下默认 `status`/`sync_official` 的半成品行，同步把它记成「跳过」，之后的缺失模型检查看到已存在便永不修复；同步创建改为事务内插入，失败单列 `failed_creates` 并记错误日志。`Setup` 先置内存标记再写初始化记录，写失败时本实例认为已完成、其他实例与重启后仍卡在半完成状态；改为先落库再置位。 |
+| `25094cdb9` | 前端代理 P1（改写后成立）：渠道列表搜索模式（`/api/channel/search`，读 `keyword`/`model`）与列表模式（`/api/channel`，忽略两者）在旧键下可能落成同一份参数，切换模式时 `placeholderData` 会把之前缓存的另一种结果挂到界面，而筛选框仍显示旧条件。查询键带上请求模式并在列表模式剔除被忽略参数。 |
+
+### 12.2 验证记录（2026-11-17）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./common` | 通过（Lua 写入助手；miniredis 下 `unpack`/nil 比较的差异已在脚本中规避） |
+| `go test ./model -run 'TestUserCache\|TestUpdateUserCache\|TestGetUserCache\|TestUpdateOption'` | 通过；反向验证：去掉缺 Status 判定、把版本判定改回「总是重建」，两条用例分别失败 |
+| `go test ./model -run TestUserUpdateBumpsSchemaVersionAndRefreshesCache` | 通过：`Update` 在同一事务里把 `schema_version` 从 0 提到 1，缓存随之更新 |
+| `go test ./controller -run 'TestAdminResetPasskey\|TestFastTokenCountMeta\|TestModelInsertWithTx\|TestVendorInsertWithTx'` | 通过；反向验证：去掉 OAuth 绑定检查后自定义 OAuth 用例失败 |
+| `go test ./relay/channel/claude` | 通过（新增跨帧服务端工具块用例）；反向关闭跳过分支后失败 |
+| `go test ./relay/channel/cloudflare` | 通过（新增临时文件清理用例，33MB 文件 + 1MB 阈值强制落盘）；旧实现保留 TMPDIR 文件导致失败 |
+| `go test ./relay/channel/openai -run TestOpenaiTTSHandler` | 通过；旧实现把 SSE 帧重包导致失败 |
+| `go test ./service/openaicompat` | 通过（新增零惩罚放行、空白 stop 拒绝）；恢复 HEAD 版本后两条都失败 |
+| `go test ./controller ./model ./relay/common ./relay/helper ./relay/channel/claude ./relay/channel/cloudflare ./relay/channel/openai ./service/openaicompat ./middleware ./service -count=1` | 全部 ok |
+| `go test ./... -count=1` | 退出码 0，68 个测试包 ok，无 FAIL；MySQL/PG 依赖真实 DSN 的用例照旧跳过 |
+| `cd web/default && bun test src/features/channels/lib/channels-list-query-key.test.ts` | 3 通过 |
+| `cd web/default && bun run lint` | 0 error（22 条既有 warning，均不在本次改动行） |
+| `cd web/default && bun run build` | 退出码 0 |
+
+### 12.3 复核后记录未改
+
+1. **部署脚本（部署代理）**：日志保留脚本默认守 `${ROOT_DIR}/logs` 而正式 compose 的日志目录是 `${NEW_API_LOG_DIR}`（默认同为 `./logs`，仅在用户改过时才分叉）；watchdog 只在 Docker `unhealthy` 时重启应用，无 healthcheck 的容器永远 `none`；Redis 密码经 `command` 参数以明文出现在宿主机 `ps`；`compose-healthcheck-contract.py` 的 dev 端口写死为示例值。均为运维约定或需要同时改设计，本轮只记录。
+2. **音频/媒体（媒体代理）**：Gemini embedding 对 token 数组输入拼成文本、Imagen 丢弃 `person_generation`；图片编辑 multipart 未 `RemoveAll`；`ParseMultipartFormReusable` 多次整份读入内存。经复核，`openai/adaptor.go` 的图片编辑路径与音频路径已经 `ParseMultipartFormReusable` + `RemoveAll`，代理对其余路径的描述未逐一复现，只记录。
+3. **前端（前端代理）**：登出不清 TanStack Query 缓存（依赖 `window.location.reload` 与模块级 `sessionVerified`）；`/api/user/self` 返回 200 + `success=false` 时登录页与受保护区互相重定向；`deployment-details-for-update` 等前缀不匹配 `deployment-details` 的失效；多数分页表在翻页窗口内显示上一页行且行操作作用于旧行。其中「多数分页表」一条经核对 `api-keys-table` 的 `queryFn` 闭包读取的是当前页码，代理的「所有表都受影响」不成立；其余只记录。
+4. **系统设置表单**：各分节只提交脏字段（`useSettingsForm` 的 `changedFields`），代理所称「任意修改都会整表回写 `QuotaPerUnit`」不成立；后端已补数值校验（见 12.1）。
+5. **`bumpUserSessionEpoch` 的缓存提升是非原子的读后写**：并发出现的中间态只会让旧世代/旧状态在 TTL 内被接受，与 11.3 已有条目同类，只记录。
+
+### 12.4 被推翻或被改写的代理结论
+
+1. **Cloudflare 转写/翻译「恒定失败」不成立**：`c.Request.FormFile` 在 `MultipartForm` 为空时会自行解析 `c.Request.Body`，而入口 `UnmarshalBodyReusable` 结束时把 body 重置回 0 位置，旧实现实际能拿到文件；我最初按代理结论写的用例在旧实现上直接 PASS，因此改测真实缺陷（FormFile 隐式解析出的临时文件从不清理），旧实现保留文件、新实现清理，测试才具备区分力。
+2. **前端「多数分页表在翻页窗口内显示上一页行」不成立**：`api-keys-table` 等表的 `queryFn` 走当前 `pagination.pageIndex`，`placeholderData` 只是把旧行当占位；是否真正错行依赖各表渲染细节，未逐一复现，只保留渠道表搜索/列表共用缓存键这一条（已修）。
+3. **系统设置「任意修改整表回写」不成立**：分节只提交脏字段，见 12.3 第 4 条。
