@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -180,6 +181,27 @@ func PasskeyDelete(c *gin.Context) {
 		"success": true,
 		"message": "Passkey 已解绑，其他设备上的登录已失效",
 	})
+}
+
+// invalidateSessionsIfNoLoginMethodRemains 在用户已无任何登录方式（无密码、
+// 无第三方绑定、Passkey 已被删除）时吊销其全部会话。此时配置里有密码的
+// 用户不递增世代：管理员重置 Passkey 不应把其他设备上正常的密码登录一并踢掉。
+func invalidateSessionsIfNoLoginMethodRemains(userId int) error {
+	user, err := model.GetUserById(userId, true)
+	if err != nil {
+		return err
+	}
+	if hasAlternativeLoginMethod(user) {
+		return nil
+	}
+	return model.BumpUserSessionEpoch(userId)
+}
+
+func hasAlternativeLoginMethod(user *model.User) bool {
+	return strings.TrimSpace(user.Password) != "" ||
+		user.Email != "" ||
+		user.GitHubId != "" || user.DiscordId != "" || user.OidcId != "" ||
+		user.WeChatId != "" || user.TelegramId != "" || user.LinuxDOId != ""
 }
 
 func PasskeyStatus(c *gin.Context) {
@@ -413,6 +435,19 @@ func AdminResetPasskey(c *gin.Context) {
 	}
 
 	if err := model.DeletePasskeyByUserID(user.Id); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	// 与 AdminDisable2FA 一致：凭证变更留审计记录（谁重置了谁）。
+	model.RecordLogWithAdminInfo(user.Id, model.LogTypeManage,
+		"管理员重置了用户的 Passkey",
+		map[string]interface{}{
+			"admin_id":       c.GetInt("id"),
+			"admin_username": c.GetString("username"),
+		})
+	// 若目标用户没有任何仍可用的登录方式（无第三方绑定），递增会话世代，
+	// 让已签发的会话立即失效，避免「重置了 Passkey 但旧会话照样能用」。
+	if err := invalidateSessionsIfNoLoginMethodRemains(user.Id); err != nil {
 		common.ApiError(c, err)
 		return
 	}

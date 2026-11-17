@@ -796,12 +796,15 @@ func (user *User) ValidateAndFill() (err error) {
 	return nil
 }
 
+// FillUserById 按 id 回填用户基本字段。密码哈希不在回填范围内：调用方只需要
+// 身份与状态字段，而带着密码哈希的快照一旦被 Save/Update 这类整对象写入
+// 回写，就会把用户刚改过的新密码覆盖成旧哈希。需要密码哈希的少量路径应显式
+// 查询 password 列。
 func (user *User) FillUserById() error {
 	if user.Id == 0 {
 		return errors.New("id 为空！")
 	}
-	DB.Where(User{Id: user.Id}).First(user)
-	return nil
+	return DB.Omit("password").Where(User{Id: user.Id}).First(user).Error
 }
 
 func (user *User) FillUserByEmail() error {
