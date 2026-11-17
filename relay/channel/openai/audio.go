@@ -3,15 +3,16 @@ package openai
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -36,24 +37,20 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 	}
 	c.Writer.WriteHeader(resp.StatusCode)
 
-	if info.IsStream {
-		helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-			if service.SundaySearch(data, "usage") {
-				var simpleResponse dto.SimpleResponse
-				if err := common.Unmarshal([]byte(data), &simpleResponse); err != nil {
-					logger.LogError(c, err.Error())
-					sr.Error(err)
-				} else if simpleResponse.Usage.TotalTokens != 0 {
-					usage.PromptTokens = simpleResponse.Usage.InputTokens
-					usage.CompletionTokens = simpleResponse.OutputTokens
-					usage.TotalTokens = simpleResponse.TotalTokens
-				}
-			}
-			if err := helper.StringData(c, data); err != nil {
-				sr.Error(err)
-			}
-		})
-	} else {
+	// stream_format=sse 时上游返回的是 speech.audio.delta 等 SSE 事件，其中
+	// data 是 base64 音频帧，不是 OpenAI chat 的 JSON chunk。重包成
+	// "data: ..." 会改坏事件结构，按行扫描也可能把长帧截断。这里按字节原样
+	// 转发，只把收到的字节数计入 usage。
+	if audioReq, ok := info.Request.(*dto.AudioRequest); ok && strings.EqualFold(strings.TrimSpace(audioReq.StreamFormat), "sse") {
+		c.Writer.WriteHeaderNow()
+		copied, err := io.Copy(c.Writer, resp.Body)
+		c.Writer.Flush()
+		usage.CompletionTokens = int(copied)
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		if err != nil {
+			logger.LogError(c, fmt.Sprintf("failed to forward streaming TTS response: %v", err))
+		}
+	} else if info.IsStream {
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		// 读取响应体到缓冲区；音频响应封顶 64MB
 		const maxOpenAITTSResponseBodyBytes int64 = 64 << 20

@@ -930,6 +930,13 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 }
 
 func StreamResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*dto.ChatCompletionsStreamResponse, error) {
+	return StreamResponseClaude2OpenAIWithState(claudeResponse, nil)
+}
+
+// StreamResponseClaude2OpenAIWithState 携带跨帧状态（服务端工具块下标）。
+// state 为 nil 时退化为单帧转换：需要按内容块下标识别服务端工具块的帧会
+// 直接报错，而不是产出错误的工具调用。
+func StreamResponseClaude2OpenAIWithState(claudeResponse *dto.ClaudeResponse, state *ClaudeResponseInfo) (*dto.ChatCompletionsStreamResponse, error) {
 	if claudeResponse == nil {
 		return nil, errors.New("Claude stream response is nil")
 	}
@@ -942,7 +949,6 @@ func StreamResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*
 	if claudeResponse.Index != nil {
 		fcIdx = *claudeResponse.Index
 	}
-	serverToolBlockIndexes := make(map[int]struct{})
 	var choice dto.ChatCompletionsStreamResponseChoice
 	if claudeResponse.Type == "message_start" {
 		if claudeResponse.Message != nil {
@@ -983,7 +989,10 @@ func StreamResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*
 				// 由上游服务端执行，属于网关自己的配置，不是客户端声明的工具；丢弃
 				// 它们不能让已生成的正文一起失败。对应的 delta（input_json_delta /
 				// 结果 json）按内容块的 index 识别后同样跳过。
-				serverToolBlockIndexes[fcIdx] = struct{}{}
+				if state == nil {
+					return nil, fmt.Errorf("Claude content block type %q requires stream state to skip its deltas", claudeResponse.ContentBlock.Type)
+				}
+				state.markServerToolBlock(fcIdx)
 				return nil, nil
 			default:
 				return nil, fmt.Errorf("Claude content block type %q is not supported by OpenAI Chat Completions", claudeResponse.ContentBlock.Type)
@@ -993,7 +1002,7 @@ func StreamResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*
 		}
 	} else if claudeResponse.Type == "content_block_delta" {
 		if claudeResponse.Delta != nil {
-			if _, serverTool := serverToolBlockIndexes[fcIdx]; serverTool {
+			if state.isServerToolBlock(fcIdx) {
 				return nil, nil
 			}
 			choice.Delta.Content = claudeResponse.Delta.Text
@@ -1167,6 +1176,26 @@ type ClaudeResponseInfo struct {
 	// OpenAI 风格的 `data: [DONE]`，扫描器在干净 EOF 时若未见 [DONE] 会把流判成
 	// 上游中断；处理器见到 message_stop 时据此标记正常结束。
 	SawMessageStop bool
+	// serverToolBlockIndexes 记录本次流里属于网关注入服务端工具的
+	// server_tool_use / web_search_tool_result 内容块下标。块下标只在同一条
+	// 流内唯一，逐帧新建的空表会让后续 input_json_delta 走客户端工具分支，
+	// 产出没有 id/name 的伪 tool_calls。
+	serverToolBlockIndexes map[int]struct{}
+}
+
+func (info *ClaudeResponseInfo) markServerToolBlock(index int) {
+	if info.serverToolBlockIndexes == nil {
+		info.serverToolBlockIndexes = make(map[int]struct{})
+	}
+	info.serverToolBlockIndexes[index] = struct{}{}
+}
+
+func (info *ClaudeResponseInfo) isServerToolBlock(index int) bool {
+	if info == nil || info.serverToolBlockIndexes == nil {
+		return false
+	}
+	_, ok := info.serverToolBlockIndexes[index]
+	return ok
 }
 
 func cacheCreationTokensForOpenAIUsage(usage *dto.Usage) int {
@@ -1411,7 +1440,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		helper.ClaudeChunkData(c, claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
-		response, conversionErr := StreamResponseClaude2OpenAIWithError(&claudeResponse)
+		response, conversionErr := StreamResponseClaude2OpenAIWithState(&claudeResponse, claudeInfo)
 		if conversionErr != nil {
 			return types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 		}
