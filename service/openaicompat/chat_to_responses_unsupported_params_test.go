@@ -33,3 +33,29 @@ func TestChatToResponsesAllowsEmptyStop(t *testing.T) {
 		require.NoError(t, err)
 	}
 }
+
+// 惩罚参数为 0 等于"不惩罚"，与不发送等价，默认带 0 的客户端（本站
+// Playground 就是）必须能继续使用 Responses 兼容模式。
+func TestChatToResponsesAllowsZeroPenalties(t *testing.T) {
+	request := &dto.GeneralOpenAIRequest{
+		Model:            "gpt-5",
+		FrequencyPenalty: common.GetPointer(0.0),
+		PresencePenalty:  common.GetPointer(0.0),
+	}
+	_, err := ChatCompletionsRequestToResponsesRequest(request)
+	require.NoError(t, err)
+
+	request.FrequencyPenalty = common.GetPointer(0.01)
+	_, err = ChatCompletionsRequestToResponsesRequest(request)
+	require.Error(t, err)
+}
+
+// 空白字符串是合法的停止序列；放行后桥接会丢弃它，等同静默失效，
+// 必须与非空 stop 一样拒绝。
+func TestChatToResponsesRejectsWhitespaceStop(t *testing.T) {
+	for _, stop := range []any{"\n", " ", "  \n"} {
+		request := &dto.GeneralOpenAIRequest{Model: "gpt-5", Stop: stop}
+		_, err := ChatCompletionsRequestToResponsesRequest(request)
+		require.Error(t, err, "stop=%q must be rejected", stop)
+	}
+}

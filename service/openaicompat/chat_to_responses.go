@@ -230,10 +230,12 @@ func ChatCompletionsRequestToResponsesRequestWithOptions(req *dto.GeneralOpenAIR
 	if !chatStopIsEmpty(req.Stop) {
 		return nil, fmt.Errorf("stop is not supported in responses compatibility mode")
 	}
-	if req.FrequencyPenalty != nil {
+	// 惩罚参数为 0 表示"不惩罚"，与不发送完全等价，放行才能兼容默认带
+	// 0 的客户端（例如本站 Playground）；非零值才拒绝。
+	if req.FrequencyPenalty != nil && *req.FrequencyPenalty != 0 {
 		return nil, fmt.Errorf("frequency_penalty is not supported in responses compatibility mode")
 	}
-	if req.PresencePenalty != nil {
+	if req.PresencePenalty != nil && *req.PresencePenalty != 0 {
 		return nil, fmt.Errorf("presence_penalty is not supported in responses compatibility mode")
 	}
 	if req.Seed != nil {
@@ -591,7 +593,9 @@ func chatStopIsEmpty(stop any) bool {
 	case nil:
 		return true
 	case string:
-		return strings.TrimSpace(v) == ""
+		// 只把空串当作未提供：空白字符是合法的停止序列（例如 "\n"），
+		// 放行后桥接又会丢弃它，必须与非空字符串一样拒绝。
+		return v == ""
 	case []string:
 		return len(v) == 0
 	case []any:
