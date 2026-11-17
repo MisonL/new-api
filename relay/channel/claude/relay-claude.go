@@ -940,6 +940,7 @@ func StreamResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*
 	if claudeResponse.Index != nil {
 		fcIdx = *claudeResponse.Index
 	}
+	serverToolBlockIndexes := make(map[int]struct{})
 	var choice dto.ChatCompletionsStreamResponseChoice
 	if claudeResponse.Type == "message_start" {
 		if claudeResponse.Message != nil {
@@ -975,6 +976,13 @@ func StreamResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*
 				// reasoning. The following thinking_delta carries the content.
 			case "redacted_thinking":
 				return nil, errors.New("Claude redacted_thinking cannot be represented as OpenAI reasoning_content")
+			case "server_tool_use", "web_search_tool_result":
+				// 网关在 web_search_options 存在时会自行注入 web_search 工具，这些块
+				// 由上游服务端执行，属于网关自己的配置，不是客户端声明的工具；丢弃
+				// 它们不能让已生成的正文一起失败。对应的 delta（input_json_delta /
+				// 结果 json）按内容块的 index 识别后同样跳过。
+				serverToolBlockIndexes[fcIdx] = struct{}{}
+				return nil, nil
 			default:
 				return nil, fmt.Errorf("Claude content block type %q is not supported by OpenAI Chat Completions", claudeResponse.ContentBlock.Type)
 			}
@@ -983,6 +991,9 @@ func StreamResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*
 		}
 	} else if claudeResponse.Type == "content_block_delta" {
 		if claudeResponse.Delta != nil {
+			if _, serverTool := serverToolBlockIndexes[fcIdx]; serverTool {
+				return nil, nil
+			}
 			choice.Delta.Content = claudeResponse.Delta.Text
 			switch claudeResponse.Delta.Type {
 			case "input_json_delta":
@@ -1085,6 +1096,9 @@ func ResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*dto.Op
 			return nil, errors.New("Claude redacted_thinking cannot be represented as OpenAI reasoning_content")
 		case "text":
 			responseText.WriteString(message.GetText())
+		case "server_tool_use", "web_search_tool_result":
+			// 见流式分支：这是网关自身注入的 web_search 工具产生的服务端块，
+			// 不是客户端工具调用，跳过而不影响正文。
 		case "", "message_delta":
 			return nil, fmt.Errorf("Claude response content block type %q is not supported", message.Type)
 		default:
