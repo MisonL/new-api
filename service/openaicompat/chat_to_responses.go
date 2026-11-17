@@ -509,11 +509,10 @@ func ChatCompletionsRequestToResponsesRequestWithOptions(req *dto.GeneralOpenAIR
 		return nil, err
 	}
 
-	maxOutputTokens := lo.FromPtrOr(req.MaxTokens, uint(0))
-	maxCompletionTokens := lo.FromPtrOr(req.MaxCompletionTokens, uint(0))
-	if maxCompletionTokens > maxOutputTokens {
-		maxOutputTokens = maxCompletionTokens
-	}
+	// 与 GeneralOpenAIRequest.GetMaxTokens 保持同一优先级：只要显式给了
+	// max_completion_tokens 就以它为准。取两者最大值会把请求的输出上限放大
+	// 并带来额外费用。
+	maxOutputTokens := req.GetMaxTokens()
 	// OpenAI Responses API rejects max_output_tokens < 16 when explicitly provided.
 	//if maxOutputTokens > 0 && maxOutputTokens < 16 {
 	//	maxOutputTokens = 16
