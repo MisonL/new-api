@@ -107,3 +107,12 @@ func SearchVendors(keyword string, offset int, limit int) ([]*Vendor, int64, err
 	}
 	return vendors, total, nil
 }
+
+// InsertWithTx 在调用方的事务内创建 vendor，供需要与模型创建同进同退的
+// 同步路径使用。
+func (v *Vendor) InsertWithTx(tx *gorm.DB) error {
+	now := common.GetTimestamp()
+	v.CreatedTime = now
+	v.UpdatedTime = now
+	return tx.Create(v).Error
+}

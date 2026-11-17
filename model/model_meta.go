@@ -215,3 +215,22 @@ func SearchModels(keyword string, vendor string, offset int, limit int) ([]*Mode
 	}
 	return models, total, nil
 }
+
+// InsertWithTx 在调用方事务内完成 Create + 状态回写。两步不在同一事务里时，
+// 第二步失败会留下一条 status/sync_official 为默认值的半成品行。
+func (mi *Model) InsertWithTx(tx *gorm.DB) error {
+	now := common.GetTimestamp()
+	mi.CreatedTime = now
+	mi.UpdatedTime = now
+
+	originalStatus := mi.Status
+	originalSyncOfficial := mi.SyncOfficial
+
+	if err := tx.Create(mi).Error; err != nil {
+		return err
+	}
+	return tx.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]interface{}{
+		"status":        originalStatus,
+		"sync_official": originalSyncOfficial,
+	}).Error
+}

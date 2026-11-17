@@ -255,7 +255,8 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 	return lastErr
 }
 
-func ensureVendorID(vendorName string, vendorByName map[string]upstreamVendor, vendorIDCache map[string]int, createdVendors *int) int {
+// 创建 vendor 失败时同样记为 0，由调用方以 vendor_id=0 建模型。
+func ensureVendorIDTx(db *gorm.DB, vendorName string, vendorByName map[string]upstreamVendor, vendorIDCache map[string]int, createdVendors *int) int {
 	if vendorName == "" {
 		return 0
 	}
@@ -263,7 +264,7 @@ func ensureVendorID(vendorName string, vendorByName map[string]upstreamVendor, v
 		return id
 	}
 	var existing model.Vendor
-	if err := model.DB.Where("name = ?", vendorName).First(&existing).Error; err == nil {
+	if err := db.Where("name = ?", vendorName).First(&existing).Error; err == nil {
 		vendorIDCache[vendorName] = existing.Id
 		return existing.Id
 	}
@@ -274,7 +275,9 @@ func ensureVendorID(vendorName string, vendorByName map[string]upstreamVendor, v
 		Icon:        coalesce(uv.Icon, ""),
 		Status:      chooseStatus(uv.Status, 1),
 	}
-	if err := v.Insert(); err == nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return v.InsertWithTx(tx)
+	}); err == nil {
 		*createdVendors++
 		vendorIDCache[vendorName] = v.Id
 		return v.Id
@@ -370,6 +373,7 @@ func SyncUpstreamModels(c *gin.Context) {
 	createdList := make([]string, 0)
 	updatedList := make([]string, 0)
 	failedUpdates := make([]gin.H, 0)
+	failedCreates := make([]gin.H, 0)
 
 	// 本地缓存：vendorName -> id
 	vendorIDCache := make(map[string]int)
@@ -391,7 +395,7 @@ func SyncUpstreamModels(c *gin.Context) {
 		}
 
 		// 确保 vendor 存在
-		vendorID := ensureVendorID(up.VendorName, vendorByName, vendorIDCache, &createdVendors)
+		vendorID := ensureVendorIDTx(model.DB, up.VendorName, vendorByName, vendorIDCache, &createdVendors)
 
 		// 创建模型。SyncOfficial 必须显式给 1：Model.Insert 会把调用方的
 		// 零值原样写回库（它先用 Updates 覆盖 gorm 的 default 标签），而
@@ -407,11 +411,21 @@ func SyncUpstreamModels(c *gin.Context) {
 			SyncOfficial: 1,
 			NameRule:     up.NameRule,
 		}
-		if err := mi.Insert(); err == nil {
+		// Insert 是 Create + Updates 两条语句：Updates 失败时行已经存在，
+		// 只把名字塞进 skipped 会让这个模型以默认 status/sync_official
+		// 永久留在库里（之后的缺失模型检查看到它已存在，不会再修）。两条
+		// 语句放进同一事务：失败整体回滚，并单独列为创建失败而不是跳过。
+		if err := model.DB.Transaction(func(tx *gorm.DB) error {
+			return mi.InsertWithTx(tx)
+		}); err == nil {
 			createdModels++
 			createdList = append(createdList, name)
 		} else {
-			skipped = append(skipped, name)
+			failedCreates = append(failedCreates, gin.H{
+				"model": name,
+				"error": common.ApiErrorMessage(err),
+			})
+			common.SysError("sync upstream models: create failed for " + name + ": " + err.Error())
 		}
 	}
 
@@ -434,7 +448,7 @@ func SyncUpstreamModels(c *gin.Context) {
 			}
 
 			// 映射 vendor
-			newVendorID := ensureVendorID(up.VendorName, vendorByName, vendorIDCache, &createdVendors)
+			newVendorID := ensureVendorIDTx(model.DB, up.VendorName, vendorByName, vendorIDCache, &createdVendors)
 
 			// 应用字段覆盖（事务）。事务错误必须回报：吞掉它会让"部分模型
 			// 已改、部分未改"的状态以 success:true 返回，调用方无从发现。
@@ -498,6 +512,7 @@ func SyncUpstreamModels(c *gin.Context) {
 			"created_list":    createdList,
 			"updated_list":    updatedList,
 			"failed_updates":  failedUpdates,
+			"failed_creates":  failedCreates,
 			"source": gin.H{
 				"locale":      req.Locale,
 				"models_url":  modelsURL,

@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // normalizeLocale 转小写在比较阶段是对的，但返回值会被直接拼进上游 i18n
@@ -149,4 +150,39 @@ func TestSyncUpstreamModelsCreatedModelsParticipateInOfficialSync(t *testing.T) 
 	require.NoError(t, db.Where("model_name = ?", "created-by-sync").First(&stored).Error)
 	require.Equal(t, 1, stored.SyncOfficial,
 		"models created by the official sync must stay eligible for future syncs")
+}
+
+// Insert 由 Create + Updates 两步组成；第二步失败时此前会把名字记成
+// "skipped"，但行已经落库，而且 status/sync_official 停在默认值，之后的
+// 缺失模型检查看到它已存在便不再修复。事务版必须整体回滚。
+func TestModelInsertWithTxRollsBackWhenStatusWriteFails(t *testing.T) {
+	db := setupHeaderPolicyControllerTestDB(t, &model.Model{}, &model.Vendor{})
+
+	require.NoError(t, db.Create(&model.Model{Id: 5001, ModelName: "occupied-id", Status: 1, SyncOfficial: 1}).Error)
+
+	mi := &model.Model{Id: 5001, ModelName: "duplicate-id", Status: 0, SyncOfficial: 1}
+	err := db.Transaction(func(tx *gorm.DB) error {
+		return mi.InsertWithTx(tx)
+	})
+	require.Error(t, err, "second statement must fail on the occupied primary key")
+
+	var count int64
+	require.NoError(t, db.Model(&model.Model{}).Where("model_name = ?", "duplicate-id").Count(&count).Error)
+	require.Zero(t, count, "a failed insert must not leave a half-created row")
+}
+
+// 同步创建模型时 vendor 与模型都必须落在事务里：半成品 vendor（Create 成功、
+// 后续步骤失败）或半成品模型（状态回写失败）都会让下一次同步把它当成
+// "已存在"而不再修复。这里验证事务版 vendor 插入失败时不会留下行。
+func TestVendorInsertWithTxRollsBackOnConflict(t *testing.T) {
+	db := setupHeaderPolicyControllerTestDB(t, &model.Model{}, &model.Vendor{})
+	require.NoError(t, db.Create(&model.Vendor{Id: 7001, Name: "existing-vendor", Status: 1}).Error)
+
+	v := &model.Vendor{Id: 7001, Name: "duplicate-vendor", Status: 1}
+	err := db.Transaction(func(tx *gorm.DB) error { return v.InsertWithTx(tx) })
+	require.Error(t, err)
+
+	var count int64
+	require.NoError(t, db.Model(&model.Vendor{}).Where("name = ?", "duplicate-vendor").Count(&count).Error)
+	require.Zero(t, count)
 }

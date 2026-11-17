@@ -171,9 +171,9 @@ func PostSetup(c *gin.Context) {
 		return
 	}
 
-	// Update setup status
-	constant.Setup = true
-
+	// Update setup status. 初始化标记先落库再置内存态：反过来的话写标记失败时
+	// 本实例认为已完成、其他实例仍认为未初始化，重启后同一个重复标记错误会让
+	// 初始化永久卡在半完成状态。
 	setup := model.Setup{
 		Version:       common.Version,
 		InitializedAt: time.Now().Unix(),
@@ -186,6 +186,7 @@ func PostSetup(c *gin.Context) {
 		})
 		return
 	}
+	constant.Setup = true
 
 	c.JSON(200, gin.H{
 		"success": true,
