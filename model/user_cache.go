@@ -77,19 +77,34 @@ func InvalidateUserCache(userId int) error {
 // SessionEpoch 同理不能整对象回写，但它需要的是「只增不减」而不是「只写一次」：
 // 世代只会在改密码时递增，而这里可能写入调用方更早读到的旧快照。整值覆盖会把
 // 已递增的世代调低，令刚被吊销的旧会话重新通过 stored == current 判定。
+//
+// 权威调用方（管理端改状态、改密等）都会先重读数据库，因此 Status 照常整值
+// 写入；只有读库后异步回填的快照路径需要额外保护，见 backfillUserCacheSnapshot。
 func updateUserCache(user User) error {
 	if !common.RedisEnabled {
 		return nil
 	}
 
+	return writeUserCache(user, false)
+}
+
+// backfillUserCacheSnapshot 用于「读库后异步回填」路径。快照可能早于并发
+// 发生的账号状态变更（例如管理员禁用），因此 Status 不能整值覆盖：数值越大
+// 越严重（启用=1 < 禁用=2），只允许向更严重的方向更新，避免刚被禁用的用户
+// 在缓存 TTL 内重新通过鉴权。管理端等权威写入仍走 updateUserCache，状态变更
+// 立即可见。
+func backfillUserCacheSnapshot(user User) error {
+	return writeUserCache(user, true)
+}
+
+func writeUserCache(user User, staleSnapshot bool) error {
 	base := user.ToBaseUser()
 	ttl := time.Duration(common.RedisKeyCacheSeconds()) * time.Second
-	if err := common.RedisHSetObjSkippingFields(
-		getUserCacheKey(user.Id),
-		base,
-		ttl,
-		map[string]struct{}{"Quota": {}, "SessionEpoch": {}},
-	); err != nil {
+	skip := map[string]struct{}{"Quota": {}, "SessionEpoch": {}}
+	if staleSnapshot {
+		skip["Status"] = struct{}{}
+	}
+	if err := common.RedisHSetObjSkippingFields(getUserCacheKey(user.Id), base, ttl, skip); err != nil {
 		return err
 	}
 	if _, err := common.RedisHSetFieldIfAbsent(getUserCacheKey(user.Id), "Quota", base.Quota, ttl); err != nil {
@@ -97,6 +112,11 @@ func updateUserCache(user User) error {
 	}
 	if _, err := common.RedisHSetFieldIfGreater(getUserCacheKey(user.Id), "SessionEpoch", base.SessionEpoch, ttl); err != nil {
 		return err
+	}
+	if staleSnapshot {
+		if _, err := common.RedisHSetFieldIfGreater(getUserCacheKey(user.Id), "Status", int64(base.Status), ttl); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -109,7 +129,7 @@ func GetUserCache(userId int) (userCache *UserBase, err error) {
 		// Update Redis cache asynchronously on successful DB read
 		if shouldUpdateRedis(fromDB, err) && user != nil {
 			gopool.Go(func() {
-				if err := updateUserCache(*user); err != nil {
+				if err := backfillUserCacheSnapshot(*user); err != nil {
 					common.SysLog("failed to update user status cache: " + err.Error())
 				}
 			})
