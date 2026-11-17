@@ -85,3 +85,39 @@ func TestAdminResetPasskeyKeepsSessionsWhenPasswordRemains(t *testing.T) {
 	require.NoError(t, model.DB.First(&user, 22).Error)
 	require.EqualValues(t, 0, user.SessionEpoch)
 }
+
+// 只有自定义 OAuth 绑定、没有密码与内置第三方 ID 的用户：绑定记在
+// user_oauth_bindings 表里，重置 Passkey 之后仍能通过该 OAuth 登录，
+// 会话不应被吊销。
+func TestAdminResetPasskeyKeepsSessionsWhenCustomOAuthRemains(t *testing.T) {
+	setupCustomOAuthJWTControllerTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.PasskeyCredential{}, &model.UserOAuthBinding{}))
+
+	require.NoError(t, model.DB.Create(&model.User{
+		Id:       23,
+		Username: "passkey-plus-custom-oauth",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+	}).Error)
+	require.NoError(t, model.DB.Create(&model.UserOAuthBinding{
+		UserId: 23, ProviderId: 1, ProviderUserId: "oauth-subject-23",
+	}).Error)
+	require.NoError(t, model.DB.Create(&model.PasskeyCredential{
+		UserID: 23, CredentialID: "cred-23", PublicKey: "pk",
+	}).Error)
+
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodDelete, "/api/user/23/reset_passkey", nil)
+	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(23)}}
+	c.Set("id", 900)
+	c.Set("role", common.RoleRootUser)
+	AdminResetPasskey(c)
+
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var user model.User
+	require.NoError(t, model.DB.First(&user, 23).Error)
+	require.EqualValues(t, 0, user.SessionEpoch, "custom OAuth binding is still a login method; sessions must stay valid")
+}

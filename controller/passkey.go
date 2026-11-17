@@ -198,10 +198,22 @@ func invalidateSessionsIfNoLoginMethodRemains(userId int) error {
 }
 
 func hasAlternativeLoginMethod(user *model.User) bool {
-	return strings.TrimSpace(user.Password) != "" ||
+	if strings.TrimSpace(user.Password) != "" ||
 		user.Email != "" ||
 		user.GitHubId != "" || user.DiscordId != "" || user.OidcId != "" ||
-		user.WeChatId != "" || user.TelegramId != "" || user.LinuxDOId != ""
+		user.WeChatId != "" || user.TelegramId != "" || user.LinuxDOId != "" {
+		return true
+	}
+	// 自定义 OAuth 绑定存放在独立的 user_oauth_bindings 表里，不回写 user 行。
+	// 漏掉它会把「只有自定义 OAuth 登录方式」的用户误判成无任何登录方式，
+	// 重置 Passkey 时连带吊销其仍可用的 OAuth 会话。
+	bindings, err := model.GetUserOAuthBindingsByUserId(user.Id)
+	if err != nil {
+		// 读失败时按「仍有登录方式」处理：无法确认的吊销会影响正常登录，
+		// 而 Passkey 已删除本身已经生效。
+		return true
+	}
+	return len(bindings) > 0
 }
 
 func PasskeyStatus(c *gin.Context) {

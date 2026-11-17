@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -702,6 +703,12 @@ func validateOptionValue(key string, value string) error {
 		return log_retention_setting.ValidateValue(strings.TrimPrefix(key, log_retention_setting.ConfigName+"."), value)
 	}
 	switch key {
+	// 这两个值是金额换算与通道延迟判定的除数/阈值，非有限值或非正值会让
+	// 全部计价与自动禁用判定失真（NaN 阈值使每次测试都判超时）。
+	case "QuotaPerUnit":
+		return validatePositiveFiniteFloat(key, value, false)
+	case "ChannelDisableThreshold":
+		return validatePositiveFiniteFloat(key, value, true)
 	case "billing_setting.billing_mode":
 		return billing_setting.ValidateBillingModeJSON(value)
 	case "billing_setting.billing_expr":
@@ -802,4 +809,17 @@ func handleConfigUpdate(key, value string) bool {
 	}
 
 	return true // 已处理
+}
+
+// validatePositiveFiniteFloat 校验数值型系统选项：必须是有限数，且大于 0；
+// allowZero 时允许 0（ChannelDisableThreshold=0 表示按默认逻辑处理）。
+func validatePositiveFiniteFloat(key, value string, allowZero bool) error {
+	parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+		return fmt.Errorf("%s 必须是有限数值", key)
+	}
+	if parsed < 0 || (!allowZero && parsed == 0) {
+		return fmt.Errorf("%s 必须大于 0", key)
+	}
+	return nil
 }
