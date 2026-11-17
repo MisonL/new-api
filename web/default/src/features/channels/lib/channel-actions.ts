@@ -33,8 +33,8 @@ export const channelsQueryKeys = {
   all: ['channels'] as const,
   lists: () => [...channelsQueryKeys.all, 'list'] as const,
   top: () => [...channelsQueryKeys.lists(), 'top'] as const,
-  list: (params: Record<string, unknown>) =>
-    [...channelsQueryKeys.lists(), params] as const,
+  list: (params: Record<string, unknown>, endpoint?: string) =>
+    [...channelsQueryKeys.lists(), params, ...(endpoint ? [endpoint] : [])] as const,
   details: () => [...channelsQueryKeys.all, 'detail'] as const,
   detail: (id: number) => [...channelsQueryKeys.details(), id] as const,
 }

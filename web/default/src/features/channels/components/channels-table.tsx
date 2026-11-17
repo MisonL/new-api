@@ -50,6 +50,7 @@ import {
   CHANNEL_STATUS,
   CHANNEL_STATUS_OPTIONS,
 } from '../constants'
+import { buildChannelsListQueryKey } from '../lib/channels-list-query-key'
 import {
   channelsQueryKeys,
   aggregateChannelsByTag,
@@ -236,11 +237,20 @@ export function ChannelsTable() {
 
   // Fetch channels data
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
-    queryKey: channelsQueryKeys.list({
-      ...(shouldSearch ? channelSearchFilters : channelQueryFilters),
-      ...sortParams,
-      p: pagination.pageIndex + 1,
-      page_size: pagination.pageSize,
+    queryKey: buildChannelsListQueryKey({
+      shouldSearch,
+      searchParams: {
+        ...channelSearchFilters,
+        ...sortParams,
+        p: pagination.pageIndex + 1,
+        page_size: pagination.pageSize,
+      },
+      queryParams: {
+        ...channelQueryFilters,
+        ...sortParams,
+        p: pagination.pageIndex + 1,
+        page_size: pagination.pageSize,
+      },
     }),
     queryFn: async () => {
       const result = shouldSearch
