@@ -629,3 +629,14 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 5. **关闭「记录消费日志」后的回算**：`LogConsumeEnabled=false` 期间不计消费日志，但 `used_quota` 照常增长；之后按 type=2 日志重算会把这段用量抹掉。属于运维约定，只记录。
 6. **Codex 渠道强制 `parallel_tool_calls=false`**：注释说明是 Responses-Lite 上游限制，属已知取舍，本轮只记录。
 7. **TrustedHeader 的 OAuth state 未按 provider 绑定**、**缓存失效与回填的窗口（除已修复的 Status 外）**：影响有限或需要跨模块改造，只记录。
+
+### 11.4 隔离开发环境部署（2026-11-17 19:12）
+
+| 检查 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `72026481d`（工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`） |
+| 镜像构建 | `scripts/build-docker-local.sh new-api-local:dev`，`commit=72026481d426...-dirty` |
+| `docker exec ... /new-api --build-info` | 与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `main in 1.293s`、`main-log-cleanup in 3ms`，无 panic/fatal |
