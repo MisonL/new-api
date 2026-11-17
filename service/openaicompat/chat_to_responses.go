@@ -224,6 +224,21 @@ func ChatCompletionsRequestToResponsesRequestWithOptions(req *dto.GeneralOpenAIR
 	if lo.FromPtrOr(req.N, 1) > 1 {
 		return nil, fmt.Errorf("n>1 is not supported in responses compatibility mode")
 	}
+	// Responses API 没有 stop / frequency_penalty / presence_penalty / seed。
+	// 静默丢弃会让客户端以为约束生效（尤其 stop 会改变输出内容），与仓库里
+	// 其他渠道「不支持的采样参数显式拒绝」的约定一致，这里直接返回错误。
+	if !chatStopIsEmpty(req.Stop) {
+		return nil, fmt.Errorf("stop is not supported in responses compatibility mode")
+	}
+	if req.FrequencyPenalty != nil {
+		return nil, fmt.Errorf("frequency_penalty is not supported in responses compatibility mode")
+	}
+	if req.PresencePenalty != nil {
+		return nil, fmt.Errorf("presence_penalty is not supported in responses compatibility mode")
+	}
+	if req.Seed != nil {
+		return nil, fmt.Errorf("seed is not supported in responses compatibility mode")
+	}
 
 	var instructionsParts []string
 	inputItems := make([]map[string]any, 0, len(req.Messages))
@@ -567,4 +582,24 @@ func chatMessageReasoningContent(msg dto.Message) (string, bool) {
 		return *msg.Reasoning, true
 	}
 	return "", false
+}
+
+// chatStopIsEmpty 判断 stop 是否真的携带内容。Stop 声明为 any，客户端可能传
+// 空字符串、空数组或 null，这些都不构成停止条件。
+func chatStopIsEmpty(stop any) bool {
+	switch v := stop.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(v) == ""
+	case []string:
+		return len(v) == 0
+	case []any:
+		return len(v) == 0
+	case json.RawMessage:
+		trimmed := strings.TrimSpace(string(v))
+		return trimmed == "" || trimmed == "null" || trimmed == `""` || trimmed == "[]"
+	default:
+		return false
+	}
 }
