@@ -82,14 +82,18 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 	}
 
 	finishReason := "stop"
+	incompleteFinishReason, isIncomplete := responsesIncompleteFinishReason(resp)
 	if hasRefusal {
 		// Chat Completions does not define a refusal finish reason. The refusal
 		// text remains in message content, so expose the standard terminal reason.
 		finishReason = "stop"
+	} else if isIncomplete {
+		// 与流式转换（relay/channel/openai/chat_via_responses.go 的
+		// responsesChatFinishReason）同一优先级：输出被截断时客户端必须知道，
+		// 否则会把被截断的工具调用当成正常轮次继续执行。
+		finishReason = incompleteFinishReason
 	} else if len(toolCalls) > 0 {
 		finishReason = "tool_calls"
-	} else if incompleteFinishReason, ok := responsesIncompleteFinishReason(resp); ok {
-		finishReason = incompleteFinishReason
 	}
 
 	msg := dto.Message{

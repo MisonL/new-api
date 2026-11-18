@@ -564,7 +564,7 @@ func TestResponsesResponseToChatCompletionsResponseMapsIncompleteReason(t *testi
 		{name: "max output tokens", reason: "max_output_tokens", want: "length"},
 		{name: "content filter", reason: "content_filter", want: "content_filter"},
 		{name: "unknown reason defaults to length", reason: "other", want: "length"},
-		{name: "tool call takes precedence", reason: "max_output_tokens", want: "tool_calls", withToolCall: true},
+		{name: "incomplete takes precedence over tool call", reason: "max_output_tokens", want: "length", withToolCall: true},
 	}
 
 	for _, tt := range tests {
