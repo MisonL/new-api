@@ -801,9 +801,9 @@ func UpdateSelf(c *gin.Context) {
 			currentSetting.SidebarModules = sidebarModulesStr
 		}
 
-		// 保存更新后的设置
-		user.SetSetting(currentSetting)
-		if err := user.Update(false); err != nil {
+		// 只写 setting 列：整对象 Update 会把读到的旧 Status/Role 一并写回，
+		// 管理员在两次读取之间禁用或降权用户时会被偏好保存覆盖。
+		if err := user.UpdateSettingOnly(currentSetting); err != nil {
 			common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
 			return
 		}
@@ -829,9 +829,8 @@ func UpdateSelf(c *gin.Context) {
 			currentSetting.Language = langStr
 		}
 
-		// 保存更新后的设置
-		user.SetSetting(currentSetting)
-		if err := user.Update(false); err != nil {
+		// 只写 setting 列，理由同上。
+		if err := user.UpdateSettingOnly(currentSetting); err != nil {
 			common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
 			return
 		}

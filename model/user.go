@@ -105,6 +105,38 @@ func (user *User) GetSetting() dto.UserSetting {
 	return setting
 }
 
+// UpdateSettingOnly 只写 setting 列并在同一事务里递增 schema_version。
+//
+// 偏好保存是读改写：调用方先 GetUserById 拿到整行、改 setting 再 Save。
+// 走整对象 Update 会把读到的旧 Status/Role/Group 一并写回，管理员在这两次
+// 读取之间禁用或降权用户时，旧值会被偏好保存覆盖并重新进缓存。
+func (user *User) UpdateSettingOnly(setting dto.UserSetting) error {
+	if user.Id == 0 {
+		return errors.New("user id is empty")
+	}
+	settingBytes, err := common.Marshal(setting)
+	if err != nil {
+		return err
+	}
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&User{}).Where("id = ?", user.Id).
+			UpdateColumn("setting", string(settingBytes)).Error; err != nil {
+			return err
+		}
+		return bumpUserSchemaVersionTx(tx, user.Id)
+	}); err != nil {
+		return err
+	}
+	// 提交后重新读整行再写缓存：此时 Status/Role 是库里的当前值，不是调用方
+	// 手上的旧快照。版本号比较会拦住并发变更：若管理员在这两步之间禁用，
+	// 对方已把缓存版本推进到更高值，这次写入只会补缺失字段。
+	var row User
+	if err := DB.First(&row, user.Id).Error; err != nil {
+		return err
+	}
+	return updateUserCache(row)
+}
+
 func (user *User) SetSetting(setting dto.UserSetting) {
 	settingBytes, err := common.Marshal(setting)
 	if err != nil {
