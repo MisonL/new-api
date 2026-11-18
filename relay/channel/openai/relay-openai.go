@@ -45,6 +45,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	hasThinkingContent := false
 	hasContent := false
 	hasFinishReason := false
+	hasToolCalls := false
 	// 一帧可能带多个 choice（n > 1），每个 choice 有各自的推理文本。此前把
 	// 所有 choice 的推理拼进同一个 builder 再写回每一个 choice：同一帧里
 	// choice 0 与 choice 1 的推理会互相串写，两条候选都拿到两份推理。
@@ -59,6 +60,9 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 		if len(choice.Delta.GetContentString()) > 0 {
 			hasContent = true
 			contentOrFinishChoice[i] = true
+		}
+		if len(choice.Delta.ToolCalls) > 0 {
+			hasToolCalls = true
 		}
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			hasFinishReason = true
@@ -89,6 +93,10 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 		}
 		thinkingInfo.HasSentThinkingContent = true
 		for i := range thinkFrame.Choices {
+			// 辅助帧只承载推理内容：工具调用统一由主帧下发。不做这一清理时，
+			// 同帧携带的工具调用会随推理帧与主帧各下发一次，客户端把参数
+			// 增量拼接两次得到非法 JSON。
+			clearChoiceToolCalls(&thinkFrame.Choices[i])
 			reasoning, ok := reasoningByChoice[i]
 			if !ok {
 				// 该 choice 本帧没有推理：不动它的 content，只清推理字段。
@@ -131,6 +139,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 				thinkingInfo.MarkClosed(i)
 			}
 			clearChoiceReasoning(&closeFrame.Choices[i])
+			clearChoiceToolCalls(&closeFrame.Choices[i])
 		}
 		thinkingInfo.SendLastThinkingContent = true
 		if err := helper.ObjectData(c, closeFrame); err != nil {
@@ -139,8 +148,9 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	}
 
 	// 推理-only 帧（无正文、无 finish_reason）的内容已由推理帧交付，
-	// 不再补发空帧。
-	if hasThinkingContent && !hasContent && !hasFinishReason {
+	// 不再补发空帧。若该帧还携带工具调用，工具调用不能跟着一起丢弃：
+	// 主帧必须继续下发。
+	if hasThinkingContent && !hasContent && !hasFinishReason && !hasToolCalls {
 		return nil
 	}
 
@@ -159,6 +169,13 @@ func clearChoiceReasoning(choice *dto.ChatCompletionsStreamResponseChoice) {
 	choice.Delta.ThinkingContent = nil
 	choice.Delta.Reasoning = nil
 	choice.FinishReason = nil
+}
+
+// clearChoiceToolCalls 去掉辅助帧里的工具调用：辅助帧由整帧复制而来，不清理
+// 就会让同一次工具调用既随推理/闭合帧、又随主帧下发，客户端把参数增量拼接
+// 两次得到非法 JSON。
+func clearChoiceToolCalls(choice *dto.ChatCompletionsStreamResponseChoice) {
+	choice.Delta.ToolCalls = nil
 }
 
 func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
