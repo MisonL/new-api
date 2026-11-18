@@ -704,3 +704,76 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | 迁移日志 | `main in 2.568s`、`main-log-cleanup in 7ms`，无 panic/fatal |
 | 真实 PostgreSQL 建表 | `users.schema_version bigint not null default 0` 已由 AutoMigrate 创建；10 个存量用户全部为 0 |
 | Redis | 重启后仅剩 1 个键（启动期写入），旧缓存未残留 |
+
+## 13. 第十轮：四路只读代理与 Codex 复审（2026-11-18）
+
+用户再次要求「本项目还有其他问题吗」，并追加「也让codex审查一下」。本轮同时进行：四个 Claude 只读审查代理
+（数据库与缓存、计费与结算、认证与令牌生命周期、中继协议与流式），以及一个 Orca Codex 工人（`run_329afc6df5bb`，
+5 个 P1 / 5 个 P2）。所有结论逐条回到代码复核：只修复已复现或被代码证据确认的条目，算术与读码推断成立但无法
+在本机复现的进入 13.3 记录。
+
+### 13.1 已确认并修复（12 个提交）
+
+| 提交 | 结论 |
+| --- | --- |
+| `ada1de0e5` `47b1fe1a9` | 数据库代理 P1：`SyncOptions`、`UpdateQuotaData`、`AutomaticallyUpdateChannels`、`AutomaticallyTestChannels`、渠道上游更新 ticker、`SyncChannelCache` 六处维护循环没有按轮次 recover。任一轮 panic 会带着整个 goroutine 退出，配置热更新、看板聚合、渠道缓存同步永久停摆且无进程退出。统一包装 `common.RunMaintenanceTickSafely`（recover + 堆栈日志），并补单轮 panic 用例；去掉 recover（或恢复后重新 panic）用例均失败。 |
+| `7ff85c722` | 认证代理 P1：2FA 挑战态只写 `pending_user_id` 不签发会话，`getSessionUser` 又不检查 pending。知道密码的攻击者可以走 Passkey `verify/begin` + `verify/finish` 在会话里写入 `secure_passkey_ready_at`，再调 `/api/verify` 完成 step-up，真正的第二因素从未验证。`getSessionUser` 对 pending 会话返回「请先完成二次验证」；用例 `TestSessionUserRejectsTwoFAPendingSession`。 |
+| `9831603ba` | Codex P1：偏好保存是「读整行 → 改 setting → Update」，Omit 名单没有 Status/Role。管理员在两次读取之间禁用或降权用户时，旧 Status/Role 被写回数据库并刷新缓存。新增 `UpdateSettingOnly`：同一事务内只更新 setting 并递增 `schema_version`，提交后重读整行写缓存；用例 `TestUpdateSettingOnlyDoesNotRevertConcurrentStatusOrRole`。 |
+| `ea7bdba89` | 流式代理 P2：Responses→Chat 的工具参数判重把「增量以上次完整值为前缀」当成重发并截掉前缀。`{"a":1}` 后跟 `{"a":{"a":1}` 这类自然重叠被截成 `{"a":1}`，拼出的 JSON 缺一段。收紧为只对完整相等判重；用例断言拼装结果 `{"a"{"a":1}`，旧实现产出 `{"a":1}`。 |
+| `4bd8c7213` | Codex P2：非流式 Responses→Chat 先判 tool_calls 后判 incomplete，上游因 `max_output_tokens` 截断且带工具调用时客户端收到 `tool_calls` 而不是 `length`。改为与流式一致的 `hasRefusal → isIncomplete → tool_calls → stop`。 |
+| `e58f8e7d7` | Codex P2（探针复现）：tiered 的 `PriceData` 只有分组倍率与预扣额度，`ModelRatio` 为 0，逐 turn 的 `calculateAudioQuota` 恒得 0：`Reserve` 不增长、余额守卫失效，低余额用户可整段连接继续产生用量，终态才按表达式扣成负数。`PreWssConsumeQuota` 改为携带累计用量（`totalUsage`），按同一张冻结快照对累计用量求应计额度作为预留目标；终态仍按合计重算并用 delta 补差。生产形状探针修复前单 turn 扣 0，修复后按表达式扣 9200。 |
+| `a66832b69` | Codex P1：`CountTokenRealtime` 不认 `response.text.delta` / `response.output_text.delta`。纯文本 realtime 连接在上游 `response.done` 缺 usage 时逐事件累计为 0，终态按 0 结算并退还全部预扣。补事件名（`dto` 常量）与回归用例，修复前探针返回 0。 |
+| `1f65b6c6e` | Codex P1：realtime 逐 turn 与终态都按 `TextTokens` 全价计费，`QuotaInfo` 没有 CacheRatio；默认配置中 `gpt-4o-realtime-preview` 缓存倍率 0.5、`gpt-realtime-2.1` 为 0.1，命中缓存部分被全价扣费。`QuotaInfo` 增加冻结的 `CacheRatio` 与 `CachedTokens`，命中部分从全价输入扣除后按倍率加回，上限夹到文本输入。用例断言 200 全价 + 800 缓存 × 0.1 + 100 输出 = 380；反向验证旧实现扣 1100。 |
+| `fde09374d` | Codex P1（探针复现）：原生 Responses 流的回退估算只收集 `output_text` 与推理摘要增量。只有工具调用的 turn 在 `response.completed` 不带 usage 时估算语料为空，usage 全 0，结算按 0 额度退还预扣。把 `function_call_arguments` / `custom_tool_call_input` 增量并入估算语料；测试包补 `TestMain` 初始化 tiktoken 编码器（生产由 main 初始化），用例在旧实现上 `CompletionTokens=0` 失败。 |
+| `3e0f22b01` | 流式代理 P1（复核后成立）：`buildResponsesUsageFromChat` 只做 prompt→input 方向。chat 兼容层按 `input_tokens/output_tokens` 与 `input_tokens_details` 回报 usage 时，结算读取的 `PromptTokens/CompletionTokens` 与 `PromptTokensDetails` 一直是 0，整笔请求按 0 计费且缓存命中字段丢失。两个方向都补齐；用例反向验证旧实现 `PromptTokens=0`。 |
+| `80dcf67ba` | 数据库代理 P0 被推翻后的回归守卫：`RedisHSetObjV2` 重写必须推进版本号，旧快照不得覆盖新版本。 |
+
+### 13.2 验证记录（2026-11-18）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./common -run TestRunMaintenanceTickSafelyRecoversPanic -count=1 -v` | 通过；把 recover 改成打印后重新 panic，用例失败（Panic value: injected tick failure） |
+| `go test ./controller -run TestSessionUserRejectsTwoFAPendingSession -count=1` | 通过；去掉 pending 拒绝后失败（本轮压缩前已验证） |
+| `go test ./model -run TestUpdateSettingOnlyDoesNotRevertConcurrentStatusOrRole -count=1` | 通过；改回整行 `Update` 后失败 |
+| `go test ./relay/channel/openai -run TestOaiResponsesToChatStreamHandlerKeepsOverlappingArgDelta -count=1` | 通过；旧实现拼出 `{"a":1}` 导致失败 |
+| `go test ./service/openaicompat -run 'TestResponsesResponseToChatCompletionsResponseMapsIncompleteReason' -count=1` | 通过；恢复「tool_calls 优先」后失败 |
+| `go test ./service -run TestRealtimeBilling_TieredMultiTurnChargesExactlyOnce -count=1` | 通过；去掉冻结表达式预留后第 1 个 turn 的余额断言失败（探针观测修复前 turnDebit=0、preConsumed=0） |
+| `go test ./service -run TestCountTokenRealtimeCountsTextDeltaEvents -count=1` | 通过；修复前直接失败（text=0） |
+| `go test ./service -run TestPostWssConsumeQuota_AppliesFrozenCacheRatio -count=1` | 通过；把 `CacheRatio` 折算改成 1 后失败（扣 1100 而非 380） |
+| `go test ./relay/channel/openai -run TestOaiResponsesStreamHandlerEstimatesToolOnlyOutputWithoutUsage -count=1` | 通过；去掉参数增量估算后失败（CompletionTokens=0） |
+| `go test ./service/openaicompat -run TestBuildResponsesUsageFromChatMapsInputSpellingBackToPrompt -count=1` | 通过；去掉 input→prompt 回填后失败（PromptTokens=0） |
+| `go test ./relay/channel/openai ./service -count=1` | 全部 ok |
+| `go test ./service/openaicompat -count=1` | ok |
+| `go test ./... -count=1`（HEAD `3e0f22b01`） | 退出码 0，68 个测试包 ok，无 FAIL；MySQL/PG 依赖真实 DSN 的用例照旧跳过 |
+
+### 13.3 复核后记录未修
+
+1. **tiered 缓存与音频交叉重复排除**（Codex P1，算术核验、未运行时复现）：`BuildTieredTokenParams` 对 `p` 分别减 `cr` 与 `ai`，而 realtime 的 `cached_tokens` 可能与 `audio_tokens` 有交集；交集部分既被当作缓存又按音频计价，基础输入被多扣。修正需要上游提供缓存按文本/音频的拆分（当前 `dto.InputTokenDetails` 没有该字段），属契约缺口，记录。
+2. **thinking_to_content 辅助帧复制工具参数**（Codex P2）：`thinkFrame`/`closeFrame` 由整帧 `Copy` 得到，`clearChoiceReasoning` 只清推理与终止词字段；同一帧携带的工具调用会随辅助帧再下发一次。修复需同时清理辅助帧的工具字段，牵动多 choice 工具身份下发，记录。
+3. **SSE 多行 data 事件**（Codex P2，语义探针核验）：`scanStreamLines` 按 LF 行逐条回调，不按空行组帧；合法的 `data:` 多行事件被拆成多个无效 JSON 片段。改动共享扫描器影响全部流式路径，记录。
+4. **realtime GA 事件名**：本轮只补了文本增量的两种拼写；`response.output_audio.delta` / `response.output_audio_transcript.delta` 等 GA 命名未计入音频 token，需按协议核对后单独处理，记录。
+5. **未知长度请求体落盘**（Codex P2）：`CreateBodyStorageFromReader` 只在 `ContentLength > 0` 且超阈值时直接落盘，chunked 请求先整份读入内存再决定。属既有设计取舍，记录。
+6. **自定义 OAuth `mapping_first` 角色提升**（认证代理 P1，配置相关）：`RoleHeader` 透传未映射的字面量 `admin`/`10`、或 JWT provider 的 `role` claim 可把用户提升为管理员，安全边界依赖 IdP 与映射配置本身。需产品侧决定是否只允许映射命中，记录。
+7. **数据库代理 P2 组**：刷盘间隔为 0/负数时忙循环；`RedisHIncrBy`/`RedisHSetField` 在键不存在时建出残缺哈希（读取侧已有缺失检查挡掉）；`UpdateOption`/`FirstOrCreate + Save` 并发覆盖；`UpdateGitHubId` 不经版本号。记录。
+8. **计费代理 P2 组**：钱包准入不覆盖令牌预扣（可用性问题，非资金泄漏）；Sora 不传 `size` 时按 720p 预扣而上游可能按更高分辨率出片；零倍率下工具附加费为 0。记录。
+9. **认证代理 P2 组**：`GenerateAccessToken` 轮换不递增 `session_epoch`；`User.Update` 在对象带 AccessToken 时可能回写（JSON 不可注入）；`sessionUserEpochStale` 只接受 int64；Passkey 登录末尾 `setupLogin` 静默失败；Claude 思考变体共用定价白名单键；CAS 票据重放依赖上游一次性。记录。
+10. **流式代理 P2 组**：孤立工具片段缺 name 时整流通 502；只报 `thinking_tokens` 的 usage 分项为 0；`output_tokens=0` 且流里出现过正文时的结算口径。记录。
+11. **音频接口缓存折扣**：`PostAudioConsumeQuota` 与文字接口的缓存计价仍不同源（本轮只把 realtime 路径接入 `CacheRatio`），记录。
+
+### 13.4 被推翻或改写的结论
+
+1. **数据库代理 P0「`RedisHSetObjV2` 总是走 updateOnly、不写 SchemaVersion」不成立**：`writeSchemaVersion && requireGreaterSchemaVersion` 组合走 `hSetObjIfNotOlderSchemaVersionScriptSource` 分支，脚本在 `version > current` 时推进版本（`common/redis.go` 第 161 行与脚本第 218 行起）。代理所称「第 108 行写入的版本被静默回滚」没有复现；本轮把该行为固化为回归用例（`80dcf67ba`），用例在改动前后均通过。
+2. **计费代理 P1「逐 turn Settle 后退回差额、下一 turn 的 Reserve 被吞掉」不成立**：真实链路逐 turn 只调用 `Reserve`（单调累加，`service/quota.go`），`Settle` 只在终态调用一次（`relay/websocket.go:68`）。按代理给出的数字复跑（预扣 2000、两个 1500 的 turn）总扣款恰为 3000；代理的「已复现」用的是自建 fake funding 直驱 `Reserve`/`Settle`，绕过了真实调用时序。
+3. **流式代理 P1 的表述被改写**：代理称「非流式 Responses→Chat 的 usage input/output 读成 0 不会回填」并归因于 `chat_via_responses.go`。复核后成立的是相反方向：`buildResponsesUsageFromChat`（`service/openaicompat/chat_to_responses_response.go`）缺少 input→prompt 方向的回填，已修复（`3e0f22b01`）；此前「由 `normalizeResponsesCompactUsage` 兜住」的判断错误，该函数只作用于 Compact 模式。
+
+### 13.5 隔离开发环境部署（2026-11-18 18:40）
+
+| 检查 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `3e0f22b01`（工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`，构建标记 `-dirty`） |
+| 镜像构建 | `docker build` 按 `scripts/build-docker-local.sh` 同参数执行但使用临时 Dockerfile 副本：运行阶段补两行小写 `http_proxy`/`https_proxy` ARG，并把 apk 源临时切到 `mirrors.aliyun.com`、装完恢复官方源文件内容。原因：宿主机 7890 代理到 `dl-cdn.alpinelinux.org` 返回 000，BuildKit 容器内直连同样不通，脚本本身不传代理参数，直接调用在 apk 阶段 exit 99。代理参数不写入镜像，源码与最终 repositories 文件与仓库一致。 |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `docker exec ... /new-api --build-info` | `commit=3e0f22b0158eca...-dirty`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 2.181s`、`main-log-cleanup in 2ms`，无 panic/fatal |
