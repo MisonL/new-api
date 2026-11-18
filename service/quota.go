@@ -114,7 +114,7 @@ func calculateAudioQuota(info QuotaInfo) int {
 	return common.SafeQuotaIntFromDecimal(quota, true)
 }
 
-func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
+func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage, totalUsage *dto.RealtimeUsage) error {
 	// 定价一律取 relayInfo.PriceData：它是请求开始时冻结的快照，
 	// 与终态 PostWssConsumeQuota 同源；逐 turn 若另取实时配置，会与结算
 	// delta 打架。relayInfo.UsePrice 在全仓没有赋值点，不能作为判据。
@@ -189,7 +189,23 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		// 逐 turn 的增量消耗并入计费会话：把已消耗额度累加进预扣值，收尾的
 		// PostWssConsumeQuota 按 delta = 实际用量 - 预扣 结算，只补差额。
 		// 若这里直接调 PostConsumeQuota 直扣，同一份用量会在终态结算时再扣一次。
-		if err = relayInfo.Billing.Reserve(relayInfo.Billing.GetPreConsumedQuota() + quota); err != nil {
+		reserveTarget := relayInfo.Billing.GetPreConsumedQuota() + quota
+		// tiered 模型的 PriceData 只带分组倍率与预扣额度，ModelRatio 为 0，
+		// calculateAudioQuota 恒得 0：逐 turn 预留与余额守卫全部失效，低余额
+		// 用户可在整个连接期间继续产生用量，终态结算才按表达式把余额扣成负数。
+		// 这里按同一张冻结快照对累计用量求应计额度作为预留目标；终态仍按合计
+		// 重算并用 delta 补差，不会重复扣费。
+		if relayInfo.TieredBillingSnapshot != nil {
+			tieredUsage := totalUsage
+			if tieredUsage == nil {
+				tieredUsage = usage
+			}
+			usedVars := billingexpr.UsedVars(relayInfo.TieredBillingSnapshot.ExprString)
+			if ok, tieredQuota, _ := TryTieredSettle(relayInfo, buildTieredTokenParamsFromRealtime(tieredUsage, usedVars)); ok && tieredQuota > reserveTarget {
+				reserveTarget = tieredQuota
+			}
+		}
+		if err = relayInfo.Billing.Reserve(reserveTarget); err != nil {
 			return err
 		}
 	} else {

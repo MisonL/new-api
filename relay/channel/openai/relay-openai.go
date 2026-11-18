@@ -844,7 +844,7 @@ func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.R
 
 	addRealtimeUsage(totalUsage, usage)
 	// clear usage
-	err := service.PreWssConsumeQuota(ctx, info, usage)
+	err := service.PreWssConsumeQuota(ctx, info, usage, totalUsage)
 	return err
 }
 

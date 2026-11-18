@@ -45,7 +45,7 @@ func TestPreWssConsumeQuota_SubscriptionBillingIgnoresWalletBalance(t *testing.T
 	require.Equal(t, BillingSourceSubscription, info.BillingSource,
 		"探针必须真的走订阅计费，否则钱包检查不会触发")
 
-	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500)),
+	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500), nil),
 		"订阅计费不得因钱包余额为 0 而失败")
 
 	require.Equal(t, int64(500+realtimeTurnQuota), getSubscriptionUsed(t, userId),
@@ -67,7 +67,7 @@ func TestPreWssConsumeQuota_UsesFrozenPriceDataForPerPriceModel(t *testing.T) {
 	info.PriceData.ModelPrice = 0.02
 	info.PriceData.RatiosFrozen = false
 
-	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500)))
+	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500), nil))
 
 	wantQuota := int(0.02 * common.QuotaPerUnit)
 	require.Equal(t, 1_000_000-wantQuota, readUserQuota(t, userId),
@@ -94,7 +94,7 @@ func TestPreWssConsumeQuota_IgnoresLiveAutoGroupRatio(t *testing.T) {
 	info.PriceData.ModelRatio = 2
 	info.PriceData.GroupRatioInfo.GroupRatio = 1
 
-	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500)))
+	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500), nil))
 
 	require.Equal(t, 1_000_000-1500*2, readUserQuota(t, userId),
 		"逐 turn 直扣必须用冻结的 GroupRatioInfo，而不是实时 GetGroupRatio")
@@ -114,7 +114,7 @@ func TestPreWssConsumeQuota_UsesFrozenModelRatioNotFallback(t *testing.T) {
 	info.PriceData.ModelRatio = 2
 	info.PriceData.GroupRatioInfo.GroupRatio = 1
 
-	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500)))
+	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500), nil))
 
 	const wantQuota = 1500 * 2
 	require.Equal(t, 1_000_000-wantQuota, readUserQuota(t, userId),
@@ -196,7 +196,7 @@ func TestPreWssConsumeQuota_HonorsFrozenZeroCompletionRatio(t *testing.T) {
 	info.PriceData.CompletionRatio = 0
 	info.PriceData.GroupRatioInfo.GroupRatio = 1
 
-	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500)))
+	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500), nil))
 	require.Equal(t, initial-1000, readUserQuota(t, userId),
 		"逐 turn 也必须用冻结的 0 补全倍率")
 }

@@ -116,7 +116,7 @@ func TestPreWssConsumeQuota_DebitsImmediately(t *testing.T) {
 	// 生产链路里 ModelPriceHelper 会在中继前把冻结倍率写进 PriceData，
 	// helper 已按同样形状构造，逐 turn 直扣读的就是这份快照。
 
-	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500)))
+	require.NoError(t, PreWssConsumeQuota(c, info, realtimeTextTurn(1500), nil))
 
 	require.Equal(t, 1_000_000-realtimeTurnQuota, readUserQuota(t, 1),
 		"PreWssConsumeQuota 必须真实扣减钱包")
@@ -158,7 +158,7 @@ func TestRealtimeBilling_NoDoubleChargeAcrossPreConsumeTurnDebitAndSettle(t *tes
 		sumUsage.OutputTokens += turn.OutputTokens
 		sumUsage.InputTokenDetails.TextTokens += turn.InputTokenDetails.TextTokens
 		sumUsage.OutputTokenDetails.TextTokens += turn.OutputTokenDetails.TextTokens
-		require.NoError(t, PreWssConsumeQuota(c, info, turn))
+		require.NoError(t, PreWssConsumeQuota(c, info, turn, nil))
 	}
 	const actualQuota = 3 * realtimeTurnQuota // 4500
 
@@ -189,7 +189,7 @@ func TestRealtimeBilling_TurnDebitAndSettleMustNotBothDebitWallet(t *testing.T) 
 	require.Equal(t, userQuota, readUserQuota(t, 3), "预扣 0 不得改动余额")
 
 	turn := realtimeTextTurn(1500)
-	require.NoError(t, PreWssConsumeQuota(c, info, turn))
+	require.NoError(t, PreWssConsumeQuota(c, info, turn, nil))
 	afterTurn := readUserQuota(t, 3)
 	require.Equal(t, userQuota-realtimeTurnQuota, afterTurn, "逐 turn 应扣一次")
 
@@ -274,7 +274,7 @@ func TestRealtimeBilling_TrustedUserStillChargedOnce(t *testing.T) {
 		"信任用户预扣 0，余额不应变化（必须真的走 trusted 分支）")
 
 	turn := realtimeTextTurn(1500)
-	require.NoError(t, PreWssConsumeQuota(c, info, turn))
+	require.NoError(t, PreWssConsumeQuota(c, info, turn, nil))
 
 	PostWssConsumeQuota(c, info, realtimeDoubleChargeModel, turn, "")
 
@@ -308,6 +308,10 @@ func TestRealtimeBilling_TieredMultiTurnChargesExactlyOnce(t *testing.T) {
 
 	c, _ := newRealtimeProbeContext()
 	info := newRealtimeProbeInfo(6, 6, "realtime-probe-key-6")
+	// 生产里 tiered 分支的 PriceData 由 modelPriceHelperTiered 构造，只有
+	// GroupRatioInfo 与 QuotaToPreConsume，ModelRatio 为 0。逐 turn 的标准
+	// 公式因此恒得 0，必须靠冻结表达式对累计用量求预留目标。
+	info.PriceData.ModelRatio = 0
 
 	// tiered 快照与生产预扣路径同构：est 0/0 使预扣为 0，便于隔离逐 turn 与结算。
 	const expr = `tier("base", p * 1 + c * 1 + cr * 0.5 + ai * 12 + ao * 50)`
@@ -336,7 +340,8 @@ func TestRealtimeBilling_TieredMultiTurnChargesExactlyOnce(t *testing.T) {
 		}
 	}
 
-	// 逐 turn 直扣：每次按同一份细分算 9200，累加进 Billing 会话。
+	// 逐 turn 直扣：预留目标必须跟着冻结表达式对累计用量的取值走，
+	// 而不是恒为 0（PriceData.ModelRatio=0 时标准公式恒得 0）。
 	sumUsage := &dto.RealtimeUsage{}
 	for i := 0; i < turns; i++ {
 		u := turn()
@@ -348,7 +353,11 @@ func TestRealtimeBilling_TieredMultiTurnChargesExactlyOnce(t *testing.T) {
 		sumUsage.InputTokenDetails.AudioTokens += u.InputTokenDetails.AudioTokens
 		sumUsage.OutputTokenDetails.TextTokens += u.OutputTokenDetails.TextTokens
 		sumUsage.OutputTokenDetails.AudioTokens += u.OutputTokenDetails.AudioTokens
-		require.NoError(t, PreWssConsumeQuota(c, info, u))
+		require.NoError(t, PreWssConsumeQuota(c, info, u, sumUsage))
+		require.Equal(t, userQuota-turnQuota*(i+1), readUserQuota(t, 6),
+			"第 %d 个 turn 后钱包必须已按累计 tiered 额度预留", i+1)
+		require.Equal(t, info.Billing.GetPreConsumedQuota(), turnQuota*(i+1),
+			"逐 turn 预留额必须等于累计 tiered 应计额度")
 	}
 
 	// 终态结算：tiered 表达式按两 turn 累加的细分重算，应为 2*9200。
