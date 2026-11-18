@@ -404,3 +404,41 @@ func TestOaiResponsesToChatStreamHandlerEmitsContentPartDoneTextWhenDeltaMissing
 	output := recorder.Body.String()
 	require.Equal(t, 1, strings.Count(output, `"content":"part snapshot"`))
 }
+
+// 前缀相同的参数增量是正常追加，不是重发。旧实现按「整段前缀」裁掉已收到
+// 的内容：先收到 `{"a"`、再收到 `{"a":1}` 时第二条只剩 `":1}`，拼出的工具
+// 参数是非法 JSON。
+func TestOaiResponsesToChatStreamHandlerKeepsOverlappingArgDelta(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	body := strings.Join([]string{
+		`data: {"type":"response.output_item.added","item":{"id":"fc_overlap","type":"function_call","call_id":"call_overlap","name":"run_shell","arguments":""}}`,
+		`data: {"type":"response.function_call_arguments.delta","item_id":"fc_overlap","delta":"{\"a\""}`,
+		`data: {"type":"response.function_call_arguments.delta","item_id":"fc_overlap","delta":"{\"a\":1}"}`,
+		`data: {"type":"response.completed","response":{"id":"resp_overlap","object":"response","created_at":1710000000,"model":"gpt-5.6-sol","output":[],"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+	info := &relaycommon.RelayInfo{
+		RelayFormat:  types.RelayFormatOpenAI,
+		StreamStatus: relaycommon.NewStreamStatus(),
+		DisablePing:  true,
+		ChannelMeta:  &relaycommon.ChannelMeta{UpstreamModelName: "gpt-5.6-sol"},
+	}
+
+	_, err := OaiResponsesToChatStreamHandler(c, info, resp)
+	require.Nil(t, err)
+
+	var args strings.Builder
+	for _, call := range chatToolCallStreamChunks(t, recorder.Body.String()) {
+		args.WriteString(call.Function.Arguments)
+	}
+	require.Equal(t, `{"a"{"a":1}`, args.String(),
+		"重叠前缀的增量必须按追加处理，不能吞掉首字符")
+}

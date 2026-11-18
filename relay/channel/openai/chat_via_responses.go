@@ -912,8 +912,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			if argsDelta == "" {
 				break
 			}
-			if previousArgs != "" && strings.HasPrefix(argsDelta, previousArgs) {
-				argsDelta = argsDelta[len(previousArgs):]
+			// 只把「整段重复」当成重发：前缀相同的增量（例如此前收到 `{"a"`、
+			// 这次收到 `{"a":1}`）是正常追加，按整段前缀裁掉会吞掉首字符，
+			// 拼出来的参数就是非法 JSON。标准上游只在重发时才会把已收到的
+			// 全部内容再发一遍。
+			if previousArgs != "" && argsDelta == previousArgs {
+				argsDelta = ""
 			}
 			if argsDelta == "" {
 				break
