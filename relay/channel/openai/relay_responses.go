@@ -1339,6 +1339,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			if appendResponsesFallbackText(&responseTextBuilder, streamResponse.Delta) {
 				fallbackTextTruncated = true
 			}
+		case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
+			// 工具参数也是模型生成的输出 token。上游完成时不带 usage、本 turn
+			// 又只有工具调用（没有正文）时，回退估算的文本为空，usage 会全是 0，
+			// 结算按 0 额度把预扣全额退回。把参数增量一并计入估算语料。
+			if appendResponsesFallbackText(&responseTextBuilder, streamResponse.Delta) {
+				fallbackTextTruncated = true
+			}
 		case dto.ResponsesOutputTypeItemDone:
 			if remoteCompaction {
 				// Remote compaction buffers all externally visible effects until the
