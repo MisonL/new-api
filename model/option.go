@@ -218,7 +218,7 @@ func SyncOptions(frequency int) {
 	for {
 		time.Sleep(time.Duration(frequency) * time.Second)
 		common.SysLog("syncing options from database")
-		loadOptionsFromDatabase()
+		common.RunMaintenanceTickSafely("options sync", loadOptionsFromDatabase)
 	}
 }
 

@@ -706,7 +706,7 @@ func StartChannelUpstreamModelUpdateTask() {
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for range ticker.C {
-				runChannelUpstreamModelUpdateTaskOnce()
+				common.RunMaintenanceTickSafely("channel upstream model update", runChannelUpstreamModelUpdateTaskOnce)
 			}
 		}()
 	})

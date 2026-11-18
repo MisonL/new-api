@@ -609,7 +609,7 @@ func AutomaticallyUpdateChannels(frequency int) {
 	for {
 		time.Sleep(time.Duration(frequency) * time.Minute)
 		common.SysLog("updating all channels")
-		_ = updateAllChannelsBalance()
+		common.RunMaintenanceTickSafely("channel balance update", func() { _ = updateAllChannelsBalance() })
 		common.SysLog("channels update done")
 	}
 }

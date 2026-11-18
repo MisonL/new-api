@@ -311,7 +311,7 @@ func SyncChannelCache(frequency int) {
 	for {
 		time.Sleep(time.Duration(frequency) * time.Second)
 		common.SysLog("syncing channels from database")
-		InitChannelCache()
+		common.RunMaintenanceTickSafely("channel cache sync", InitChannelCache)
 	}
 }
 

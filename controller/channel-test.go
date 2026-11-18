@@ -1491,7 +1491,9 @@ func AutomaticallyTestChannels() {
 				time.Sleep(time.Duration(int(math.Round(frequency))) * time.Minute)
 				common.SysLog(fmt.Sprintf("automatically test channels with interval %f minutes", frequency))
 				common.SysLog("automatically testing all channels")
-				if err := testAllChannels(false); err != nil {
+				var testErr error
+				common.RunMaintenanceTickSafely("automatic channel test", func() { testErr = testAllChannels(false) })
+				if err := testErr; err != nil {
 					// 调度器此前把错误整个丢掉还照打 finished：巡检停止（例如
 					// 运行标记未释放）在日志里完全看不出来。
 					common.SysError("automatically channel test failed: " + err.Error())

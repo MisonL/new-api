@@ -110,7 +110,7 @@ func UpdateQuotaData() {
 	for {
 		if common.DataExportEnabled {
 			common.SysLog("正在更新数据看板数据...")
-			SaveQuotaDataCache()
+			common.RunMaintenanceTickSafely("quota data flush", SaveQuotaDataCache)
 		}
 		time.Sleep(time.Duration(common.DataExportInterval) * time.Minute)
 	}
