@@ -623,6 +623,13 @@ func getSessionUser(c *gin.Context) (*model.User, error) {
 	if user.Status != common.UserStatusEnabled {
 		return nil, errSessionUserDisabled
 	}
+	// 密码登录只过了第一因素、还停在 2FA 挑战阶段时，服务端并没有签发正式
+	// 会话；此时若允许这个中间态调用 Passkey 验证，就能用「密码 + 已绑定
+	// Passkey」这一对因素完成 step-up，而真正的第二因素（TOTP）从未验证。
+	// 挑战阶段只允许在 Verify2FALogin 里提交 2FA 验证码。
+	if pendingID, ok := sessions.Default(c).Get(sessionKeyPendingUserID).(int); ok && pendingID == user.Id {
+		return nil, errSessionAwaitingTwoFASecondFactor
+	}
 	// 与 authHelper 相同的会话世代判定：改密码后被吊销的会话不能继续
 	// 注册/覆盖 Passkey，否则等于给旧会话留了绕过密码吊销的接管路径。
 	if middleware.SessionRevokedByEpoch(session, user.SessionEpoch) {

@@ -44,3 +44,7 @@ func resolveEnabledBindUser(c *gin.Context) (*model.User, error) {
 }
 
 var errSessionRevokedByPasswordChange = errors.New("会话已失效，请重新登录")
+
+// errSessionAwaitingTwoFASecondFactor 表示密码已通过、但账号停在 2FA 挑战
+// 阶段，尚未签发正式会话：挑战中间态不能调用其它第二因素的 step-up 接口。
+var errSessionAwaitingTwoFASecondFactor = errors.New("请先完成二次验证")
