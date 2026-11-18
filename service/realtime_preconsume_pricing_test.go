@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/require"
@@ -50,6 +51,39 @@ func TestPreWssConsumeQuota_SubscriptionBillingIgnoresWalletBalance(t *testing.T
 
 	require.Equal(t, int64(500+realtimeTurnQuota), getSubscriptionUsed(t, userId),
 		"逐 turn 用量必须累加到订阅")
+}
+
+// 缓存命中的输入 token 在 realtime 逐 turn 与终态结算里都必须按冻结的
+// CacheRatio 折算，而不是按全价扣费。real-time 上游把 cached_tokens 报告为
+// 输入文本的子集。
+func TestPostWssConsumeQuota_AppliesFrozenCacheRatio(t *testing.T) {
+	setupRealtimeBillingProbe(t)
+
+	const userId = 13
+	seedUser(t, userId, 1_000_000)
+	seedToken(t, userId, userId, "realtime-probe-key-13", 1_000_000)
+
+	c, _ := newRealtimeProbeContext()
+	info := newRealtimeProbeInfo(userId, userId, "realtime-probe-key-13")
+	info.PriceData.CacheRatio = 0.1
+
+	usage := &dto.RealtimeUsage{
+		TotalTokens:  1100,
+		InputTokens:  1000,
+		OutputTokens: 100,
+		InputTokenDetails: dto.InputTokenDetails{
+			CachedTokens: 800,
+			TextTokens:   1000,
+		},
+		OutputTokenDetails: dto.OutputTokenDetails{TextTokens: 100},
+	}
+
+	PostWssConsumeQuota(c, info, realtimeDoubleChargeModel, usage, "")
+
+	// 文本输入 200 全价 + 缓存 800 * 0.1 + 输出 100 * 1 = 380。
+	const wantQuota = 380
+	require.Equal(t, 1_000_000-wantQuota, readUserQuota(t, userId),
+		"缓存命中的输入必须按冻结的 CacheRatio 折算")
 }
 
 // 按次计费（model_price）模型：逐 turn 必须按价格扣费，而不是按倍率。

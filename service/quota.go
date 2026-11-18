@@ -47,7 +47,11 @@ type QuotaInfo struct {
 	CompletionRatio      float64
 	AudioRatio           float64
 	AudioCompletionRatio float64
-	HasFrozenRatios      bool
+	CacheRatio           float64
+	// CachedTokens 是输入文本 token 中命中缓存的部分，按 CacheRatio 折算；
+	// 它必须小于等于 InputDetails.TextTokens，超出部分由调用方夹取。
+	CachedTokens    int
+	HasFrozenRatios bool
 }
 
 func hasCustomModelRatio(modelName string, currentRatio float64) bool {
@@ -98,8 +102,23 @@ func calculateAudioQuota(info QuotaInfo) int {
 	inputAudioTokens := decimal.NewFromInt(int64(info.InputDetails.AudioTokens))
 	outputAudioTokens := decimal.NewFromInt(int64(info.OutputDetails.AudioTokens))
 
+	// 缓存命中的输入与文本计费同一口径：命中部分从全价输入里扣除，再按
+	// CacheRatio 折算后加回。realtime 上游把 cached_tokens 报告为输入分类
+	// 的子集，因此这里的上限是文本输入 token。
+	cachedWithRatio := decimal.Zero
+	if info.CachedTokens > 0 {
+		cachedTokens := info.CachedTokens
+		if cachedTokens > info.InputDetails.TextTokens {
+			cachedTokens = info.InputDetails.TextTokens
+		}
+		dc := decimal.NewFromInt(int64(cachedTokens))
+		inputTextTokens = inputTextTokens.Sub(dc)
+		cachedWithRatio = dc.Mul(decimal.NewFromFloat(info.CacheRatio))
+	}
+
 	quota := decimal.Zero
 	quota = quota.Add(inputTextTokens)
+	quota = quota.Add(cachedWithRatio)
 	quota = quota.Add(outputTextTokens.Mul(completionRatio))
 	quota = quota.Add(inputAudioTokens.Mul(audioRatio))
 	quota = quota.Add(outputAudioTokens.Mul(audioRatio).Mul(audioCompletionRatio))
@@ -172,7 +191,12 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		CompletionRatio:      relayInfo.PriceData.CompletionRatio,
 		AudioRatio:           relayInfo.PriceData.AudioRatio,
 		AudioCompletionRatio: relayInfo.PriceData.AudioCompletionRatio,
-		HasFrozenRatios:      relayInfo.PriceData.RatiosFrozen,
+		CacheRatio: pickRatio(relayInfo.PriceData.RatiosFrozen, relayInfo.PriceData.CacheRatio, func() float64 {
+			cacheRatio, _ := ratio_setting.GetCacheRatio(modelName)
+			return cacheRatio
+		}),
+		CachedTokens:    usage.InputTokenDetails.CachedTokens,
+		HasFrozenRatios: relayInfo.PriceData.RatiosFrozen,
 	}
 
 	quota := calculateAudioQuota(quotaInfo)
@@ -273,7 +297,12 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		CompletionRatio:      completionRatio.InexactFloat64(),
 		AudioRatio:           audioRatio.InexactFloat64(),
 		AudioCompletionRatio: audioCompletionRatio.InexactFloat64(),
-		HasFrozenRatios:      relayInfo.PriceData.RatiosFrozen,
+		CacheRatio: pickRatio(frozenRatios, relayInfo.PriceData.CacheRatio, func() float64 {
+			cacheRatio, _ := ratio_setting.GetCacheRatio(relayInfo.OriginModelName)
+			return cacheRatio
+		}),
+		CachedTokens:    usage.InputTokenDetails.CachedTokens,
+		HasFrozenRatios: relayInfo.PriceData.RatiosFrozen,
 	}
 
 	quota := calculateAudioQuota(quotaInfo)
