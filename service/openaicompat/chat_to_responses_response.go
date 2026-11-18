@@ -32,8 +32,20 @@ func buildResponsesUsageFromChat(resp *dto.OpenAITextResponse) *dto.Usage {
 	if usage.OutputTokens == 0 {
 		usage.OutputTokens = usage.CompletionTokens
 	}
+	// 部分 chat 兼容层按 Responses 拼写回报 usage（input_tokens/output_tokens
+	// 加 *_tokens_details）。结算读的是 PromptTokens/CompletionTokens 与
+	// PromptTokensDetails，只补一个方向会让这类上游整笔请求按 0 计费。
+	if usage.PromptTokens == 0 {
+		usage.PromptTokens = usage.InputTokens
+	}
+	if usage.CompletionTokens == 0 {
+		usage.CompletionTokens = usage.OutputTokens
+	}
 	if usage.TotalTokens == 0 {
-		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		if usage.TotalTokens == 0 {
+			usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+		}
 	}
 	if usage.InputTokensDetails == nil {
 		usage.InputTokensDetails = &dto.InputTokenDetails{
@@ -41,6 +53,12 @@ func buildResponsesUsageFromChat(resp *dto.OpenAITextResponse) *dto.Usage {
 			ImageTokens:  usage.PromptTokensDetails.ImageTokens,
 			AudioTokens:  usage.PromptTokensDetails.AudioTokens,
 		}
+	} else if usage.PromptTokensDetails.CachedTokens == 0 {
+		// 缓存命中只出现在 Responses 拼写的详情里时，结算侧（读
+		// PromptTokensDetails）会漏掉它，缓存计价失效。
+		usage.PromptTokensDetails.CachedTokens = usage.InputTokensDetails.CachedTokens
+		usage.PromptTokensDetails.ImageTokens = usage.InputTokensDetails.ImageTokens
+		usage.PromptTokensDetails.AudioTokens = usage.InputTokensDetails.AudioTokens
 	}
 	if usage.OutputTokensDetails == nil {
 		usage.OutputTokensDetails = &dto.OutputTokenDetails{
