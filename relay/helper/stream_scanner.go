@@ -430,6 +430,11 @@ func StreamScannerHandlerWithOptions(c *gin.Context, resp *http.Response, info *
 				println(data)
 			}
 
+			// UTF-8 BOM 只可能出现在流的开头，但 strings.TrimSpace 不会去掉它
+			// （U+FEFF 不是空白字符）。带 BOM 时首个 "data:" 前缀判定失败，
+			// 第一帧被静默丢弃。按行剥离比只在首帧处理更稳：BOM 出现在其他
+			// 位置本就是非法字节，剥掉不会改变合法输入的行为。
+			data = strings.TrimPrefix(data, "\ufeff")
 			data = strings.TrimSpace(data)
 			isDone := strings.HasPrefix(data, "[DONE]")
 			if strings.HasPrefix(data, "data:") {

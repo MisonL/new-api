@@ -905,3 +905,29 @@ func TestStreamScannerHandler_StreamingTimeoutFallbackWhenNonPositive(t *testing
 	require.NotNil(t, info.StreamStatus)
 	assert.True(t, info.StreamStatus.IsNormalEnd())
 }
+
+// 上游偶尔在流开头带 UTF-8 BOM。strings.TrimSpace 不去 BOM（U+FEFF 不是
+// 空白），带 BOM 的首帧 "data:" 前缀判定失败会被静默丢弃：客户端少一帧，
+// 若 BOM 落在唯一一帧上则整响应为空。
+func TestStreamScannerHandler_StripsLeadingBOM(t *testing.T) {
+	t.Parallel()
+
+	// 用 Go 字节转义构造 BOM，避免源码里出现裸 BOM 字节（go 编译器直接拒绝）。
+	bom := "\xef\xbb\xbf"
+	body := bom + "data: {\"id\":1,\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n" +
+		"data: {\"id\":2,\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n" +
+		"data: [DONE]\n"
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+
+	var mu sync.Mutex
+	received := make([]string, 0, 2)
+	StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+		mu.Lock()
+		received = append(received, data)
+		mu.Unlock()
+	})
+
+	require.Equal(t, 2, len(received), "带 BOM 的首帧不能被丢弃")
+	assert.Equal(t, `{"id":1,"choices":[{"delta":{"content":"a"}}]}`, received[0])
+	assert.Equal(t, 2, info.ReceivedResponseCount)
+}
