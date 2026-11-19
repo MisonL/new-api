@@ -982,7 +982,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if adminRejectReason != "" {
 		other["reject_reason"] = adminRejectReason
 	}
-	if summary.ImageTokens != 0 {
+	// 图像分项只在 ImageRatio 真正参与额度计算时写入：按次计费与分档表达式
+	// 分别按 ModelPrice 或表达式变量（img/img_o）计价，日志写 ImageRatio 会与
+	// 实际金额不符。WSS（PostWssConsumeQuota）与音频（PostAudioConsumeQuota）
+	// 路径已使用同一门控。
+	imageTokensCharged := !relayInfo.PriceData.UsePrice && !tieredBillingApplied && summary.ImageTokens != 0
+	if imageTokensCharged {
 		other["image"] = true
 		other["image_ratio"] = summary.ImageRatio
 		other["image_output"] = summary.ImageTokens
