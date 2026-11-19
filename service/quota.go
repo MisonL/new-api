@@ -316,6 +316,12 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
 	modelPrice := relayInfo.PriceData.ModelPrice
 	usePrice := relayInfo.PriceData.UsePrice
+	// 计价与日志必须同一个 CacheRatio：结算按冻结快照折算命中缓存的输入，
+	// 日志若固定写 0，用户看到的账单没有缓存折扣依据。
+	cacheRatio := pickRatio(frozenRatios, relayInfo.PriceData.CacheRatio, func() float64 {
+		cacheRatio, _ := ratio_setting.GetCacheRatio(relayInfo.OriginModelName)
+		return cacheRatio
+	})
 
 	quotaInfo := QuotaInfo{
 		InputDetails: TokenDetails{
@@ -334,14 +340,11 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		CompletionRatio:      completionRatio.InexactFloat64(),
 		AudioRatio:           audioRatio.InexactFloat64(),
 		AudioCompletionRatio: audioCompletionRatio.InexactFloat64(),
-		CacheRatio: pickRatio(frozenRatios, relayInfo.PriceData.CacheRatio, func() float64 {
-			cacheRatio, _ := ratio_setting.GetCacheRatio(relayInfo.OriginModelName)
-			return cacheRatio
-		}),
-		ImageRatio:      imageRatio,
-		ImageTokens:     usage.InputTokenDetails.ImageTokens,
-		CachedTokens:    usage.InputTokenDetails.CachedTokens,
-		HasFrozenRatios: relayInfo.PriceData.RatiosFrozen,
+		CacheRatio:           cacheRatio,
+		ImageRatio:           imageRatio,
+		ImageTokens:          usage.InputTokenDetails.ImageTokens,
+		CachedTokens:         usage.InputTokenDetails.CachedTokens,
+		HasFrozenRatios:      relayInfo.PriceData.RatiosFrozen,
 	}
 
 	quota := calculateAudioQuota(quotaInfo)
@@ -386,7 +389,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logContent += ", " + extraContent
 	}
 	other := GenerateWssOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
-		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), cacheRatio, modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if imageTokensCharged {
 		// 与文本、音频路径的日志键一致：image_output 表示进入计费的输入图像 token。
 		other["image"] = true
@@ -492,6 +495,12 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
 	modelPrice := relayInfo.PriceData.ModelPrice
 	usePrice := relayInfo.PriceData.UsePrice
+	// 计价与日志必须同一个 CacheRatio：结算按冻结快照折算命中缓存的输入，
+	// 日志若固定写 0，用户看到的账单没有缓存折扣依据。
+	cacheRatio := pickRatio(frozenRatios, relayInfo.PriceData.CacheRatio, func() float64 {
+		cacheRatio, _ := ratio_setting.GetCacheRatio(relayInfo.OriginModelName)
+		return cacheRatio
+	})
 
 	quotaInfo := QuotaInfo{
 		InputDetails: TokenDetails{
@@ -510,14 +519,11 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		CompletionRatio:      completionRatio.InexactFloat64(),
 		AudioRatio:           audioRatio.InexactFloat64(),
 		AudioCompletionRatio: audioCompletionRatio.InexactFloat64(),
-		CacheRatio: pickRatio(frozenRatios, relayInfo.PriceData.CacheRatio, func() float64 {
-			cacheRatio, _ := ratio_setting.GetCacheRatio(relayInfo.OriginModelName)
-			return cacheRatio
-		}),
-		ImageRatio:      imageRatio,
-		ImageTokens:     usage.PromptTokensDetails.ImageTokens,
-		CachedTokens:    usage.PromptTokensDetails.CachedTokens,
-		HasFrozenRatios: relayInfo.PriceData.RatiosFrozen,
+		CacheRatio:           cacheRatio,
+		ImageRatio:           imageRatio,
+		ImageTokens:          usage.PromptTokensDetails.ImageTokens,
+		CachedTokens:         usage.PromptTokensDetails.CachedTokens,
+		HasFrozenRatios:      relayInfo.PriceData.RatiosFrozen,
 	}
 
 	quota := calculateAudioQuota(quotaInfo)
@@ -560,7 +566,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logContent += ", " + extraContent
 	}
 	other := GenerateAudioOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
-		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), cacheRatio, modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if imageTokensCharged {
 		// 与文本路径 calculateTextQuotaSummary 的日志键保持一致：
 		// image_output 沿用文本路径命名，含义是进入计费的输入图像 token。
