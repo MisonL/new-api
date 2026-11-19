@@ -36,6 +36,41 @@ const STATUS_RELATED_KEYS = [
   'general_setting.custom_currency_exchange_rate',
 ]
 
+// Keys whose changes alter /api/pricing content (model ratios/prices, group
+// ratios, usable groups). Backend invalidates its own snapshot for the ratio
+// keys (model/pricingAffectingOptions); the pricing page query lives up to 5
+// minutes and has no other invalidator, so an admin saving a ratio saw the old
+// price until it expired. Group keys additionally feed the key form's group
+// list and ratio hints.
+const PRICING_RELATED_KEYS = [
+  'ModelRatio',
+  'CompletionRatio',
+  'ModelPrice',
+  'CacheRatio',
+  'CreateCacheRatio',
+  'ImageRatio',
+  'AudioRatio',
+  'AudioCompletionRatio',
+  'GroupRatio',
+  'TopupGroupRatio',
+  'UserUsableGroups',
+  'GroupGroupRatio',
+  'GroupSpecialUsableGroup',
+  'AutoGroups',
+  'DefaultUseAutoGroup',
+  'ExposeRatioEnabled',
+]
+
+const GROUP_PRICING_KEYS = [
+  'GroupRatio',
+  'TopupGroupRatio',
+  'UserUsableGroups',
+  'GroupGroupRatio',
+  'GroupSpecialUsableGroup',
+  'AutoGroups',
+  'DefaultUseAutoGroup',
+]
+
 export function useUpdateOption() {
   const queryClient = useQueryClient()
 
@@ -55,6 +90,18 @@ export function useUpdateOption() {
       // If updating frontend-display-related config, also refresh status
       if (STATUS_RELATED_KEYS.includes(variables.key)) {
         queryClient.invalidateQueries({ queryKey: ['status'] })
+      }
+
+      if (
+        PRICING_RELATED_KEYS.includes(variables.key) ||
+        variables.key.startsWith('billing_setting.')
+      ) {
+        queryClient.invalidateQueries({ queryKey: ['pricing'] })
+      }
+
+      if (GROUP_PRICING_KEYS.includes(variables.key)) {
+        queryClient.invalidateQueries({ queryKey: ['user-groups'] })
+        queryClient.invalidateQueries({ queryKey: ['user-self-groups'] })
       }
 
       if (!variables.silent) {

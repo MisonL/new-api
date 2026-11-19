@@ -204,6 +204,10 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
     onSuccess: () => {
       toast.success(t('Prices synced successfully'))
       queryClient.invalidateQueries({ queryKey: ['system-options'] })
+      // 同步会改写 ModelRatio/CompletionRatio 等键，/api/pricing 的查询
+      // 有 5 分钟 staleTime 且没有别的失效点，这里必须一并失效，否则定价页
+      // 在缓存过期前仍显示旧价格。
+      queryClient.invalidateQueries({ queryKey: ['pricing'] })
 
       setDifferences((prevDiffs) => {
         const newDiffs = { ...prevDiffs }
