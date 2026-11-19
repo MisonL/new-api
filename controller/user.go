@@ -1526,9 +1526,9 @@ func UpdateUserSetting(c *gin.Context) {
 		}
 	}
 
-	// 更新用户设置
-	user.SetSetting(settings)
-	if err := user.Update(false); err != nil {
+	// 只写 setting 列：整对象 Update 会把读到的旧 Status/Role 一并写回，
+	// 管理员在两次读取之间禁用或降权用户时会被偏好保存覆盖。
+	if err := user.UpdateSettingOnly(settings); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
 		return
 	}
