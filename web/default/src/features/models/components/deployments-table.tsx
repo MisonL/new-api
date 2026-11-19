@@ -35,11 +35,13 @@ import {
   DataTableToolbar,
   MobileCardList,
   TableEmpty,
+  TableError,
   TableSkeleton,
 } from '@/components/data-table'
 import { DataTablePagination } from '@/components/data-table/pagination'
 import { PageFooterPortal } from '@/components/layout'
 import { LazyMount } from '@/components/lazy-mount'
+import { ErrorState } from '@/components/error-state'
 import { deleteDeployment, listDeployments, searchDeployments } from '../api'
 import { getDeploymentStatusOptions } from '../constants'
 import { deploymentsQueryKeys } from '../lib'
@@ -135,7 +137,7 @@ export function DeploymentsTable() {
   const [deleteTarget, setDeleteTarget] = useState<Deployment | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: deploymentsQueryKeys.list({
       keyword,
       status: activeStatus,
@@ -143,19 +145,25 @@ export function DeploymentsTable() {
       page_size: pagination.pageSize,
     }),
     queryFn: async () => {
-      if (keyword.trim()) {
-        return searchDeployments({
-          keyword,
-          status: activeStatus,
-          p: pagination.pageIndex + 1,
-          page_size: pagination.pageSize,
-        })
+      const result = keyword.trim()
+        ? await searchDeployments({
+            keyword,
+            status: activeStatus,
+            p: pagination.pageIndex + 1,
+            page_size: pagination.pageSize,
+          })
+        : await listDeployments({
+            status: activeStatus,
+            p: pagination.pageIndex + 1,
+            page_size: pagination.pageSize,
+          })
+
+      // 业务失败必须抛出：返回空列表会让「请求失败」和「确实没有部署」
+      // 渲染成同一个空态。拦截器已统一弹过 toast。
+      if (!result.success) {
+        throw new Error(result.message || t('Failed to load deployments'))
       }
-      return listDeployments({
-        status: activeStatus,
-        p: pagination.pageIndex + 1,
-        page_size: pagination.pageSize,
-      })
+      return result
     },
     placeholderData: (prev) => prev,
   })
@@ -266,6 +274,11 @@ export function DeploymentsTable() {
           <MobileCardList
             table={table}
             isLoading={isLoading}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
             emptyTitle={t('No Deployments Found')}
             emptyDescription={t(
               'No deployments available. Create one to get started.'
@@ -303,6 +316,12 @@ export function DeploymentsTable() {
                   <TableSkeleton
                     table={table}
                     keyPrefix='deployment-skeleton'
+                  />
+                ) : isError ? (
+                  <TableError
+                    colSpan={table.getVisibleLeafColumns().length}
+                    onRetry={() => refetch()}
+                    error={error}
                   />
                 ) : table.getRowModel().rows.length === 0 ? (
                   <TableEmpty
