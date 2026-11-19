@@ -20,8 +20,11 @@ import type {
 export async function getUsers(
   params: GetUsersParams = {}
 ): Promise<GetUsersResponse> {
-  const { p = 1, page_size = 10 } = params
-  const res = await api.get(`/api/user/?p=${p}&page_size=${page_size}`)
+  const { status, role, group, p = 1, page_size = 10 } = params
+  const res = await api.get('/api/user/', {
+    // 状态/角色/分组筛选由服务端执行，分页总数才与筛选一致。
+    params: { status, role, group, p, page_size },
+  })
   return res.data
 }
 
@@ -31,11 +34,12 @@ export async function getUsers(
 export async function searchUsers(
   params: SearchUsersParams
 ): Promise<GetUsersResponse> {
-  const { keyword = '', group = '', p = 1, page_size = 10 } = params
+  const { keyword = '', group = '', status, role, p = 1, page_size = 10 } = params
   const res = await api.get('/api/user/search', {
     // 关键词与分组来自用户输入，可能含 & # + 等字符，必须交由 axios 编码，
-    // 手拼查询串会让搜索条件被截断或改写。
-    params: { keyword, group, p, page_size },
+    // 手拼查询串会让搜索条件被截断或改写。status/role 是数组，同样交给
+    // axios 序列化。
+    params: { keyword, group, status, role, p, page_size },
   })
   return res.data
 }

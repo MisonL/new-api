@@ -256,104 +256,85 @@ func GetMaxUserId() int {
 	return user.Id
 }
 
-func GetAllUsers(pageInfo *common.PageInfo) (users []*User, total int64, err error) {
-	// Start transaction
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return nil, 0, tx.Error
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
-
-	// Get total count within transaction
-	err = tx.Unscoped().Model(&User{}).Count(&total).Error
-	if err != nil {
-		tx.Rollback()
-		return nil, 0, err
-	}
-
-	// Get paginated users within same transaction
-	err = tx.Unscoped().Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password").Find(&users).Error
-	if err != nil {
-		tx.Rollback()
-		return nil, 0, err
-	}
-
-	// Commit transaction
-	if err = tx.Commit().Error; err != nil {
-		return nil, 0, err
-	}
-
-	return users, total, nil
+// UserListFilter 是用户列表的服务端筛选条件。前端的状态/角色/分组筛选
+// 此前只在已拉取的那一页内生效，分页总数却按全量用户统计：筛选后页码仍按
+// 全量显示，翻页可能得到空页。Count 与取数必须共用同一组条件。
+type UserListFilter struct {
+	Keyword string
+	Group   string
+	// Status 取值 "1" / "2" / "deleted"；多个值之间是 OR 关系。
+	Status []string
+	// Role 取值 "1" / "10" / "100"；多个值之间是 OR 关系。
+	Role []string
 }
 
-func SearchUsers(keyword string, group string, startIdx int, num int) ([]*User, int64, error) {
-	var users []*User
+func (filter UserListFilter) apply(db *gorm.DB) *gorm.DB {
+	includeDeleted := false
+	for _, status := range filter.Status {
+		if status == "deleted" {
+			includeDeleted = true
+		}
+	}
+	// 未筛选状态时保持旧行为：软删除用户仍出现在列表里（前端据此显示
+	// 「已删除」徽章、允许管理员清理）。只有明确筛选启用/禁用时才排除墓碑行。
+	query := db.Unscoped()
+	if filter.Keyword != "" {
+		like := "%" + filter.Keyword + "%"
+		condition := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
+		if keywordInt, err := strconv.Atoi(filter.Keyword); err == nil {
+			condition = "id = ? OR " + condition
+			query = query.Where(condition, keywordInt, like, like, like)
+		} else {
+			query = query.Where(condition, like, like, like)
+		}
+	}
+	if filter.Group != "" {
+		query = query.Where(commonGroupCol+" = ?", filter.Group)
+	}
+	// deleted 指软删除行；与启用/禁用一起选中时按 OR 合并。未选任何状态
+	// 时上面已按旧行为返回全部行。
+	statusValues := make([]int, 0, len(filter.Status))
+	for _, status := range filter.Status {
+		if status == "deleted" {
+			continue
+		}
+		if value, err := strconv.Atoi(status); err == nil {
+			statusValues = append(statusValues, value)
+		}
+	}
+	switch {
+	case includeDeleted && len(statusValues) > 0:
+		query = query.Where("deleted_at IS NOT NULL OR status IN ?", statusValues)
+	case includeDeleted:
+		query = query.Where("deleted_at IS NOT NULL")
+	case len(statusValues) > 0:
+		query = query.Where("deleted_at IS NULL AND status IN ?", statusValues)
+	}
+	if len(filter.Role) > 0 {
+		roles := make([]int, 0, len(filter.Role))
+		for _, role := range filter.Role {
+			if value, err := strconv.Atoi(role); err == nil {
+				roles = append(roles, value)
+			}
+		}
+		if len(roles) > 0 {
+			query = query.Where("role IN ?", roles)
+		}
+	}
+	return query
+}
+
+// ListUsers 按筛选条件统计并返回一页用户；Count 与取数使用同一组条件。
+func ListUsers(filter UserListFilter, offset int, limit int) ([]*User, int64, error) {
 	var total int64
-	var err error
-
-	// 开始事务
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return nil, 0, tx.Error
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
-
-	// 构建基础查询
-	query := tx.Unscoped().Model(&User{})
-
-	// 构建搜索条件
-	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
-
-	// 尝试将关键字转换为整数ID
-	keywordInt, err := strconv.Atoi(keyword)
-	if err == nil {
-		// 如果是数字，同时搜索ID和其他字段
-		likeCondition = "id = ? OR " + likeCondition
-		if group != "" {
-			query = query.Where("("+likeCondition+") AND "+commonGroupCol+" = ?",
-				keywordInt, "%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%", group)
-		} else {
-			query = query.Where(likeCondition,
-				keywordInt, "%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%")
-		}
-	} else {
-		// 非数字关键字，只搜索字符串字段
-		if group != "" {
-			query = query.Where("("+likeCondition+") AND "+commonGroupCol+" = ?",
-				"%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%", group)
-		} else {
-			query = query.Where(likeCondition,
-				"%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%")
-		}
-	}
-
-	// 获取总数
-	err = query.Count(&total).Error
-	if err != nil {
-		tx.Rollback()
+	query := filter.apply(DB.Model(&User{}))
+	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-
-	// 获取分页数据
-	err = query.Omit("password").Order("id desc").Limit(num).Offset(startIdx).Find(&users).Error
-	if err != nil {
-		tx.Rollback()
+	users := make([]*User, 0)
+	if err := query.Omit("password").Order("id desc").Offset(offset).Limit(limit).Find(&users).Error; err != nil {
 		return nil, 0, err
 	}
-
-	// 提交事务
-	if err = tx.Commit().Error; err != nil {
-		return nil, 0, err
-	}
-
 	return users, total, nil
 }
 

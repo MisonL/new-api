@@ -330,9 +330,18 @@ func Register(c *gin.Context) {
 	return
 }
 
+func userListFilterFromQuery(c *gin.Context) model.UserListFilter {
+	return model.UserListFilter{
+		Keyword: c.Query("keyword"),
+		Group:   c.Query("group"),
+		Status:  c.QueryArray("status"),
+		Role:    c.QueryArray("role"),
+	}
+}
+
 func GetAllUsers(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	users, total, err := model.GetAllUsers(pageInfo)
+	users, total, err := model.ListUsers(userListFilterFromQuery(c), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -349,10 +358,8 @@ func GetAllUsers(c *gin.Context) {
 }
 
 func SearchUsers(c *gin.Context) {
-	keyword := c.Query("keyword")
-	group := c.Query("group")
 	pageInfo := common.GetPageQuery(c)
-	users, total, err := model.SearchUsers(keyword, group, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	users, total, err := model.ListUsers(userListFilterFromQuery(c), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return

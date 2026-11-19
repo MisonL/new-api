@@ -11,7 +11,6 @@ import {
   getCoreRowModel,
   getFacetedRowModel,
   getFacetedUniqueValues,
-  getFilteredRowModel,
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
@@ -45,7 +44,7 @@ import {
   getUserRoleOptions,
   isUserDeleted,
 } from '../constants'
-import type { User } from '../types'
+import type { GetUsersParams, User } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useUsersColumns } from './users-columns'
 import { useUsers } from './users-provider'
@@ -92,11 +91,36 @@ export function UsersTable() {
       pagination.pageIndex + 1,
       pagination.pageSize,
       globalFilter,
+      columnFilters,
       refreshTrigger,
     ],
     queryFn: async () => {
       const hasFilter = globalFilter?.trim()
-      const params = {
+      // 状态/角色/分组筛选交给服务端：表格是服务端分页，若只筛当前页，
+      // 页码仍按全量用户数计算，翻页后会落到空页。
+      const filterValue = (columnId: string): string[] | undefined => {
+        const filter = columnFilters.find((item) => item.id === columnId)
+        if (!filter || filter.value == null) return undefined
+        const values = Array.isArray(filter.value)
+          ? filter.value
+          : [filter.value]
+        const strings = values
+          .map((value) => String(value))
+          .filter((value) => value !== '')
+        return strings.length > 0 ? strings : undefined
+      }
+      const status = filterValue('status')
+      const role = filterValue('role')
+      const groupFilter = columnFilters.find((item) => item.id === 'group')
+      const group =
+        groupFilter && groupFilter.value != null
+          ? String(groupFilter.value)
+          : undefined
+
+      const params: GetUsersParams = {
+        status,
+        role,
+        group,
         p: pagination.pageIndex + 1,
         page_size: pagination.pageSize,
       }
@@ -153,8 +177,9 @@ export function UsersTable() {
           .includes(searchValue)
       )
     },
+    // 状态/角色/分组已由服务端筛选，客户端不再二次过滤当前页，否则
+    // 「本页无命中」会与「服务端无数据」混淆成同一个空态。
     getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFacetedRowModel: getFacetedRowModel(),
@@ -166,8 +191,6 @@ export function UsersTable() {
     // manualPagination: !globalFilter 会在带搜索词时改由客户端二次切片：
     // 服务端已经只返回这一页的 20 行，第 2 页再取 20-40 行必然为空，
     // pageCount 退化成 1，ensurePageInRange 又把页码弹回 1。
-    // 列筛选（status/role/group）仍然只在当前页内生效，保持手动分页 +
-    // 客户端筛选的组合即可。
     manualPagination: true,
     pageCount: Math.ceil((data?.total || 0) / pagination.pageSize),
   })
