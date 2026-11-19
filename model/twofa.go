@@ -314,8 +314,10 @@ func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 			"last_used_step":  step,
 		})
 	if result.Error != nil {
+		// 验证通过但步进没落库：若放行，这个码在有效期内可被重复使用，
+		// 重放保护等于不存在。必须 fail-closed 并把错误交给调用方。
 		common.SysLog("更新2FA使用记录失败: " + result.Error.Error())
-		return true, nil
+		return false, fmt.Errorf("更新2FA使用记录失败: %w", result.Error)
 	}
 	if result.RowsAffected == 0 {
 		// 另一个并发请求已经消费了这个码。
@@ -361,8 +363,10 @@ func (t *TwoFA) ValidateBackupCodeAndUpdateUsage(code string) (bool, error) {
 			"last_used_at":    &now,
 		})
 	if result.Error != nil {
+		// 与 TOTP 路径同理：使用记录写不进去时不能伪造验证成功。
+		// 备用码此时已被标记使用，用户需要换下一个码重试。
 		common.SysLog("更新2FA使用记录失败: " + result.Error.Error())
-		return true, nil
+		return false, fmt.Errorf("更新2FA使用记录失败: %w", result.Error)
 	}
 
 	t.FailedAttempts = 0
