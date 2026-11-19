@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -82,7 +83,9 @@ func responsesStreamTerminalOpenAIError(streamResponse *dto.ResponsesStreamRespo
 }
 
 func responsesSSETerminalError(c *gin.Context, responseBody []byte, statusCode int) *types.NewAPIError {
-	trimmedResponseBody := bytes.TrimSpace(responseBody)
+	// BOM 只可能出现在响应开头；bytes.TrimSpace 不去 U+FEFF，不剥离会让下面的
+	// SSE 前缀判定失败，上游真实的错误事件被当成 JSON 解析错误（500）。
+	trimmedResponseBody := bytes.TrimSpace(bytes.TrimPrefix(responseBody, []byte("\xef\xbb\xbf")))
 	if !bytes.HasPrefix(trimmedResponseBody, []byte("data:")) &&
 		!bytes.HasPrefix(trimmedResponseBody, []byte("event:")) &&
 		!bytes.HasPrefix(trimmedResponseBody, []byte(":")) {
@@ -130,7 +133,7 @@ func responsesSSETerminalError(c *gin.Context, responseBody []byte, statusCode i
 	}
 
 	for scanner.Scan() {
-		line := strings.TrimSuffix(scanner.Text(), "\r")
+		line := strings.TrimSuffix(helper.StripLeadingBOM(scanner.Text()), "\r")
 		if line == "" {
 			if newAPIError := parseEvent(); newAPIError != nil {
 				return newAPIError

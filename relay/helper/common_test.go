@@ -104,3 +104,21 @@ func TestShouldTreatAsEventStreamFallsBackToContentTypeForOpaqueBody(t *testing.
 	}
 	require.True(t, ShouldTreatAsEventStream(declared, false))
 }
+
+// 上游响应体以 UTF-8 BOM 开头时，前缀判定同样必须认出 SSE：BOM 不在
+// TrimLeft 的空白字符集里，不剥离会把低于 512 字节的纯 SSE 体误判成非流，
+// 整条流进入 JSON 解析并失败。头部声明为 application/json 时尤其依赖正文。
+func TestShouldTreatAsEventStreamRecognizesBOMPrefixedSSE(t *testing.T) {
+	resp := &http.Response{
+		Header: http.Header{
+			"Content-Type": []string{"application/json"},
+		},
+		Body: io.NopCloser(strings.NewReader("\xef\xbb\xbfdata: {\"ok\":true}\n\n")),
+	}
+
+	require.True(t, ShouldTreatAsEventStream(resp, false))
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, "\xef\xbb\xbfdata: {\"ok\":true}\n\n", string(body), "判定时读取的前缀必须还给调用方")
+}

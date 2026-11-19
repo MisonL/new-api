@@ -813,7 +813,9 @@ func readTestResponseBody(body io.ReadCloser, isStream bool) ([]byte, error) {
 }
 
 func detectErrorFromTestResponseBody(respBody []byte) error {
-	b := bytes.TrimSpace(respBody)
+	// BOM 不在 TrimSpace 的空白集里，不剥离会让首行 data: 前缀判定失败，
+	// 上游在流里回报的错误不会被识别。
+	b := bytes.TrimSpace(bytes.TrimPrefix(respBody, []byte("\xef\xbb\xbf")))
 	if len(b) == 0 {
 		return nil
 	}
@@ -822,7 +824,7 @@ func detectErrorFromTestResponseBody(respBody []byte) error {
 	}
 
 	for _, line := range bytes.Split(b, []byte{'\n'}) {
-		line = bytes.TrimSpace(line)
+		line = bytes.TrimSpace(bytes.TrimPrefix(line, []byte("\xef\xbb\xbf")))
 		if len(line) == 0 {
 			continue
 		}

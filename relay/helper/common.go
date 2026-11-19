@@ -116,7 +116,10 @@ func ShouldTreatAsEventStream(resp *http.Response, requestedStream bool) bool {
 		return declaredSSE
 	}
 
-	trimmed := bytes.TrimLeft(peek, " \t\r\n")
+	// BOM 只可能出现在流开头，且不在 TrimLeft 的空白集里；不剥离会让
+	// 低于 512 字节的纯 SSE 体被判成非流。
+	trimmed := bytes.TrimPrefix(peek, []byte("\xef\xbb\xbf"))
+	trimmed = bytes.TrimLeft(trimmed, " \t\r\n")
 	if len(trimmed) == 0 {
 		return declaredSSE
 	}

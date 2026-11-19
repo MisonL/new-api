@@ -956,3 +956,18 @@ func TestOaiResponsesStreamHandlerRejectsNonCompletedRemoteCompactionTerminalEve
 		})
 	}
 }
+
+// 上游以 BOM 开头的 SSE 错误体：bytes.TrimSpace 不去 U+FEFF，顶部的 SSE 前缀
+// 判定失败会直接返回 nil，随后按 JSON 解析失败并报 500 bad_response_body，
+// 调用方看到的是网关错误而不是上游真实的限流/参数错误。
+func TestResponsesSSETerminalErrorStripsLeadingBOM(t *testing.T) {
+	bom := "\xef\xbb\xbf"
+	apiErr := responsesSSETerminalError(nil, []byte(bom+strings.Join([]string{
+		`event: response.failed`,
+		`data: {"error":{"message":"rate limited","type":"rate_limit_error","code":"rate_limit_exceeded"}}`,
+		``,
+	}, "\n")), http.StatusOK)
+
+	require.NotNil(t, apiErr, "带 BOM 的 SSE 错误体必须仍被识别")
+	require.Equal(t, types.ErrorCode("rate_limit_exceeded"), apiErr.GetErrorCode())
+}
