@@ -60,6 +60,15 @@ func GetScannerBufferSize() int {
 	return getScannerBufferSize()
 }
 
+// StripLeadingBOM 去掉行首的 UTF-8 BOM（U+FEFF）。strings.TrimSpace 不会去掉
+// 它（U+FEFF 不是空白字符），首行带 BOM 时 "data:" 前缀判定与后续 JSON 解析
+// 都会失败，整帧被静默丢弃。BOM 只可能出现在流的开头；其它位置出现本就是
+// 非法字节，剥掉不改变合法输入的行为。自建 bufio.Scanner 的渠道没有走共享
+// 扫描器，必须自己调用它。
+func StripLeadingBOM(line string) string {
+	return strings.TrimPrefix(line, "\ufeff")
+}
+
 // isStreamDoneLine 判断一行（已去掉行结束符）是否为流终止标记。
 func isStreamDoneLine(line []byte) bool {
 	trimmed := bytes.TrimSpace(line)
@@ -434,7 +443,7 @@ func StreamScannerHandlerWithOptions(c *gin.Context, resp *http.Response, info *
 			// （U+FEFF 不是空白字符）。带 BOM 时首个 "data:" 前缀判定失败，
 			// 第一帧被静默丢弃。按行剥离比只在首帧处理更稳：BOM 出现在其他
 			// 位置本就是非法字节，剥掉不会改变合法输入的行为。
-			data = strings.TrimPrefix(data, "\ufeff")
+			data = StripLeadingBOM(data)
 			data = strings.TrimSpace(data)
 			isDone := strings.HasPrefix(data, "[DONE]")
 			if strings.HasPrefix(data, "data:") {

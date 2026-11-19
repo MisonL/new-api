@@ -71,7 +71,7 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 	sawDone := false
 
 	for scanner.Scan() {
-		data := scanner.Text()
+		data := helper.StripLeadingBOM(scanner.Text())
 		if len(data) < len("data:") || !strings.HasPrefix(data, "data:") {
 			continue
 		}

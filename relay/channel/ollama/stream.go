@@ -318,7 +318,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	helper.RecordStreamFrame(info)
 
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		line := strings.TrimSpace(helper.StripLeadingBOM(scanner.Text()))
 		if line == "" {
 			continue
 		}

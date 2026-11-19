@@ -797,3 +797,41 @@ func mustCodexFoldedReasoningTokens(t *testing.T, usage *dto.Usage) int {
 	require.True(t, ok)
 	return value
 }
+
+// 非 2xx 的 SSE 体以 BOM 开头时，codexFoldedSSEHasValidFailureTerminal 不能因
+// `data:` 前缀判定失败而否认可还原的 response.failed 终态；主读循环
+// （codexFoldedReadSSE）同样要剥离 BOM，否则首帧事件类型解析失败。
+func TestCodexFoldedSSEStripsLeadingBOM(t *testing.T) {
+	bom := "\xef\xbb\xbf"
+	body := []byte(bom + "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"bad_response\",\"message\":\"upstream failed\"}}}\n\n")
+
+	require.True(t, codexFoldedSSEHasValidFailureTerminal(body),
+		"带 BOM 的 response.failed 终态必须仍被识别")
+}
+
+// 端到端：非 2xx SSE 体带 BOM 时，response.failed 终态仍必须按流式失败转发，
+// 而不是被当成 HTTP 错误体丢弃。
+func TestCodexFoldedTerminalFailureWithLeadingBOMIsStreamed(t *testing.T) {
+	bom := "\xef\xbb\xbf"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, bom+foldedTestEvent(t, map[string]any{
+			"type":     "response.failed",
+			"response": map[string]any{"status": "failed", "error": map[string]any{"code": "bad_response", "message": "upstream failed"}},
+		}))
+	}))
+	defer server.Close()
+	service.InitHttpClient()
+	baseBody := []byte(`{"model":"gpt-5.5","input":[{"type":"message","role":"user"}],"stream":true}`)
+	info := &relaycommon.RelayInfo{IsStream: true, RelayMode: relayconstant.RelayModeResponses, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeCodex, ChannelBaseUrl: server.URL, ApiKey: `{"access_token":"test","account_id":"acct"}`, ChannelOtherSettings: dto.ChannelOtherSettings{CodexFoldedSSEEnabled: true}}, CodexFoldedBaseRequestBody: baseBody}
+	c, recorder := foldedTestContext(t, info)
+	request, err := http.NewRequest(http.MethodPost, server.URL, bytes.NewReader(baseBody))
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	usage, apiErr := runCodexFoldedSSE(c, info, response, &Adaptor{})
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	require.Contains(t, recorder.Body.String(), "response.failed")
+}

@@ -120,7 +120,7 @@ func cozeChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 	var streamErr error
 
 	for scanner.Scan() {
-		line := scanner.Text()
+		line := helper.StripLeadingBOM(scanner.Text())
 
 		if line == "" {
 			if currentEvent != "" && currentData != "" {

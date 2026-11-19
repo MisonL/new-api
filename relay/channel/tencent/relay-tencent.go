@@ -159,7 +159,7 @@ func tencentStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 	helper.SetEventStreamHeaders(c)
 
 	for scanner.Scan() {
-		data := scanner.Text()
+		data := helper.StripLeadingBOM(scanner.Text())
 		if len(data) < 5 || !strings.HasPrefix(data, "data:") {
 			continue
 		}

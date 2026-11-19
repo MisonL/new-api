@@ -207,7 +207,7 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	defer close(done)
 	go func() {
 		for scanner.Scan() {
-			data := scanner.Text()
+			data := helper.StripLeadingBOM(scanner.Text())
 			lines := strings.Split(data, "\n")
 			for i, line := range lines {
 				if len(line) < 5 {

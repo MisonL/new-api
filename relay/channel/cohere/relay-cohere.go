@@ -129,7 +129,7 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	defer close(done)
 	go func() {
 		for scanner.Scan() {
-			data := scanner.Text()
+			data := helper.StripLeadingBOM(scanner.Text())
 			select {
 			case dataChan <- data:
 			case <-done:

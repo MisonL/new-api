@@ -186,7 +186,7 @@ func codexFoldedReadSSE(body io.ReadCloser, done <-chan struct{}) <-chan codexFo
 			}
 		}
 		for scanner.Scan() {
-			line := scanner.Text()
+			line := helper.StripLeadingBOM(scanner.Text())
 			if line == "" {
 				if !emit() {
 					return
@@ -717,7 +717,7 @@ func codexFoldedSSEHasValidFailureTerminal(body []byte) bool {
 		return status == "" || status == "failed"
 	}
 	for scanner.Scan() {
-		line := strings.TrimSuffix(scanner.Text(), "\r")
+		line := strings.TrimSuffix(helper.StripLeadingBOM(scanner.Text()), "\r")
 		if line == "" {
 			if emit() {
 				return true

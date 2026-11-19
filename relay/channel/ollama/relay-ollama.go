@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 
@@ -755,7 +756,7 @@ func PullOllamaModelStream(baseURL, apiKey, modelName string, progressCallback f
 	scanner := newOllamaLineScanner(response.Body)
 	successful := false
 	for scanner.Scan() {
-		line := scanner.Text()
+		line := helper.StripLeadingBOM(scanner.Text())
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
