@@ -904,3 +904,49 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 - 前端改动只做 `tsc -b`、eslint 与纯函数单测；表格行选择、错误态、缓存失效未在真实浏览器走完整交互。
 - BOM 修复覆盖共享扫描器、7 个自建 `bufio.Scanner` 的渠道、SSE 识别与三处错误探测；未逐一在真实上游复现 BOM 流，用例均为构造的响应体。
 - 输出图像 token（`CompletionTokenDetails.ImageTokens`）包含在 `CompletionTokens` 里，按普通补全倍率计价（或分档表达式的 `img_o`），没有独立的输出图像倍率配置；新增倍率会改变现有实付金额，未改。
+
+## 16. 第十三轮：用户列表筛选、缓存失效、图像 usage 拼写与辅助帧去重（2026-11-20）
+
+用户再次要求「本项目还有其他问题吗」。本轮按计费结算、前端默认主题、中继协议转换三个方向并行审查，
+逐条独立复核后只保留能用代码路径或运行探针证明的问题，每个修复单独提交。
+
+### 16.1 已确认并修复（8 个提交）
+
+| 提交 | 结论 |
+| --- | --- |
+| `c8c62c34f` | 计费 P2：chat→responses 兼容层 `buildResponsesUsageFromChat` 以「cached_tokens 是否为 0」作为整个详情对象的缺失判据。上游在 chat 拼写里只报 cached_tokens、把 image/audio 放在 `input_tokens_details` 时，整段跳过，结算侧读的 `PromptTokensDetails` 漏掉图像与音频 token，按文本全价计费。改为逐字段补齐。探针：cached=800、image=100、audio=50 时旧实现得 `ImageTokens:0 AudioTokens:0`。反向验证改回整段短路后用例失败。 |
+| `127c9c20e` | 计费 P2：`OpenaiHandlerWithUsage`（/images/generations、/images/edits，xai 同用）无条件 `PromptTokens += InputTokens`、`CompletionTokens += OutputTokens`。`input_tokens` 与 `prompt_tokens` 是同一用量的两种拼写，上游两种都报时输入输出各被计成两倍。改为「规范字段缺省时才取另一种拼写」。探针实测双拼写下 `prompt=200`（期望 100）。 |
+| `7be590ec5` | 流式 P2：`thinking_to_content` 的推理辅助帧与闭合帧由整帧 Copy 得到，旧实现只清无推理候选的推理字段、只覆盖需闭合候选的正文，其他候选的 `content` 随辅助帧与主帧各下发一次。客户端用 `n>1` 时未参与推理的候选正文出现两份。用例反向验证：去掉两处清理后正文出现 2 次。 |
+| `c29cde729` | 前端 P2：系统设置保存后的缓存失效白名单漏掉 13 个被 `/api/status` 消费的键（`Price`、`checkin_setting.enabled`、`SelfUseModeEnabled`、`DemoSiteEnabled`、`RegisterEnabled`、`PasswordRegisterEnabled`、`EmailVerificationEnabled`、`TurnstileCheckEnabled`、`passkey.enabled`、`perf_metrics_setting.enabled`、`legal.user_agreement`、`legal.privacy_policy`、`DefaultUseAutoGroup`）；公告横幅走独立的 `/api/notice`，而白名单里的 `Notice` 只失效 `['status']`，铃铛永不刷新。失效规则抽成纯函数 `option-invalidation.ts`，新增 5 个 node:test 用例。 |
+| `2f388b016` | 前端 P2：重置 Passkey / 重置 2FA 的确认按钮与说明、删除用户按钮是硬编码英文，中文界面显示英文。改走 `t()`，确认说明用 `{{username}}` 插值，补六语言文案，i18n 覆盖门禁 3804 键通过。 |
+| `836e6a7e5` | 前端 P1 + 后端：用户表格是服务端分页，但状态/角色/分组筛选只在已拉取的那一页内做，`pageCount` 按全量用户统计——筛选后页码仍按全量显示，翻页可能落到空页。新增 `model.UserListFilter` + `ListUsers`（Count 与取数同一组条件），`GET /api/user/` 与 `/api/user/search` 按 query 筛选；「已删除」与启用/禁用可 OR 合并；未筛选状态时保持旧行为（软删除用户仍出现在列表里）。前端请求带上筛选参数，移除客户端二次过滤。新增 `TestListUsersAppliesStatusRoleGroupFilters`，model/controller 测试通过。 |
+| `74c71f014` | 上一提交的自我复核修正：axios 默认把数组序列化成 `status[]=1&status[]=2`，Go 的 `c.QueryArray` 只认重复键 `status=1&status=2`，筛选参数永远收不到。改用 `paramsSerializer.indexes = null`。 |
+
+### 16.2 验证记录（2026-11-20）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./service/openaicompat -run TestBuildResponsesUsageFromChat -count=1` | 通过；改回整段短路后 `ImageTokens` 期望 100、实际 0 |
+| `go test ./relay/channel/openai -run TestOpenaiHandlerWithUsage -count=1` | 通过；双拼写期望 100，改回 `+=` 后实际 200 |
+| `go test ./relay/channel/openai -run TestThinkingToContent -count=1` | 通过；去掉两处清理后多候选正文出现 2 次（期望 1 次） |
+| `go test ./model -run TestListUsersAppliesStatusRoleGroupFilters -count=1` | 通过；各筛选组合与分页断言 |
+| `go test ./model ./controller -count=1` | 全部 ok（model 10.5s，controller 19.1s） |
+| `go test ./... -count=1` | 退出码 0，68 个测试包 ok，0 FAIL（无并发负载时） |
+| `bun test src/features/system-settings/hooks/option-invalidation.test.ts` | 5 pass |
+| `bun run typecheck` | 退出 0（三次改动后均复跑） |
+| `bun run lint` | 0 error / 22 warning（与基线一致） |
+| `node ../scripts/i18nDefaultCoverageGate.mjs` | 通过：3804 个字面量键 × 6 个语言文件 |
+
+### 16.3 复核后仍未修
+
+1. **测试并发环境下的偶发失败**：在有其它会话同时跑 `go test` 时，`relay.TestTryRealtimeFetchSkipsBusyTaskClaimBeforeUpstreamRequest` 因 Redis 抢占协调器超时（`context deadline exceeded`）失败；单独运行与无并发负载下全仓测试均通过。属于共享机器上的资源竞争，不是代码缺陷，记录以免误判。
+2. **日志表格列筛选与统计/删除范围**：`usage-logs` 表格把 columnFilters 叠加进请求，而顶部统计与按条件删除只带 URL 搜索参数。是否构成缺陷取决于列漏斗是否对普通列开放，需要真实浏览器确认，未在本轮结论内。
+3. **Gemini 工具调用 ID 指纹**：无 ID 时按「函数名 + 参数」生成，同一响应内两次完全相同的调用会得到同一 ID 并在下游归并。Gemini 的 functionCall 必须带完整参数、不拆帧，重复出现的同一调用本就应视为一次；两个真正独立的同参调用极少见，未改。
+4. **`OtherRatios` 适用范围**：只乘进文本路径，音频与 realtime 的 `calculateAudioQuota` 不乘；改动会改变现有用户实付金额，需要产品决策（第 15 节已记录）。
+5. **SSE 多行 `data:` 组帧**：共享扫描器按行回调、不按空行组帧；改动影响全部流式路径，单独任务处理（第 15 节已记录）。
+
+### 16.4 覆盖边界
+
+- 前端改动只做 `tsc -b`、eslint 与纯函数单测；用户表格的服务端筛选、缓存失效未在真实浏览器走完整交互。
+- 中继与计费改动用构造的上游响应体做回归，未对真实上游（OpenAI 图像接口、Gemini、兼容层代理）做联调。
+- 用户列表筛选的跨库行为只在 SQLite 上验证；`status IN ?` / `role IN ?` / `deleted_at IS NULL` 均为方言无关的 gorm 条件，MySQL/PostgreSQL 未实跑。
