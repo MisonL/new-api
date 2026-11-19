@@ -11,13 +11,18 @@ const (
 )
 
 const (
-	RealtimeEventTypeResponseDone                   = "response.done"
-	RealtimeEventTypeSessionUpdated                 = "session.updated"
-	RealtimeEventTypeSessionCreated                 = "session.created"
-	RealtimeEventResponseAudioDelta                 = "response.audio.delta"
-	RealtimeEventResponseAudioTranscriptionDelta    = "response.audio_transcript.delta"
-	RealtimeEventResponseTextDelta                  = "response.text.delta"
-	RealtimeEventResponseOutputTextDelta            = "response.output_text.delta"
+	RealtimeEventTypeResponseDone                = "response.done"
+	RealtimeEventTypeSessionUpdated              = "session.updated"
+	RealtimeEventTypeSessionCreated              = "session.created"
+	RealtimeEventResponseAudioDelta              = "response.audio.delta"
+	RealtimeEventResponseAudioTranscriptionDelta = "response.audio_transcript.delta"
+	RealtimeEventResponseTextDelta               = "response.text.delta"
+	RealtimeEventResponseOutputTextDelta         = "response.output_text.delta"
+	// Realtime GA 把 beta 的 response.audio.* / response.text.* 改名为
+	// response.output_audio.* / response.output_text.*。两种命名都要认：
+	// 上游可能按 GA 或 beta 发事件，漏认会让逐事件计数得 0。
+	RealtimeEventResponseOutputAudioDelta           = "response.output_audio.delta"
+	RealtimeEventResponseOutputAudioTranscriptDelta = "response.output_audio_transcript.delta"
 	RealtimeEventResponseFunctionCallArgumentsDelta = "response.function_call_arguments.delta"
 	RealtimeEventResponseFunctionCallArgumentsDone  = "response.function_call_arguments.done"
 	RealtimeEventConversationItemCreated            = "conversation.item.created"

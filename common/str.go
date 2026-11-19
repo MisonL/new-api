@@ -78,6 +78,8 @@ var protectedResponsesEventNames = map[string]struct{}{
 	"response.custom_tool_call_input.done":   {},
 	"response.audio.delta":                   {},
 	"response.audio_transcript.delta":        {},
+	"response.output_audio.delta":            {},
+	"response.output_audio_transcript.delta": {},
 }
 
 const LocalLogContentLimit = 2048
