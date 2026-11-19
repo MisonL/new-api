@@ -887,6 +887,18 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 3. **`OtherRatios` 的适用范围**：`OtherRatios` 目前只乘进文本路径（`calculateTextQuotaSummary`），音频与 realtime 的 `calculateAudioQuota` 不乘。是否有意为之缺少文档，改动会改变现有用户的实付金额，需要产品决策。图像 token 本身已在音频、realtime 两条路径按冻结 `ImageRatio` 计价（`e5675f57e`、`f2fe1b903`）。
 4. **`a4369d022` 的教训**：上一轮「修复」实为误读代码引发的回归（第 14 节 `c55737a17` 已纠正）。同类「换算层级」判断必须以运行时代码路径为准，不能只看字段名。
 
+### 15.3.1 隔离开发环境部署（2026-11-19 21:17）
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `a17be0166f32cd0df74f333d7b3217c1f1f94982`，工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go` |
+| 镜像构建 | 仓库内临时 `Dockerfile.round12b.tmp`（构建后删除），参数与第 14.5 节相同：各阶段透传 `http_proxy/https_proxy=http://host.docker.internal:7890`、运行阶段 apk 源临时切 `mirrors.aliyun.com` 装完还原，`GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct` |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `docker exec ... /new-api --build-info` | `version=v1.1.0`、`commit=a17be0166f32cd0df74f333d7b3217c1f1f94982`、`date=2026-11-19T13:14:32Z`，与 HEAD 一致 |
+| 容器健康 | `Up (healthy)`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 1.775s`、`main-log-cleanup in 2ms`，无 panic/fatal |
+
 ### 15.4 覆盖边界
 
 - 前端改动只做 `tsc -b`、eslint 与纯函数单测；表格行选择、错误态、缓存失效未在真实浏览器走完整交互。
