@@ -886,15 +886,25 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	// because the upstream has already consumed resources and returned content
 	// We should still perform billing even if parsing fails
 	// format
-	if usageResp.InputTokens > 0 {
-		usageResp.PromptTokens += usageResp.InputTokens
+	// input_tokens/output_tokens 是 prompt_tokens/completion_tokens 的另一种
+	// 拼写（图像接口用前者，chat 接口用后者），描述的是同一份用量。旧实现
+	// 无条件相加，上游同时回报两种拼写时输入输出各被计成两倍。
+	if usageResp.PromptTokens == 0 && usageResp.InputTokens > 0 {
+		usageResp.PromptTokens = usageResp.InputTokens
 	}
-	if usageResp.OutputTokens > 0 {
-		usageResp.CompletionTokens += usageResp.OutputTokens
+	if usageResp.CompletionTokens == 0 && usageResp.OutputTokens > 0 {
+		usageResp.CompletionTokens = usageResp.OutputTokens
+	}
+	if usageResp.TotalTokens == 0 {
+		usageResp.TotalTokens = usageResp.PromptTokens + usageResp.CompletionTokens
 	}
 	if usageResp.InputTokensDetails != nil {
-		usageResp.PromptTokensDetails.ImageTokens += usageResp.InputTokensDetails.ImageTokens
-		usageResp.PromptTokensDetails.TextTokens += usageResp.InputTokensDetails.TextTokens
+		if usageResp.PromptTokensDetails.ImageTokens == 0 {
+			usageResp.PromptTokensDetails.ImageTokens = usageResp.InputTokensDetails.ImageTokens
+		}
+		if usageResp.PromptTokensDetails.TextTokens == 0 {
+			usageResp.PromptTokensDetails.TextTokens = usageResp.InputTokensDetails.TextTokens
+		}
 	}
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
 	return &usageResp.Usage, nil
