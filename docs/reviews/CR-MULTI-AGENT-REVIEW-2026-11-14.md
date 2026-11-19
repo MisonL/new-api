@@ -827,3 +827,15 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 - 前端两处修复（额度弹窗、status 失效）只做了 `tsc -b`、lint 与 `bun -e` 数值探针，未在真实浏览器走完整交互链路；表格 `rowSelection` 漂移只验证到 `table_getRowId` 层，组件级分页行为未在真实页面复现。
 - 音频 `text_tokens` 推导覆盖了「缺字段且总量有剩余」与「显式拆分」两条路径，未覆盖上游返回 `text_tokens` 但值与总量矛盾的情形。
 - `go test ./...` 中依赖真实 MySQL/PG 的用例按既有 DSN 开关跳过，本次未补跑三库真库。
+
+### 14.5 隔离开发环境部署（2026-11-19 14:44）
+
+| 检查 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `8ae615f1ef037e5db2b23f12a71d4c6eb155617d`，工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go` |
+| 镜像构建 | 用仓库内临时 `Dockerfile.round11.tmp`（构建后删除）按 `scripts/build-docker-local.sh` 同参数执行：各阶段补 `ARG http_proxy/https_proxy` 并透传为环境变量（`http://host.docker.internal:7890`），运行阶段把 apk 源临时切到 `mirrors.aliyun.com` 装完还原，`GOPROXY` 用 `https://goproxy.cn,https://proxy.golang.org,direct`。原因同第 13 轮：宿主机与 BuildKit 容器内直连 `dl-cdn.alpinelinux.org` / `proxy.golang.org` 均不通。首次尝试把临时 Dockerfile 放在 `/tmp` 时 BuildKit 因 xattr 权限失败，改为放在仓库内构建（构建后删除）。代理参数不写入镜像，源码与最终 repositories 文件与仓库一致。 |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `docker exec ... /new-api --build-info` | `version=v1.1.0`、`commit=8ae615f1ef037e5db2b23f12a71d4c6eb155617d`、`date=2026-11-19T06:27:09Z`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 4.407s`、`main-log-cleanup in 4ms`，无 panic/fatal |
