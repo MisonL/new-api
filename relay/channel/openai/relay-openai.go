@@ -99,8 +99,10 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 			clearChoiceToolCalls(&thinkFrame.Choices[i])
 			reasoning, ok := reasoningByChoice[i]
 			if !ok {
-				// 该 choice 本帧没有推理：不动它的 content，只清推理字段。
+				// 该 choice 本帧没有推理：它的正文由主帧下发，辅助帧里必须清掉，
+				// 否则同一段正文既随推理帧又随主帧下发，客户端渲染两份。
 				clearChoiceReasoning(&thinkFrame.Choices[i])
+				thinkFrame.Choices[i].Delta.Content = nil
 				continue
 			}
 			// <think> 只在每个 choice 的首次推理前补一次：多 choice 帧下每个
@@ -137,6 +139,10 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 			if contentOrFinishChoice[i] && thinkingInfo.OpenedAndNotClosed(i) {
 				closeFrame.Choices[i].Delta.SetContentString("\n</think>\n")
 				thinkingInfo.MarkClosed(i)
+			} else {
+				// 不闭合的 choice 没有辅助内容要下发，正文由主帧负责；保留会让
+				// 同一段正文在闭合帧与主帧各出现一次。
+				closeFrame.Choices[i].Delta.Content = nil
 			}
 			clearChoiceReasoning(&closeFrame.Choices[i])
 			clearChoiceToolCalls(&closeFrame.Choices[i])
