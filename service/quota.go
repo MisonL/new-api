@@ -402,6 +402,22 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	audioInputTokens := usage.PromptTokensDetails.AudioTokens
 	audioOutTokens := usage.CompletionTokenDetails.AudioTokens
 
+	// text_tokens 在上游 usage 里是可选字段：早期 gpt-4o-audio-preview 与
+	// 部分 OpenAI 兼容实现只报总量与 audio_tokens。缺省时按 0 计价会让整段
+	// 文本输入与文本输出免费（音频路径与文本路径对同一 usage 金额相差极大）。
+	// 显式给出时保持上游口径；缺省时按「总量 − 音频 − 图像」回推，图像在
+	// 音频路径本来不计价，回推时同样排除，保持既有免费边界不变。
+	derivedTextInput := usage.PromptTokens - audioInputTokens - usage.PromptTokensDetails.ImageTokens
+	if textInputTokens <= 0 && derivedTextInput > 0 {
+		textInputTokens = derivedTextInput
+		usage.PromptTokensDetails.TextTokens = derivedTextInput
+	}
+	derivedTextOutput := usage.CompletionTokens - audioOutTokens - usage.CompletionTokenDetails.ImageTokens
+	if textOutTokens <= 0 && derivedTextOutput > 0 {
+		textOutTokens = derivedTextOutput
+		usage.CompletionTokenDetails.TextTokens = derivedTextOutput
+	}
+
 	tokenName := ctx.GetString("token_name")
 	frozenRatios := relayInfo.PriceData.RatiosFrozen
 	completionRatio := decimal.NewFromFloat(pickRatio(frozenRatios, relayInfo.PriceData.CompletionRatio, func() float64 {
