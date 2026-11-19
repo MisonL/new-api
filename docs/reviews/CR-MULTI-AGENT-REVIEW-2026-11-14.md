@@ -777,3 +777,53 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | 容器健康 | `healthy`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 2.181s`、`main-log-cleanup in 2ms`，无 panic/fatal |
+
+## 14. 第十一轮：计费口径、中继帧、前端缓存与单位（2026-11-19）
+
+用户再次要求「本项目还有其他问题吗」。本轮按模块逐个读码并做运行时探针，只提交复现或代码证据成立的条目；
+前端缺陷用 `bun -e` 直跑真实模块复现数值，传输与计费缺陷用 Go 回归用例做反向验证。
+
+### 14.1 已确认并修复（8 个提交）
+
+| 提交 | 结论 |
+| --- | --- |
+| `8695970dc` | 中继 P1：`thinking_to_content` 的辅助帧由整帧 `Copy` 得到，`thinkFrame`/`closeFrame` 只清推理与终止词字段，同一帧携带的工具调用会随辅助帧再下发一次，客户端按 `id` 去重失败会重复执行工具。两个辅助帧循环都加 `clearChoiceToolCalls`，并把「仅推理内容」的抑制条件收紧为不含工具调用。用例断言 `id`/`args` 各只出现一次；去掉两处清理后三个子用例全部失败。 |
+| `e763a0c99` | 计费 P1：`PostAudioConsumeQuota` 直接读 `PromptTokensDetails.TextTokens` / `CompletionTokenDetails.TextTokens`，而 OpenAI 在两个 detail 对象里都把 `text_tokens` 标为可选（openai-python `completion_usage.py`、openapi yaml 均确认），litellm 以「总量 - 推理 - 图像 - 音频」推导。上游不返回该字段时文本部分按 0 计费。缺字段且总量有剩余时按总量回推；显式拆分仍优先。用例混合 700 文本输入 + 300 音频输入 / 100 文本输出 + 400 音频输出，期望 24875。 |
+| `a5b92b8e7` | 计费 P1：音频路径的 `QuotaInfo` 没有 `CacheRatio`，命中缓存部分按全价扣。接入冻结倍率 `RatiosFrozen` 与 `CachedTokens`（`calculateAudioQuota` 已夹到文本输入上限）。用例：文本 800 中 500 缓存 ×0.1、输出 100×4、音频 200×5、分组 ×2，期望 3500，修复前 4400。 |
+| `785f1f8c9` | 前端 P1：`/chat2link` 用 `useActiveChatKey` 时把列表接口返回的掩码键（`sk-1****abcd`）当成真实 API key 拼进对话链接，用户复制出去的链接必然 401。改为按 URL 是否含 `{key}`/`{cherryConfig}` 决定是否取真实键，取键失败提示后端消息并跳转 `/keys`。经典前端 `helpers/token.js` 本就取真实键，可作对照。 |
+| `05b254082` | 前端构建：`channels-list-query-key.test.ts` 从 `bun:test` 改为 `node:test`。`tsconfig.app.json` 的 `types` 只有 `node`，`tsc -b` 报 TS2307 找不到 `bun:test`，`bun run typecheck` 在基线即失败（引入于 `25094cdb9`）。改后 typecheck 退出 0，3 个用例通过。 |
+| `21be86f9f` | 后端 P1：模型表格是 `manualFiltering`，`status` 与 `sync_official` 只发服务端；`/api/models/` 与 `/api/models/search` 都只读 `keyword`/`vendor`，两个筛选被静默忽略，筛「禁用」仍返回启用模型且 `total` 不随筛选变化。新增 `ModelListFilter` + `ListModels`，`Count` 与取数同一查询。反向验证：删掉两个条件后用例按预期失败（期望 total=2，实际 4）。 |
+| `c55737a17` | 前端 P1（推翻上一提交 `a4369d022`）：表单字段 `quota_dollars` 由 `transformUserToFormDefaults` 经 `quotaUnitsToDollars` 写入，是显示单位；`a4369d022` 把它直接当额度单位传给弹窗。运行时代码实测（USD 展示、`quotaPerUnit=500000`、余额 5,000,000 额度单位 = $10）：预览 `formatQuota(10)` 显示 `$0.0001`，扣减 $5 时 `2,500,000 > 10` 恒为真，任何扣减都被禁用。恢复 `parseQuotaFromDollars` 换算后 `$10`、扣减放行。 |
+| `f85eeb854` | 前端 P2：`useUpdateOption` 保存 `console_setting.announcements*`、`api_info*`、`faq*`、`uptime_kuma_enabled`、`Chats` 时只失效 `['system-options']`，而这些字段经 `/api/status` 下发（`controller/misc.go` `GetStatus`）并被 `useStatus()`（`staleTime` 5 分钟）消费。启用公告或改内容后最长 5 分钟不生效且无提示。补进 `STATUS_RELATED_KEYS`。 |
+
+### 14.2 验证记录（2026-11-19）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./relay/channel/openai -run TestThinkingToContentAuxiliaryFramesDoNotDuplicateToolCalls -count=1` | 通过；去掉两处 `clearChoiceToolCalls` 后 3 个子用例全部失败（`工具调用身份只允许下发一次`） |
+| `go test ./service -run TestPostAudioConsumeQuota_DerivesTextTokensFromTotals -count=1` | 通过；期望 24875 |
+| `go test ./service -run 'TestPostAudioConsumeQuota_(AppliesFrozenCacheRatio|NoCacheHitKeepsFullPrice)' -count=1` | 通过；修复前扣 4400，修复后 3500 |
+| `go test ./model -run TestModelListFiltersAreApplied -count=1` | 通过；临时删掉 `status`/`sync_official` 条件后按预期失败（期望 2，实际 4） |
+| `go test ./model ./controller -count=1` | 全部 ok（model 10.4s，controller 21.6s） |
+| `bun -e` 直跑 `src/lib/format.ts` + `system-config-store` | `formValue=10`、`originalPass=5000000`、`formatQuota(10)=$0.0001`、`formatQuota(5000000)=$10`；扣减 $5 旧值 `2,500,000 > 10 = true`，修正后 `false` |
+| `bun run typecheck`（`tsc -b`） | 退出 0（基线曾因 `bun:test` 失败，`05b254082` 修复） |
+| `bun run lint` | 退出 0，0 error / 22 warning（与基线一致） |
+| `go build ./...`（HEAD `f85eeb854`） | 退出 0 |
+| `go test ./... -count=1`（HEAD `f85eeb854`） | 退出码 0，68 个测试包 ok，0 FAIL；MySQL/PG 真库用例照旧跳过 |
+
+### 14.3 复核后记录未修
+
+1. **表格 `rowSelection` 按行索引跨页漂移**（前端 P2，库行为已实测）：`web/default` 的 models/keys/channels/redemptions 表都用 `@tanstack/react-table/legacy`，未设 `getRowId`，根行 id 回落为页内索引（实测两页 id 都是 `["0","1","2"]`）。服务端分页翻页后上一页的选中态会套到新一页同名索引的行上，批量操作按当前页行取选中集。修法需为各表补 `getRowId` 并按行稳定键重设选中态；涉及多个表格与批量动作，单独处理。
+2. **SSE 多行 `data:` 事件**：`scanStreamLines` 按 LF 逐行回调，不按空行组帧；合法多行事件被拆成多个无效 JSON 片段。改动共享扫描器影响全部流式路径，沿用第 13 轮记录。
+3. **UTF-8 BOM 不剥离**：`strings.TrimSpace` 不去 BOM（探针 `hasDataPrefix=false`），上游若带 BOM，首个 `data:` 前缀判定失败。影响面取决于上游是否发 BOM，记录。
+4. **音频路径 `OtherRatios`/`ImageTokens` 未参与**：本轮只补了 `text_tokens` 推导与 `CacheRatio`，`OtherRatios` 与图像 token 在音频结算的折算口径仍需与文字接口对齐，记录。
+5. **`['pricing']` 与 `['user-self-groups']`/`['user-groups']` 无保存后失效**：比率/分组设置在系统设置页保存后不失效这些查询键（pricing 页 `staleTime` 5 分钟）。属体验问题，需先确认失效点是否集中在设置入口，记录。
+6. **公告 id 复用**：`announcements-section.tsx` 用 `Math.max(...ids, 0) + 1` 生成新 id，删除末尾条目后再新增会复用已删除的 id；已读状态按 `id:<n>` 记录，新公告可能被判为已读。需改为内容指纹或服务端下发 id，记录。
+7. **redemptions/subscriptions 列表 `queryFn` 不检查 `result.success`**：接口返回 `success:false` 时表格显示空列表而不报错。记录，未见静默数据覆盖。
+8. **`a4369d022` 的修正方式本身是错的**：该提交声称「弹窗收到的 currentQuota 已是显示单位」，但原代码 `parseQuotaFromDollars(currentQuotaRaw)` 正是在做显示→额度换算，属误读；本轮 `c55737a17` 恢复并加注释。记录以备回溯。
+
+### 14.4 覆盖边界
+
+- 前端两处修复（额度弹窗、status 失效）只做了 `tsc -b`、lint 与 `bun -e` 数值探针，未在真实浏览器走完整交互链路；表格 `rowSelection` 漂移只验证到 `table_getRowId` 层，组件级分页行为未在真实页面复现。
+- 音频 `text_tokens` 推导覆盖了「缺字段且总量有剩余」与「显式拆分」两条路径，未覆盖上游返回 `text_tokens` 但值与总量矛盾的情形。
+- `go test ./...` 中依赖真实 MySQL/PG 的用例按既有 DSN 开关跳过，本次未补跑三库真库。
