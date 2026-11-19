@@ -2103,6 +2103,11 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 	if isUnsafeReadResponseBodyRetry(c, openaiErr) {
 		return false
 	}
+	// 本轮尝试已按上游回报的 usage 结算：重放那次既不预扣也无法再结算
+	// （Billing 会话已 settled），成功那次会一分不扣而日志照记额度。
+	if common.GetContextKeyBool(c, constant.ContextKeyUsageSettledBeforeRelayError) {
+		return false
+	}
 	if c != nil && c.Writer != nil && c.Writer.Written() &&
 		!common.GetContextKeyBool(c, constant.ContextKeyResponsesStreamPreludeRetrySafe) {
 		return false

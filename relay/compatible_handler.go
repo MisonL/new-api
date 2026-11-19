@@ -35,9 +35,16 @@ func settleUsageAfterResponseError(c *gin.Context, info *relaycommon.RelayInfo, 
 	containsAudioRatios := ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName)
 	if containsAudioTokens && containsAudioRatios {
 		service.PostAudioConsumeQuota(c, info, usageDto, "")
-		return
+	} else {
+		service.PostTextConsumeQuota(c, info, usageDto, nil)
 	}
-	service.PostTextConsumeQuota(c, info, usageDto, nil)
+	// 本次尝试已按上游回报的 usage 结算。控制器随后若换渠道重放，重放那次
+	// 不会再预扣（计费会话已存在），重放成功时的 Settle 又因会话已结算直接
+	// 早退：成功那次一分不扣，消费日志却记了额度。把这件事记在请求上下文上，
+	// 由 shouldRetry 禁止重放。
+	if info.Billing != nil && info.Billing.IsSettled() {
+		common.SetContextKey(c, constant.ContextKeyUsageSettledBeforeRelayError, true)
+	}
 }
 
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {

@@ -16,6 +16,11 @@ type BillingSettler interface {
 	// NeedsRefund 返回会话是否存在需要退还的预扣状态（未结算且未退款）。
 	NeedsRefund() bool
 
+	// IsSettled 返回会话是否已经按实际用量结算。结算后再换渠道重放会让
+	// 重放那次调用既不再预扣（会话已存在）也无法再结算（Settle 幂等早退），
+	// 成功那次一分不扣而日志照记，因此控制器必须据此禁止重试。
+	IsSettled() bool
+
 	// GetPreConsumedQuota 返回实际预扣的额度值（信任用户可能为 0）。
 	GetPreConsumedQuota() int
 

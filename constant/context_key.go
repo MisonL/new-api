@@ -83,6 +83,10 @@ const (
 	ContextKeyChannelHealthRoutingState     ContextKey = "channel_health_routing_state"
 	ContextKeyChannelHealthUnavailable      ContextKey = "channel_health_unavailable"
 	ContextKeyChannelHealthRoutes           ContextKey = "channel_health_routes"
+	// ContextKeyUsageSettledBeforeRelayError 标记本轮尝试已按上游回报的 usage
+	// 结算。结算后再换渠道重放会在重放那次既不再预扣也无法再结算，成功那次
+	// 一分不扣而日志照记，因此 shouldRetry 必须据此停止重试。
+	ContextKeyUsageSettledBeforeRelayError ContextKey = "usage_settled_before_relay_error"
 
 	/* token related keys */
 	ContextKeyTokenUnlimited         ContextKey = "token_unlimited_quota"
