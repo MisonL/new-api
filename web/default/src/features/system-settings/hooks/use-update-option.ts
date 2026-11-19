@@ -8,12 +8,24 @@ type UpdateOptionMutationRequest = UpdateOptionRequest & {
   silent?: boolean
 }
 
-// Configuration keys that require status refresh
+// Configuration keys that require status refresh. /api/status carries these
+// values (see controller/misc.go GetStatus); saving them only invalidates
+// ['system-options'], so panels reading useStatus() (announcement bell,
+// dashboard api-info/faq/uptime panels, chat presets) kept the old value for
+// the 5-minute staleTime. Declaring them here forces a status refetch.
 const STATUS_RELATED_KEYS = [
   'theme.frontend',
   'HeaderNavModules',
   'SidebarModulesAdmin',
   'Notice',
+  'Chats',
+  'console_setting.announcements',
+  'console_setting.announcements_enabled',
+  'console_setting.api_info',
+  'console_setting.api_info_enabled',
+  'console_setting.faq',
+  'console_setting.faq_enabled',
+  'console_setting.uptime_kuma_enabled',
   'LogConsumeEnabled',
   'QuotaPerUnit',
   'USDExchangeRate',
