@@ -842,10 +842,11 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 
 ## 15. 第十二轮：把第 14 节记录的可优化项落地（2026-11-19）
 
-用户要求「能优化的全都优化好」。本轮把第 14.3「复核后记录未修」中可独立完成的条目逐条实现，每个修复单独
+用户要求「能优化的全都优化好」。本轮把第 14.3「复核后记录未修」中可独立完成的条目逐条实现，并沿修复路径继续追查同源缺口（音频与
+realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE 识别/错误探测的 BOM 处理）。每个修复单独
 提交；同批做了两次全文复核（第一版公告 id 修复依赖组件状态，刷新后失效，已追加持久化提交）。
 
-### 15.1 已确认并修复（7 个提交）
+### 15.1 已确认并修复（12 个提交）
 
 | 提交 | 结论 |
 | --- | --- |
@@ -856,6 +857,10 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | `ee4406377` | 前端 P2：公告新增用「现有最大 id + 1」，删除末尾条目后新增会复用已删除 id；已读状态按 `id:<n>` 记录，新公告被判为已读。抽出 `allocateAnnouncementId(watermark, ids)`，单测 4 条。 |
 | `dcd3c5ec9` | 上一提交的自我复核修正：水位只在组件状态里，刷新页面后回落到列表最大值，已删除 id 仍会被复用。水位改存 localStorage，存储不可用时静默退回内存水位；单测扩到 8 条（含重载续用、损坏值、不可用存储）。 |
 | `a6ffd807d` | 计费 P2：Realtime GA 把 `response.audio.delta` / `response.audio_transcript.delta` 改名为 `response.output_audio.delta` / `response.output_audio_transcript.delta`，`CountTokenRealtime` 只认 beta 命名，GA 事件计数得 0；`response.done` 缺 usage 时按 0 结算并退还全部预扣。两种命名都认，并在日志脱敏事件名单补两个 GA 名称。 |
+| `e5675f57e` | 计费 P2：音频结算 `PostAudioConsumeQuota` 的 `QuotaInfo` 没有 `ImageRatio`/`ImageTokens`，`PromptTokensDetails.ImageTokens` 从文本里被显式减掉后也不单独计价，音频路径的图像输入等于免费；文本路径 `calculateTextQuotaSummary` 则按冻结 `ImageRatio` 计入。按冻结快照补两字段，日志按文本路径同口径写 `image`/`image_ratio`/`image_output`。7 个用例，反向验证旧实现金额 3840/4200/3840 对期望 4440/4800/4440。 |
+| `f2fe1b903` | 计费 P2（与上一条同源、路径相邻）：realtime 的逐 turn 直扣 `PreWssConsumeQuota` 与终态结算 `PostWssConsumeQuota` 构造 `QuotaInfo` 时同样丢弃 `dto.RealtimeUsage.InputTokenDetails.ImageTokens`；上游在 `response.done` 的 usage 里报告该字段，但两处都不计价，SSE/WSS realtime 路径图像输入免费，且逐 turn 与结算同错。两处补 `ImageRatio`（冻结优先，`0` 视为合法倍率，存在性只看 `RatiosFrozen`）与 `ImageTokens`；日志分项只在倍率定价真正生效时写入。3 个用例（逐 turn、终态各 4800，旧实现 4200；冻结 0 不得回退实时配置）。 |
+| `c76fda4e7` | 流式 P2（补齐 `1d9e179f2` 的覆盖边界）：cloudflare、tencent、coze、zhipu、cohere、codex（两处 scanner）、ollama 各自持有 `bufio.Scanner`，首行带 BOM 时前缀判定或 JSON 解析失败：SSE 渠道首帧被静默丢弃、逐行 JSON 渠道直接 502、codex 非 2xx 的 `response.failed` 终态被当 HTTP 错误体丢弃。剥离逻辑抽成 `helper.StripLeadingBOM`，共享扫描器与各渠道统一调用；每个渠道新增真实流处理函数的回归用例，反向验证改成恒等后 8 例全部失败。 |
+| `c5ca2a742` | SSE 识别 P2：`ShouldTreatAsEventStream` 的 `TrimLeft` 去空白不含 U+FEFF，低于 512 字节、头部又标成 `application/json` 的纯 SSE 体被判成非流（整条流进入 JSON 解析）；`openai.responsesSSETerminalError` 因 BOM 前缀判定失败直接返回 nil，上游真实错误被换成 500；渠道测试的 `detectErrorFromTestResponseBody` 也识别不到流内错误消息。三处都在前缀判定前剥离 BOM，反向验证改回原样后三例全部失败。 |
 
 ### 15.2 验证记录（2026-11-19）
 
@@ -869,15 +874,21 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | `bun run typecheck` | 退出 0 |
 | `bun run lint` | 退出 0，0 error / 22 warning（与基线一致） |
 | `node ../scripts/i18nDefaultCoverageGate.mjs` | 通过：3802 个字面量键 × 6 个语言文件 |
+| `go test ./service -run 'ChargesFrozenImageRatio|HonorsFrozenZeroImageRatio' -count=1` | 通过；`ImageTokens` 置 0 时两例失败（995800 对 995200），把冻结 0 当缺失时零倍率用例失败（995200 对 995800） |
+| `go test ./relay/channel/{cloudflare,tencent,coze,zhipu,cohere,ollama,codex} ./relay/helper -run BOM -count=1` | 8 例通过；`StripLeadingBOM` 改成恒等后全部失败 |
+| `go test ./relay/helper ./relay/channel/openai ./controller -run 'BOM' -count=1` | 3 例通过；剥离改回原样后全部失败 |
+| `go test ./relay/... ./service -count=1` | 全部 ok |
+| `go test ./... -count=1`（HEAD `c5ca2a742`） | 退出码 0，68 个测试包 ok，0 FAIL |
 
 ### 15.3 复核后仍未修（需要产品决策或跨链路改造）
 
 1. **SSE 多行 `data:` 事件**：`scanStreamLines` 按 LF 逐行回调、不按空行组帧。要在共享扫描器里组帧，必须同时改全部流式路径对「一帧 = 一行」的假设（`receivedResponseCount` 计数、`[DONE]` 判定、各渠道 dataHandler 的 JSON 解析），影响面大于单点修复，单独任务处理。
 2. **表格 `getRowId` 的渠道子行**：标签聚合行的子行 id 由父行 id 派生，跨页稳定；但聚合模式下子行本身的 `getSubRows` 依赖当前页数据，跨页选中恢复仍受服务端分页限制，需与分页策略一起设计。
-3. **音频路径图像 token 与 `OtherRatios`**：`PostAudioConsumeQuota` 仍未把 `ImageTokens` 纳入计价。该路径的 `usage` 在混合图像/音频时跨度为两种计费口径，需先确认上游是否真会同时回报，已在独立分支复核，不在本轮结论内。
+3. **`OtherRatios` 的适用范围**：`OtherRatios` 目前只乘进文本路径（`calculateTextQuotaSummary`），音频与 realtime 的 `calculateAudioQuota` 不乘。是否有意为之缺少文档，改动会改变现有用户的实付金额，需要产品决策。图像 token 本身已在音频、realtime 两条路径按冻结 `ImageRatio` 计价（`e5675f57e`、`f2fe1b903`）。
 4. **`a4369d022` 的教训**：上一轮「修复」实为误读代码引发的回归（第 14 节 `c55737a17` 已纠正）。同类「换算层级」判断必须以运行时代码路径为准，不能只看字段名。
 
 ### 15.4 覆盖边界
 
 - 前端改动只做 `tsc -b`、eslint 与纯函数单测；表格行选择、错误态、缓存失效未在真实浏览器走完整交互。
-- BOM 修复只覆盖共享扫描器（`relay/helper`）；cloudflare/cohere/tencent/coze/zhipu 等自建 `bufio.Scanner` 的渠道未同步。
+- BOM 修复覆盖共享扫描器、7 个自建 `bufio.Scanner` 的渠道、SSE 识别与三处错误探测；未逐一在真实上游复现 BOM 流，用例均为构造的响应体。
+- 输出图像 token（`CompletionTokenDetails.ImageTokens`）包含在 `CompletionTokens` 里，按普通补全倍率计价（或分档表达式的 `img_o`），没有独立的输出图像倍率配置；新增倍率会改变现有实付金额，未改。
