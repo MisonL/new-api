@@ -48,6 +48,16 @@ type QuotaInfo struct {
 	AudioRatio           float64
 	AudioCompletionRatio float64
 	CacheRatio           float64
+	// ImageRatio 只作用于输入图像 token（PromptTokensDetails.ImageTokens），
+	// 与文本路径 calculateTextQuotaSummary 同口径。输出图像 token 不按
+	// ImageRatio 计价，只有分档表达式的 img_o 覆盖它。
+	// 调用方按冻结快照解析后填入本字段（已含冻结/实时的选择），
+	// 与 CompletionRatio 等字段不同，calculateAudioQuota 不再二次 pickRatio，
+	// 以免结算金额与日志分项各查一次配置。
+	ImageRatio float64
+	// ImageTokens 是输入图像 token。它不属于 InputDetails.TextTokens（缺省
+	// 文本回推时显式扣除），因此与缓存拆分不存在重叠。
+	ImageTokens int
 	// CachedTokens 是输入文本 token 中命中缓存的部分，按 CacheRatio 折算；
 	// 它必须小于等于 InputDetails.TextTokens，超出部分由调用方夹取。
 	CachedTokens    int
@@ -102,6 +112,15 @@ func calculateAudioQuota(info QuotaInfo) int {
 	inputAudioTokens := decimal.NewFromInt(int64(info.InputDetails.AudioTokens))
 	outputAudioTokens := decimal.NewFromInt(int64(info.OutputDetails.AudioTokens))
 
+	// 输入图像与文本路径同口径：图像 token 不属于文本输入，单独乘
+	// ImageRatio；冻结倍率为 0 时图像免费。倍率由调用方解析（冻结快照优先），
+	// 这里不再回查实时配置，保证结算金额与日志分项同值。
+	imageRatio := decimal.NewFromFloat(info.ImageRatio)
+	imageTokensWithRatio := decimal.Zero
+	if info.ImageTokens > 0 {
+		imageTokensWithRatio = decimal.NewFromInt(int64(info.ImageTokens)).Mul(imageRatio)
+	}
+
 	// 缓存命中的输入与文本计费同一口径：命中部分从全价输入里扣除，再按
 	// CacheRatio 折算后加回。realtime 上游把 cached_tokens 报告为输入分类
 	// 的子集，因此这里的上限是文本输入 token。
@@ -119,6 +138,7 @@ func calculateAudioQuota(info QuotaInfo) int {
 	quota := decimal.Zero
 	quota = quota.Add(inputTextTokens)
 	quota = quota.Add(cachedWithRatio)
+	quota = quota.Add(imageTokensWithRatio)
 	quota = quota.Add(outputTextTokens.Mul(completionRatio))
 	quota = quota.Add(inputAudioTokens.Mul(audioRatio))
 	quota = quota.Add(outputAudioTokens.Mul(audioRatio).Mul(audioCompletionRatio))
@@ -405,8 +425,9 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	// text_tokens 在上游 usage 里是可选字段：早期 gpt-4o-audio-preview 与
 	// 部分 OpenAI 兼容实现只报总量与 audio_tokens。缺省时按 0 计价会让整段
 	// 文本输入与文本输出免费（音频路径与文本路径对同一 usage 金额相差极大）。
-	// 显式给出时保持上游口径；缺省时按「总量 − 音频 − 图像」回推，图像在
-	// 音频路径本来不计价，回推时同样排除，保持既有免费边界不变。
+	// 显式给出时保持上游口径；缺省时按「总量 − 音频 − 图像」回推。图像 token
+	// 从文本里扣除后必须按冻结 ImageRatio 单独计价（见 calculateAudioQuota），
+	// 否则图像输入在音频路径等于免费，与文字路径口径不一致。
 	derivedTextInput := usage.PromptTokens - audioInputTokens - usage.PromptTokensDetails.ImageTokens
 	if textInputTokens <= 0 && derivedTextInput > 0 {
 		textInputTokens = derivedTextInput
@@ -429,6 +450,12 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	audioCompletionRatio := decimal.NewFromFloat(pickRatio(frozenRatios, relayInfo.PriceData.AudioCompletionRatio, func() float64 {
 		return ratio_setting.GetAudioCompletionRatio(relayInfo.OriginModelName)
 	}))
+	// 图像倍率只在没有冻结快照时回查实时配置。0 是合法倍率（未定价模型
+	// fail-closed），存在性由 RatiosFrozen 表达，不能用 0 值判缺失。
+	imageRatio := pickRatio(frozenRatios, relayInfo.PriceData.ImageRatio, func() float64 {
+		imageRatio, _ := ratio_setting.GetImageRatio(relayInfo.OriginModelName)
+		return imageRatio
+	})
 
 	modelRatio := relayInfo.PriceData.ModelRatio
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
@@ -456,6 +483,8 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 			cacheRatio, _ := ratio_setting.GetCacheRatio(relayInfo.OriginModelName)
 			return cacheRatio
 		}),
+		ImageRatio:      imageRatio,
+		ImageTokens:     usage.PromptTokensDetails.ImageTokens,
 		CachedTokens:    usage.PromptTokensDetails.CachedTokens,
 		HasFrozenRatios: relayInfo.PriceData.RatiosFrozen,
 	}
@@ -472,6 +501,12 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 			modelRatio, completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), groupRatio)
 	} else {
 		logContent = fmt.Sprintf("模型价格 %.2f，分组倍率 %.2f", modelPrice, groupRatio)
+	}
+	// 图像分项只在 ImageRatio 真正参与额度计算时写入：按次计费与分档表达式
+	// 分别按 ModelPrice 或 img/img_o 计价，日志写 ImageRatio 会与实际金额不符。
+	imageTokensCharged := !usePrice && !tieredOk && usage.PromptTokensDetails.ImageTokens != 0
+	if imageTokensCharged {
+		logContent += fmt.Sprintf("，图像输入 %d tokens，图像倍率 %.2f", usage.PromptTokensDetails.ImageTokens, imageRatio)
 	}
 
 	var usageStatsErr error
@@ -495,6 +530,13 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 	other := GenerateAudioOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+	if imageTokensCharged {
+		// 与文本路径 calculateTextQuotaSummary 的日志键保持一致：
+		// image_output 沿用文本路径命名，含义是进入计费的输入图像 token。
+		other["image"] = true
+		other["image_ratio"] = imageRatio
+		other["image_output"] = usage.PromptTokensDetails.ImageTokens
+	}
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
