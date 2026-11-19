@@ -53,12 +53,20 @@ func buildResponsesUsageFromChat(resp *dto.OpenAITextResponse) *dto.Usage {
 			ImageTokens:  usage.PromptTokensDetails.ImageTokens,
 			AudioTokens:  usage.PromptTokensDetails.AudioTokens,
 		}
-	} else if usage.PromptTokensDetails.CachedTokens == 0 {
-		// 缓存命中只出现在 Responses 拼写的详情里时，结算侧（读
-		// PromptTokensDetails）会漏掉它，缓存计价失效。
-		usage.PromptTokensDetails.CachedTokens = usage.InputTokensDetails.CachedTokens
-		usage.PromptTokensDetails.ImageTokens = usage.InputTokensDetails.ImageTokens
-		usage.PromptTokensDetails.AudioTokens = usage.InputTokensDetails.AudioTokens
+	} else {
+		// 逐字段补齐，不能拿某一个字段是否为 0 当作整个对象的缺失判据：上游
+		// 可能只在 chat 拼写里报了 cached_tokens、把 image/audio 放在 Responses
+		// 拼写里，整段跳过会让结算侧（读 PromptTokensDetails）漏掉图像与音频
+		// token，按文本全价计费。
+		if usage.PromptTokensDetails.CachedTokens == 0 {
+			usage.PromptTokensDetails.CachedTokens = usage.InputTokensDetails.CachedTokens
+		}
+		if usage.PromptTokensDetails.ImageTokens == 0 {
+			usage.PromptTokensDetails.ImageTokens = usage.InputTokensDetails.ImageTokens
+		}
+		if usage.PromptTokensDetails.AudioTokens == 0 {
+			usage.PromptTokensDetails.AudioTokens = usage.InputTokensDetails.AudioTokens
+		}
 	}
 	if usage.OutputTokensDetails == nil {
 		usage.OutputTokensDetails = &dto.OutputTokenDetails{
