@@ -136,6 +136,8 @@ export function UsersTable() {
     },
     enableRowSelection: true,
     onRowSelectionChange: setRowSelection,
+    // 见 models-table.tsx 的说明：缺省行 id 是页内索引，分页后会串选到别的行。
+    getRowId: (row) => String(row.id),
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
     globalFilterFn: (row, _columnId, filterValue) => {

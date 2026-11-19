@@ -352,6 +352,11 @@ export function ChannelsTable() {
     },
     enableRowSelection: (row: Row<Channel>) => !isTagAggregateRow(row.original),
     onRowSelectionChange: setRowSelection,
+    // 见 models-table.tsx 的说明：缺省行 id 是页内索引，分页后会串选到别的行。
+    // 标签聚合行的 id 是标签字符串强转的结果，不能当数值主键，用 tag 前缀区分；
+    // 其子行 id 由父 id + 页内序派生，父 id 稳定即可保证跨页稳定。
+    getRowId: (row) =>
+      isTagAggregateRow(row) ? `tag:${row.tag}` : String(row.id),
     onSortingChange: handleSortingChange,
     onColumnFiltersChange,
     onColumnVisibilityChange: setColumnVisibility,

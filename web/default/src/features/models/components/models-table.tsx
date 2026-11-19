@@ -24,10 +24,12 @@ import {
   DataTableToolbar,
   TableSkeleton,
   TableEmpty,
+  TableError,
   MobileCardList,
 } from '@/components/data-table'
 import { DataTablePagination } from '@/components/data-table/pagination'
 import { PageFooterPortal } from '@/components/layout'
+import { ErrorState } from '@/components/error-state'
 import { getModels, searchModels, getAllVendors } from '../api'
 import {
   DEFAULT_PAGE_SIZE,
@@ -115,7 +117,7 @@ export function ModelsTable() {
 
   // Fetch models data
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: modelsQueryKeys.list({
       keyword: globalFilter,
       vendor: activeVendorFilter,
@@ -131,35 +133,38 @@ export function ModelsTable() {
       page_size: pagination.pageSize,
     }),
     queryFn: async () => {
-      if (shouldSearch || activeVendorFilter) {
-        return searchModels({
-          keyword: globalFilter,
-          vendor: activeVendorFilter,
-          status:
-            statusFilter.length > 0 && !statusFilter.includes('all')
-              ? statusFilter[0]
-              : undefined,
-          sync_official:
-            syncFilter.length > 0 && !syncFilter.includes('all')
-              ? syncFilter[0]
-              : undefined,
-          p: pagination.pageIndex + 1,
-          page_size: pagination.pageSize,
-        })
-      } else {
-        return getModels({
-          status:
-            statusFilter.length > 0 && !statusFilter.includes('all')
-              ? statusFilter[0]
-              : undefined,
-          sync_official:
-            syncFilter.length > 0 && !syncFilter.includes('all')
-              ? syncFilter[0]
-              : undefined,
-          p: pagination.pageIndex + 1,
-          page_size: pagination.pageSize,
-        })
+      const status =
+        statusFilter.length > 0 && !statusFilter.includes('all')
+          ? statusFilter[0]
+          : undefined
+      const syncOfficial =
+        syncFilter.length > 0 && !syncFilter.includes('all')
+          ? syncFilter[0]
+          : undefined
+
+      const result =
+        shouldSearch || activeVendorFilter
+          ? await searchModels({
+              keyword: globalFilter,
+              vendor: activeVendorFilter,
+              status,
+              sync_official: syncOfficial,
+              p: pagination.pageIndex + 1,
+              page_size: pagination.pageSize,
+            })
+          : await getModels({
+              status,
+              sync_official: syncOfficial,
+              p: pagination.pageIndex + 1,
+              page_size: pagination.pageSize,
+            })
+
+      // 业务失败必须抛出：直接读 data?.data 会让「请求失败」与「确实没有
+      // 模型」渲染成同一个空态，用户无法区分是筛选无结果还是服务端报错。
+      if (!result.success) {
+        throw new Error(result.message || t('Failed to load models'))
       }
+      return result
     },
     placeholderData: (previousData) => previousData,
   })
@@ -186,6 +191,10 @@ export function ModelsTable() {
     },
     enableRowSelection: true,
     onRowSelectionChange: setRowSelection,
+    // 行选择状态以行 id 为键。不提供 getRowId 时 v8/v9 的根行 id 回落为页内
+    // 索引（"0"、"1"…），服务端分页翻页后新一页的同索引行会继承上一页的
+    // 选中态，批量操作把错误的行当成已选。用模型主键作 id 保证跨页稳定。
+    getRowId: (row) => String(row.id),
     onSortingChange: setSorting,
     onColumnFiltersChange,
     onColumnVisibilityChange: setColumnVisibility,
@@ -247,6 +256,11 @@ export function ModelsTable() {
           <MobileCardList
             table={table}
             isLoading={isLoading}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
             emptyTitle={t('No Models Found')}
             emptyDescription={t(
               'No models available. Create your first model to get started.'
@@ -283,6 +297,12 @@ export function ModelsTable() {
                 <TableBody>
                   {isLoading ? (
                     <TableSkeleton table={table} keyPrefix='model-skeleton' />
+                  ) : isError ? (
+                    <TableError
+                      colSpan={columns.length}
+                      onRetry={() => refetch()}
+                      error={error}
+                    />
                   ) : table.getRowModel().rows.length === 0 ? (
                     <TableEmpty
                       colSpan={columns.length}
