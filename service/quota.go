@@ -452,7 +452,12 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		CompletionRatio:      completionRatio.InexactFloat64(),
 		AudioRatio:           audioRatio.InexactFloat64(),
 		AudioCompletionRatio: audioCompletionRatio.InexactFloat64(),
-		HasFrozenRatios:      relayInfo.PriceData.RatiosFrozen,
+		CacheRatio: pickRatio(frozenRatios, relayInfo.PriceData.CacheRatio, func() float64 {
+			cacheRatio, _ := ratio_setting.GetCacheRatio(relayInfo.OriginModelName)
+			return cacheRatio
+		}),
+		CachedTokens:    usage.PromptTokensDetails.CachedTokens,
+		HasFrozenRatios: relayInfo.PriceData.RatiosFrozen,
 	}
 
 	quota := calculateAudioQuota(quotaInfo)
