@@ -166,6 +166,14 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	// 订阅计费与钱包余额无关：订阅用户钱包可能为 0，钱包检查只对钱包计费生效。
 	isSubscriptionBilling := relayInfo.BillingSource == BillingSourceSubscription
 
+	// 图像倍率只在没有冻结快照时回查实时配置。0 是合法倍率（未定价图像），
+	// 存在性由 RatiosFrozen 表达，不能用 0 值判缺失。逐 turn 与终态必须同源，
+	// 否则逐 turn 直扣与结算 delta 会按两套价格计算。
+	imageRatio := decimal.NewFromFloat(pickRatio(relayInfo.PriceData.RatiosFrozen, relayInfo.PriceData.ImageRatio, func() float64 {
+		imageRatio, _ := ratio_setting.GetImageRatio(modelName)
+		return imageRatio
+	}))
+
 	var userQuota int
 	if !isSubscriptionBilling {
 		var err error
@@ -215,6 +223,8 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 			cacheRatio, _ := ratio_setting.GetCacheRatio(modelName)
 			return cacheRatio
 		}),
+		ImageRatio:      imageRatio.InexactFloat64(),
+		ImageTokens:     usage.InputTokenDetails.ImageTokens,
 		CachedTokens:    usage.InputTokenDetails.CachedTokens,
 		HasFrozenRatios: relayInfo.PriceData.RatiosFrozen,
 	}
@@ -294,6 +304,13 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	audioCompletionRatio := decimal.NewFromFloat(pickRatio(frozenRatios, relayInfo.PriceData.AudioCompletionRatio, func() float64 {
 		return ratio_setting.GetAudioCompletionRatio(relayInfo.OriginModelName)
 	}))
+	// 与 PreWssConsumeQuota 同源：逐 turn 直扣已按冻结图像倍率计价，终态若丢弃
+	// 图像 token，delta 会把已计入的金额退回去（或漏扣）。0 是合法倍率，
+	// 存在性只看 RatiosFrozen。
+	imageRatio := pickRatio(frozenRatios, relayInfo.PriceData.ImageRatio, func() float64 {
+		imageRatio, _ := ratio_setting.GetImageRatio(relayInfo.OriginModelName)
+		return imageRatio
+	})
 
 	modelRatio := relayInfo.PriceData.ModelRatio
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
@@ -321,6 +338,8 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 			cacheRatio, _ := ratio_setting.GetCacheRatio(relayInfo.OriginModelName)
 			return cacheRatio
 		}),
+		ImageRatio:      imageRatio,
+		ImageTokens:     usage.InputTokenDetails.ImageTokens,
 		CachedTokens:    usage.InputTokenDetails.CachedTokens,
 		HasFrozenRatios: relayInfo.PriceData.RatiosFrozen,
 	}
@@ -337,6 +356,12 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 			modelRatio, completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), groupRatio)
 	} else {
 		logContent = fmt.Sprintf("模型价格 %.2f，分组倍率 %.2f", modelPrice, groupRatio)
+	}
+	// 图像分项只在 ImageRatio 真正参与额度计算时写入：按次计费与分档表达式
+	// 分别按 ModelPrice 或 img/img_o 计价，日志写 ImageRatio 会与实际金额不符。
+	imageTokensCharged := !usePrice && !tieredOk && usage.InputTokenDetails.ImageTokens != 0
+	if imageTokensCharged {
+		logContent += fmt.Sprintf("，图像输入 %d tokens，图像倍率 %.2f", usage.InputTokenDetails.ImageTokens, imageRatio)
 	}
 
 	var usageStatsErr error
@@ -362,6 +387,12 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	}
 	other := GenerateWssOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+	if imageTokensCharged {
+		// 与文本、音频路径的日志键一致：image_output 表示进入计费的输入图像 token。
+		other["image"] = true
+		other["image_ratio"] = imageRatio
+		other["image_output"] = usage.InputTokenDetails.ImageTokens
+	}
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
