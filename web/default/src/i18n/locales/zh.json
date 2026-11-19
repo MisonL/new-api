@@ -3243,6 +3243,7 @@
     "Reset email sent, please check your inbox": "重置邮件已发送，请检查您的收件箱",
     "Reset failed": "重置失败",
     "Reset Passkey": "重置 Passkey",
+    "Are you sure you want to delete \"{{name}}\"? This action cannot be undone.": "确定要删除 \"{{name}}\" 吗？此操作无法撤销。",
     "Reset Passkey for {{username}}?": "重置 {{username}} 的 Passkey？该用户需要重新注册 Passkey 才能继续使用免密登录。",
     "Reset 2FA for {{username}}?": "重置 {{username}} 的 2FA？该用户需要重新设置 2FA 才能继续使用。",
     "Reset password": "重置密码",

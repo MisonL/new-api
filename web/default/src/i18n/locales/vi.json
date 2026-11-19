@@ -3243,6 +3243,7 @@
     "Reset email sent, please check your inbox": "Email đặt lại đã được gửi, vui lòng kiểm tra hộp thư đến",
     "Reset failed": "Đặt lại thất bại",
     "Reset Passkey": "Đặt lại Khóa truy cập",
+    "Are you sure you want to delete \"{{name}}\"? This action cannot be undone.": "Bạn có chắc muốn xóa \"{{name}}\"? Thao tác này không thể hoàn tác.",
     "Reset Passkey for {{username}}?": "Đặt lại Khóa truy cập cho {{username}}? Người dùng sẽ cần đăng ký Khóa truy cập mới trước khi dùng đăng nhập không mật khẩu.",
     "Reset 2FA for {{username}}?": "Đặt lại 2FA cho {{username}}? Người dùng phải thiết lập lại 2FA để tiếp tục sử dụng.",
     "Reset password": "Đặt lại mật khẩu",

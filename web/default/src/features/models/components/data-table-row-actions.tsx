@@ -108,8 +108,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           open={deleteConfirmOpen}
           onOpenChange={setDeleteConfirmOpen}
           title={t('Delete Model')}
-          desc={`Are you sure you want to delete "${model.model_name}"? This action cannot be undone.`}
-          confirmText='Delete'
+          desc={t('Are you sure you want to delete "{{name}}"? This action cannot be undone.', {
+            name: model.model_name,
+          })}
+          confirmText={t('Delete')}
           destructive
           isLoading={isDeleting}
           handleConfirm={async () => {

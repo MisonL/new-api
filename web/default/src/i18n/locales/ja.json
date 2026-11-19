@@ -3243,6 +3243,7 @@
     "Reset email sent, please check your inbox": "リセットメールを送信しました、受信箱を確認してください",
     "Reset failed": "リセット失敗",
     "Reset Passkey": "Passkeyリセット",
+    "Are you sure you want to delete \"{{name}}\"? This action cannot be undone.": "「{{name}}」を削除しますか？この操作は元に戻せません。",
     "Reset Passkey for {{username}}?": "{{username}} の Passkey をリセットしますか？パスワードレスログインを使うには再登録が必要です。",
     "Reset 2FA for {{username}}?": "{{username}} の 2FA をリセットしますか？引き続き使うには再設定が必要です。",
     "Reset password": "パスワードをリセット",
