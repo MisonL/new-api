@@ -24,6 +24,9 @@ export async function getUsers(
   const res = await api.get('/api/user/', {
     // 状态/角色/分组筛选由服务端执行，分页总数才与筛选一致。
     params: { status, role, group, p, page_size },
+    // axios 默认把数组序列化成 status[]=1&status[]=2，Go 的 c.QueryArray
+    // 只认重复键 status=1&status=2；indexes: null 走后者。
+    paramsSerializer: { indexes: null },
   })
   return res.data
 }
@@ -40,6 +43,7 @@ export async function searchUsers(
     // 手拼查询串会让搜索条件被截断或改写。status/role 是数组，同样交给
     // axios 序列化。
     params: { keyword, group, status, role, p, page_size },
+    paramsSerializer: { indexes: null },
   })
   return res.data
 }
