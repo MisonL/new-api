@@ -3243,6 +3243,8 @@
     "Reset email sent, please check your inbox": "重置邮件已发送，请检查您的收件箱",
     "Reset failed": "重置失败",
     "Reset Passkey": "重置 Passkey",
+    "Reset Passkey for {{username}}?": "重置 {{username}} 的 Passkey？该用户需要重新注册 Passkey 才能继续使用免密登录。",
+    "Reset 2FA for {{username}}?": "重置 {{username}} 的 2FA？该用户需要重新设置 2FA 才能继续使用。",
     "Reset password": "重置密码",
     "Reset Period": "重置周期",
     "Reset ratios": "重置比例",

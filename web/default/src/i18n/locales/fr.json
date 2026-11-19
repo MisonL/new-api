@@ -3243,6 +3243,8 @@
     "Reset email sent, please check your inbox": "Email de réinitialisation envoyé, veuillez vérifier votre boîte de réception",
     "Reset failed": "Échec de la réinitialisation",
     "Reset Passkey": "Réinitialiser le Passkey",
+    "Reset Passkey for {{username}}?": "Réinitialiser le Passkey de {{username}} ? L'utilisateur devra enregistrer un nouveau Passkey avant de pouvoir utiliser la connexion sans mot de passe.",
+    "Reset 2FA for {{username}}?": "Réinitialiser la 2FA de {{username}} ? L'utilisateur devra reconfigurer la 2FA pour continuer à l'utiliser.",
     "Reset password": "Réinitialiser le mot de passe",
     "Reset Period": "Période de réinitialisation",
     "Reset ratios": "Réinitialiser les ratios",

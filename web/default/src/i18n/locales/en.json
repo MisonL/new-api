@@ -3243,6 +3243,8 @@
     "Reset email sent, please check your inbox": "Reset email sent, please check your inbox",
     "Reset failed": "Reset failed",
     "Reset Passkey": "Reset Passkey",
+    "Reset Passkey for {{username}}?": "Reset Passkey for {{username}}? The user will need to register a new Passkey before using passwordless login.",
+    "Reset 2FA for {{username}}?": "Reset 2FA for {{username}}? The user must set up 2FA again to continue using it.",
     "Reset password": "Reset password",
     "Reset Period": "Reset Period",
     "Reset ratios": "Reset ratios",

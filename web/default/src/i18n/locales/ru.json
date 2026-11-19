@@ -3243,6 +3243,8 @@
     "Reset email sent, please check your inbox": "Письмо для сброса отправлено, проверьте входящие",
     "Reset failed": "Ошибка сброса",
     "Reset Passkey": "Сброс Passkey",
+    "Reset Passkey for {{username}}?": "Сбросить Passkey для {{username}}? Пользователю потребуется заново зарегистрировать Passkey, чтобы использовать вход без пароля.",
+    "Reset 2FA for {{username}}?": "Сбросить 2FA для {{username}}? Пользователю потребуется заново настроить 2FA.",
     "Reset password": "Сбросить пароль",
     "Reset Period": "Период сброса",
     "Reset ratios": "Сбросить соотношения",
