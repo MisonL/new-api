@@ -839,3 +839,45 @@ healthy、restart 0、`/api/status` 200、迁移 `main in 1.282s` 无报错。St
 | 容器健康 | `healthy`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 4.407s`、`main-log-cleanup in 4ms`，无 panic/fatal |
+
+## 15. 第十二轮：把第 14 节记录的可优化项落地（2026-11-19）
+
+用户要求「能优化的全都优化好」。本轮把第 14.3「复核后记录未修」中可独立完成的条目逐条实现，每个修复单独
+提交；同批做了两次全文复核（第一版公告 id 修复依赖组件状态，刷新后失效，已追加持久化提交）。
+
+### 15.1 已确认并修复（7 个提交）
+
+| 提交 | 结论 |
+| --- | --- |
+| `1d9e179f2` | 流式 P2：`strings.TrimSpace` 不去 UTF-8 BOM，上游首帧带 BOM 时 `data:` 前缀判定失败，整帧被静默丢弃；只有一帧时响应为空。扫描器按行剥离 BOM。用例两帧 + `[DONE]`，反向验证删除剥离语句后只送达 1 帧。 |
+| `5c63eca03` | 前端 P2：models/keys/channels/redemptions/users 五个表未设 `getRowId`，行 id 回落为页内索引；服务端分页翻页后同索引行继承上一页选中态，批量操作作用到错误行。按实体主键设置 `getRowId`；渠道标签聚合行用 `tag:<tag>` 前缀区分。 |
+| `44f4d358a` | 前端 P2：models/redemptions/subscriptions/deployments 列表的 `queryFn` 不检查 `success`，业务失败渲染成「没有数据」空态。改为抛出并渲染 `TableError`（桌面）与 `ErrorState`（移动端，带重试）；补四条文案的六语言翻译，i18n 覆盖门禁通过。 |
+| `7fde546ed` | 前端 P2：`/api/pricing` 的 `['pricing']` 查询（staleTime 5 分钟）没有任何失效点。保存比率/价格/分组/计费配置时统一失效 `['pricing']`；分组键额外失效密钥表单的 `['user-groups']`/`['user-self-groups']`；重置倍率与上游价格同步也补上。 |
+| `ee4406377` | 前端 P2：公告新增用「现有最大 id + 1」，删除末尾条目后新增会复用已删除 id；已读状态按 `id:<n>` 记录，新公告被判为已读。抽出 `allocateAnnouncementId(watermark, ids)`，单测 4 条。 |
+| `dcd3c5ec9` | 上一提交的自我复核修正：水位只在组件状态里，刷新页面后回落到列表最大值，已删除 id 仍会被复用。水位改存 localStorage，存储不可用时静默退回内存水位；单测扩到 8 条（含重载续用、损坏值、不可用存储）。 |
+| `a6ffd807d` | 计费 P2：Realtime GA 把 `response.audio.delta` / `response.audio_transcript.delta` 改名为 `response.output_audio.delta` / `response.output_audio_transcript.delta`，`CountTokenRealtime` 只认 beta 命名，GA 事件计数得 0；`response.done` 缺 usage 时按 0 结算并退还全部预扣。两种命名都认，并在日志脱敏事件名单补两个 GA 名称。 |
+
+### 15.2 验证记录（2026-11-19）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./relay/helper -run TestStreamScannerHandler_StripsLeadingBOM -count=1` | 通过；删除剥离语句后失败（actual 1，expected 2） |
+| `go test ./service -run TestCountTokenRealtimeCountsGAAudioDeltaEvents -count=1` | 通过；只保留 beta 命名后失败（audioTokens=0） |
+| `go test ./service ./dto ./common -count=1` | 全部 ok（service 28.9s） |
+| `go test ./... -count=1`（HEAD `dcd3c5ec9`） | 退出码 0，68 个测试包 ok，0 FAIL；MySQL/PG 真库用例照旧跳过 |
+| `bun test src/features/system-settings/content/announcement-id.test.ts` | 8 pass；「删除末尾后新增」在旧实现下得到 3，新实现得到 4 |
+| `bun run typecheck` | 退出 0 |
+| `bun run lint` | 退出 0，0 error / 22 warning（与基线一致） |
+| `node ../scripts/i18nDefaultCoverageGate.mjs` | 通过：3802 个字面量键 × 6 个语言文件 |
+
+### 15.3 复核后仍未修（需要产品决策或跨链路改造）
+
+1. **SSE 多行 `data:` 事件**：`scanStreamLines` 按 LF 逐行回调、不按空行组帧。要在共享扫描器里组帧，必须同时改全部流式路径对「一帧 = 一行」的假设（`receivedResponseCount` 计数、`[DONE]` 判定、各渠道 dataHandler 的 JSON 解析），影响面大于单点修复，单独任务处理。
+2. **表格 `getRowId` 的渠道子行**：标签聚合行的子行 id 由父行 id 派生，跨页稳定；但聚合模式下子行本身的 `getSubRows` 依赖当前页数据，跨页选中恢复仍受服务端分页限制，需与分页策略一起设计。
+3. **音频路径图像 token 与 `OtherRatios`**：`PostAudioConsumeQuota` 仍未把 `ImageTokens` 纳入计价。该路径的 `usage` 在混合图像/音频时跨度为两种计费口径，需先确认上游是否真会同时回报，已在独立分支复核，不在本轮结论内。
+4. **`a4369d022` 的教训**：上一轮「修复」实为误读代码引发的回归（第 14 节 `c55737a17` 已纠正）。同类「换算层级」判断必须以运行时代码路径为准，不能只看字段名。
+
+### 15.4 覆盖边界
+
+- 前端改动只做 `tsc -b`、eslint 与纯函数单测；表格行选择、错误态、缓存失效未在真实浏览器走完整交互。
+- BOM 修复只覆盖共享扫描器（`relay/helper`）；cloudflare/cohere/tencent/coze/zhipu 等自建 `bufio.Scanner` 的渠道未同步。
