@@ -1066,6 +1066,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Other:            other,
 	})
 	if recordSample := perfmetrics.CaptureRelaySample(relayInfo, true, int64(summary.CompletionTokens)); recordSample != nil {
-		gopool.Go(recordSample)
+		releasePendingSample := perfmetrics.BeginPendingSample()
+		gopool.Go(func() {
+			defer releasePendingSample()
+			recordSample()
+		})
 	}
 }

@@ -23,6 +23,37 @@ func Init() {
 	go flushLoop()
 }
 
+// pendingSamples 追踪已调度但尚未执行的性能样本。样本经 gopool 异步执行，
+// 进程关闭时已调度未执行的样本没有任何落盘机会；关闭流程用 WaitPending
+// 等待它们执行完后再 FlushAll。
+var pendingSamples sync.WaitGroup
+
+// BeginPendingSample 标记一个已调度的样本，返回的 release 必须在样本执行
+// 结束时调用（典型用法是 defer）。
+func BeginPendingSample() func() {
+	pendingSamples.Add(1)
+	return pendingSamples.Done
+}
+
+// WaitPending 等待已调度的样本全部执行完，最多等 timeout；返回是否已排空。
+func WaitPending(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		pendingSamples.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		<-done
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
 type recordDependencies struct {
 	setting      perf_metrics_setting.PerfMetricsSetting
 	redisEnabled bool

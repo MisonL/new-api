@@ -594,7 +594,11 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		Other:            other,
 	})
 	if recordSample := perfmetrics.CaptureRelaySample(relayInfo, true, int64(usage.CompletionTokens)); recordSample != nil {
-		gopool.Go(recordSample)
+		releasePendingSample := perfmetrics.BeginPendingSample()
+		gopool.Go(func() {
+			defer releasePendingSample()
+			recordSample()
+		})
 	}
 }
 

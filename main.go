@@ -296,8 +296,11 @@ func main() {
 		model.SaveQuotaDataCacheWithContext(flushCtx)
 		flushCancel()
 	}
-	// 性能样本只按桶落盘，定时循环也只落已完成的桶：关闭时当前桶没有下一次
-	// 机会，不在这里补一次就是每次重启丢掉一个刷盘周期的样本。
+	// 性能样本经 gopool 异步记录：先等已调度的样本执行完，再补刷当前桶。
+	// 定时循环只落已完成的桶，关闭时当前桶没有下一次机会。
+	if !perfmetrics.WaitPending(10 * time.Second) {
+		common.SysError("perf metrics: pending relay samples still running at shutdown; flushing what is already recorded")
+	}
 	perfmetrics.FlushAll()
 	common.SysLog("server exited")
 }

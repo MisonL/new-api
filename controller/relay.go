@@ -503,7 +503,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	if newAPIError != nil {
 		if recordSample := perfmetrics.CaptureRelaySample(relayInfo, false, 0); recordSample != nil {
-			gopool.Go(recordSample)
+			releasePendingSample := perfmetrics.BeginPendingSample()
+			gopool.Go(func() {
+				defer releasePendingSample()
+				recordSample()
+			})
 		}
 	}
 }
