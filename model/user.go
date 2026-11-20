@@ -1210,19 +1210,19 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 	if quota < 0 {
 		return errors.New("quota 不能为负数！")
 	}
-	if common.RedisEnabled {
-		gopool.Go(func() {
-			err := cacheIncrUserQuota(id, int64(quota))
-			if err != nil {
-				common.SysLog("failed to increase user quota: " + err.Error())
-			}
-		})
-	}
 	if !db && common.BatchUpdateEnabled {
+		// 批量模式：数据库写入延迟到 flush，缓存必须立即反映增量。
+		cacheAdjustUserQuotaAsync(id, quota)
 		addNewRecord(BatchUpdateTypeUserQuota, id, quota)
 		return nil
 	}
-	return increaseUserQuota(id, quota)
+	// 先写库、成功后再动缓存：反过来时若写库失败，缓存会多出一笔永不落库
+	// 的额度，用户据此继续消费，DB 余额可被扣成负数。
+	if err := increaseUserQuota(id, quota); err != nil {
+		return err
+	}
+	cacheAdjustUserQuotaAsync(id, quota)
+	return nil
 }
 
 func increaseUserQuota(id int, quota int) (err error) {
@@ -1237,19 +1237,31 @@ func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 	if quota < 0 {
 		return errors.New("quota 不能为负数！")
 	}
-	if common.RedisEnabled {
-		gopool.Go(func() {
-			err := cacheDecrUserQuota(id, int64(quota))
-			if err != nil {
-				common.SysLog("failed to decrease user quota: " + err.Error())
-			}
-		})
-	}
 	if !db && common.BatchUpdateEnabled {
+		cacheAdjustUserQuotaAsync(id, -quota)
 		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
 		return nil
 	}
-	return decreaseUserQuota(id, quota)
+	// 同 IncreaseUserQuota：先写库，成功后再动缓存，避免写库失败时缓存被误扣、
+	// 用户被误判为额度不足。
+	if err := decreaseUserQuota(id, quota); err != nil {
+		return err
+	}
+	cacheAdjustUserQuotaAsync(id, -quota)
+	return nil
+}
+
+// cacheAdjustUserQuotaAsync 异步把额度增量写进用户缓存。仅在数据库写入成功后
+// 调用（批量更新模式除外，其落库被延迟）。
+func cacheAdjustUserQuotaAsync(id int, delta int) {
+	if !common.RedisEnabled {
+		return
+	}
+	gopool.Go(func() {
+		if err := cacheIncrUserQuota(id, int64(delta)); err != nil {
+			common.SysLog("failed to adjust user quota cache: " + err.Error())
+		}
+	})
 }
 
 func decreaseUserQuota(id int, quota int) (err error) {
