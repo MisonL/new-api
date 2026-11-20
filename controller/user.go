@@ -245,7 +245,12 @@ func Register(c *gin.Context) {
 		lockKeys = append(lockKeys, "register:email:"+strings.ToLower(user.Email))
 	}
 	affCode := user.AffCode // this code is the inviter's code, not the user's own code
-	inviterId, _ := model.GetUserIdByAffCode(affCode)
+	inviterId, err := model.ResolveInviterIdByAffCode(affCode)
+	if err != nil {
+		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+		common.SysLog("failed to resolve affiliate code: " + err.Error())
+		return
+	}
 	registerErr := common.WithKeyLocks(c.Request.Context(), lockKeys, registerIdentityLockTimeout, registerIdentityLockTTL, func() error {
 		exist, err := model.CheckUserExistOrDeleted(user.Username, user.Email)
 		if err != nil {

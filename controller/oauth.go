@@ -517,14 +517,17 @@ func findOrCreateOAuthUserWithOptions(c *gin.Context, provider oauth.Provider, o
 	}
 	user.Status = common.UserStatusEnabled
 
-	// Handle affiliate code
-	inviterId := 0
-	if strings.TrimSpace(options.AffiliateCode) != "" {
-		inviterId, _ = model.GetUserIdByAffCode(strings.TrimSpace(options.AffiliateCode))
-	} else if affCode, ok := session.Get("aff").(string); ok {
-		if normalizedAffCode := strings.TrimSpace(affCode); normalizedAffCode != "" {
-			inviterId, _ = model.GetUserIdByAffCode(normalizedAffCode)
+	// Handle affiliate code. A database failure must abort registration:
+	// silently dropping the invitation would lose both parties' rewards.
+	affiliateCode := strings.TrimSpace(options.AffiliateCode)
+	if affiliateCode == "" {
+		if affCode, ok := session.Get("aff").(string); ok {
+			affiliateCode = strings.TrimSpace(affCode)
 		}
+	}
+	inviterId, err := model.ResolveInviterIdByAffCode(affiliateCode)
+	if err != nil {
+		return nil, err
 	}
 
 	// Use transaction to ensure user creation and OAuth binding are atomic

@@ -379,6 +379,25 @@ func GetUserIdentityById(id int) (*User, error) {
 	return &user, err
 }
 
+// ResolveInviterIdByAffCode 把注册请求里的邀请码解析为邀请人 ID。空码和
+// 查不到对应账号的码都表示「不带邀请人注册」，返回 (0, nil)；数据库故障
+// 必须如实返回错误——一次读抖动若被当成「无效邀请码」，注册会静默丢掉
+// 邀请关系与双方奖励，且没有任何补发路径。
+func ResolveInviterIdByAffCode(affCode string) (int, error) {
+	affCode = strings.TrimSpace(affCode)
+	if affCode == "" {
+		return 0, nil
+	}
+	inviterId, err := GetUserIdByAffCode(affCode)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return inviterId, nil
+}
+
 func GetUserIdByAffCode(affCode string) (int, error) {
 	if affCode == "" {
 		return 0, errors.New("affCode 为空！")
