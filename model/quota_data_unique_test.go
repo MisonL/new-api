@@ -58,14 +58,12 @@ func TestQuotaDataUniqueMigrationMergesExistingDuplicates(t *testing.T) {
 
 // 刷新缓存时同一个桶再次出现必须走 upsert，而不是新建第二行。
 func TestSaveQuotaDataCacheUpsertsBucket(t *testing.T) {
-	db := openTestDB(t, &QuotaData{})
+	db := openTestDB(t, &QuotaData{}, &QuotaDataFlushBatch{})
 	previousDB := DB
 	DB = db
 	t.Cleanup(func() {
 		DB = previousDB
-		CacheQuotaDataLock.Lock()
-		CacheQuotaData = map[quotaDataBucketKey]*QuotaData{}
-		CacheQuotaDataLock.Unlock()
+		resetQuotaDataFlushState()
 	})
 	require.NoError(t, migrateQuotaDataUniqueIndex())
 

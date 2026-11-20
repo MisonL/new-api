@@ -120,6 +120,35 @@ func UpdateQuotaData() {
 var CacheQuotaData = make(map[quotaDataBucketKey]*QuotaData)
 var CacheQuotaDataLock = sync.Mutex{}
 
+// QuotaDataFlushBatch 记录一次看板刷盘批次是否已经提交。
+//
+// 刷盘是 SQL 层加法，写请求可能已经在数据库提交成功、客户端却只收到错误
+// （连接中断、超时丢应答）。按旧逻辑这些条目会留在缓存里，下次重试把同一
+// 笔用量再累加一遍。每次刷盘带一个唯一批次号，批号行与累加在同一事务里
+// 写入：重试时批号已存在说明该批已经提交过，直接跳过累加。
+type QuotaDataFlushBatch struct {
+	Id        string `json:"id" gorm:"primaryKey;size:64"`
+	CreatedAt int64  `json:"created_at" gorm:"bigint;index:idx_qdfb_created_at"`
+}
+
+// quotaDataFlushBatch 是待提交的一批桶增量。entries 在入批时从缓存整体
+// 摘出，重试期间新产生的用量继续积累在 CacheQuotaData 里，互不干扰。
+type quotaDataFlushBatch struct {
+	id      string
+	entries map[quotaDataBucketKey]*QuotaData
+}
+
+const (
+	// 批号行只需覆盖紧随其后的重试窗口；进程重启后待重试批次本就不存在。
+	quotaDataFlushBatchRetention       = 7 * 24 * time.Hour
+	quotaDataFlushBatchCleanupInterval = time.Hour
+)
+
+var (
+	pendingQuotaDataFlushes      []*quotaDataFlushBatch
+	lastQuotaDataFlushBatchCleanup time.Time
+)
+
 // quotaDataBucketKey 用小时桶的四个维度直接做 map key。此前用连字符拼成
 // 字符串：用户 foo-bar 的模型 baz 与用户 foo 的模型 bar-baz 生成同一个键，
 // 同一刷盘窗口内两笔用量会被并进同一个桶，总额虽在，模型与用户名维度记错。
@@ -179,31 +208,94 @@ func SaveQuotaDataCacheWithContext(ctx context.Context) {
 	}
 	CacheQuotaDataLock.Lock()
 	defer CacheQuotaDataLock.Unlock()
-	size := len(CacheQuotaData)
-	if size == 0 {
+	if batch := takeQuotaDataFlushBatchLocked(); batch != nil {
+		pendingQuotaDataFlushes = append(pendingQuotaDataFlushes, batch)
+	}
+	if len(pendingQuotaDataFlushes) == 0 {
 		return
 	}
-	saved := make(map[quotaDataBucketKey]*QuotaData, size)
-	for key, quotaData := range CacheQuotaData {
-		// 直接 upsert：先查再插在两个进程同时刷同一个小时桶时都会查不到行、
-		// 都执行 INSERT，落出两行重复聚合；此后 UPDATE 同时命中两行，看板
-		// 数值翻倍。唯一索引 (user_id, username, model_name, created_at) 兜底，
-		// 冲突时在 SQL 层累加增量。
-		if err := upsertQuotaDataWithContext(ctx, quotaData); err != nil {
+	savedEntries := 0
+	failedEntries := 0
+	kept := pendingQuotaDataFlushes[:0]
+	for _, batch := range pendingQuotaDataFlushes {
+		if err := flushQuotaDataBatchWithContext(ctx, batch); err != nil {
 			common.SysLog(fmt.Sprintf("保存数据看板数据失败（保留待重试）: %s", err))
+			kept = append(kept, batch)
+			failedEntries += len(batch.entries)
 			continue
 		}
-		saved[key] = quotaData
+		savedEntries += len(batch.entries)
 	}
-	for key := range saved {
-		delete(CacheQuotaData, key)
+	pendingQuotaDataFlushes = kept
+	if len(kept) == 0 {
+		cleanupQuotaDataFlushBatches(ctx)
 	}
-	failed := size - len(saved)
-	if failed > 0 {
-		common.SysLog(fmt.Sprintf("保存数据看板数据部分失败：成功 %d 条，待重试 %d 条", len(saved), failed))
+	if failedEntries > 0 {
+		common.SysLog(fmt.Sprintf("保存数据看板数据部分失败：成功 %d 条，待重试 %d 条", savedEntries, failedEntries))
 		return
 	}
-	common.SysLog(fmt.Sprintf("保存数据看板数据成功，共保存%d条数据", size))
+	common.SysLog(fmt.Sprintf("保存数据看板数据成功，共保存%d条数据", savedEntries))
+}
+
+// takeQuotaDataFlushBatchLocked 把当前缓存整体摘成一批待提交增量，并分配
+// 批次号。调用方必须持有 CacheQuotaDataLock。
+func takeQuotaDataFlushBatchLocked() *quotaDataFlushBatch {
+	if len(CacheQuotaData) == 0 {
+		return nil
+	}
+	entries := make(map[quotaDataBucketKey]*QuotaData, len(CacheQuotaData))
+	for key, quotaData := range CacheQuotaData {
+		entries[key] = quotaData
+	}
+	CacheQuotaData = make(map[quotaDataBucketKey]*QuotaData)
+	return &quotaDataFlushBatch{id: common.GetUUID(), entries: entries}
+}
+
+// flushQuotaDataBatchWithContext 在一个事务里写入批次号和全部桶增量。
+// 事务提交与应答之间仍可能丢失回执，但批号行与累加同时提交，重试时靠
+// 批号已存在判定「这批已经应用过」，不会重复累加。
+func flushQuotaDataBatchWithContext(ctx context.Context, batch *quotaDataFlushBatch) error {
+	if batch == nil || len(batch.entries) == 0 {
+		return nil
+	}
+	db := DB
+	if ctx != nil {
+		db = db.WithContext(ctx)
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		marker := &QuotaDataFlushBatch{Id: batch.id, CreatedAt: time.Now().Unix()}
+		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(marker)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return nil
+		}
+		for _, quotaData := range batch.entries {
+			if err := upsertQuotaDataTx(tx, quotaData); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// cleanupQuotaDataFlushBatches 清掉过期批号行。批号只在紧随其后的重试窗口
+// 内有用；保留期远大于任何在途重试。调用方持有缓存锁，多实例各自清理
+// 自己的批号行不会互相影响。
+func cleanupQuotaDataFlushBatches(ctx context.Context) {
+	if !lastQuotaDataFlushBatchCleanup.IsZero() && time.Since(lastQuotaDataFlushBatchCleanup) < quotaDataFlushBatchCleanupInterval {
+		return
+	}
+	lastQuotaDataFlushBatchCleanup = time.Now()
+	cutoff := time.Now().Add(-quotaDataFlushBatchRetention).Unix()
+	db := DB
+	if ctx != nil {
+		db = db.WithContext(ctx)
+	}
+	if err := db.Where("created_at < ?", cutoff).Delete(&QuotaDataFlushBatch{}).Error; err != nil {
+		common.SysLog(fmt.Sprintf("清理看板刷盘批次记录失败: %s", err))
+	}
 }
 
 // upsertQuotaData inserts one hourly bucket or, when the bucket row already
@@ -222,7 +314,11 @@ func upsertQuotaDataWithContext(ctx context.Context, quotaData *QuotaData) error
 	if ctx != nil {
 		db = db.WithContext(ctx)
 	}
-	return db.Clauses(clause.OnConflict{
+	return upsertQuotaDataTx(db, quotaData)
+}
+
+func upsertQuotaDataTx(tx *gorm.DB, quotaData *QuotaData) error {
+	return tx.Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: "user_id"},
 			{Name: "username"},

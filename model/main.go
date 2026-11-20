@@ -719,6 +719,7 @@ var autoMigrateModels = []interface{}{
 	&CustomOAuthProvider{},
 	&UserOAuthBinding{},
 	&PerfMetric{},
+	&QuotaDataFlushBatch{},
 }
 
 func migrateDB() error {
