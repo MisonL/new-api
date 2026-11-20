@@ -910,7 +910,7 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 用户再次要求「本项目还有其他问题吗」。本轮按计费结算、前端默认主题、中继协议转换三个方向并行审查，
 逐条独立复核后只保留能用代码路径或运行探针证明的问题，每个修复单独提交。
 
-### 16.1 已确认并修复（7 个提交）
+### 16.1 已确认并修复（8 个提交）
 
 | 提交 | 结论 |
 | --- | --- |
@@ -921,6 +921,7 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | `2f388b016` | 前端 P2：重置 Passkey / 重置 2FA 的确认按钮与说明、删除用户按钮是硬编码英文，中文界面显示英文。改走 `t()`，确认说明用 `{{username}}` 插值，补六语言文案，i18n 覆盖门禁 3804 键通过。 |
 | `836e6a7e5` | 前端 P1 + 后端：用户表格是服务端分页，但状态/角色/分组筛选只在已拉取的那一页内做，`pageCount` 按全量用户统计——筛选后页码仍按全量显示，翻页可能落到空页。新增 `model.UserListFilter` + `ListUsers`（Count 与取数同一组条件），`GET /api/user/` 与 `/api/user/search` 按 query 筛选；「已删除」与启用/禁用可 OR 合并；未筛选状态时保持旧行为（软删除用户仍出现在列表里）。前端请求带上筛选参数，移除客户端二次过滤。新增 `TestListUsersAppliesStatusRoleGroupFilters`，model/controller 测试通过。 |
 | `74c71f014` | 上一提交的自我复核修正：axios 默认把数组序列化成 `status[]=1&status[]=2`，Go 的 `c.QueryArray` 只认重复键 `status=1&status=2`，筛选参数永远收不到。改用 `paramsSerializer.indexes = null`。 |
+| `cbaaf0e37` | 同属 2f388b016 的清理：模型与渠道删除确认弹窗的按钮（Delete）与说明（Are you sure you want to delete "{{name}}"? ...）、预填组管理弹窗的 Deleting.../Delete 仍硬编码英文。改走 `t()`，补六语言文案，i18n 覆盖门禁 3805 键通过。 |
 
 ### 16.2 验证记录（2026-11-20）
 
@@ -950,3 +951,66 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 - 前端改动只做 `tsc -b`、eslint 与纯函数单测；用户表格的服务端筛选、缓存失效未在真实浏览器走完整交互。
 - 中继与计费改动用构造的上游响应体做回归，未对真实上游（OpenAI 图像接口、Gemini、兼容层代理）做联调。
 - 用户列表筛选的跨库行为只在 SQLite 上验证；`status IN ?` / `role IN ?` / `deleted_at IS NULL` 均为方言无关的 gorm 条件，MySQL/PostgreSQL 未实跑。
+
+## 17. 第十四轮：结算后重放、日志分项一致性、并发回退与 2FA fail-open（2026-11-20）
+
+用户再次要求继续找本项目的真实问题。本轮从计费会话生命期、日志与实际计费口径一致性、后台设置写入并发三个方向
+审查，逐条独立复核；每项探针都在修复前先确认可复现，修复后转绿，并对关键项做反向验证（把修复改回去，用例必须失败）。
+
+### 17.1 已确认并修复（9 个提交，7 项修复；其中两项的探针单独成提交）
+
+| 提交 | 结论 |
+| --- | --- |
+| `95b45a4a8` | 计费 P1：上游在响应体或流里回报 usage 之后才失败时，`settleUsageAfterResponseError` 已按该 usage 结算；控制器随后换渠道重试，重放那次既不再预扣（会话已存在）也无法再结算（`Settle` 已 settled 直接早退），成功那次一分不扣而消费日志照记额度。`BillingSettler` 增加 `IsSettled()`，结算落定后在上下文打标，`shouldRetry` 见到即停。探针：Dify 双上游（首渠道只发 error 事件、次渠道完整成功流），修复前第二渠道被调用、日志记 5250 而钱包只扣 338；修复后 `firstCalls==1`、`secondCalls==0`。 |
+| `2cee61deb` | 日志 P2：文本结算路径无条件写 `image/image_ratio/image_output`，而按次计费（`UsePrice`）与分档表达式分别按 `ModelPrice` 或表达式变量计价，`ImageRatio` 不参与金额，日志与实际扣费对不上。WSS 与音频路径早有同一门控（`imageTokensCharged`），文本路径补上。三个探针：按次 10000 配额、分档 1050 配额均不写分项；倍率计费 1210 配额保留分项。 |
+| `487844cd4` | 日志 P2：音频与 realtime 结算已按冻结 `CacheRatio` 折算命中缓存的文本输入，`GenerateWssOtherInfo`/`GenerateAudioOtherInfo` 却固定传 `cache_tokens=0/cache_ratio=0`，前台看不到缓存折扣依据、账单差额无法解释。结算时把 `CacheRatio` 解析一次，计价与日志共用；两个生成函数接收 `cacheRatio`，写出与计价同口径（上限为文本输入）的命中 token。探针：音频 3500、realtime 6080，日志 `cache_tokens` 与手算金额一致。 |
+| `716ffda46` + `499622d3c` | 并发 P1：`UpdateUserSetting` 与 `UpdateSubscriptionPreference` 是「读整行 → 改 setting → 整对象 `Update(false)` 写回」。两次读取之间管理员禁用或降权用户时，旧快照的 `Status/Role` 被一并写回并重新进缓存，管理操作被静默撤销。改走 `UpdateSettingOnly`（只写 setting 列，同一事务内递增 `schema_version` 重进缓存，与 `UpdateSelf` 的 sidebar/language 分支同源）。探针用 GORM Query after 回调在处理器的首次查询之后翻转 `status=禁用 / role=admin`，断言保存后仍为禁用与降级、偏好本身写入成功。 |
+| `8857955f2` + `26ddc4db8` | 安全 P1：`ValidateTOTPAndUpdateUsage` 与 `ValidateBackupCodeAndUpdateUsage` 在二次验证通过后要把「已用步进 / 已用时间」写回 `two_fas`；写库失败时旧代码只打日志、仍返回 `(true, nil)`。调用方据此放行登录而重放保护未落库：数据库写故障期间截获的 TOTP 码在有效期内可反复使用，备用码路径同理，且没有错误信号。改为把错误交给调用方、验证结果置 false。探针注入 `two_fas` Update 错误，两条路径修复前均 `Error expected but got nil`。 |
+| `78c8d1591` | 计费 P2：上游回报 cache creation 的 TTL 拆分（`ClaudeCacheCreation5mTokens/1hTokens`）时，只有 `UsageSemantic=anthropic` 分支按各自倍率计价；Bedrock Converse 与 Claude 转 OpenAI 响应都写 `UsageSemantic=openai`，1h 写入按 5m 倍率收，比 1h 倍率（2.0）少收 1.6 倍差价。改为拆分存在时一律按 TTL 倍率计价，无拆分维持原逻辑；历史日志修正工具 `pkg/pricingrepair` 同口径。探针：900 非缓存 + 60×1.25 + 40×2 = 1055，旧实现 1025。 |
+| `273d4f7be` | 上一提交的同类遗漏：分档表达式路径 `BuildTieredTokenParams` 与渠道测试预估 `calculateChannelTestStandardQuota` 也只在 `UsageSemantic=anthropic` 时读拆分，openai 语义下 1h 写入整体进 `cc` 变量、`cc1h` 恒 0。改为拆分存在且表达式引用 `cc1h` 时按拆分映射；表达式无 `cc1h` 时保持整笔进 `cc`（否则 1h token 无定价入口而漏计）。渠道测试预估改为拆分存在即按 TTL 倍率。探针：openai 语义 1055（旧 1025）；无 `cc1h` 变量时 `cc=100`、`P=900`。 |
+
+### 17.2 验证记录（2026-11-20）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./controller -run TestRelayDoesNotRetryChannelAfterUsageWasSettled -count=1` | 通过；去掉 `shouldRetry` 的结算标记短路后第二渠道被调用、钱包与日志金额不一致 |
+| `go test ./service -run 'TestPostTextConsumeQuotaOmitsImageLog\|TestPostTextConsumeQuotaKeepsImageLog' -count=1` | 三个探针通过（按次 / 分档不写分项，倍率计费保留分项） |
+| `go test ./service -run 'TestPostAudioConsumeQuotaLogsChargedCacheTokens\|TestPostWssConsumeQuotaLogsChargedCacheTokens' -count=1` | 通过；日志 `cache_tokens` 与手算金额同源 |
+| `go test ./controller -run 'TestUpdateUserSettingDoesNotRevertConcurrentStatusOrRole\|TestUpdateSubscriptionPreferenceDoesNotRevertConcurrentStatusOrRole' -count=1` | 通过；改回整对象 `Update(false)` 后 status 期望 2 实际 1 |
+| `go test ./model -run 'TestValidateTOTPAndUpdateUsage\|TestValidateBackupCodeAndUpdateUsage' -count=1` | 通过；把两条 `return true, nil` 改回去后两例都 `Error expected but got nil`（已做反向验证） |
+| `go test ./service -run TestPostTextConsumeQuotaPricesSplitCacheCreationUnderOpenAISemantic -count=1` | 通过；修复前钱包期望 998945 实际 998975（差 30 配额，即 1h 差价） |
+| `go test ./pkg/pricingrepair ./bin -count=1` | 通过；`pricingrepair` 新用例改回旧分支后实得 1025（期望 1055） |
+| `go test ./service -run TestBuildTieredTokenParams -count=1` | 全部通过（含既有 17 例）；拆分用例改回旧语义判断后 `cc` 期望 60 实际 100 |
+| `go test ./controller -run 'TestSettleTestQuota' -count=1` | 4 例通过；拆分用例改回旧实现后实得 1025（期望 1055） |
+| `go test ./controller ./model ./service ./relay/common ./relay/helper -count=1` | 全部 ok（controller 32.5s、model 17.7s、service 44.0s） |
+| `go test ./service -count=1` | ok 33.6s（拆分倍率修复后复跑） |
+| `node web/scripts/i18nDefaultCoverageGate.mjs` | 通过：3805 个字面量键 × 6 个语言文件 |
+
+### 17.3 复核后仍未修
+
+1. **用户额度缓存回填与充值删缓存的竞态**（第 2.8 节第 2 项仍成立）：miss 回源后的异步回填若发生在充值提交并删缓存之后，`HSETNX` 会用旧快照重建额度，最长 TTL 内余额读错。需要给回填加世代栅栏（与已修复的 `schema_version` 同思路，但要覆盖 `Quota` 这一增量字段），改动跨 `model/cache.go` 与充值链路，未在本轮做。
+2. **Bedrock 1h 缓存的端到端行为**：`converseClaudeUsage` 已解析 `CacheDetails` 的 5m/1h 拆分，本轮修复使其在 OpenAI 语义下也按 TTL 计价；但没有真实 Bedrock 账号，1h 缓存请求未联调，`CacheDetails` 缺失时回退为整笔按 `CacheCreationRatio` 只在单测覆盖。
+3. **`pendingFundingRollback` 在 `Settle` 成功后不冲销**：`Reserve` 中资金预扣成功但令牌预扣失败且回滚失败时，这笔 delta 记入 `pendingFundingRollback` 供 `Refund` 使用；若请求最终成功结算，`needsRefundLocked` 因 `settled` 优先不会再退它。当前不会造成重复退款，但将来若引入「结算后部分退款」路径，需要先明确这笔金额的归属。只记录，未改。
+4. **工具 / 图片 / Gemini 音频价无冻结快照**：`calculateTextToolCallSurcharge` 与 `GetGeminiInputAudioPricePerMillionTokens` 在结算时读实时配置，请求期间改价会让同一请求的前后台口径不一致。影响限于价格调整窗口内的在途请求，改动面覆盖工具定价与 Gemini 音频两条链路，单独任务处理。
+5. **`PostWssConsumeQuota` / `PostAudioConsumeQuota` 以 `TotalTokens==0` 整单清零**：realtime 与音频路径在 `usage.TotalTokens==0` 时把 quota 置 0 并退预扣。上游若只报分项 token 而不报 total，会整单免单。当前 OpenAI realtime 与 Gemini 音频都必报 total，属防御性分支；接入不报 total 的上游时需要同步改这里。
+
+### 17.4 覆盖边界
+
+- 结算后重放修复只覆盖 `settleUsageAfterResponseError` 这条按 usage 结算的路径；异步任务（`ForcePreConsume`）与任务轮询结算不走该分支，其重试语义未变。
+- 2FA fail-open 修复注入的是 GORM Update 回调错误，模拟数据库写故障；真实连接中断、超时、约束冲突的行为未逐一验证。
+- 缓存写入拆分倍率修复在 SQLite 上用构造 usage 验证；Bedrock 与 Claude 原生渠道的真实 1h 缓存响应未联调。
+- 并发回退修复用 GORM Query after 回调模拟「读到旧行之后管理员改库」，真实并发下的读写交错与时序未做压力测试。
+- 本轮没有前端改动，除 i18n 覆盖门禁外未跑 `bun run lint` / `bun run typecheck`。
+
+### 17.5 隔离开发环境部署（2026-11-20 08:35）
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `273d4f7be52c066ec1576ca9d9b4a09ab3ca58f6`，工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go` |
+| 镜像构建 | 仓库内临时 `Dockerfile.round13.tmp`（构建后删除），参数与第 14.5 节相同：各阶段透传 `http_proxy/https_proxy=http://host.docker.internal:7890`、运行阶段 apk 源临时切 `mirrors.aliyun.com` 装完还原，`GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct` |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `docker exec ... /new-api --build-info` | `version=v1.1.0`、`commit=273d4f7be52c066ec1576ca9d9b4a09ab3ca58f6-dirty`、`date=2026-11-20T00:31:58Z`；`-dirty` 来自其他会话的未跟踪 `setting/sensitive_test.go`，不含改动内容 |
+| 容器健康 | `Up (healthy)`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 2.32s`、`main-log-cleanup in 9ms`，无 panic/fatal |
+
