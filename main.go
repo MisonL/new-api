@@ -114,6 +114,10 @@ func main() {
 		if err != nil {
 			common.FatalLog("failed to parse CHANNEL_UPDATE_FREQUENCY: " + err.Error())
 		}
+		// 0/负数会让自动刷新变成无休眠紧循环，持续打上游余额接口。
+		if frequency <= 0 {
+			common.FatalLog(fmt.Sprintf("CHANNEL_UPDATE_FREQUENCY must be positive, got %d", frequency))
+		}
 		go controller.AutomaticallyUpdateChannels(frequency)
 	}
 

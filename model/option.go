@@ -554,7 +554,14 @@ func updateOptionMap(key string, value string) (err error) {
 		limit, _ := strconv.Atoi(value)
 		operation_setting.SetUpstreamRateLimitRetryLimit(limit)
 	case "DataExportInterval":
-		common.DataExportInterval, _ = strconv.Atoi(value)
+		// 刷盘间隔必须为正整数分钟：0/负数让 UpdateQuotaData 的 Sleep 立即
+		// 返回，变成持续持锁打数据库的紧循环；非数字被 Atoi 吞成 0 同理。
+		interval, parseErr := strconv.Atoi(strings.TrimSpace(value))
+		if parseErr != nil || interval <= 0 {
+			common.SysLog("invalid DataExportInterval ignored: " + value)
+			break
+		}
+		common.DataExportInterval = interval
 	case "DataExportDefaultTime":
 		common.DataExportDefaultTime = value
 	case "ModelRatio":
@@ -749,6 +756,14 @@ func validateOptionValue(key string, value string) error {
 	case "GlobalRateLimitAdminExemptEnabled":
 		_, err := operation_setting.NormalizeRateLimitAdminExempt(value)
 		return err
+	case "DataExportInterval":
+		// 在写库之前拒绝坏值：只靠 updateOptionMap 的兜底会让坏值持久化，
+		// 重启后仍被读回。
+		interval, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || interval <= 0 {
+			return errors.New("DataExportInterval 必须为正整数分钟")
+		}
+		return nil
 	case "ModelRatio", "ModelPrice", "CompletionRatio", "CacheRatio", "CreateCacheRatio",
 		"ImageRatio", "AudioRatio", "AudioCompletionRatio", "GroupRatio":
 		// These run before the DB write so a rejected payload never lands in the

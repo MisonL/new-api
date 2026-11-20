@@ -18,6 +18,16 @@ func GetEnvOrDefault(env string, defaultValue int) int {
 	return num
 }
 
+// NormalizePositiveSeconds 把非正的定时秒数兜回默认值并留痕：0/负数会让
+// 维护循环变成无休眠紧循环，持续全量重读数据库且没有错误提示。
+func NormalizePositiveSeconds(value int, fallback int, name string) int {
+	if value <= 0 {
+		SysLog(fmt.Sprintf("%s must be positive, got %d; falling back to %d", name, value, fallback))
+		return fallback
+	}
+	return value
+}
+
 // GetEnvOrDefaultAllowZero is GetEnvOrDefault with an explicit-zero channel: an
 // unset or unparsable variable yields defaultValue, while a parsed "0" is
 // returned as 0 so callers can give zero its own meaning (for example

@@ -118,7 +118,9 @@ func InitEnv() {
 	RequestInterval = time.Duration(requestInterval) * time.Second
 
 	// Initialize variables with GetEnvOrDefault
-	SyncFrequency = GetEnvOrDefault("SYNC_FREQUENCY", 60)
+	// 非正的同步间隔会让 SyncChannelCache/SyncOptions 变成无休眠紧循环
+	// （每秒全量重读 channels/abilities 与全部 options），兜回默认 60 秒。
+	SyncFrequency = NormalizePositiveSeconds(GetEnvOrDefault("SYNC_FREQUENCY", 60), 60, "SYNC_FREQUENCY")
 	BatchUpdateInterval = GetEnvOrDefault("BATCH_UPDATE_INTERVAL", 5)
 	RelayTimeout = GetEnvOrDefault("RELAY_TIMEOUT", 0)
 	RelayMaxIdleConns = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS", 500)
