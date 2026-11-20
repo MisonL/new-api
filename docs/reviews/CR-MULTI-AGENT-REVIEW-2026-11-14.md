@@ -1013,3 +1013,84 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | 容器健康 | `Up (healthy)`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 2.32s`、`main-log-cleanup in 9ms`，无 panic/fatal |
+
+## 18. 第十五轮：Codex 复审、流结束语义与模型创建/缓存（2026-11-20）
+
+用户要求继续找真实问题，并额外让 Codex 参与审查（`codex exec review --base cbaaf0e37`）。本轮并行跑了四条只读审查线
+（relay 流式转换、前端、认证中间件、model/pkg），加上 Codex 的结论，逐条独立复核：每个候选先读代码确认路径可达，
+再用探针复现（未修复时用例必须失败），修复后转绿，关键项把修复改回去做反向验证。
+
+### 18.1 已确认并修复（9 个提交，全部为独立修复）
+
+| 提交 | 结论 |
+| --- | --- |
+| `d3dcd3c70` | 计费 P1（Codex 提出）：上游只发 `error` 事件、没有回报任何 usage（`CountToken` 关闭时本地也不估算 token）就失败时，错误路径按 0 结算——预扣费整笔退还，失败渠道没有产生费用。但 `settleUsageAfterResponseError` 对「会话已 settled」一律打 `ContextKeyUsageSettledBeforeRelayError`，`shouldRetry` 据此禁止重试，客户端直接拿到 502，而下一个渠道完全可用。`BillingSession` 记录 `Settle` 落定的实际额度（`SettledQuota`），金额非 0 才禁止重放；金额为 0 说明预扣已退还，丢弃已 settled 的会话引用，让重试按正常路径重新预扣。探针：Dify 双上游，首个只发 error 事件且 usage 为零，修复前 `secondCalls==0`、客户端 502，修复后第二个渠道被调用、成功那次真正计费且钱包扣减与消费日志一致。 |
+| `ca85998db` | 崩溃 P1：智谱流式以 `meta:` 事件收尾；上游干净截断、没有 meta 时 `zhipuStreamHandler` 返回 nil usage 且无错误。`TextHelper` 的音频计费判定直接 `usage.(*dto.Usage).PromptTokensDetails` 解引用，typed nil 触发 panic，整条请求 500。改为先类型断言并判空；`PostTextConsumeQuota` 本就支持 nil（按估算 token 计费，不会把请求算成免费）。探针：智谱渠道只发数据帧即结束，修复前 panic 栈指向 `compatible_handler.go:210`，修复后 200、有内容、按估算 token 计费且钱包与日志一致。 |
+| `32581bbb9` | 中继 P2：腾讯流式 `scanner.Err()` 只记一行日志，随后照常 `RecordStreamEnd`、发送 `[DONE]` 并返回 nil 错误：客户端以为流正常完成，请求按成功计费，渠道健康探针也会记成恢复。与 cloudflare/coze/ollama 的处理不一致。改为 `RecordStreamEnd` 只在「看到终止标记且无读取错误」时记正常；读取错误时首帧前断流返回可重试错误、已下发内容返回不可重试错误，都不再以 `[DONE]` 收尾。探针：尾包后读取失败，修复前返回 nil 错误。 |
+| `af34d3610` | 中继 P2：智谱流式读取协程不检查 `scanner.Err`，连接在数据帧后被截断时把 `stopChan` 当作正常结束发出，handler 返回 nil usage、nil 错误，客户端收到 `[DONE]`。读取失败改走 `errChan`，`c.Stream` 收到错误后不再发 `[DONE]`，`RecordStreamEnd` 同步收紧；带 usage 时仍按已回报的 usage 结算。探针同上。 |
+| `aa26fa4a0` | 转换 P2：`thinking_to_content` 的 `reasoningByChoice`/`contentOrFinishChoice`/`Opened` 状态用切片位置 `i` 作键。一帧只带 `index=1` 的 choice 时位置 0 与索引 1 不一致：推理被记到 index 0，随后给从未推理的 index 0 凭空补 `\n response\n`，真正推理的 index 1 永不闭合。改用 `choice.Index` 记账。探针：先只发 index=1 的推理帧，再发 index 0 正文 + index 1 终止词，修复前闭合标签落在 index 0。 |
+| `0c3a12261` | 计费/安全 P1：礼品码生成/领取在事务里直接写 `quota` 列，提交后调用 `GetUserQuota(id, true)` 想刷新缓存，但它走 `updateUserQuotaCache` 的 `HSETNX`：字段已存在时不覆盖，缓存停留在转账前的旧额度。生成方在 TTL 内仍可按旧额度消费而礼品码又能被另一账号领取（双花）；领取方则被误判额度不足。两条路径改为 `InvalidateUserQuotaAfterRecharge`。探针（miniredis）：预置旧额度缓存，生成/领取后经 `GetUserQuota(false)` 必须读到数据库新值；修复前读到 1000。 |
+| `44258ae39` | 一致性 P2：`Model.Insert` 先 `Create`（GORM 对零值 `status/sync_official` 套用 `default:1`），再用第二条 UPDATE 写回 0，两步不在同一事务：UPDATE 失败会留下一条默认启用、参与官方同步的半成品行，接口却报错。改为复用同步路径已有的 `InsertWithTx` 并包在 `DB.Transaction` 里。探针：注入 `models` 表更新失败，修复前残留 1 行。 |
+| `9db080c77` | 缓存 P1：`IncreaseUserQuota`/`DecreaseUserQuota` 先异步改缓存、再写数据库。写库失败时缓存已经动过且不回滚：增加路径多出一笔永不落库的额度，用户据此继续消费，DB 余额可被扣成负数；扣减路径反向误判额度不足。同文件的 `DecreaseUserQuotaGuarded` 已是「DB 成功后再动缓存」。改为先写库、成功后再异步调整缓存；批量更新模式（落库延迟）仍在提交批量记录时立即调整。探针：注入 `users` 表更新失败，修复前缓存 1000→1100（增加）/→900（扣减）。 |
+| `093cf72ff` | 前端 P3：`searchRedemptions` 把 keyword 直接拼进查询串，含 `& = # %` 的搜索词会被拆成额外参数或截断；与其他列表接口（`searchApiKeys`、usage logs）一致改用 `URLSearchParams`。单测替换 axios 实例的 `get` 断言实际 URL；还原旧实现后断言失败。 |
+
+### 18.2 独立复核后被推翻的代理结论
+
+| 候选 | 复核结果 |
+| --- | --- |
+| Claude→OpenAI 转换丢失 5m/1h cache creation 拆分，1h 按 5m 计价 | 不成立。`buildOpenAIStyleUsageFromClaudeUsage` 调用 `service.NormalizeCacheCreationSplit` 并写入 `ClaudeCacheCreation5mTokens/1hTokens`；倍率路径（`78c8d1591`）与分档路径（`273d4f7be`）都已按拆分计价。 |
+| OpenAI→Responses 兼容模式丢 `parallel_tool_calls:false` | 不成立。`service/openaicompat/responses_to_chat_request.go:852-856` 有 `rawMessageToBoolPointer` 映射，`compat_test.go` 已 pin。 |
+| Responses 上游流内裸 `error` 事件被忽略、仍按成功计费 | 不成立。`chat_via_responses.go:1105` 的 `case "response.error", "error", "response.failed"` 已处理并 `sr.Stop`。 |
+| Gemini 并行函数调用被合并进同一个 `tool_calls[0]` | 不成立。非流式与流式转换都逐 `part.FunctionCall` 追加独立 tool call（序号 + 内容指纹 ID）。 |
+| 桌面 OAuth poll 限流以调用方 token 为键、可旋转绕过 | 事实成立但属有意设计：`middleware/rate-limit_test.go:67` 专门断言不同 token 使用独立计数桶（同一桌面多实例各自轮询），旋转 token 的残余风险由按 IP 的 `GlobalAPIRateLimit` 兜底。按「不推翻已有决策」处理，未改路由与键函数。 |
+
+### 18.3 验证记录（2026-11-20）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./controller -run TestRelayRetriesChannelWhenErroredUsageSettlesZero -count=1` | 通过；把打标条件改回「IsSettled 即打标」后第二渠道不被调用（实际 0 期望 1） |
+| `go test ./controller -run TestRelayDoesNotRetryChannelAfterUsageWasSettled -count=1` | 通过（与上一修复共存：非零结算仍禁止重放） |
+| `go test ./controller -run TestTextHelperHandlesNilUsageFromTruncatedZhipuStream -count=1` | 通过；还原旧代码后 panic（nil pointer dereference @ compatible_handler.go:210） |
+| `go test ./relay/channel/tencent -run TestTencentStreamReadErrorIsNotReportedAsSuccess -count=1` | 通过；还原后返回 nil 错误 |
+| `go test ./relay/channel/zhipu -count=1` | 通过（含读取中断探针）；还原后探针失败 |
+| `go test ./relay/channel/openai -run TestSendStreamDataTracksReasoningByChoiceIndexNotPosition -count=1` | 通过；还原后闭合标签缺失（expected "\n</think>\n", actual ""） |
+| `go test ./model -run TestGiftCodeQuotaChangeInvalidatesUserCache -count=1` | 通过；还原后读到 1000（期望 700） |
+| `go test ./model -run TestModelInsertRollsBackWhenStatusWriteBackFails -count=1` | 通过；还原后残留 1 行（期望 0） |
+| `go test ./model -run 'TestIncreaseUserQuota\|TestDecreaseUserQuota' -count=1` | 通过；还原后缓存 1100 / 900（期望 1000） |
+| `go test ./controller ./model ./service ./relay ./relay/common ./relay/helper ./relay/channel/... ./pkg/pricingrepair -count=1` | 全部 ok（controller 57s、service 80s、model 34s、relay 51s，全部 channel 子包 ok） |
+| `bun test src/features/redemption-codes/api.test.ts` | 1 pass；还原旧实现后 1 fail（URL 断言 `keyword=a%26b%3Dc%23d%25` 不成立） |
+| `bun run lint` / `bun run build`（`web/default`） | lint 0 error（22 条既有 warning，与本次改动无关）；build 退出码 0 |
+| `go build ./...` | 通过 |
+
+### 18.4 复核确认但本轮未修
+
+1. **令牌缓存整对象回填覆盖并发结算增量**（model 代理第 2 条）：`GetTokenById`/`GetTokenByKey` 读库后 `cacheSetToken` 写全部字段（含 `RemainQuota`/`UsedQuota`），与结算侧 `HINCRBY` 交错时会把已扣额度写回。`Token.Update` 已用「回写前重读计费列」缓解，但根治需要行版本方案（与用户缓存 `schema_version` 同思路），改动跨 token 缓存与结算链路。
+2. **`EditChannelByTag` 分步提交**：渠道字段一次性更新已提交，循环里逐渠道 `UpdateAbilities` 各自开事务；中途失败会让 group/models 与 ability 行不一致（新分组找不到渠道、旧分组仍能选中）。同文件的 tag 批量状态更新已在单一事务里做，可参照，但需要重构 `UpdateAbilities` 的事务归属。
+3. **多副本下 `UpdateChannelStatus` 整份 `channel_info` 覆盖写**：进程内锁 + 无 `FOR UPDATE` 的读改写，两个副本同时处理同一多密钥渠道的不同 key 时会互相抹掉禁用状态。需要行锁或乐观版本。
+4. **`GetUserGroup`/`GetUsernameById`/`GetUserSetting` 异步回填无版本保护**：读库后异步 `HSET` 旧值，可能覆盖刚提交的分组/设置变更，最长 TTL 内按旧分组路由计费。
+5. **列表接口吞掉 Count/Scan 错误**：`TaskCountAllUserTask`、midjourney 列表、签到统计用 `_ = Count(...).Error`，失败时返回 0，接口仍 200。修签名会波及多个控制器与前端分页语义，单独任务处理。
+6. **任务/视频/MJ/Suno 提交路由缺 `ModelRequestRateLimit()`**：文本 `/v1`、`/v1beta`、`/responses` 都挂了，任务类只挂 `TokenAuth()+Distribute()`。限流默认关闭（`ModelRequestRateLimitEnabled=false`），补挂属策略变更且无法在无有效令牌的 router 测试里验证链路，只记录。
+7. **内存限流器共用单一过期时间**：`common/rate-limit.go` 的 `Init` 只在首次生效，后构造的限流器沿用 20 分钟过期，配置窗口更长时计数被提前清理、限额被放宽（fail-open）。
+8. **前端多选筛选与服务端单值协议不一致**：渠道表的 status/type/group 列过滤器是多选 UI（`faceted-filter.tsx` 按数组管理），但 `channels-table.tsx:165-176` 只取 `[0]` 发给后端，而后端 `parseStatusFilter(c.Query("status"))` 只接受单值。选择两个状态时实际只按第一个过滤。修法要么扩后端为多值，要么把该列改为单选，属产品决策，本轮未改。
+9. **其余前端候选未逐条复核**：api-keys 状态筛选与服务端分页不一致、`useTableUrlState` globalFilter 不同步、`/dashboard/users` 缺管理员守卫、`usePayment` 竞态覆盖金额、TOKENS 模式价格展示。前端代理输出未给出可复核的最小路径，本轮不采信、不计入已修复。
+
+### 18.5 覆盖边界
+
+- 腾讯/智谱读取中断修复用构造 `io.Reader` 模拟传输错误；真实 RST、代理超时、`ErrTooLong` 的上游行为未联调。
+- 智谱 nil usage 探针走 controller 全链路（含预扣费与消费日志），但只覆盖 `meta` 缺失这一形态；其他返回 nil usage 的渠道未逐一枚举。
+- 礼品码与额度缓存探针使用 miniredis；真实 Redis 集群故障切换、主从延迟下的行为未覆盖。
+- `Model.Insert` 事务探针注入的是 GORM 回调错误；真实连接中断下的回滚未单独验证（SQLite 上事务语义已覆盖）。
+- 前端只改了 `searchRedemptions` 的查询串编码，并跑了对应单测、`bun run lint`（0 error）与 `bun run build`（退出码 0）；未做浏览器端手工回归。
+
+### 18.6 隔离开发环境部署（2026-11-20 13:57）
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `9db080c77c7be8e82e80157672f5005fa414aaaf`，工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`（`_test.go` 不参与二进制编译） |
+| 镜像构建 | 仓库内临时 `Dockerfile.round15.tmp`（构建后删除），参数与第 14.5 节相同：各阶段透传 `http_proxy/https_proxy=http://host.docker.internal:7890`、运行阶段 apk 源临时切 `mirrors.aliyun.com` 装完还原，`GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`。本次直接调用 `docker build`（VCS_REF 取 `git rev-parse HEAD`），未走脚本的 `-dirty` 标注；镜像内源码即该提交 |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `docker exec ... /new-api --build-info` | `version=v1.1.0`、`commit=9db080c77c7be8e82e80157672f5005fa414aaaf`、`date=2026-11-20T05:35:34Z`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 8.084s`、`main-log-cleanup in 51ms`，无 panic/fatal |
+
