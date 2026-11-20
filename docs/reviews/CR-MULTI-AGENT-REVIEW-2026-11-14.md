@@ -1152,3 +1152,41 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 10.501s`、`main-log-cleanup in 2ms`，无 panic/fatal |
 | 后续提交 | 记录本节部署的文档提交（`357a3291a`）在镜像之后，仅改 `docs/`；容器内二进制对应的代码与最终 HEAD 一致 |
+
+## 20. 第十七轮：令牌列表计数、MJ 行落库失败退款、令牌缓存顺序与删除自身保护（2026-11-20）
+
+用户再次提出「本项目还有其他问题吗」后继续审计。本轮先做一遍吞错与缓存顺序的横向排查（`_ = ...Error`、
+`，_ := model.*`、`gopool.Go` 与写库的先后），再对每条候选读代码确认可达，写探针验证（未修复时失败）、
+修复后转绿，关键项做反向验证。
+
+### 20.1 已确认并修复（4 个提交）
+
+| 提交 | 结论 |
+| --- | --- |
+| `34d75af02` | 一致性 P2：`GetAllTokens` 用 `total, _ := model.CountUserTokens(userId)` 吞掉计数错误，DB 故障时接口仍 `success=true`、`total=0`，前端把用户令牌列表显示成空，而取数查询可能已正常返回若干行。改为把错误交给 `ApiError`。探针：只让 tokens 表的聚合查询失败，修复前 `success=true`。 |
+| `df670b296` | 计费 P1：提交与 swap_face 路径先扣费、后写任务行。任务行写入失败时接口返回 `insert_midjourney_task_failed`，但异步失败/超时退款只按任务行执行，这笔已扣费用没有任何回退入口——用户为一条不存在的任务付了全款。写入失败时用 `RefundMidjourneyTaskQuota` 按内存中的任务信息同步退还（钱包与令牌两层），留退款日志。探针：注入 `midjourneys` 表写入失败，反向验证时钱包净扣 50000。 |
+| `8db392f53` | 缓存 P1：`IncreaseTokenQuota`/`DecreaseTokenQuota` 与已修复的用户额度函数同构——先异步改 Redis 缓存、再写数据库，写库失败时缓存不回滚。增加路径多出一笔永不落库的额度，令牌据此可继续超额消费；扣减路径反向让令牌被误判额度不足。改为先写库、成功后异步调整缓存；批量更新模式（落库延迟）仍在提交批量记录时立即调整。探针（miniredis）：注入 tokens 表更新失败，修复前缓存 1000→1100/900。 |
+| `20ac785c7` | 认证 P1：`DeleteSelf` 用 `user, _ := model.GetUserById` 吞掉读取错误。`GetUserById` 出错时返回零值用户（`Role` 为空），root 角色检查被当成普通用户直接放行，随后执行不可逆删除——一次数据库读抖动就能删掉 root 账号。读不到角色必须中止。探针：注入 users 表读取失败，反向验证时删除照常执行。 |
+
+### 20.2 复核后确认但本轮未修
+
+1. **Creem 支付创建订单的用户读取**（`controller/topup_creem.go:100`）：`user, _ := model.GetUserById` 失败时用零值用户生成订单引用；订单本身仍挂在正确 `userId` 上，引用串含时间戳与随机后缀不会碰撞，后果限于可读性，未改。
+2. **邀请码解析失败注册继续**（`controller/user.go:248`、`oauth.go`、`github.go`、`linuxdo.go`）：`GetUserIdByAffCode` 出错时 `inviterId=0`，注册成功但不绑定邀请人。属记录偏差，不影响资金链，未改。
+3. **`GetUserSetting`/`GetUserGroup` 吞错点**（`controller/model.go:229`、`controller/subscription.go:43`、`controller/group.go:30` 等）：读失败时按零值继续，当前用途均 fail-closed（缺配置时隐藏未定价模型/默认分组），未改。
+
+### 20.3 验证记录（2026-11-20）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./controller -run TestGetAllTokensPropagatesCountError -count=1` | 通过；反向验证时接口 `success=true` |
+| `go test ./controller -run TestMidjourneySubmitRefundsWhenTaskInsertFails -count=1` | 通过；反向验证时钱包净扣 50000（期望 0） |
+| `go test ./model -run 'TestIncreaseTokenQuota\|TestDecreaseTokenQuota' -count=1` | 通过；修复前缓存 1100 / 900（期望 1000） |
+| `go test ./controller -run TestDeleteSelfAbortsWhenRoleReadFails -count=1` | 通过；反向验证时删除照常执行 |
+| `go test ./controller ./model ./service ./relay ./relay/common ./relay/helper ./relay/channel/... ./pkg/perf_metrics -count=1` | 全部 ok（见 20.5 部署前最后一次全量结果） |
+| `go build ./...`、`go vet ./relay ./model ./controller ./pkg/perf_metrics` | 退出码 0 |
+
+### 20.4 覆盖边界
+
+- 令牌缓存顺序探针跑 miniredis，真实 Redis 集群故障切换、主从延迟下的行为未覆盖。
+- `DeleteSelf` 与令牌列表用例注入的是 GORM 回调错误；真实连接中断下的行为未单独验证。
+- MJ 落库失败退款探针只覆盖主提交路径，swap_face 的同类分支由同一 helper 处理，未单独跑探针。
