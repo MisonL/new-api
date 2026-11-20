@@ -703,21 +703,26 @@ func calculateChannelTestStandardQuota(info *relaycommon.RelayInfo, priceData ty
 	baseTokens := float64(usage.PromptTokens)
 	cacheTokens := float64(usage.PromptTokensDetails.CachedTokens)
 	cacheCreationTokens := float64(usage.PromptTokensDetails.CachedCreationTokens)
+	hasCacheCreationSplit := usage.ClaudeCacheCreation5mTokens > 0 || usage.ClaudeCacheCreation1hTokens > 0
 
 	cachedTokensWithRatio := cacheTokens * priceData.CacheRatio
 	cacheCreationWithRatio := 0.0
 	if !isClaudeUsageSemantic {
 		baseTokens -= cacheTokens
 		baseTokens -= cacheCreationTokens
-		cacheCreationWithRatio = cacheCreationTokens * priceData.CacheCreationRatio
-	} else {
-		remaining := usage.PromptTokensDetails.CachedCreationTokens - usage.ClaudeCacheCreation5mTokens - usage.ClaudeCacheCreation1hTokens
+	}
+	if hasCacheCreationSplit {
+		// 与 service/text_quota.go 同口径：拆分存在时按 TTL 倍率计价，
+		// 不因 UsageSemantic=openai 退回单一 5m 倍率。
+		remaining := cacheCreationTokens - float64(usage.ClaudeCacheCreation5mTokens) - float64(usage.ClaudeCacheCreation1hTokens)
 		if remaining < 0 {
 			remaining = 0
 		}
-		cacheCreationWithRatio = float64(remaining)*priceData.CacheCreationRatio +
+		cacheCreationWithRatio = remaining*priceData.CacheCreationRatio +
 			float64(usage.ClaudeCacheCreation5mTokens)*priceData.CacheCreation5mRatio +
 			float64(usage.ClaudeCacheCreation1hTokens)*priceData.CacheCreation1hRatio
+	} else {
+		cacheCreationWithRatio = cacheCreationTokens * priceData.CacheCreationRatio
 	}
 
 	quota := baseTokens + cachedTokensWithRatio + cacheCreationWithRatio +

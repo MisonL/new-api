@@ -25,7 +25,13 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	cc5m := float64(usage.PromptTokensDetails.CachedCreationTokens)
 	cc1h := float64(0)
 
-	if usage.UsageSemantic == "anthropic" {
+	isClaudeSemantic := usage.UsageSemantic == "anthropic"
+	hasCacheCreationSplit := usage.ClaudeCacheCreation1hTokens > 0 || usage.ClaudeCacheCreation5mTokens > 0
+	// 拆分只在 Anthropic 语义或表达式真正引用 cc1h 时映射：表达式没有 cc1h
+	// 变量时，拆分出的 1h token 没有定价入口，若仍从 p 里扣掉就是漏计。
+	// Bedrock Converse 与 Claude 转 OpenAI 响应写的是 openai 语义，但同样
+	// 回报了 TTL 拆分，只看语义会让 cc1h 恒 0、1h 价格永不生效。
+	if isClaudeSemantic || (hasCacheCreationSplit && usedVars["cc1h"]) {
 		// Claude 的 cache_creation_input_tokens 是聚合值，cache_creation 里的
 		// 5m/1h 只是拆分；上游不返回 cache_creation 对象时拆分字段为 0，
 		// 直接拿 5m 字段当 cc 会把整段缓存写入按 0 计费。cc 的口径是

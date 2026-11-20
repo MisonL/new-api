@@ -164,6 +164,35 @@ func TestSettleTestQuotaAppliesAnthropicCacheReadAndWriteRatios(t *testing.T) {
 	require.Equal(t, 421, quota)
 }
 
+// 渠道测试的预估额度与实际结算同口径：openai 语义带 TTL 拆分时也要按
+// 5m/1h 各自倍率，不能整体按 5m 倍率算（Bedrock Converse / Claude 转 OpenAI）。
+func TestSettleTestQuotaAppliesSplitCacheCreationUnderOpenAISemantic(t *testing.T) {
+	usage := &dto.Usage{
+		PromptTokens:     1000,
+		CompletionTokens: 0,
+		UsageSemantic:    "openai",
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedCreationTokens: 100,
+		},
+		ClaudeCacheCreation5mTokens: 60,
+		ClaudeCacheCreation1hTokens: 40,
+	}
+	priceData := types.PriceData{
+		ModelRatio:           1,
+		CompletionRatio:      1,
+		CacheCreationRatio:   1.25,
+		CacheCreation5mRatio: 1.25,
+		CacheCreation1hRatio: 2,
+		GroupRatioInfo:       types.GroupRatioInfo{GroupRatio: 1},
+	}
+
+	quota, tieredResult := settleTestQuota(&relaycommon.RelayInfo{}, priceData, usage)
+
+	require.Nil(t, tieredResult)
+	// 900 非缓存 + 60*1.25 + 40*2 = 1055。
+	require.Equal(t, 1055, quota)
+}
+
 func TestBuildTestLogOtherIncludesCacheWriteSnapshot(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
