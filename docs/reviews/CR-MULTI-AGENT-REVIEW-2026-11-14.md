@@ -1139,3 +1139,15 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 - MJ 探针使用 `mj_imagine`/`swap_face` 默认价格；真实渠道的异步退款链路（`RefundMidjourneyTaskQuota`）由既有单测覆盖语义，未在隔离环境跑一遍完整失败退款。
 - remix 探针只覆盖 sora 的 `EstimateBilling=nil` 形态；其他适配器的 remix/continuation 倍率来源未逐一枚举。
 - perf/metrics 与关闭路径只验证到最后一次刷盘调用，未在真实容器里做 SIGTERM 重启对比。
+
+### 19.5 隔离开发环境部署（2026-11-20 19:35）
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `7dd6d1ade4cbe8096ea0edac714433394cf426a9`（含第 19.1 节全部 9 个修复与两笔文档提交），工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`（`_test.go` 不参与二进制编译） |
+| 镜像构建 | 直接 `docker build`（VCS_REF 取 `git rev-parse HEAD`，避免 `build-docker-local.sh` 因其他会话的未跟踪文件标注 `-dirty`），参数与第 18.6 节相同：透传 `http_proxy/https_proxy=http://host.docker.internal:7890`、`GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`；镜像内源码即该提交 |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `docker exec ... /new-api --build-info` | `version=v1.1.0`、`commit=7dd6d1ade4cbe8096ea0edac714433394cf426a9`、`date=2026-11-20T11:26:38Z`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 10.501s`、`main-log-cleanup in 2ms`，无 panic/fatal |
