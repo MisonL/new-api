@@ -1204,3 +1204,4 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | `/api/status` | HTTP 200（迁移进行中时端口尚未监听，首次探测得到空响应；迁移完成后复测 200） |
 | 迁移日志 | `database migration finished: main in 1m19.048s`、`main-log-cleanup in 636ms`，无 panic/fatal |
 | 全量目标测试（部署前最后一次） | `go test ./controller ./model ./service ./relay ./relay/common ./relay/helper ./relay/channel/... ./pkg/perf_metrics -count=1` 退出码 0，全部 ok（controller 40s、model 27s、service 39s、relay 22s） |
+| 后续提交 | 记录本节部署的文档提交（`539141f43`）在镜像之后，仅改 `docs/`；容器内二进制对应的代码与最终 HEAD 一致 |
