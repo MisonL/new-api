@@ -1173,6 +1173,7 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 1. **Creem 支付创建订单的用户读取**（`controller/topup_creem.go:100`）：`user, _ := model.GetUserById` 失败时用零值用户生成订单引用；订单本身仍挂在正确 `userId` 上，引用串含时间戳与随机后缀不会碰撞，后果限于可读性，未改。
 2. **邀请码解析失败注册继续**（`controller/user.go:248`、`oauth.go`、`github.go`、`linuxdo.go`）：`GetUserIdByAffCode` 出错时 `inviterId=0`，注册成功但不绑定邀请人。属记录偏差，不影响资金链，未改。
 3. **`GetUserSetting`/`GetUserGroup` 吞错点**（`controller/model.go:229`、`controller/subscription.go:43`、`controller/group.go:30` 等）：读失败时按零值继续，当前用途均 fail-closed（缺配置时隐藏未定价模型/默认分组），未改。
+4. **MJ 退款失败不回退终态**：通用任务路径在退款失败时用 `RevertTaskTerminalTransition` 把任务退回轮询池重试，MJ 的 `markMidjourneyTaskPollingFailure`、通知与轮询路径只调用 `RefundMidjourneyTaskQuota`（内部仅记日志）。退款写库失败时任务已是终态，下一轮不再选中，退款永久丢失。需要 MJ 侧的快照回退机制（与 Task 同构），改动跨 model 与两条 MJ 路径，本轮只记录。
 
 ### 20.3 验证记录（2026-11-20）
 
@@ -1190,3 +1191,16 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 - 令牌缓存顺序探针跑 miniredis，真实 Redis 集群故障切换、主从延迟下的行为未覆盖。
 - `DeleteSelf` 与令牌列表用例注入的是 GORM 回调错误；真实连接中断下的行为未单独验证。
 - MJ 落库失败退款探针只覆盖主提交路径，swap_face 的同类分支由同一 helper 处理，未单独跑探针。
+
+### 20.5 隔离开发环境部署（2026-11-20 21:58）
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `f86ed301824c10e4745b3edf76da4f492e1c523c`（含第 20.1 节全部 4 个修复与第 20 节文档提交），工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`（`_test.go` 不参与二进制编译） |
+| 镜像构建 | 直接 `docker build`（VCS_REF 取 `git rev-parse HEAD`），参数与第 19.5 节相同；镜像标签 `org.opencontainers.image.revision` 与 HEAD 一致 |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `docker exec ... /new-api --build-info` | `version=v1.1.0`、`commit=f86ed301824c10e4745b3edf76da4f492e1c523c`、`date=2026-11-20T13:45:59Z`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200（迁移进行中时端口尚未监听，首次探测得到空响应；迁移完成后复测 200） |
+| 迁移日志 | `database migration finished: main in 1m19.048s`、`main-log-cleanup in 636ms`，无 panic/fatal |
+| 全量目标测试（部署前最后一次） | `go test ./controller ./model ./service ./relay ./relay/common ./relay/helper ./relay/channel/... ./pkg/perf_metrics -count=1` 退出码 0，全部 ok（controller 40s、model 27s、service 39s、relay 22s） |
