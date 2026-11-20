@@ -1230,3 +1230,73 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | --- | --- |
 | `git status --short --branch` | 仅其他会话的未跟踪 `setting/sensitive_test.go`；本轮无代码改动 |
 | 隔离开发环境 | 容器仍为第 20.5 节构建（HEAD 代码部分未变化，仅新增文档提交） |
+
+## 22. 第十九轮：把已确认未修项落地（2026-11-21）
+
+用户提出「能优化的都优化好」后，本轮从第 2.8、18.4、19.2、20.2 节挂账的条目里挑出可以用代码路径与运行探针
+证实、且改动范围可控的项逐条修复：每条先写探针（未修复时必须失败），修复后转绿，关键项把修复改回去做反向验证，
+独立提交。不能安全落地的设计级问题保留并写明原因（22.2）。
+
+### 22.1 已确认并修复（10 个提交）
+
+| 提交 | 结论 |
+| --- | --- |
+| `526525584` | 认证 P2：`UniversalVerify` 查询用户的 2FA 状态失败时按「未启用」继续，只凭密码即可通过二次验证；passkey 查询中除 `ErrPasskeyNotFound` 之外的错误同样被当成「没绑定」。改为先检查两次查询的错误，非 NotFound 一律让验证失败。探针：注入 two_fa / passkey 查询失败，修复前验证通过。 |
+| `cf733941a` | 支付 P2（20.2 #1）：Creem 创建支付订单时 `user, _ := model.GetUserById` 吞掉读取错误，用零值用户生成订单引用并继续请求支付接口。读取失败改为早退并返回明确错误。探针：注入 users 表读取失败，修复前仍生成订单。 |
+| `5940742e6` | 一致性 P2（20.2 #2）：四条注册路径（密码注册、OAuth、GitHub、LinuxDO）在邀请码查询失败时按 `inviterId=0` 继续，注册成功但不绑定邀请人，双方奖励永久丢失且无补发入口；github/linuxdo 的 `affCode.(string)` 未用 comma-ok，类型不符会 panic。新增 `model.ResolveInviterIdByAffCode`：空码与未知码按「不带邀请人」处理，真实查询故障返回错误，四条路径据此让注册明确失败。探针：GORM `After("gorm:query")` 回调按 aff_code 参数值注入失败（`Before` 阶段 `Statement.Vars` 为空），断言注册失败且不留账号。 |
+| `25e53230c` | 运维 P2（19.2 #3）：优雅关闭的最后一次看板落盘同步执行且无超时，数据库不可用时关闭被挂住，直到外部 `docker stop` 强杀；强杀同样丢缓存。落盘改走 `SaveQuotaDataCacheWithContext`，关闭时取 30s 且不超过 `SHUTDOWN_TIMEOUT` 的上限，超时后留下「剩余条目待下次启动重试」的记录。 |
+| `31f4d6d90` | 运维 P2（19.2 #4）：relay 错误路径的性能样本经 `gopool.Go` 异步记录，`gopool` 没有等待接口，关闭时已调度未执行的样本丢失。新增 `perfmetrics.BeginPendingSample/WaitPending`：三个采样入口包住异步任务，关闭时最多等 10s 排空后再 `FlushAll`。 |
+| `948a1ea4b` | 计费 P1（20.2 #4）：MJ 超时清扫、轮询与通知先把任务 CAS 成终态、再退款；退款写库失败时任务已不在未完成查询范围，退款永久丢失。`RefundMidjourneyTaskQuota` 改为返回资金侧是否成功，失败时按终态 CAS 回退到操作前快照（`MidjourneySnapshot`/`RestoreSnapshot`，与 Task 的 `RevertTaskTerminalTransition` 同构），`BillingRetryCount` 记入 private_data 且上限 5，超限保留终态并告警。探针：注入 users 表更新失败，断言状态回退 IN_PROGRESS、重试计数 1（反向验证时状态停在 FAILURE）。 |
+| `f65e6df38` | 一致性 P2（19.2 #2）：`quota_data` 刷盘是 SQL 层加法，写请求已在数据库提交、客户端只收到错误时，条目留在缓存被再次提交，同一笔用量重复累加。每次刷盘把缓存整体摘成带唯一批次号的批次，批次号行与全部桶增量同一事务提交；重试时批次号已存在即跳过累加，新用量进入新批次。批号行保留 7 天并按小时清理，`QuotaDataFlushBatch` 加入启动迁移。探针：同一批提交两次只累加一次（反向验证时 Count=2）；事务中途失败整体回滚、重试只应用一次；失败窗口内的新用量与旧批次分别累加。 |
+| `510453cc6` | 计费 P1（18.4 #1）：`GetTokenById`/`GetTokenByKey` 读库后异步整对象回写令牌缓存，与结算链路 `HINCRBY` 交错时把已扣额度写回复活，缓存在 TTL 内放行超额消费；`SelectUpdate` 等携带陈旧余额的路径同样污染缓存。回填改为整对象写入跳过 `RemainQuota`/`UsedQuota`、缺失时用快照 HSETNX 建基数；残缺哈希（增量命令在键过期后重建）先整体删除再重建；整段在一个 MULTI/EXEC 内完成。管理端显式修改剩余额度走独立的整值覆盖（`cacheOverwriteToken`）。探针（miniredis）：结算扣减后回填旧快照缓存保留 700（反向验证 1000）；残缺哈希回填重建为 800（反向验证保留 -500）；显式额度变更覆盖缓存。 |
+| `3ac7cd640` | 一致性 P2（18.4 #2）：`EditChannelByTag` 先提交 channels 的 models/group，再逐个渠道在各自事务里重建 ability 行；第二步失败时新分组已落库而路由表还是旧值，新分组找不到渠道、旧分组仍能选中。渠道字段更新、ability 重建与受影响渠道的读取放进同一事务，缓存刷新移到提交之后。探针：注入 abilities 插入失败，断言渠道与 ability 行一起回滚（反向验证时 models 已变成新值）。 |
+| `1b914c884` | 并发 P2（18.4 #3）：`UpdateChannelStatus` 的读-改-写只在进程内 per-channel 锁里；多副本各自读出同一份 `channel_info` 再整对象覆盖写，后写者抹掉另一副本刚写入的其他 key 禁用状态。读取移进写事务并加 `FOR UPDATE`（SQLite 由事务写锁兜底，沿用 `forUpdate` 约定）。探针（真实 PostgreSQL）：另一事务先禁用 key 0 并持有行锁，本进程再禁用 key 1，断言 key 0 状态保留且渠道整体禁用（反向验证时 key 0 状态丢失）。该提交同时把并发计费探针的注入改到同一事务连接——状态更新进入事务后，另开连接会与持锁事务互等（曾把整包拖到 10 分钟超时）。 |
+
+### 22.2 复核后确认但本轮未修
+
+1. **终态 CAS 与结算/退款之间的进程崩溃窗口**（19.2 #1）：轮询先 CAS 提交终态再结算/退款，失败会回退重试；进程在两次写之间崩溃时没有恢复路径——重启后行已是终态、不在未完成查询里。彻底修复需要「结算意图」先行落库并做启动对账，而重试语义必须对结算本身幂等（重复结算会二次调整余额）。这是跨任务/资金两条链路的改造，本轮不具备可验证的幂等结算设计，未动。
+2. **用户额度缓存回填与充值删缓存的竞态**（2.8 第 2 项）：`GetUserCache` miss 后的异步回填用 HSETNX 播种 `Quota`；充值提交后 `InvalidateUserQuotaAfterRecharge` 删缓存若发生在回填之前，旧快照会把充值前的余额重建出来，最长 TTL（60 秒）内余额显示偏旧。需要给这个字段加与 `schema_version` 同思路的世代栅栏（失效时写墓碑版本、回填写入按版本判定），改动跨 `model/cache.go`、充值/兑换/礼品码全部调用点与用户缓存写入。现状影响是 fail-closed（预扣的余额守卫在 SQL 层按数据库判定，不会造成资金损失），只是短时误拒与显示偏差。
+3. **`GetUserGroup`/`GetUsernameById`/`GetUserSetting` 异步回填无版本保护**（18.4 #4）：读库后异步 `HSET` 旧值，可能覆盖刚提交的分组/设置变更，最长 TTL 内按旧分组路由计费。与第 2 项同源，需要对三个字段各自做版本化条件写入，且读取侧要多带 `schema_version` 列，本轮未做。
+4. **任务类路由缺 `ModelRequestRateLimit()`**（18.4 #6）：补挂属策略变更，默认关闭时无行为差异，开启后会影响现有调用方，无法在无有效令牌的 router 测试里验证链路，保持现状。
+5. **前端渠道表多选筛选与服务端单值协议不一致**（18.4 #8）：把该列改为单选还是扩后端为多值属产品决策，未改。
+6. **其余前端候选**（18.4 #9）：api-keys 筛选与服务端分页、`useTableUrlState` globalFilter、`/dashboard/users` 管理员守卫、`usePayment` 竞态、TOKENS 模式价格展示，仍未逐条复核，不采信、不计入已修复。
+
+### 22.3 验证记录（2026-11-21）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./controller -run TestUniversalVerifyReportsVerificationLookupErrors -count=1` | 通过；反向验证时密码即可通过二次验证 |
+| `go test ./controller -run TestCreemRequestPayAbortsWhenUserReadFails -count=1` | 通过；反向验证时仍生成订单并调用支付接口 |
+| `go test ./controller -run TestRegisterAbortsWhenAffiliateLookupFails -count=1` | 通过；反向验证时注册成功且未绑定邀请人 |
+| `go test ./controller -run TestMidjourneyPollingFailureRevertsWhenRefundFails -count=1` | 通过；反向验证时状态停在 FAILURE（期望 IN_PROGRESS） |
+| `go test ./model -run 'TestMidjourneyRestoreSnapshotCAS\|TestUpdateWithStatusWinsOnLegacyNullStatusRow' -count=1` | 通过 |
+| `go test ./model -run 'TestQuotaDataFlushBatchAppliesExactlyOnce\|TestSaveQuotaDataCacheRetriesFailedBatchOnce\|TestSaveQuotaDataCacheSeparatesRetryFromNewIncrements' -count=1` | 通过；去掉批次号判定后 Count 期望 1 实际 2 |
+| `NEW_API_POSTGRES_TEST_DSN=... go test ./model -run TestQuotaDataFlushBatchOnPostgres -count=1` | 通过（真实 PostgreSQL 15，独立 schema） |
+| `go test ./model -run TestTokenCache -count=1` | 5 个用例通过；回填保护与残缺重建按上文反向验证 |
+| `go test ./model -run TestEditChannelByTagRollsBackChannelWhenAbilitiesFail -count=1` | 通过；把渠道更新移回事务外后 models 不回滚 |
+| `NEW_API_POSTGRES_TEST_DSN=... go test ./model -run TestUpdateChannelStatusWaitsForRowLockOnPostgres -count=1` | 通过；去掉 `forUpdate` 后 key 0 禁用状态丢失 |
+| `go test ./model ./controller ./service -count=1` | 全部 ok（model 14s、controller 38s、service 37s） |
+| `go build ./...` | 退出码 0 |
+
+### 22.4 覆盖边界
+
+- 本轮没有可用的 MySQL 实例（此前使用的 `na-audit-mysql2` 已不在本机运行），`quota_data_flush_batches` 的 `ON DUPLICATE KEY`/`INSERT IGNORE` 零行影响语义未在真实 MySQL 上复测；SQLite 与 PostgreSQL 15 已实测。
+- 行锁探针只在 PostgreSQL 上验证等待行为；SQLite 依赖事务写锁，未做多连接并发压测；MySQL 的 `FOR UPDATE` 属同一语法，未实测。
+- 令牌缓存探针跑 miniredis，真实 Redis 集群故障切换、主从延迟下的行为未覆盖；`MULTI/EXEC` 里包含 `EVAL` 的原子性由 miniredis 与单实例语义覆盖，未做真实集群验证。
+- MJ 退款回退探针覆盖超时清扫路径与轮询路径的同一 helper；通知路径（`RelayMidjourneyNotify`）由同一函数处理，未单独跑端到端上游回调。
+- 隔离环境的服务健康与实际失败退款链路未在容器内重放。
+
+### 22.5 隔离开发环境部署（2026-11-21 02:30）
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `1b914c88465b72542a0d81060e2ee6d7ff5bab3f`（含第 22.1 节全部 10 个修复），工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`（`_test.go` 不参与二进制编译） |
+| 镜像构建 | 仓库内临时 `Dockerfile.round19.tmp`（构建后删除），参数与第 14.5 节相同：各阶段透传 `http_proxy/https_proxy=http://host.docker.internal:7890`、运行阶段 apk 源临时切 `mirrors.aliyun.com` 装完还原，`GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`。直接 `docker build`（VCS_REF 取 `git rev-parse HEAD`，避免脚本因其他会话的未跟踪文件标注 `-dirty`）；镜像 `org.opencontainers.image.revision` 与 HEAD 一致 |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `docker exec ... /new-api --build-info` | `version=v1.1.0`、`commit=1b914c88465b72542a0d81060e2ee6d7ff5bab3f`、`date=2026-11-20T18:25:49Z`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 2.238s`、`main-log-cleanup in 3ms`，无 panic/fatal |
+| 新表 | 隔离 PostgreSQL 上 `quota_data_flush_batches` 已建出：`id varchar(64)` 主键、`idx_qdfb_created_at` 普通索引，与模型声明一致 |
+| 部署前全量验证 | `go test ./controller ./model ./service ./relay ./relay/common ./relay/helper ./relay/channel/... ./pkg/perf_metrics ./common -count=1` 退出码 0，全部 ok（controller 31s、model 20s、service 33s、relay 17s、helper 23s）；`go build ./...` 退出码 0；`go vet ./model ./controller ./service ./common ./constant` 退出码 0 |
+| 后续提交 | 记录本节部署的文档提交在镜像之后，仅改 `docs/`；容器内二进制对应的代码与最终 HEAD 一致 |
