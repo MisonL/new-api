@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -67,11 +68,21 @@ func UniversalVerify(c *gin.Context) {
 		return
 	}
 
-	// 检查用户的验证方式
-	twoFA, _ := model.GetTwoFAByUserId(userId)
+	// 检查用户的验证方式。两个 getter 都把「未绑定」归一化为 (nil, nil)/
+	// ErrPasskeyNotFound；其余错误是数据库故障，不能当成「用户未启用」，
+	// 否则验证门被读故障绕过。
+	twoFA, twoFAErr := model.GetTwoFAByUserId(userId)
+	if twoFAErr != nil {
+		common.ApiError(c, fmt.Errorf("获取 2FA 设置失败: %w", twoFAErr))
+		return
+	}
 	has2FA := twoFA != nil && twoFA.IsEnabled
 
 	passkey, passkeyErr := model.GetPasskeyByUserID(userId)
+	if passkeyErr != nil && !errors.Is(passkeyErr, model.ErrPasskeyNotFound) {
+		common.ApiError(c, fmt.Errorf("获取 Passkey 失败: %w", passkeyErr))
+		return
+	}
 	hasPasskey := passkeyErr == nil && passkey != nil
 
 	if !has2FA && !hasPasskey {
