@@ -312,6 +312,57 @@ func (midjourney *Midjourney) Update() error {
 	return DB.Save(midjourney).Error
 }
 
+// MidjourneySnapshot 捕获终态转换前的生命周期字段。终态退款失败时用
+// RestoreSnapshot 把它 CAS 回退到转换前状态，让下一轮轮询/通知重试，
+// 而不是把一次资金调整失败变成永久丢失的退款（与 Task.RestoreSnapshot
+// 同构）。
+type MidjourneySnapshot struct {
+	Status     string
+	Progress   string
+	StartTime  int64
+	FinishTime int64
+	FailReason string
+}
+
+func (midjourney *Midjourney) Snapshot() MidjourneySnapshot {
+	if midjourney == nil {
+		return MidjourneySnapshot{}
+	}
+	return MidjourneySnapshot{
+		Status:     midjourney.Status,
+		Progress:   midjourney.Progress,
+		StartTime:  midjourney.StartTime,
+		FinishTime: midjourney.FinishTime,
+		FailReason: midjourney.FailReason,
+	}
+}
+
+// RestoreSnapshot 回退终态转换，CAS 守卫 fromStatus（当前终态）防止覆盖
+// 其他进程已经写入的状态。私有数据一并写回，用于持久化重试计数。
+func (midjourney *Midjourney) RestoreSnapshot(fromStatus string, snap MidjourneySnapshot) (bool, error) {
+	if midjourney == nil {
+		return false, errors.New("midjourney is nil")
+	}
+	query := DB.Model(&Midjourney{})
+	if fromStatus == "" {
+		query = query.Where("(status IS NULL OR status = ?)", "")
+	} else {
+		query = query.Where("status = ?", fromStatus)
+	}
+	result := query.Updates(map[string]interface{}{
+		"status":       snap.Status,
+		"progress":     snap.Progress,
+		"start_time":   snap.StartTime,
+		"finish_time":  snap.FinishTime,
+		"fail_reason":  snap.FailReason,
+		"private_data": midjourney.PrivateData,
+	})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected > 0, nil
+}
+
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
 // Returns (true, nil) if this caller won the update, (false, nil) if
 // another process already moved the task out of fromStatus.

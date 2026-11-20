@@ -513,6 +513,7 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 	}
 	previousStatusRaw := midjourneyTask.Status
 	previousStatus := strings.ToUpper(strings.TrimSpace(previousStatusRaw))
+	previousSnapshot := midjourneyTask.Snapshot()
 	incomingStatus := strings.ToUpper(strings.TrimSpace(midjRequest.Status))
 	if normalizedStatus, recognized := service.NormalizeMidjourneyTaskStatus(incomingStatus); recognized {
 		incomingStatus = string(normalizedStatus)
@@ -543,7 +544,11 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 	} else if !won {
 		return nil
 	} else if mergeResult.TerminalFailureTransition {
-		service.RefundMidjourneyTaskQuota(c, midjourneyTask, "构图失败")
+		// 退款失败（资金未变动）时回退终态，让后续通知/轮询重试；否则终态
+		// 行不再被未完成查询选中，退款永久丢失。
+		if !service.RefundMidjourneyTaskQuota(c, midjourneyTask, "构图失败") {
+			service.RevertMidjourneyTerminalTransition(c, midjourneyTask, string(midjourneyTask.Status), previousSnapshot)
+		}
 	}
 	if err != nil {
 		return &dto.MidjourneyResponse{

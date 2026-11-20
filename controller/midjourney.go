@@ -372,6 +372,7 @@ func markMidjourneyTaskPollingFailure(task *model.Midjourney, reason string) (bo
 		return false, nil
 	}
 	previousStatus := task.Status
+	snap := task.Snapshot()
 	candidate := *task
 	candidate.Status = "FAILURE"
 	candidate.Progress = "100%"
@@ -391,7 +392,12 @@ func markMidjourneyTaskPollingFailure(task *model.Midjourney, reason string) (bo
 		return false, nil
 	}
 	*task = candidate
-	service.RefundMidjourneyTaskQuota(context.Background(), &candidate, reason)
+	// 退款失败（资金未变动）时回退终态，下一轮清扫/轮询再试；否则终态
+	// 行不再被未完成查询选中，退款永久丢失。
+	if !service.RefundMidjourneyTaskQuota(context.Background(), &candidate, reason) {
+		service.RevertMidjourneyTerminalTransition(context.Background(), &candidate, "FAILURE", snap)
+		*task = candidate
+	}
 	return true, nil
 }
 
@@ -718,6 +724,7 @@ func applyMidjourneyTaskPollingResponse(ctx context.Context, claimedTaskIDs []st
 			logger.LogWarn(ctx, fmt.Sprintf("Midjourney task %s returned empty status, merge non-empty fields only", task.MjId))
 		}
 		preStatus := task.Status
+		preSnap := task.Snapshot()
 		if incomingStatus != "" && !service.ShouldApplyTaskStatus(model.TaskStatus(preStatus), model.TaskStatus(incomingStatus)) {
 			logger.LogWarn(ctx, fmt.Sprintf(
 				"Midjourney task %s ignored stale status transition: current=%s incoming=%s",
@@ -743,7 +750,10 @@ func applyMidjourneyTaskPollingResponse(ctx context.Context, claimedTaskIDs []st
 			logger.LogError(ctx, "UpdateMidjourneyTask task error: "+err.Error())
 		} else if won && mergeResult.TerminalFailureTransition {
 			logger.LogInfo(ctx, task.MjId+" 构建失败，"+task.FailReason)
-			service.RefundMidjourneyTaskQuota(ctx, task, "构图失败")
+			// 退款失败时回退终态等待下一轮重试（同 Task 终态结算的语义）。
+			if !service.RefundMidjourneyTaskQuota(ctx, task, "构图失败") {
+				service.RevertMidjourneyTerminalTransition(ctx, task, string(task.Status), preSnap)
+			}
 		}
 	}
 	return nil
