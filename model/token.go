@@ -322,7 +322,7 @@ func (token *Token) UpdateWithExplicitRemainQuota() (err error) {
 	defer func() {
 		if shouldUpdateRedis(true, err) {
 			gopool.Go(func() {
-				err := cacheSetToken(*token)
+				err := cacheOverwriteToken(*token)
 				if err != nil {
 					common.SysLog("failed to update token cache: " + err.Error())
 				}

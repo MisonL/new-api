@@ -87,6 +87,37 @@ func RedisHSetObjUpdateOnly(key string, obj interface{}, expiration time.Duratio
 	return redisHSetObj(key, obj, expiration, skip, true, false, false)
 }
 
+// RedisHSetObjSkippingFieldsSeedingAbsent 整对象写入（跳过 skip），seeds 中的
+// 字段只在哈希里缺失时建立基数（HSETNX）。整段写入包含残缺哈希清理，在一个
+// MULTI/EXEC 里完成，读者看不到中间态。
+//
+// 用于「读库后回填」同时带有增量维护字段的对象（例如令牌的剩余/已用额度由
+// 结算链路用 HINCRBY 维护）：整值覆盖会把两次写入之间已经扣减的额度复活，
+// 而完全跳过又会让缓存缺失该字段。缺失时用读库快照建基数即可，已存在时
+// 增量值更可信。
+func RedisHSetObjSkippingFieldsSeedingAbsent(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}, identityField string, seeds map[string]interface{}) error {
+	if DebugEnabled {
+		SysLog(fmt.Sprintf("Redis HSET seeding absent: key=%s, obj=%s, expiration=%v", key, MaskSensitiveInfo(fmt.Sprintf("%+v", obj)), expiration))
+	}
+	ctx := context.Background()
+	data := objectHashData(obj, skip)
+	txn := RDB.TxPipeline()
+	txn.Eval(ctx, resetIncompleteHashScriptSource, []string{key}, identityField)
+	if len(data) > 0 {
+		txn.HSet(ctx, key, data)
+	}
+	for field, value := range seeds {
+		txn.HSetNX(ctx, key, field, fmt.Sprintf("%v", value))
+	}
+	if expiration > 0 {
+		txn.Expire(ctx, key, expiration)
+	}
+	if _, err := txn.Exec(ctx); err != nil {
+		return fmt.Errorf("failed to execute transaction: %w", err)
+	}
+	return nil
+}
+
 // RedisHSetObjV2 写入整对象哈希，并按调用方角色控制两个并发保护字段：
 //   - writeSchemaVersion：与带有 schemaVersion 字段的权威写入同一条命令，
 //     原子地把哈希的 SchemaVersion 提升到该值；
@@ -102,17 +133,10 @@ func RedisHSetObjV2(key string, obj interface{}, expiration time.Duration, skip 
 	return redisHSetObj(key, obj, expiration, skip, true, writeSchemaVersion, requireGreaterSchemaVersion)
 }
 
-func redisHSetObj(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}, updateOnly bool, writeSchemaVersion bool, requireGreaterSchemaVersion bool) error {
-	if DebugEnabled {
-		// 缓存对象里可能有凭据（UserBase.Setting 的 webhook_secret/gotify_token
-		// 等），DEBUG 日志不能原样落盘。
-		SysLog(fmt.Sprintf("Redis HSET: key=%s, obj=%s, expiration=%v", key, MaskSensitiveInfo(fmt.Sprintf("%+v", obj)), expiration))
-	}
-	ctx := context.Background()
-
+// objectHashData 把结构体展开成哈希字段。字段名使用 Go 字段名，与
+// RedisHGetObj 的回读约定一致；skip 中的字段不写入。
+func objectHashData(obj interface{}, skip map[string]struct{}) map[string]interface{} {
 	data := make(map[string]interface{})
-
-	// 使用反射遍历结构体字段
 	v := reflect.ValueOf(obj).Elem()
 	t := v.Type()
 	for i := 0; i < v.NumField(); i++ {
@@ -145,7 +169,20 @@ func redisHSetObj(key string, obj interface{}, expiration time.Duration, skip ma
 		// 其他类型直接转换为字符串
 		data[field.Name] = fmt.Sprintf("%v", value.Interface())
 	}
+	return data
+}
 
+func redisHSetObj(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}, updateOnly bool, writeSchemaVersion bool, requireGreaterSchemaVersion bool) error {
+	if DebugEnabled {
+		// 缓存对象里可能有凭据（UserBase.Setting 的 webhook_secret/gotify_token
+		// 等），DEBUG 日志不能原样落盘。
+		SysLog(fmt.Sprintf("Redis HSET: key=%s, obj=%s, expiration=%v", key, MaskSensitiveInfo(fmt.Sprintf("%+v", obj)), expiration))
+	}
+	ctx := context.Background()
+
+	data := objectHashData(obj, skip)
+
+	v := reflect.ValueOf(obj).Elem()
 	var schemaVersion int64
 	if writeSchemaVersion || requireGreaterSchemaVersion {
 		fv := v.FieldByName("SchemaVersion")
@@ -249,6 +286,16 @@ func writeBoolFlag(value bool) interface{} {
 	}
 	return "0"
 }
+
+// 回填写入：整对象 HSET 之前，若哈希存在却缺少 identityField，说明它是
+// 增量命令在键过期后重建的残缺哈希（例如只含被扣减的 RemainQuota），
+// 先整体删除，由本次写入重建完整对象。
+const resetIncompleteHashScriptSource = `
+if redis.call('EXISTS', KEYS[1]) == 1 and redis.call('HEXISTS', KEYS[1], ARGV[1]) == 0 then
+  redis.call('DEL', KEYS[1])
+end
+return 1
+`
 
 const hSetObjIfExistsScriptSource = `
 if redis.call('EXISTS', KEYS[1]) == 0 then

@@ -11,11 +11,35 @@ import (
 func cacheSetToken(token Token) error {
 	key := common.GenerateHMAC(token.Key)
 	token.Clean()
-	err := common.RedisHSetObj(fmt.Sprintf("token:%s", key), &token, time.Duration(common.RedisKeyCacheSeconds())*time.Second)
+	// 计费列由结算链路用 HINCRBY 增量维护（对应数据库里的相对更新）。读库后
+	// 的整对象回写若覆盖这两列，会把回源读取与写入之间已经结算的额度复活，
+	// 缓存据此在 TTL 内放行超额消费。整对象写入跳过它们，缺失时用本快照建立
+	// 基数；哈希残缺（增量命令在键过期后重建）时整体重建。
+	skip := map[string]struct{}{
+		constant.TokenFiledRemainQuota: {},
+		constant.TokenFieldUsedQuota:   {},
+	}
+	seeds := map[string]interface{}{
+		constant.TokenFiledRemainQuota: token.RemainQuota,
+		constant.TokenFieldUsedQuota:   token.UsedQuota,
+	}
+	err := common.RedisHSetObjSkippingFieldsSeedingAbsent(
+		fmt.Sprintf("token:%s", key), &token, time.Duration(common.RedisKeyCacheSeconds())*time.Second,
+		skip, "Id", seeds,
+	)
 	if err != nil {
 		return err
 	}
 	return nil
+}
+
+// cacheOverwriteToken 整对象覆盖写入，包含计费列。仅用于管理端显式修改
+// 剩余额度后的缓存同步：此时手里就是刚提交的绝对值，其余路径（读库回填、
+// 结算）必须走增量语义，不能用整值覆盖。
+func cacheOverwriteToken(token Token) error {
+	key := common.GenerateHMAC(token.Key)
+	token.Clean()
+	return common.RedisHSetObj(fmt.Sprintf("token:%s", key), &token, time.Duration(common.RedisKeyCacheSeconds())*time.Second)
 }
 
 func cacheDeleteToken(key string) error {
