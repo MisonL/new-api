@@ -413,19 +413,32 @@ func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
 	if quota < 0 {
 		return errors.New("quota 不能为负数！")
 	}
-	if common.RedisEnabled {
-		gopool.Go(func() {
-			err := cacheIncrTokenQuota(key, int64(quota))
-			if err != nil {
-				common.SysLog("failed to increase token quota: " + err.Error())
-			}
-		})
-	}
 	if common.BatchUpdateEnabled {
+		// 批量模式：数据库写入延迟到 flush，缓存必须立即反映增量。
+		cacheAdjustTokenQuotaAsync(key, int64(quota))
 		addNewRecord(BatchUpdateTypeTokenQuota, tokenId, quota)
 		return nil
 	}
-	return increaseTokenQuota(tokenId, quota)
+	// 与 IncreaseUserQuota 同范式：先写库、成功后再动缓存。反过来时若写库
+	// 失败，缓存会多出一笔永不落库的额度，令牌据此继续消费。
+	if err := increaseTokenQuota(tokenId, quota); err != nil {
+		return err
+	}
+	cacheAdjustTokenQuotaAsync(key, int64(quota))
+	return nil
+}
+
+// cacheAdjustTokenQuotaAsync 异步把额度增量写进令牌缓存。仅在数据库写入成功后
+// 调用（批量更新模式除外，其落库被延迟）。
+func cacheAdjustTokenQuotaAsync(key string, delta int64) {
+	if !common.RedisEnabled {
+		return
+	}
+	gopool.Go(func() {
+		if err := cacheIncrTokenQuota(key, delta); err != nil {
+			common.SysLog("failed to adjust token quota cache: " + err.Error())
+		}
+	})
 }
 
 func increaseTokenQuota(id int, quota int) (err error) {
@@ -479,19 +492,19 @@ func DecreaseTokenQuota(id int, key string, quota int) (err error) {
 	if quota < 0 {
 		return errors.New("quota 不能为负数！")
 	}
-	if common.RedisEnabled {
-		gopool.Go(func() {
-			err := cacheDecrTokenQuota(key, int64(quota))
-			if err != nil {
-				common.SysLog("failed to decrease token quota: " + err.Error())
-			}
-		})
-	}
 	if common.BatchUpdateEnabled {
+		// 批量模式：数据库写入延迟到 flush，缓存必须立即反映增量。
+		cacheAdjustTokenQuotaAsync(key, -int64(quota))
 		addNewRecord(BatchUpdateTypeTokenQuota, id, -quota)
 		return nil
 	}
-	return decreaseTokenQuota(id, quota)
+	// 同 IncreaseTokenQuota：先写库，成功后再动缓存，避免写库失败时缓存被
+	// 误扣、令牌被误判为额度不足。
+	if err := decreaseTokenQuota(id, quota); err != nil {
+		return err
+	}
+	cacheAdjustTokenQuotaAsync(key, -int64(quota))
+	return nil
 }
 
 func decreaseTokenQuota(id int, quota int) (err error) {
