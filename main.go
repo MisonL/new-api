@@ -287,6 +287,9 @@ func main() {
 	if common.DataExportEnabled {
 		model.SaveQuotaDataCache()
 	}
+	// 性能样本只按桶落盘，定时循环也只落已完成的桶：关闭时当前桶没有下一次
+	// 机会，不在这里补一次就是每次重启丢掉一个刷盘周期的样本。
+	perfmetrics.FlushAll()
 	common.SysLog("server exited")
 }
 

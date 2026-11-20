@@ -24,10 +24,21 @@ func flushLoop() {
 }
 
 func flushCompletedBuckets() {
+	flushBuckets(true)
+}
+
+// FlushAll 把包括当前桶在内的所有热桶写入数据库。定时循环只落已完成的桶；
+// 进程关闭时当前桶没有下一次机会，不落盘就是每次重启丢掉至多一个刷盘
+// 周期（默认 5 分钟）的性能样本。
+func FlushAll() {
+	flushBuckets(false)
+}
+
+func flushBuckets(completedOnly bool) {
 	currentBucket := bucketStart(time.Now().Unix())
 	hotBuckets.Range(func(key, value any) bool {
 		k := key.(bucketKey)
-		if k.bucketTs >= currentBucket {
+		if completedOnly && k.bucketTs >= currentBucket {
 			return true
 		}
 
