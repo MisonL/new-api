@@ -9,36 +9,57 @@ type InMemoryRateLimiter struct {
 	store              map[string]*[]int64
 	mutex              sync.Mutex
 	expirationDuration time.Duration
+	cleanupStarted     bool
 }
 
 func (l *InMemoryRateLimiter) Init(expirationDuration time.Duration) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
 	if l.store == nil {
-		l.mutex.Lock()
-		if l.store == nil {
-			l.store = make(map[string]*[]int64)
-			l.expirationDuration = expirationDuration
-			if expirationDuration > 0 {
-				go l.clearExpiredItems()
-			}
+		l.store = make(map[string]*[]int64)
+		l.expirationDuration = expirationDuration
+		if expirationDuration > 0 {
+			l.cleanupStarted = true
+			go l.clearExpiredItems()
 		}
-		l.mutex.Unlock()
+		return
+	}
+	// 同一 store 被多个限流器共享。清理周期取最长窗口：短窗口先初始化后，
+	// 后台可配的长窗口（模型请求限流）的计数会被提前清掉，限额被静默放宽。
+	if expirationDuration > l.expirationDuration {
+		l.expirationDuration = expirationDuration
+		if !l.cleanupStarted {
+			l.cleanupStarted = true
+			go l.clearExpiredItems()
+		}
 	}
 }
 
 func (l *InMemoryRateLimiter) clearExpiredItems() {
 	for {
-		time.Sleep(l.expirationDuration)
+		time.Sleep(l.expirationWindow())
 		l.mutex.Lock()
+		expiration := l.expirationDuration
+		if expiration <= 0 {
+			l.mutex.Unlock()
+			return
+		}
 		now := time.Now().Unix()
 		for key := range l.store {
 			queue := l.store[key]
 			size := len(*queue)
-			if size == 0 || now-(*queue)[size-1] > int64(l.expirationDuration.Seconds()) {
+			if size == 0 || now-(*queue)[size-1] > int64(expiration.Seconds()) {
 				delete(l.store, key)
 			}
 		}
 		l.mutex.Unlock()
 	}
+}
+
+func (l *InMemoryRateLimiter) expirationWindow() time.Duration {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	return l.expirationDuration
 }
 
 // Allow 只读地判断一次请求是否会被放行，不写入计数。用于"配额只统计成功
