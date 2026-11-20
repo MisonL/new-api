@@ -1226,32 +1226,59 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.HeaderOverride = headerOverride
 	}
 
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
+	// 渠道字段与 ability 行必须在同一事务里提交：分步提交时 ability 重建
+	// 失败会让 models/group 已落库而路由表还是旧值，新分组找不到渠道、
+	// 旧分组仍能选中，直到有人重新保存渠道。
+	var abilityChannelIds []int
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error; err != nil {
+			return err
+		}
+		if shouldReCreateAbilities {
+			var channels []*Channel
+			if err := tx.Omit("key").Where("tag = ?", updatedTag).Find(&channels).Error; err != nil {
+				return err
+			}
+			for _, channel := range channels {
+				if err := channel.UpdateAbilities(tx); err != nil {
+					common.SysLog(fmt.Sprintf("failed to update abilities: channel_id=%d, tag=%s, error=%v", channel.Id, channel.GetTag(), err))
+					return err
+				}
+			}
+			return nil
+		}
+		ids, err := abilityChannelIdsByTagTx(tx, tag)
+		if err != nil {
+			return err
+		}
+		// Updates 用结构体会跳过零值字段：显式清零权重时 Weight=0 不写库，
+		// 路由仍用旧权重。改用 map 让 0 也能落库。
+		updates := make(map[string]interface{}, 3)
+		if newTag != nil {
+			updates["tag"] = newTag
+		}
+		if priority != nil {
+			updates["priority"] = priority
+		}
+		if weight != nil {
+			updates["weight"] = *weight
+		}
+		if len(updates) == 0 {
+			return nil
+		}
+		if err := tx.Model(&Ability{}).Where("tag = ?", tag).Updates(updates).Error; err != nil {
+			return err
+		}
+		abilityChannelIds = ids
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if shouldReCreateAbilities {
-		channels, err := GetChannelsByTag(updatedTag, false, false)
-		if err != nil {
-			refreshChannelCacheAfterWrite()
-			return err
-		}
-		for _, channel := range channels {
-			err = channel.UpdateAbilities(nil)
-			if err != nil {
-				common.SysLog(fmt.Sprintf("failed to update abilities: channel_id=%d, tag=%s, error=%v", channel.Id, channel.GetTag(), err))
-				refreshChannelCacheAfterWrite()
-				return err
-			}
-		}
-	} else {
-		err = UpdateAbilityByTag(tag, newTag, priority, weight)
-		if err != nil {
-			refreshChannelCacheAfterWrite()
-			return err
-		}
-	}
 	refreshChannelCacheAfterWrite()
+	if len(abilityChannelIds) > 0 {
+		refreshAbilityChannelCaches(abilityChannelIds)
+	}
 	return nil
 }
 

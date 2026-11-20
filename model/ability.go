@@ -1094,11 +1094,17 @@ func UpdateAbilityByTag(tag string, newTag *string, priority *int64, weight *uin
 // controller, so the caller must capture this set before changing a tag and
 // refresh every affected route-cache projection afterwards.
 func abilityChannelIDsByTag(tag string) ([]int, error) {
+	return abilityChannelIdsByTagTx(DB, tag)
+}
+
+// abilityChannelIdsByTagTx 是 abilityChannelIDsByTag 的事务版本：
+// 调用方要在与 ability 写入相同的事务里读取受影响渠道。
+func abilityChannelIdsByTagTx(tx *gorm.DB, tag string) ([]int, error) {
 	if !common.MemoryCacheEnabled {
 		return nil, nil
 	}
 	var channelIDs []int
-	if err := DB.Model(&Ability{}).
+	if err := tx.Model(&Ability{}).
 		Where("tag = ?", tag).
 		Distinct("channel_id").
 		Pluck("channel_id", &channelIDs).Error; err != nil {
