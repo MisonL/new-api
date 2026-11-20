@@ -1013,4 +1013,3 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | 容器健康 | `Up (healthy)`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 2.32s`、`main-log-cleanup in 9ms`，无 panic/fatal |
-
