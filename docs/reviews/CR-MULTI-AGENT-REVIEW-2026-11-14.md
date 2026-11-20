@@ -1082,15 +1082,15 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 - `Model.Insert` 事务探针注入的是 GORM 回调错误；真实连接中断下的回滚未单独验证（SQLite 上事务语义已覆盖）。
 - 前端只改了 `searchRedemptions` 的查询串编码，并跑了对应单测、`bun run lint`（0 error）与 `bun run build`（退出码 0）；未做浏览器端手工回归。
 
-### 18.6 隔离开发环境部署（2026-11-20 13:57）
+### 18.6 隔离开发环境部署（2026-11-20 14:44）
 
 | 项目 | 结果 |
 | --- | --- |
-| 构建时 HEAD | `9db080c77c7be8e82e80157672f5005fa414aaaf`，工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`（`_test.go` 不参与二进制编译） |
+| 构建时 HEAD | `128cf26eabc87ea3c0accddb06a9ae8a4d950ea5`（含第 18 节全部修复与文档提交），工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go`（`_test.go` 不参与二进制编译） |
 | 镜像构建 | 仓库内临时 `Dockerfile.round15.tmp`（构建后删除），参数与第 14.5 节相同：各阶段透传 `http_proxy/https_proxy=http://host.docker.internal:7890`、运行阶段 apk 源临时切 `mirrors.aliyun.com` 装完还原，`GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`。本次直接调用 `docker build`（VCS_REF 取 `git rev-parse HEAD`），未走脚本的 `-dirty` 标注；镜像内源码即该提交 |
 | 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
-| `docker exec ... /new-api --build-info` | `version=v1.1.0`、`commit=9db080c77c7be8e82e80157672f5005fa414aaaf`、`date=2026-11-20T05:35:34Z`，与 HEAD 一致 |
+| `docker exec ... /new-api --build-info` | `version=v1.1.0`、`commit=128cf26eabc87ea3c0accddb06a9ae8a4d950ea5`、`date=2026-11-20T06:23:50Z`，与 HEAD 一致 |
 | 容器健康 | `healthy`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
-| 迁移日志 | `database migration finished: main in 8.084s`、`main-log-cleanup in 51ms`，无 panic/fatal |
+| 迁移日志 | `database migration finished: main in 6.979s`、`main-log-cleanup in 31ms`，无 panic/fatal |
 
