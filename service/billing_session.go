@@ -35,6 +35,7 @@ type BillingSession struct {
 	// 请求被拒后钱包会少一笔额度且不会退还。
 	pendingFundingRollback int
 	settled                bool // Settle 全部完成（资金 + 令牌）
+	settledQuota           int  // Settle 落定的实际额度（0 表示整笔预扣已退还）
 	refunded               bool // Refund 已调用
 	mu                     sync.Mutex
 }
@@ -51,6 +52,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	delta := actualQuota - s.preConsumedQuota
 	if delta == 0 {
 		s.settled = true
+		s.settledQuota = actualQuota
 		return nil
 	}
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
@@ -81,6 +83,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		s.relayInfo.SubscriptionPostDelta += int64(delta)
 	}
 	s.settled = true
+	s.settledQuota = actualQuota
 	return tokenErr
 }
 
@@ -166,6 +169,14 @@ func (s *BillingSession) IsSettled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.settled
+}
+
+// SettledQuota 返回 Settle 落定的实际额度。仅在 IsSettled 为 true 时有意义；
+// 0 表示 delta 等于负的预扣额度，预扣费已被整笔退还。
+func (s *BillingSession) SettledQuota() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settledQuota
 }
 
 func (s *BillingSession) needsRefundLocked() bool {

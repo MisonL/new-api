@@ -42,9 +42,18 @@ func settleUsageAfterResponseError(c *gin.Context, info *relaycommon.RelayInfo, 
 	// 不会再预扣（计费会话已存在），重放成功时的 Settle 又因会话已结算直接
 	// 早退：成功那次一分不扣，消费日志却记了额度。把这件事记在请求上下文上，
 	// 由 shouldRetry 禁止重放。
-	if info.Billing != nil && info.Billing.IsSettled() {
-		common.SetContextKey(c, constant.ContextKeyUsageSettledBeforeRelayError, true)
+	if info.Billing == nil || !info.Billing.IsSettled() {
+		return
 	}
+	if info.Billing.SettledQuota() != 0 {
+		common.SetContextKey(c, constant.ContextKeyUsageSettledBeforeRelayError, true)
+		return
+	}
+	// 结算金额为 0：delta 等于负的预扣额度，预扣费已整笔退还，这次尝试没有
+	// 产生任何费用（例如上游只发 error 事件且没有回报 usage）。此时失败属于
+	// 渠道级条件，必须保留换渠道 failover。会话已 settled 无法复用，丢弃引用
+	// 让控制器的重试按正常路径重新预扣。
+	info.Billing = nil
 }
 
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {

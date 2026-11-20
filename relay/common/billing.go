@@ -21,6 +21,10 @@ type BillingSettler interface {
 	// 成功那次一分不扣而日志照记，因此控制器必须据此禁止重试。
 	IsSettled() bool
 
+	// SettledQuota 返回结算落定的实际额度。结算金额为 0 时整笔预扣已被
+	// 退还，这次尝试没有产生费用，失败可以继续换渠道重放（重放会重新预扣）。
+	SettledQuota() int
+
 	// GetPreConsumedQuota 返回实际预扣的额度值（信任用户可能为 0）。
 	GetPreConsumedQuota() int
 
