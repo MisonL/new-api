@@ -190,11 +190,23 @@ func tencentStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		common.SysLog("error reading stream: " + err.Error())
+	scanErr := scanner.Err()
+	helper.RecordStreamEnd(c, info, sawFinish && scanErr == nil)
+	if scanErr != nil {
+		// 上游传输中断不能被吞成成功：此前只记一行日志，随后照常发送 [DONE]，
+		// 客户端据此认为流已正常完成，请求也按成功计费。首帧之前断流返回可重试
+		// 错误；已吐出内容时不可重试，但同样不得以 [DONE] 收尾，改为显式错误。
+		common.SysLog("error reading stream: " + scanErr.Error())
+		service.CloseResponseBodyGracefully(resp)
+		if newAPIError := relaycommon.RetryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
+			return nil, newAPIError
+		}
+		return nil, types.NewError(
+			fmt.Errorf("tencent stream interrupted after content was delivered: %w", scanErr),
+			types.ErrorCodeBadResponseBody,
+		)
 	}
 
-	helper.RecordStreamEnd(c, info, sawFinish)
 	helper.Done(c)
 
 	service.CloseResponseBodyGracefully(resp)
