@@ -741,6 +741,10 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	midjourneyTask.Quota = midjourneyTaskQuotaForRow(swapFaceCharged, priceData.Quota)
 	err = midjourneyTask.Insert()
 	if err != nil {
+		if swapFaceCharged {
+			// 扣费成功但任务行没落库：按任务行的异步退款路径覆盖不到这笔钱。
+			service.RefundMidjourneyTaskQuota(c.Request.Context(), midjourneyTask, "insert_midjourney_task_failed")
+		}
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "insert_midjourney_task_failed")
 	}
 	c.Writer.WriteHeader(mjResp.StatusCode)
@@ -1153,10 +1157,13 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	// 用同一个判断：此前传的是 consumeQuota，code 22 或未归一化的 21 没扣费
 	// 却留下整笔金额，失败退款会凭空给钱包和令牌加额度。
 	shouldCharge, rowQuota := midjourneySubmitBillingDecision(consumeQuota, midjResponse.Code, priceData.Quota)
+	charged := false
 	if shouldCharge {
 		// 运行时状态已经确定，计费与消费日志在返回前同步执行：异步 defer 不能
 		// 读到之后才确定的 code 21 -> 1 归一化结果，会在 21 场景下漏记费用。
-		if !chargeMidjourneySubmit(c, relayInfo, midjRequest.Action, midjResponse.Result, priceData, modelName) {
+		if chargeMidjourneySubmit(c, relayInfo, midjRequest.Action, midjResponse.Result, priceData, modelName) {
+			charged = true
+		} else {
 			// 扣费失败：任务行不得留下从未扣过的金额，否则异步失败退款
 			// 会凭空给钱包和令牌加额度。失败已按结算失败记进消费日志。
 			rowQuota = 0
@@ -1165,6 +1172,11 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	midjourneyTask.Quota = rowQuota
 	err = midjourneyTask.Insert()
 	if err != nil {
+		if charged {
+			// 钱已经扣了，任务行却没落库：异步失败/超时退款按任务行执行，
+			// 这笔钱没有回退入口，必须在这里同步退还。
+			service.RefundMidjourneyTaskQuota(c.Request.Context(), midjourneyTask, "insert_midjourney_task_failed")
+		}
 		return &dto.MidjourneyResponse{
 			Code:        4,
 			Description: "insert_midjourney_task_failed",

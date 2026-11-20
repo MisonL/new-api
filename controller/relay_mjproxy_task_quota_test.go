@@ -284,3 +284,35 @@ func TestSwapFaceTaskRowQuotaMatchesChargeDecision(t *testing.T) {
 		require.Equal(t, probe.initialQuota, probe.remainingQuota(t))
 	})
 }
+
+// 上游已受理、扣费成功，但任务行落库失败时，异步失败/超时退款按任务行
+// 执行，那笔钱没有任何回退入口。提交路径必须在返回错误前同步退还，否则
+// 用户为一条不存在的任务付了全款。
+func TestMidjourneySubmitRefundsWhenTaskInsertFails(t *testing.T) {
+	const callbackName = "test:fail_midjourney_insert"
+	probe := runMidjourneyProbe(t, 13, "/mj/submit/imagine",
+		`{"prompt":"a small cat"}`, "mj_imagine",
+		`{"code":1,"description":"提交成功","result":"mj-insert-fail"}`, func(db *gorm.DB) {
+			require.NoError(t, db.Callback().Create().Before("gorm:create").Register(callbackName, func(tx *gorm.DB) {
+				if tx.Statement != nil && tx.Statement.Table == "midjourneys" {
+					tx.AddError(errors.New("injected midjourney insert failure"))
+				}
+			}))
+			t.Cleanup(func() { _ = db.Callback().Create().Remove(callbackName) })
+		})
+
+	require.Equal(t, http.StatusBadRequest, probe.recorder.Code)
+	require.Contains(t, probe.recorder.Body.String(), "insert_midjourney_task_failed")
+
+	require.Empty(t, probe.tasks(t), "任务行落库失败不得残留")
+	require.Equal(t, probe.initialQuota, probe.remainingQuota(t),
+		"任务行不存在时扣费必须同步退还，钱包净变动为 0")
+
+	var logs []model.Log
+	require.NoError(t, probe.db.Where("type IN ?", []int{model.LogTypeConsume, model.LogTypeRefund}).Order("id ASC").Find(&logs).Error)
+	require.Len(t, logs, 2, "扣费与退还各留一条日志")
+	require.Equal(t, model.LogTypeConsume, logs[0].Type)
+	require.Equal(t, model.LogTypeRefund, logs[1].Type)
+	require.Equal(t, logs[0].Quota, logs[1].Quota)
+	require.Contains(t, logs[1].Other, "insert_midjourney_task_failed")
+}
