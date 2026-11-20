@@ -46,10 +46,12 @@ func CalculateQuota(snapshot LogSnapshot, pricing ModelPricing) int64 {
 
 	cacheCreationSplit := snapshot.CacheCreationTokens5m > 0 || snapshot.CacheCreationTokens1h > 0
 	if snapshot.CacheCreationTokens > 0 || cacheCreationSplit {
+		// 与 service/text_quota.go 同口径：拆分存在时按 TTL 倍率计价，不因
+		// UsageSemantic=openai 退回单一 5m 倍率。
 		if !claudeUsage {
 			baseUsage -= float64(snapshot.CacheCreationTokens)
-			baseUsage += float64(snapshot.CacheCreationTokens) * pricing.CacheCreationRatio
-		} else {
+		}
+		if cacheCreationSplit {
 			remaining := snapshot.CacheCreationTokens - snapshot.CacheCreationTokens5m - snapshot.CacheCreationTokens1h
 			if remaining < 0 {
 				remaining = 0
@@ -57,6 +59,8 @@ func CalculateQuota(snapshot LogSnapshot, pricing ModelPricing) int64 {
 			baseUsage += float64(remaining) * pricing.CacheCreationRatio
 			baseUsage += float64(snapshot.CacheCreationTokens5m) * pricing.CacheCreationRatio5m
 			baseUsage += float64(snapshot.CacheCreationTokens1h) * pricing.CacheCreationRatio1h
+		} else {
+			baseUsage += float64(snapshot.CacheCreationTokens) * pricing.CacheCreationRatio
 		}
 	}
 	if baseUsage < 0 {
