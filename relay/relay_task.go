@@ -720,26 +720,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.PublicTaskID = model.GenerateTaskID()
 	}
 
-	// 4. 价格计算：基础模型价格
-	info.OriginModelName = modelName
-	priceData, err := helper.ModelPriceHelperPerCall(c, info)
-	if err != nil {
-		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
-	}
-	info.PriceData = priceData
-
-	// 5. 计费估算：让适配器根据用户请求提供 OtherRatios（时长、分辨率等）
-	//    必须在 ModelPriceHelperPerCall 之后调用（它会重建 PriceData）。
-	//    ResolveOriginTask 可能已在 remix 路径中预设了 OtherRatios，此处合并。
-	if estimatedRatios := adaptor.EstimateBilling(c, info); len(estimatedRatios) > 0 {
-		for k, v := range estimatedRatios {
-			info.PriceData.AddOtherRatio(k, v)
-		}
-	}
-
-	// 6. 将 OtherRatios 应用到基础额度
-	if !common.StringsContains(constant.TaskPricePatches, modelName) {
-		info.PriceData.Quota = applyOtherRatiosToQuota(info.PriceData.Quota, info.PriceData.OtherRatios)
+	// 4-6. 基础价格、适配器估算与 OtherRatios 合并
+	if priceErr := priceTaskSubmission(c, info, modelName, adaptor); priceErr != nil {
+		return nil, priceErr
 	}
 
 	// 7. 预扣费（仅首次 - 重试时 info.Billing 已存在，跳过）
@@ -951,6 +934,42 @@ func syncTaskSubmissionChannelIdentity(info *relaycommon.RelayInfo) error {
 	}
 	info.ChannelId = info.ChannelMeta.ChannelId
 	return nil
+}
+
+// priceTaskSubmission 计算任务提交价格并合并两个来源的 OtherRatios：
+// ResolveOriginTask 已从原任务提取的 remix/continuation 倍率（时长、分辨率），
+// 以及适配器按当前请求估算的倍率。ModelPriceHelperPerCall 会返回一个全新的
+// PriceData，重建前的倍率必须在覆盖前保存、覆盖后灌回，否则 sora 等 remix
+// 适配器（EstimateBilling 对 remix 返回 nil）会按无倍率的基础价预扣，少扣
+// 整段时长/分辨率倍率。同名键以适配器估算为准。
+func priceTaskSubmission(c *gin.Context, info *relaycommon.RelayInfo, modelName string, estimator taskBillingEstimator) *dto.TaskError {
+	info.OriginModelName = modelName
+	carriedRatios := info.PriceData.OtherRatios
+	priceData, err := helper.ModelPriceHelperPerCall(c, info)
+	if err != nil {
+		return service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
+	}
+	info.PriceData = priceData
+	for key, ratio := range carriedRatios {
+		info.PriceData.AddOtherRatio(key, ratio)
+	}
+
+	if estimatedRatios := estimator.EstimateBilling(c, info); len(estimatedRatios) > 0 {
+		for k, v := range estimatedRatios {
+			info.PriceData.AddOtherRatio(k, v)
+		}
+	}
+
+	if !common.StringsContains(constant.TaskPricePatches, modelName) {
+		info.PriceData.Quota = applyOtherRatiosToQuota(info.PriceData.Quota, info.PriceData.OtherRatios)
+	}
+	return nil
+}
+
+// taskBillingEstimator 是 priceTaskSubmission 需要的适配器能力：仅估算倍率。
+// 测试可以用最小实现替代完整 TaskAdaptor。
+type taskBillingEstimator interface {
+	EstimateBilling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64
 }
 
 // applyOtherRatiosToQuota 把 OtherRatios 依次乘到基础额度上。倍率来自
