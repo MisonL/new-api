@@ -45,24 +45,11 @@ type Model struct {
 }
 
 func (mi *Model) Insert() error {
-	now := common.GetTimestamp()
-	mi.CreatedTime = now
-	mi.UpdatedTime = now
-
-	// 保存原始值（因为 Create 后可能被 GORM 的 default 标签覆盖为 1）
-	originalStatus := mi.Status
-	originalSyncOfficial := mi.SyncOfficial
-
-	// 先创建记录（GORM 会对零值字段应用默认值）
-	if err := DB.Create(mi).Error; err != nil {
-		return err
-	}
-
-	// 使用保存的原始值进行更新，确保零值能正确保存
-	return DB.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]interface{}{
-		"status":        originalStatus,
-		"sync_official": originalSyncOfficial,
-	}).Error
+	// Create 与状态回写必须在同一事务里：第二步失败时不能留下一条
+	// status/sync_official 取默认值的半成品行（复用同步路径的 InsertWithTx）。
+	return DB.Transaction(func(tx *gorm.DB) error {
+		return mi.InsertWithTx(tx)
+	})
 }
 
 func IsModelNameDuplicated(id int, name string) (bool, error) {
