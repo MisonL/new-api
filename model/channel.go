@@ -1106,32 +1106,39 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	pollingLock.Lock()
 	defer pollingLock.Unlock()
 
-	channel, err := GetChannelById(channelId, true)
-	if err != nil {
-		return false
-	}
-	shouldUpdateAbilities := false
-	if channel.ChannelInfo.IsMultiKey {
-		beforeStatus := channel.Status
-		changed := handlerMultiKeyUpdate(channel, usingKey, status, reason)
-		if !changed {
-			return false
+	// 读-改-写必须在同一事务内完成，读取带行锁：进程内锁只约束单副本，
+	// 多副本各自读出同一份 channel_info 后整对象覆盖写，后写者会抹掉另一个
+	// 副本刚写入的其他 key 禁用状态，该 key 在渠道恢复前一直被路由选中。
+	// SQLite 无行锁，由事务写锁兜底（与 forUpdate 的约定一致）。
+	var unchanged bool
+	var shouldUpdateAbilities bool
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		channel := &Channel{}
+		if err := forUpdate(tx).First(channel, "id = ?", channelId).Error; err != nil {
+			return err
 		}
-		if beforeStatus != channel.Status {
+		if channel.ChannelInfo.IsMultiKey {
+			beforeStatus := channel.Status
+			changed := handlerMultiKeyUpdate(channel, usingKey, status, reason)
+			if !changed {
+				unchanged = true
+				return nil
+			}
+			if beforeStatus != channel.Status {
+				shouldUpdateAbilities = true
+			}
+		} else {
+			if channel.Status == status {
+				unchanged = true
+				return nil
+			}
+			info := channel.GetOtherInfo()
+			info["status_reason"] = reason
+			info["status_time"] = common.GetTimestamp()
+			channel.SetOtherInfo(info)
+			channel.Status = status
 			shouldUpdateAbilities = true
 		}
-	} else {
-		if channel.Status == status {
-			return false
-		}
-		info := channel.GetOtherInfo()
-		info["status_reason"] = reason
-		info["status_time"] = common.GetTimestamp()
-		channel.SetOtherInfo(info)
-		channel.Status = status
-		shouldUpdateAbilities = true
-	}
-	err = DB.Transaction(func(tx *gorm.DB) error {
 		// 只写本函数负责的列。整行 Save 会把读取后、保存前由管理端或其他
 		// 写路径修改的 models/group/settings 等列回滚成旧快照。
 		updates := map[string]interface{}{
@@ -1157,8 +1164,11 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		if shouldUpdateAbilities {
 			common.SysLog(fmt.Sprintf("failed to update channel or ability status atomically: channel_id=%d, status=%d, error=%v", channelId, status, err))
 		} else {
-			common.SysLog(fmt.Sprintf("failed to update channel status: channel_id=%d, status=%d, error=%v", channel.Id, status, err))
+			common.SysLog(fmt.Sprintf("failed to update channel status: channel_id=%d, status=%d, error=%v", channelId, status, err))
 		}
+		return false
+	}
+	if unchanged {
 		return false
 	}
 	if common.MemoryCacheEnabled {

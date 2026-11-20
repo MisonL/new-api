@@ -73,8 +73,11 @@ func TestChannelStatusSaveDoesNotOverwriteRuntimeCounters(t *testing.T) {
 				return
 			}
 			injected = true
-			// 独立连接写入，避免把本次 Save 自己的语句也改掉。
-			if err := db.Exec(
+			// 状态更新在一个事务里完成，事务持有 channels 的写锁；另开连接写入
+			// 会等这把锁，而本回调又在等它返回，形成死锁。这里在同一个事务连接
+			// 上写入并发计费：它模拟的是「读快照之后、保存之前」已落库的累计值，
+			// 全行 Save 会把它改回快照值，列级更新则不会触碰。
+			if err := tx.Exec(
 				"UPDATE channels SET used_quota = 9500, balance = 30.75 WHERE id = ?", ch.Id,
 			).Error; err != nil {
 				tx.AddError(err)
