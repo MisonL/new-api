@@ -123,7 +123,10 @@ func CreateGiftCode(creatorUserId int, quota int, receiverUserId int, receiverBi
 	if err != nil {
 		return nil, err
 	}
-	_, _ = GetUserQuota(creatorUserId, true)
+	// 事务里直接写了 quota 列，不经过缓存增量；GetUserQuota(..., true) 的回填
+	// 走 HSETNX，对已存在的 Quota 字段是空操作，缓存会停留在转账前的旧值。
+	// 与兑换码/充值一致，提交后失效整条用户缓存。
+	InvalidateUserQuotaAfterRecharge(creatorUserId)
 	RecordLog(creatorUserId, LogTypeTopup, fmt.Sprintf("生成礼品码 %s，额度 %s", giftCode.Code, logger.LogQuota(quota)))
 	return giftCode, nil
 }
@@ -203,7 +206,9 @@ func ReceiveGiftCode(code string, userId int, thankMessage string) (*GiftCode, e
 	if err != nil {
 		return nil, err
 	}
-	_, _ = GetUserQuota(userId, true)
+	// 同上：事务里直接写 quota 列后必须失效缓存，否则领取方在缓存过期前
+	// 仍按旧额度判断，充值到账后立刻发请求会被误判为额度不足。
+	InvalidateUserQuotaAfterRecharge(userId)
 	fillGiftCodeUsernames([]*GiftCode{giftCode})
 	RecordLog(userId, LogTypeTopup, fmt.Sprintf("接收礼品码 %s，获得额度 %s", giftCode.Code, logger.LogQuota(giftCode.Quota)))
 	RecordLog(giftCode.CreatorUserId, LogTypeSystem, fmt.Sprintf("礼品码 %s 已被 %s 接收，回信：%s", giftCode.Code, giftCode.ReceivedUsername, giftCode.ThankMessage))
