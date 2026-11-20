@@ -966,15 +966,20 @@ func DeleteUser(c *gin.Context) {
 
 func DeleteSelf(c *gin.Context) {
 	id := c.GetInt("id")
-	user, _ := model.GetUserById(id, false)
+	// 读取失败时 GetUserById 返回零值用户（Role 为空），root 保护会被当成
+	// 普通用户直接放行。删除不可逆，读不到角色必须中止。
+	user, err := model.GetUserById(id, false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 
 	if user.Role == common.RoleRootUser {
 		common.ApiErrorI18n(c, i18n.MsgUserCannotDeleteRootUser)
 		return
 	}
 
-	err := model.DeleteUserById(id)
-	if err != nil {
+	if err := model.DeleteUserById(id); err != nil {
 		common.ApiError(c, err)
 		return
 	}
