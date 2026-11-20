@@ -1094,3 +1094,48 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 6.979s`、`main-log-cleanup in 31ms`，无 panic/fatal |
 
+
+## 19. 第十六轮：异步任务退款口径、remix 倍率、legacy NULL 状态与关闭补刷（2026-11-20）
+
+延续「继续找真实问题」的审计，本轮先用两条只读审查线（定时任务链路、异步任务链路）列候选，再逐条独立复核：
+每个候选先读代码确认路径可达，能修的先写探针（未修复时必须失败），修复后转绿，关键项把修复改回去做反向验证。
+前半段的 4 个修复（19.1 的前四行）已在第 18.6 节的部署里随 HEAD 上线；后半段 5 个修复在同一环境重建前完成。
+
+### 19.1 已确认并修复（9 个提交，全部为独立修复）
+
+| 提交 | 结论 |
+| --- | --- |
+| `dfebd38b7` | 限流器 P2：`InMemoryRateLimiter.Init` 只在首次生效，后构造的限流器全部沿用首个构造者的过期时间。配置窗口比 20 分钟更长时计数被提前清理，限额被放宽（fail-open）。改为 Init 时取最长过期时间、已启动清理协程时按新窗口重读，`expiration <= 0` 退出。探针：先 20m 再 60m，计数在 20m 后仍保留。 |
+| `152e79949` | 统计 P2：`TaskCountAllTasks`/`TaskCountAllUserTask`/`CountAllTasks`/`CountAllUserTask` 用 `_ = query.Count(&total).Error` 吞掉错误，DB 故障时返回 0、接口仍 200；签到统计同样吞掉 HasCheckedInToday/Count/SUM 错误。四个计数函数改 `(int64, error)`，控制器上报失败；签到统计上报查询错误。探针：GORM 回调只让 `*int64` 目的地的聚合查询失败，修复前四个函数返回 0/nil，修复后全部返回错误。 |
+| `0f8a09091` | 定时任务 P2：`DataExportInterval` 为 0/负数（或非数字被 Atoi 吞成 0）会让看板刷盘循环变成无休眠紧循环，持续持缓存锁打数据库；`SYNC_FREQUENCY`/`CHANNEL_UPDATE_FREQUENCY` 同理。写库前拒绝非正间隔、读回路径保留当前值、环境变量经 `NormalizePositiveSeconds` 兜底，`CHANNEL_UPDATE_FREQUENCY <= 0` 直接 Fatal。探针：`UpdateOption("DataExportInterval","0")` 报错且不改当前值。 |
+| `402d95be8` | 定时任务 P2：日志保留与通知限额清理把 `recover` 放在 goroutine 入口，单轮 panic 会终止整个循环（此后永不清理）。改为每轮 `common.RunMaintenanceTickSafely` 包裹，与既有维护循环同范式。 |
+| `2b56037e7` | 计费 P1（任务链路代理第 1 条）：MJ 任务行 `Quota` 被异步失败/超时退款当作退款额（`isRefundableMidjourneyTaskCode` 含 1/21/22，只看 `task.Quota > 0`），而它按 `consumeQuota` 计算、扣费却按归一化后的 code 判定。code 22（排队中）与缺 imageUrl/status 未归一化为 1 的 code 21 没有扣费，却留下整笔可退款金额，失败退款会凭空给钱包和令牌加额度。任务行 Quota 改为与扣费共用 `midjourneySubmitBillingDecision`。探针：controller 全链路真实上游四种响应，反向验证时 22 与未归一化 21 留下 50000。 |
+| `6f9f0007b` | 计费 P1（任务链路代理第 2 条）：`ResolveOriginTask` 为 remix 从原任务提取的 OtherRatios（seconds/size）写在 `info.PriceData` 上，但 `RelayTaskSubmit` 第 4 步 `ModelPriceHelperPerCall` 返回全新 PriceData 并整体覆盖，倍率在应用前丢失；sora 等 remix 适配器 `EstimateBilling` 对 remix 返回 nil，没有第二个来源，预扣费退化为基础价。抽出 `priceTaskSubmission`：覆盖前保存携带倍率、覆盖后灌回，适配器估算在后且同名键覆盖。探针：10 秒 1024p 的 sora-2-pro remix 反向验证时只预扣 150000（应为 2500000）。 |
+| `45b92db19` | 任务链路 P2（代理第 5 条）：legacy 任务行 `status` 可能为 NULL（扫描后表现为空串），而 `UpdateWithStatus` 只写 `status = ''`，SQL 里 NULL 不匹配空串，CAS 永远输掉：轮询终态、超时清理、本地失败标记都把任务当成「已被其他进程处理」跳过，任务永远无法结算或退款。空串前置状态改为 `status IS NULL OR status = ''`，Task 与 Midjourney 两处同口径。探针：NULL 行以空串为前置状态的 CAS 修复前 `won=false`。 |
+| `b0c660a50` | 计费 P1（代理第 4 条）：MJ 提交与 swap_face 的扣费失败此前只留一行 stderr。任务行仍按响应码留下整笔可退款金额，任务随后失败/超时退款给从未扣过费的钱包和令牌凭空加额度；消费日志也照记全额费用，钱包却没有扣减，无法对账。`chargeMidjourneySubmit` 返回扣费是否成功，失败时任务行 Quota 清零；swap_face 的扣费从 defer 提前到任务行落库前，Quota 以实际扣费结果为准；两条路径的扣费失败都按既有约定写进消费日志 `other.settle_error`。探针：注入 `users` 表更新失败，反向验证时提交留 50000、swap_face 留 25000 可退款额度。 |
+| `68f8e9ab1` | 定时任务 P3（代理第 2 条的一部分）：perf_metrics 定时循环只落已完成的桶，当前桶要等下一小时；进程关闭（容器滚动重启、发版）时当前桶没有下一次机会，每次重启静默丢掉至多一个刷盘周期的样本。新增 `perfmetrics.FlushAll` 在关闭流程最后一次落盘时刷全部桶。探针：定时路径不落当前桶、关闭路径必须落当前桶。 |
+
+### 19.2 复核后确认但本轮未修
+
+1. **终态 CAS 与结算/退款之间的进程崩溃窗口**（任务代理第 3 条）：轮询先 CAS 提交终态再结算/退款，结算或退款失败会通过 `RevertTaskTerminalTransition` 回滚重试；但进程在两次写之间崩溃时没有恢复路径——重启后行已是终态、不在未完成任务查询里，`UpstreamSucceeded` 标记也来不及落库。彻底修复需要「结算意图」先行落库（如结算状态列/意图日志）和启动对账扫描，属跨链路改造。
+2. **quota_data upsert 重试的非幂等性**（定时代理第 4 条）：`SaveQuotaDataCache` 失败保留条目重试，而 upsert 是 SQL 层加法；若语句已在数据库提交、只是返回错误（连接中断、超时丢应答），下一次重试会重复累加。根治需要每次刷盘带幂等键（批次表或去重列），改动跨表结构。
+3. **关闭时 `SaveQuotaDataCache` 无超时**（定时代理第 1 条）：优雅关闭路径同步执行最后一次刷盘，DB 不可用时会把关闭挂住，直到外部（docker stop/SIGKILL）强杀——而强杀同样丢掉缓存。加超时只能让进程更早退出并留下显式错误日志，不能保证数据落库，属运维取舍，本轮只记录。
+4. **gopool 异步性能样本未排空**（定时代理第 2 条的剩余部分）：relay 错误路径的 `perfmetrics.CaptureRelaySample` 经 `gopool.Go` 异步记录，`gopool` 无等待接口；关闭时已调度但未执行的样本仍可能丢失。修复后 `FlushAll` 只覆盖已进入热桶的样本，未覆盖该窗口。
+
+### 19.3 验证记录（2026-11-20）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./controller -run 'TestMidjourneySubmitTaskRowQuotaMatchesChargeDecision\|TestMidjourneySubmitClearsRefundableQuotaWhenDebitFails\|TestSwapFaceTaskRowQuotaMatchesChargeDecision' -count=1` | 通过；把任务行 Quota 改回按 consumeQuota/响应码计算后，code 22 与未归一化 21 留下 50000、扣费失败提交留 50000、swap_face 留 25000 |
+| `go test ./relay -run TestPriceTaskSubmissionKeepsRemixCarriedRatios -count=1` | 通过；去掉携带倍率灌回后得到 150000（期望 2500000） |
+| `go test ./model -run 'TestUpdateWithStatusWinsOnLegacyNullStatusRow\|TestMidjourneyUpdateWithStatusWinsOnLegacyNullStatusRow' -count=1` | 通过；修复前两个用例 `won=false`、状态未更新 |
+| `go test ./pkg/perf_metrics -count=1` | 通过；把 `FlushAll` 换成只刷已完成桶后用例失败（当前桶未落盘） |
+| `go test ./model ./service -count=1` | 通过（首次因共享 go-build cache 与其他会话并发构建而报缺包，重跑通过） |
+| `go build ./...` | 通过 |
+
+### 19.4 覆盖边界
+
+- 本轮探针都跑 SQLite（controller 用例还经过真实 HTTP 上游与 GORM 回调注入）；MySQL/PostgreSQL 上的 `ON CONFLICT`、NULL 比较与 CAS 行数语义未在真实实例上复测（NULL 与空串的 SQL 语义三库一致，属推断）。
+- MJ 探针使用 `mj_imagine`/`swap_face` 默认价格；真实渠道的异步退款链路（`RefundMidjourneyTaskQuota`）由既有单测覆盖语义，未在隔离环境跑一遍完整失败退款。
+- remix 探针只覆盖 sora 的 `EstimateBilling=nil` 形态；其他适配器的 remix/continuation 倍率来源未逐一枚举。
+- perf/metrics 与关闭路径只验证到最后一次刷盘调用，未在真实容器里做 SIGTERM 重启对比。
