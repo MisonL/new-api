@@ -52,21 +52,24 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	// 推理必须按 choice 索引分开收集。
 	reasoningByChoice := make(map[int]string, len(lastStreamResponse.Choices))
 	contentOrFinishChoice := make(map[int]bool, len(lastStreamResponse.Choices))
-	for i, choice := range lastStreamResponse.Choices {
+	// 键必须用 choice.Index（上游的候选索引），不能用切片位置 i：一帧可以只带
+	// index=1 的 choice，此时位置 0 与索引 1 不一致，按位置记账会把推理错记到
+	// 别的候选上，给从未推理的候选补 close 标签，而真正推理的候选永不闭合。
+	for _, choice := range lastStreamResponse.Choices {
 		if reasoning := choice.Delta.GetReasoningContent(); len(reasoning) > 0 {
 			hasThinkingContent = true
-			reasoningByChoice[i] = reasoning
+			reasoningByChoice[choice.Index] = reasoning
 		}
 		if len(choice.Delta.GetContentString()) > 0 {
 			hasContent = true
-			contentOrFinishChoice[i] = true
+			contentOrFinishChoice[choice.Index] = true
 		}
 		if len(choice.Delta.ToolCalls) > 0 {
 			hasToolCalls = true
 		}
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			hasFinishReason = true
-			contentOrFinishChoice[i] = true
+			contentOrFinishChoice[choice.Index] = true
 		}
 	}
 
@@ -97,7 +100,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 			// 同帧携带的工具调用会随推理帧与主帧各下发一次，客户端把参数
 			// 增量拼接两次得到非法 JSON。
 			clearChoiceToolCalls(&thinkFrame.Choices[i])
-			reasoning, ok := reasoningByChoice[i]
+			reasoning, ok := reasoningByChoice[thinkFrame.Choices[i].Index]
 			if !ok {
 				// 该 choice 本帧没有推理：它的正文由主帧下发，辅助帧里必须清掉，
 				// 否则同一段正文既随推理帧又随主帧下发，客户端渲染两份。
@@ -107,7 +110,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 			}
 			// <think> 只在每个 choice 的首次推理前补一次：多 choice 帧下每个
 			// choice 是独立的候选，各自的 think 块必须能独立开闭。
-			opened := thinkingInfo.MarkOpened(i)
+			opened := thinkingInfo.MarkOpened(thinkFrame.Choices[i].Index)
 			choicePrefix := ""
 			if opened {
 				choicePrefix = firstPrefix
@@ -127,7 +130,8 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	closeNeeded := false
 	if hasContent || hasFinishReason {
 		for i := range lastStreamResponse.Choices {
-			if contentOrFinishChoice[i] && thinkingInfo.OpenedAndNotClosed(i) {
+			idx := lastStreamResponse.Choices[i].Index
+			if contentOrFinishChoice[idx] && thinkingInfo.OpenedAndNotClosed(idx) {
 				closeNeeded = true
 				break
 			}
@@ -136,9 +140,10 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	if closeNeeded {
 		closeFrame := lastStreamResponse.Copy()
 		for i := range closeFrame.Choices {
-			if contentOrFinishChoice[i] && thinkingInfo.OpenedAndNotClosed(i) {
+			idx := closeFrame.Choices[i].Index
+			if contentOrFinishChoice[idx] && thinkingInfo.OpenedAndNotClosed(idx) {
 				closeFrame.Choices[i].Delta.SetContentString("\n</think>\n")
-				thinkingInfo.MarkClosed(i)
+				thinkingInfo.MarkClosed(idx)
 			} else {
 				// 不闭合的 choice 没有辅助内容要下发，正文由主帧负责；保留会让
 				// 同一段正文在闭合帧与主帧各出现一次。
