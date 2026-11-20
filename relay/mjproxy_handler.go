@@ -460,11 +460,22 @@ func applyMidjourneyExistingTaskResult(midjResponse *dto.MidjourneyResponse, mid
 // records the consumption log. The Midjourney path does not go through
 // BillingSession, so a failed debit only leaves an error log — it must never be
 // skipped silently.
-func chargeMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo, action string, result string, priceData types.PriceData, modelName string) {
+// chargeMidjourneySubmit debits the fixed price for an accepted submit and
+// records the consumption log. The Midjourney path does not go through
+// BillingSession, so a failed debit only leaves an error log — it must never be
+// skipped silently. The boolean reports whether the debit succeeded: the caller
+// must not leave a refundable amount on the task row when it did not, or the
+// asynchronous failure refund will mint quota that was never charged.
+func chargeMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo, action string, result string, priceData types.PriceData, modelName string) (charged bool) {
+	other := service.GenerateMjOtherInfo(relayInfo, priceData)
 	if err := service.PostConsumeQuota(relayInfo, priceData.Quota, 0, true); err != nil {
 		common.SysLog("error consuming token remain quota: " + err.Error())
+		// 扣费失败只留 stderr 时，这笔消费日志仍记着全额费用而钱包没有
+		// 扣减，无法对账。按结算失败约定落进日志行的 other 字段。
+		service.MarkSettleFailure(c, relayInfo, priceData.Quota, err, other)
+	} else {
+		charged = true
 	}
-	other := service.GenerateMjOtherInfo(relayInfo, priceData)
 	usageStatsErr := service.RecordUsageStats(relayInfo.UserId, relayInfo.ChannelId, priceData.Quota)
 	service.MarkUsageStatsFailure(c, relayInfo, priceData.Quota, usageStatsErr, other)
 	model.RecordConsumeLog(c, relayInfo.UserId, model.RecordConsumeLogParams{
@@ -477,6 +488,7 @@ func chargeMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo, ac
 		Group:     relayInfo.UsingGroup,
 		Other:     other,
 	})
+	return charged
 }
 
 func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
@@ -672,31 +684,33 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	}
 	observeMidjourneyHTTPStatus(c, info, mjResp)
 	requestSucceeded = midjourneyResponseSucceeded(mjResp)
-	defer func() {
-		if mjResp.StatusCode == 200 && mjResp.Response.Code == 1 {
-			err := service.PostConsumeQuota(info, priceData.Quota, 0, true)
-			if err != nil {
-				common.SysLog("error consuming token remain quota: " + err.Error())
-			}
-
-			tokenName := c.GetString("token_name")
-			logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, constant.MjActionSwapFace)
-			other := service.GenerateMjOtherInfo(info, priceData)
-			usageStatsErr := service.RecordUsageStats(info.UserId, info.ChannelId, priceData.Quota)
-			service.MarkUsageStatsFailure(c, info, priceData.Quota, usageStatsErr, other)
-			model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
-				ChannelId: info.ChannelId,
-				ModelName: modelName,
-				TokenName: tokenName,
-				Quota:     priceData.Quota,
-				Content:   logContent,
-				TokenId:   info.TokenId,
-				Group:     info.UsingGroup,
-				Other:     other,
-			})
-		}
-	}()
 	midjResponse := &mjResp.Response
+	swapFaceCharged := false
+	if mjResp.StatusCode == 200 && midjResponse.Code == 1 {
+		// 计费与消费日志在任务行落库前同步执行，扣费结果决定任务行是否
+		// 留下可退款金额：扣费失败仍留金额，失败退款会凭空加额度。
+		tokenName := c.GetString("token_name")
+		logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, constant.MjActionSwapFace)
+		other := service.GenerateMjOtherInfo(info, priceData)
+		if err := service.PostConsumeQuota(info, priceData.Quota, 0, true); err != nil {
+			common.SysLog("error consuming token remain quota: " + err.Error())
+			service.MarkSettleFailure(c, info, priceData.Quota, err, other)
+		} else {
+			swapFaceCharged = true
+		}
+		usageStatsErr := service.RecordUsageStats(info.UserId, info.ChannelId, priceData.Quota)
+		service.MarkUsageStatsFailure(c, info, priceData.Quota, usageStatsErr, other)
+		model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
+			ChannelId: info.ChannelId,
+			ModelName: modelName,
+			TokenName: tokenName,
+			Quota:     priceData.Quota,
+			Content:   logContent,
+			TokenId:   info.TokenId,
+			Group:     info.UsingGroup,
+			Other:     other,
+		})
+	}
 	midjourneyTask := &model.Midjourney{
 		UserId:      info.UserId,
 		Code:        midjResponse.Code,
@@ -722,11 +736,9 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 			TokenId: info.TokenId,
 		},
 	}
-	// 只有 200 + Code==1 才会真正扣费（见上面的 defer）。任务行上的 Quota
-	// 同时被异步失败退款路径使用：未扣费却留下可退款金额，等于失败时凭空
-	// 加额度。主提交路径有同样的防护，swap_face 此前缺失。
-	midjourneyTask.Quota = midjourneyTaskQuotaForRow(
-		mjResp.StatusCode == 200 && midjResponse.Code == 1, priceData.Quota)
+	// 任务行上的 Quota 同时被异步失败退款路径使用：未扣费却留下可退款
+	// 金额，等于失败时凭空加额度。以实际扣费结果为准，而不是只看响应码。
+	midjourneyTask.Quota = midjourneyTaskQuotaForRow(swapFaceCharged, priceData.Quota)
 	err = midjourneyTask.Insert()
 	if err != nil {
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "insert_midjourney_task_failed")
@@ -1141,12 +1153,16 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	// 用同一个判断：此前传的是 consumeQuota，code 22 或未归一化的 21 没扣费
 	// 却留下整笔金额，失败退款会凭空给钱包和令牌加额度。
 	shouldCharge, rowQuota := midjourneySubmitBillingDecision(consumeQuota, midjResponse.Code, priceData.Quota)
-	midjourneyTask.Quota = rowQuota
 	if shouldCharge {
 		// 运行时状态已经确定，计费与消费日志在返回前同步执行：异步 defer 不能
 		// 读到之后才确定的 code 21 -> 1 归一化结果，会在 21 场景下漏记费用。
-		chargeMidjourneySubmit(c, relayInfo, midjRequest.Action, midjResponse.Result, priceData, modelName)
+		if !chargeMidjourneySubmit(c, relayInfo, midjRequest.Action, midjResponse.Result, priceData, modelName) {
+			// 扣费失败：任务行不得留下从未扣过的金额，否则异步失败退款
+			// 会凭空给钱包和令牌加额度。失败已按结算失败记进消费日志。
+			rowQuota = 0
+		}
 	}
+	midjourneyTask.Quota = rowQuota
 	err = midjourneyTask.Insert()
 	if err != nil {
 		return &dto.MidjourneyResponse{
