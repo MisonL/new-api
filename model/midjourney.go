@@ -444,7 +444,7 @@ func MjBulkUpdateByTaskIds(taskIDs []int, params map[string]any) error {
 }
 
 // CountAllTasks returns total midjourney tasks for admin query
-func CountAllTasks(queryParams TaskQueryParams) int64 {
+func CountAllTasks(queryParams TaskQueryParams) (int64, error) {
 	var total int64
 	query := DB.Model(&Midjourney{})
 	if queryParams.ChannelID != "" {
@@ -459,12 +459,15 @@ func CountAllTasks(queryParams TaskQueryParams) int64 {
 	if queryParams.EndTimestamp != "" {
 		query = query.Where("submit_time <= ?", queryParams.EndTimestamp)
 	}
-	_ = query.Count(&total).Error
-	return total
+	// 计数失败不能吞成 0（见 TaskCountAllTasks 同注释）。
+	if err := query.Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 // CountAllUserTask returns total midjourney tasks for user
-func CountAllUserTask(userId int, queryParams TaskQueryParams) int64 {
+func CountAllUserTask(userId int, queryParams TaskQueryParams) (int64, error) {
 	var total int64
 	query := DB.Model(&Midjourney{}).Where("user_id = ?", userId)
 	if queryParams.MjID != "" {
@@ -476,6 +479,9 @@ func CountAllUserTask(userId int, queryParams TaskQueryParams) int64 {
 	if queryParams.EndTimestamp != "" {
 		query = query.Where("submit_time <= ?", queryParams.EndTimestamp)
 	}
-	_ = query.Count(&total).Error
-	return total
+	// 计数失败不能吞成 0（见 TaskCountAllTasks 同注释）。
+	if err := query.Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
 }

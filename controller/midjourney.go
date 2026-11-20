@@ -774,7 +774,11 @@ func GetAllMidjourney(c *gin.Context) {
 		common.ApiError(c, fmt.Errorf("查询 Midjourney 任务失败: %w", err))
 		return
 	}
-	total := model.CountAllTasks(queryParams)
+	total, countErr := model.CountAllTasks(queryParams)
+	if countErr != nil {
+		common.ApiError(c, fmt.Errorf("统计 Midjourney 任务数量失败: %w", countErr))
+		return
+	}
 
 	if setting.MjForwardUrlEnabled {
 		for i, midjourney := range items {
@@ -803,7 +807,11 @@ func GetUserMidjourney(c *gin.Context) {
 		common.ApiError(c, fmt.Errorf("查询 Midjourney 任务失败: %w", err))
 		return
 	}
-	total := model.CountAllUserTask(userId, queryParams)
+	total, countErr := model.CountAllUserTask(userId, queryParams)
+	if countErr != nil {
+		common.ApiError(c, fmt.Errorf("统计 Midjourney 任务数量失败: %w", countErr))
+		return
+	}
 
 	if setting.MjForwardUrlEnabled {
 		for i, midjourney := range items {

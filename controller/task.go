@@ -41,7 +41,11 @@ func GetAllTask(c *gin.Context) {
 		common.ApiError(c, fmt.Errorf("查询任务失败: %w", err))
 		return
 	}
-	total := model.TaskCountAllTasks(queryParams)
+	total, err := model.TaskCountAllTasks(queryParams)
+	if err != nil {
+		common.ApiError(c, fmt.Errorf("统计任务数量失败: %w", err))
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(tasksToDto(items, true))
 	common.ApiSuccess(c, pageInfo)
@@ -69,7 +73,11 @@ func GetUserTask(c *gin.Context) {
 		common.ApiError(c, fmt.Errorf("查询任务失败: %w", err))
 		return
 	}
-	total := model.TaskCountAllUserTask(userId, queryParams)
+	total, err := model.TaskCountAllUserTask(userId, queryParams)
+	if err != nil {
+		common.ApiError(c, fmt.Errorf("统计任务数量失败: %w", err))
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(tasksToDto(items, false))
 	common.ApiSuccess(c, pageInfo)
