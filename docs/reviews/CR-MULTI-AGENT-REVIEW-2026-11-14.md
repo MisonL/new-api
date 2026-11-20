@@ -1205,3 +1205,28 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | 迁移日志 | `database migration finished: main in 1m19.048s`、`main-log-cleanup in 636ms`，无 panic/fatal |
 | 全量目标测试（部署前最后一次） | `go test ./controller ./model ./service ./relay ./relay/common ./relay/helper ./relay/channel/... ./pkg/perf_metrics -count=1` 退出码 0，全部 ok（controller 40s、model 27s、service 39s、relay 22s） |
 | 后续提交 | 记录本节部署的文档提交（`539141f43`）在镜像之后，仅改 `docs/`；容器内二进制对应的代码与最终 HEAD 一致 |
+
+## 21. 第十八轮复扫：未发现新增确认缺陷（2026-11-20）
+
+用户再次询问「本项目还有其他问题吗」后，按第 20 节修复的缺陷类别做了一轮横向排查。逐项阅读代码路径后，
+本轮没有发现新的可复现缺陷，也不为凑数改动代码。排查记录如下：
+
+| 排查类别 | 结论 |
+| --- | --- |
+| 分页计数吞错 | controller 中其余 `SetTotal` 的来源（用户、充值、兑换码、任务、日志、模型元数据）都来自 `(items, total, err)` 三元返回并在 err 时 `ApiError`；`GetAllTokens` 已在 `34d75af02` 修复。 |
+| 鉴权顺序 | `TokenAuth` 先 `ValidateUserToken`（状态/过期/余额）再取用户缓存、分组与模型白名单；`TokenAuthReadOnly` 有意忽略状态与余额但保留 IP 白名单，符合只读接口语义。 |
+| 订阅预扣 | `PreConsumeUserSubscription` 在事务内 `forUpdate` 锁行后才判断额度；差额结算有 requestId 级记录处理重复请求与跨周期。 |
+| 转换包装器 | `StreamResponseOpenAI2Claude`、`ResponseOpenAI2Gemini` 等 `_` 包装是文档化的 legacy 入口，relay handler 均走 `WithError` 版本并向上报错。 |
+| MJ 图片代理 | `RelayMidjourneyImage` 按认证用户作用域查询任务，再走路由快照代理，未发现越权读取。 |
+| 缓存写序 | model 包内剩余 `gopool` 缓存写均为读后回填（§18.4 第 1、4 条已记录）或 DB 成功后的增量调整（第 20 节修复），未再发现「缓存先于 DB」的钱路径。 |
+| RowsAffected 判定 | 逐个检查 `RowsAffected == 0` 的判定点：仅在值必然变化的 CAS/守卫或查询场景使用；礼品码、订阅预扣处已有显式注释说明冲突与客户端计数语义。 |
+| 动态 ORDER BY | 渠道排序经 `channelSortColumns` 白名单映射；其余 `Order(...)` 均为常量子句。 |
+
+未修项沿用第 20.2 节（Creem 支付创建订单的用户读取、邀请码解析失败、MJ 退款失败不回退终态等），本轮无改动。
+
+### 21.1 验证记录
+
+| 命令 | 结果 |
+| --- | --- |
+| `git status --short --branch` | 仅其他会话的未跟踪 `setting/sensitive_test.go`；本轮无代码改动 |
+| 隔离开发环境 | 容器仍为第 20.5 节构建（HEAD 代码部分未变化，仅新增文档提交） |
