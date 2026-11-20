@@ -201,8 +201,7 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	dataChan := make(chan string)
 	metaChan := make(chan string)
 	stopChan := make(chan bool)
-	// 客户端断开时 c.Stream 直接返回，不再消费 dataChan/metaChan，生产者会
-	// 永久卡在无缓冲发送上。done 在 handler 返回时关闭，给生产者一条退出路径。
+	errChan := make(chan error, 1)
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -235,12 +234,22 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 				}
 			}
 		}
+		// 读取失败（ErrTooLong、RST、中途截断）不是正常结束：把错误交给
+		// c.Stream 返回，避免把中断当成功记账。
+		if err := scanner.Err(); err != nil {
+			select {
+			case errChan <- err:
+			case <-done:
+			}
+			return
+		}
 		select {
 		case stopChan <- true:
 		case <-done:
 		}
 	}()
 	helper.SetEventStreamHeaders(c)
+	var streamErr error
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
@@ -275,9 +284,22 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		case <-stopChan:
 			c.Render(-1, &common.CustomEvent{Data: "data: [DONE]"})
 			return false
+		case err := <-errChan:
+			streamErr = err
+			return false
 		}
 	})
-	helper.RecordStreamEnd(c, info, sawMeta)
+	helper.RecordStreamEnd(c, info, sawMeta && streamErr == nil)
+	if streamErr != nil {
+		common.SysLog("error reading zhipu stream: " + streamErr.Error())
+		if newAPIError := relaycommon.RetryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
+			return usage, newAPIError
+		}
+		return usage, types.NewError(
+			fmt.Errorf("zhipu stream interrupted after content was delivered: %w", streamErr),
+			types.ErrorCodeBadResponseBody,
+		)
+	}
 	return usage, nil
 }
 
