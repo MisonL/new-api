@@ -295,6 +295,14 @@ func midjourneyResponseSucceeded(response *dto.MidjourneyResponseWithStatusCode)
 	}
 }
 
+// midjourneySubmitBillingDecision 用同一个判断同时决定「是否扣费」与「任务行
+// 上留多少可退款金额」：任务行 Quota 被异步失败/超时退款当作退款额，二者
+// 分叉时未扣费的行会在失败时凭空退款。
+func midjourneySubmitBillingDecision(consumeQuota bool, code int, quota int) (shouldCharge bool, rowQuota int) {
+	shouldCharge = midjourneySubmitShouldCharge(consumeQuota, code)
+	return shouldCharge, midjourneyTaskQuotaForRow(shouldCharge, quota)
+}
+
 // midjourneyTaskQuotaForRow decides the refundable amount persisted on a task
 // row. The row's Quota is the amount the asynchronous failure/timeout refund
 // path credits back, so a submit that never charged must leave zero there.
@@ -1119,12 +1127,6 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		midjourneyTask.FailReason = midjResponse.Description
 		consumeQuota = false
 	}
-	// Quota is also used later by the asynchronous failure/timeout refund path.
-	// A provider-level submission failure (or a non-billable follow-up action)
-	// never charged the caller, so do not leave a refundable amount on its task
-	// row.
-	midjourneyTask.Quota = midjourneyTaskQuotaForRow(consumeQuota, priceData.Quota)
-
 	if midjResponse.Code == 1 && midjRequest.Action == "UPLOAD" {
 		midjourneyTask.Progress = "100%"
 		midjourneyTask.Status = "SUCCESS"
@@ -1134,10 +1136,13 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		// 任务已存在（原 code 21）时，下游按 code 1 处理该提交。
 		responseBody = []byte(strings.Replace(string(responseBody), `"code":21`, `"code":1`, -1))
 	}
-	// 只有真正被上游受理的提交才计费。此前按 HTTP 200 判定：上游以 200 返回
-	// code=24（敏感词）、23（队列已满）等拒绝时照样扣钱包与令牌，而这条路径
-	// 不经过 BillingSession，没有任何退款入口，用户为被拒任务付了全款。
-	if midjourneySubmitShouldCharge(consumeQuota, midjResponse.Code) {
+	// 是否计费只由归一化之后的 code 决定（21 带 imageUrl/status 会变成 1）。
+	// 任务行 Quota 被异步失败/超时退款当作退款额，必须与「是否真的扣过费」
+	// 用同一个判断：此前传的是 consumeQuota，code 22 或未归一化的 21 没扣费
+	// 却留下整笔金额，失败退款会凭空给钱包和令牌加额度。
+	shouldCharge, rowQuota := midjourneySubmitBillingDecision(consumeQuota, midjResponse.Code, priceData.Quota)
+	midjourneyTask.Quota = rowQuota
+	if shouldCharge {
 		// 运行时状态已经确定，计费与消费日志在返回前同步执行：异步 defer 不能
 		// 读到之后才确定的 code 21 -> 1 归一化结果，会在 21 场景下漏记费用。
 		chargeMidjourneySubmit(c, relayInfo, midjRequest.Action, midjResponse.Result, priceData, modelName)
