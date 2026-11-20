@@ -1151,3 +1151,4 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | 容器健康 | `healthy`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 10.501s`、`main-log-cleanup in 2ms`，无 panic/fatal |
+| 后续提交 | 记录本节部署的文档提交（`357a3291a`）在镜像之后，仅改 `docs/`；容器内二进制对应的代码与最终 HEAD 一致 |
