@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -165,6 +166,17 @@ func LogQuotaData(userId int, username string, modelName string, quota int, crea
 // 落盘，一次数据库抖动就清空整个缓存会丢掉整窗（默认 5 分钟）的聚合，而且
 // 没有任何重试机会。失败的条目保留在缓存里，等下一次定时器或下次关闭重试。
 func SaveQuotaDataCache() {
+	SaveQuotaDataCacheWithContext(context.Background())
+}
+
+// SaveQuotaDataCacheWithContext 与 SaveQuotaDataCache 相同，但用调用方的
+// context 约束数据库调用。优雅关闭时给最后一次落盘一个上限：DB 不可用而
+// 无限等待，关闭会被外部强杀，缓存同样丢失且没有明确的超时日志；带上限
+// 后进程能在窗口内退出，并留下「超时、剩余条目待下次启动重试」的记录。
+func SaveQuotaDataCacheWithContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	CacheQuotaDataLock.Lock()
 	defer CacheQuotaDataLock.Unlock()
 	size := len(CacheQuotaData)
@@ -177,7 +189,7 @@ func SaveQuotaDataCache() {
 		// 都执行 INSERT，落出两行重复聚合；此后 UPDATE 同时命中两行，看板
 		// 数值翻倍。唯一索引 (user_id, username, model_name, created_at) 兜底，
 		// 冲突时在 SQL 层累加增量。
-		if err := upsertQuotaData(quotaData); err != nil {
+		if err := upsertQuotaDataWithContext(ctx, quotaData); err != nil {
 			common.SysLog(fmt.Sprintf("保存数据看板数据失败（保留待重试）: %s", err))
 			continue
 		}
@@ -199,10 +211,18 @@ func SaveQuotaDataCache() {
 // this atomic: two processes flushing the same bucket concurrently can no
 // longer both take the "row not found" branch and insert duplicate rows.
 func upsertQuotaData(quotaData *QuotaData) error {
+	return upsertQuotaDataWithContext(context.Background(), quotaData)
+}
+
+func upsertQuotaDataWithContext(ctx context.Context, quotaData *QuotaData) error {
 	if quotaData == nil {
 		return errors.New("quota data is nil")
 	}
-	return DB.Clauses(clause.OnConflict{
+	db := DB
+	if ctx != nil {
+		db = db.WithContext(ctx)
+	}
+	return db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: "user_id"},
 			{Name: "username"},

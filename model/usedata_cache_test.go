@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -50,4 +51,39 @@ func TestSaveQuotaDataCacheKeepsFailedEntries(t *testing.T) {
 	var count int64
 	require.NoError(t, db.Model(&QuotaData{}).Count(&count).Error)
 	require.Equal(t, int64(2), count)
+}
+
+// 优雅关闭的最后一次落盘带有超时：DB 不可用时必须在窗口内返回，且未写入
+// 的条目仍按「保留待重试」处理，不能被半途丢弃。
+func TestSaveQuotaDataCacheWithContextStopsOnCancelledContext(t *testing.T) {
+	db := openTestDB(t, &QuotaData{})
+	previous := DB
+	DB = db
+	t.Cleanup(func() {
+		DB = previous
+		CacheQuotaDataLock.Lock()
+		CacheQuotaData = make(map[quotaDataBucketKey]*QuotaData)
+		CacheQuotaDataLock.Unlock()
+	})
+
+	CacheQuotaDataLock.Lock()
+	CacheQuotaData = make(map[quotaDataBucketKey]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+
+	LogQuotaData(1, "carol", "gpt-4", 300, 3600, 30)
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	SaveQuotaDataCacheWithContext(cancelled)
+
+	CacheQuotaDataLock.Lock()
+	remaining := len(CacheQuotaData)
+	CacheQuotaDataLock.Unlock()
+	require.Equal(t, 1, remaining, "超时取消的条目必须留在缓存里等待重试")
+
+	// 正常的下次刷盘仍应落库。
+	SaveQuotaDataCache()
+	var count int64
+	require.NoError(t, db.Model(&QuotaData{}).Count(&count).Error)
+	require.Equal(t, int64(1), count)
 }

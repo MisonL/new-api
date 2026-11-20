@@ -285,7 +285,16 @@ func main() {
 	// 定时器里落盘；不在这里补一次，重启会丢掉最近一个窗口的聚合。放在
 	// FlushBatchUpdates 之后：请求路径已排空，不会再产生新聚合。
 	if common.DataExportEnabled {
-		model.SaveQuotaDataCache()
+		// 有界落盘：DB 不可用时不能把关闭流程挂住（外部强杀同样丢缓存，
+		// 但没有明确的超时日志）。超时后未写入的条目按既有语义保留缓存，
+		// 由下一次启动的定时器重试。
+		quotaFlushTimeout := 30 * time.Second
+		if shutdownTimeout < quotaFlushTimeout {
+			quotaFlushTimeout = shutdownTimeout
+		}
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), quotaFlushTimeout)
+		model.SaveQuotaDataCacheWithContext(flushCtx)
+		flushCancel()
 	}
 	// 性能样本只按桶落盘，定时循环也只落已完成的桶：关闭时当前桶没有下一次
 	// 机会，不在这里补一次就是每次重启丢掉一个刷盘周期的样本。
