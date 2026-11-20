@@ -252,6 +252,56 @@ func TestUpdateWithStatus_Lose(t *testing.T) {
 	assert.EqualValues(t, TaskStatusFailure, reloaded.Status) // unchanged
 }
 
+// 旧数据行可能带 NULL status（扫描为 ""）。CAS 若只写 `status = ''`，
+// NULL 行永远不匹配：轮询终态、超时清理、本地失败标记都会一直「输掉」，
+// 任务永远不结算也不退款。空串前置状态必须同时匹配 NULL 与 ''。
+func TestUpdateWithStatusWinsOnLegacyNullStatusRow(t *testing.T) {
+	truncateTables(t)
+
+	task := &Task{TaskID: "task_cas_null", Status: TaskStatusInProgress, Data: json.RawMessage(`{}`)}
+	insertTask(t, task)
+	require.NoError(t, DB.Model(&Task{}).Where("id = ?", task.ID).UpdateColumn("status", nil).Error)
+
+	var loaded Task
+	require.NoError(t, DB.First(&loaded, task.ID).Error)
+	require.EqualValues(t, TaskStatus(""), loaded.Status, "legacy NULL 行扫描后表现为空串")
+
+	previous := loaded.Status
+	loaded.Status = TaskStatusSuccess
+	loaded.Progress = "100%"
+	won, err := loaded.UpdateWithStatus(previous)
+	require.NoError(t, err)
+	assert.True(t, won, "NULL status 行必须能被空串前置状态的 CAS 命中")
+
+	var reloaded Task
+	require.NoError(t, DB.First(&reloaded, task.ID).Error)
+	assert.EqualValues(t, TaskStatusSuccess, reloaded.Status)
+}
+
+func TestMidjourneyUpdateWithStatusWinsOnLegacyNullStatusRow(t *testing.T) {
+	origDB, origLogDB := DB, LOG_DB
+	DB = openTestDB(t, &Midjourney{})
+	t.Cleanup(func() { DB, LOG_DB = origDB, origLogDB })
+
+	record := &Midjourney{MjId: "mj-cas-null", Status: "IN_PROGRESS", Progress: "0%"}
+	require.NoError(t, DB.Create(record).Error)
+	require.NoError(t, DB.Model(&Midjourney{}).Where("id = ?", record.Id).UpdateColumn("status", nil).Error)
+
+	var loaded Midjourney
+	require.NoError(t, DB.First(&loaded, record.Id).Error)
+	require.Equal(t, "", loaded.Status, "legacy NULL 行扫描后表现为空串")
+
+	loaded.Status = "SUCCESS"
+	loaded.Progress = "100%"
+	won, err := loaded.UpdateWithStatus("")
+	require.NoError(t, err)
+	assert.True(t, won, "MIDJOURNEY 任务行的空串前置状态 CAS 必须命中 NULL")
+
+	var reloaded Midjourney
+	require.NoError(t, DB.First(&reloaded, record.Id).Error)
+	assert.Equal(t, "SUCCESS", reloaded.Status)
+}
+
 func TestUpdateWithStatus_ConcurrentWinner(t *testing.T) {
 	truncateTables(t)
 

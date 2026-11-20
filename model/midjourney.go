@@ -323,7 +323,15 @@ func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) 
 	if err := validateTaskRouteSnapshotForWrite(midjourney.PrivateData.RouteSnapshot, midjourney.ChannelId); err != nil {
 		return false, err
 	}
-	result := DB.Model(midjourney).Where("status = ?", fromStatus).Select("*").Updates(midjourney)
+	// 与 Task.UpdateWithStatus 同口径：legacy NULL 行扫描后表现为空串，
+	// `status = ''` 不匹配 NULL 会让 CAS 永远输掉。
+	query := DB.Model(midjourney)
+	if fromStatus == "" {
+		query = query.Where("(status IS NULL OR status = ?)", "")
+	} else {
+		query = query.Where("status = ?", fromStatus)
+	}
+	result := query.Select("*").Updates(midjourney)
 	if result.Error != nil {
 		return false, result.Error
 	}

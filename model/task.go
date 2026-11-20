@@ -1435,7 +1435,16 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 	if err := validateTaskRouteSnapshotForWrite(t.PrivateData.RouteSnapshot, t.ChannelId); err != nil {
 		return false, err
 	}
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	// 旧数据行可能以 NULL 保存 status，扫描后表现为空串；`status = ''`
+	// 在 SQL 里不匹配 NULL，CAS 会永远输掉，任务无法结算或退款。空串前置
+	// 状态必须同时匹配 NULL 与 ''。
+	query := DB.Model(t)
+	if fromStatus == "" {
+		query = query.Where("(status IS NULL OR status = ?)", "")
+	} else {
+		query = query.Where("status = ?", fromStatus)
+	}
+	result := query.Select("*").Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}
