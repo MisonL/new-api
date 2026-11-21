@@ -780,8 +780,8 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		if regionMap["default"] == nil {
 			return fmt.Errorf("部署地区必须包含default字段")
 		}
-		//值必须全是字符串：请求时 GetModelRegion按字段取值，非字符串会在
-		//类型断言处 panic。校验层拦下来，不让渠道带着坏配置上线。
+		// 值必须全是字符串：请求时 GetModelRegion按字段取值，非字符串会在
+		// 类型断言处 panic。校验层拦下来，不让渠道带着坏配置上线。
 		for key, value := range regionMap {
 			if _, ok := value.(string); !ok {
 				return fmt.Errorf("部署地区 %s的值必须是字符串", key)
@@ -1325,6 +1325,15 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if c.GetInt("role") < common.RoleRootUser {
+		for _, sensitive := range []string{"base_url", "key", "proxy"} {
+			if _, ok := fields[sensitive]; ok {
+				c.JSON(http.StatusOK, gin.H{"success": false, "message": "仅 Root用户可修改渠道上游地址、密钥或代理"})
+				return
+			}
+		}
+	}
+
 	if model.IsChannelRoutingV2StrictWrites() {
 		if _, hasPriority := fields["priority"]; hasPriority {
 			common.ApiErrorMsg(c, "新路由模式下 priority 已迁移到 route scope，请使用 /api/channel-route-scopes")
@@ -1438,7 +1447,7 @@ func UpdateChannel(c *gin.Context) {
 
 				// 解析现有密钥
 				if strings.HasPrefix(strings.TrimSpace(originChannel.Key), "[") {
-					// JSON数组格式
+					// JSON 数组格式
 					var arr []common.RawMessage
 					if err := common.Unmarshal([]byte(strings.TrimSpace(originChannel.Key)), &arr); err == nil {
 						existingKeys = make([]string, len(arr))

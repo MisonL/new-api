@@ -85,6 +85,7 @@ func newChannelControllerContext(t *testing.T, method string, target string, bod
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(method, target, bytes.NewReader(payload))
 	ctx.Request.Header.Set("Content-Type", "application/json")
+	ctx.Set("role", common.RoleRootUser)
 	return ctx, recorder
 }
 
