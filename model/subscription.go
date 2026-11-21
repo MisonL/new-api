@@ -491,6 +491,14 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		return nil, errors.New("invalid user id")
 	}
 	if plan.MaxPurchasePerUser > 0 {
+		// 限购判定是「计数 → 插入」，必须先按用户行加锁再计数：不同订单
+		// 回调各自的事务只锁自己的订单行，两条并发回调会都读到限额未满、
+		// 各自发放订阅，绕过 MaxPurchasePerUser。锁用户行把同一用户的
+		// 发放串行化；SQLite 没有行锁，由事务写锁兜底（见 forUpdate）。
+		var buyer User
+		if err := forUpdate(tx).Select("id").First(&buyer, userId).Error; err != nil {
+			return nil, err
+		}
 		var count int64
 		if err := tx.Model(&UserSubscription{}).
 			Where("user_id = ? AND plan_id = ?", userId, plan.Id).
