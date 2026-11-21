@@ -57,12 +57,93 @@ func getUserCacheKey(userId int) string {
 	return fmt.Sprintf("user:%d", userId)
 }
 
-// invalidateUserCache clears user cache
+// userCacheGenerationTTL 只覆盖一次回填可能存活的时间。世代键过期后读回0，
+// 任何捕获过更大世代的旧回填都会因不相等被拒绝，方向仍然安全。
+const userCacheGenerationTTL = 24 * time.Hour
+
+// userCacheGenerationKey 是用户缓存的失效世代键，与哈希键分开存放在同一
+// Redis 实例：DEL哈希本身会连版本号一起丢掉，无法区分「缓存为空」与
+// 「刚被失效」，独立世代键才能让回填写入判断自己手里的快照是否早于失效。
+func userCacheGenerationKey(userId int) string {
+	return fmt.Sprintf("user:gen:%d", userId)
+}
+
+// userCacheInvalidateScript 原子地递增失效世代并删除哈希。两条命令必须在
+// 一起：分开执行时，旧回填可能落在 DEL之后、INCR之前并重新建立哈希。
+const userCacheInvalidateScript = `
+redis.call('INCR', KEYS[2])
+if tonumber(ARGV[1]) >0 then
+ redis.call('PEXPIRE', KEYS[2], ARGV[1])
+end
+redis.call('DEL', KEYS[1])
+return(1)
+`
+
+// userCacheBackfillScript 在 Redis侧先校验失效世代再写入。世代不匹配说明
+// 调用方读库发生在本轮失效之前，快照必然过期，直接放弃；匹配时才走与权威
+// 写入相同的 SchemaVersion判定，并保留 Quota/SessionEpoch的增量语义。
+const userCacheBackfillScript = `
+local expected = tonumber(ARGV[1])
+local currentGen = tonumber(redis.call('GET', KEYS[2]) or '0')
+if currentGen ~= expected then
+ return(0)
+end
+local writeVersion = tonumber(ARGV[2])
+local version = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local quota = ARGV[5]
+local epoch = ARGV[6]
+local currentVersion = tonumber(redis.call('HGET', KEYS[1], 'SchemaVersion') or '0')
+local i =7
+if version >= currentVersion then
+ while i <= #ARGV do
+ redis.call('HSET', KEYS[1], ARGV[i], ARGV[i +1])
+ i = i +2
+ end
+ if writeVersion ==1 and version > currentVersion then
+ redis.call('HSET', KEYS[1], 'SchemaVersion', ARGV[3])
+ end
+else
+ while i <= #ARGV do
+ if redis.call('HEXISTS', KEYS[1], ARGV[i]) ==0 then
+ redis.call('HSET', KEYS[1], ARGV[i], ARGV[i +1])
+ end
+ i = i +2
+ end
+end
+redis.call('HSETNX', KEYS[1], 'Quota', quota)
+local rawEpoch = redis.call('HGET', KEYS[1], 'SessionEpoch')
+if not rawEpoch or tonumber(epoch) > tonumber(rawEpoch) then
+ redis.call('HSET', KEYS[1], 'SessionEpoch', epoch)
+end
+if ttl >0 then
+ redis.call('EXPIRE', KEYS[1], ttl)
+end
+return(1)
+`
+
+func userCacheGeneration(userId int) int64 {
+	if !common.RedisEnabled {
+		return int64(0)
+	}
+	generation, err := common.RDB.Get(context.Background(), userCacheGenerationKey(userId)).Int64()
+	if err != nil {
+		// 键不存在或 Redis读失败都按0处理：回填写入会在脚本里再次比对，
+		// 真正失效过的世代不可能被一条0的快照绕过。
+		return int64(0)
+	}
+	return generation
+}
+
+// invalidateUserCache clears user cache and advances its invalidation generation.
 func invalidateUserCache(userId int) error {
 	if !common.RedisEnabled {
 		return nil
 	}
-	return common.RedisDelKey(getUserCacheKey(userId))
+	_, err := common.RDB.Eval(context.Background(), userCacheInvalidateScript,
+		[]string{getUserCacheKey(userId), userCacheGenerationKey(userId)},
+		userCacheGenerationTTL.Milliseconds()).Int()
+	return err
 }
 
 // InvalidateUserCache is the exported version of invalidateUserCache.
@@ -92,7 +173,28 @@ func updateUserCache(user User) error {
 // backfillUserCacheSnapshot 用于「读库后异步回填」路径。与权威写入共用同一套
 // 版本判定：回填期间发生过权威写入时，缓存版本更新，快照只补缺失字段。
 func backfillUserCacheSnapshot(user User) error {
-	return writeUserCacheSnapshot(user)
+	return backfillUserCacheSnapshotAtGeneration(user, userCacheGeneration(user.Id))
+}
+
+// backfillUserCacheSnapshotAtGeneration 只有在缓存失效世代仍等于 generation
+// 时才写入。generation必须在读数据库之前捕获：若读库之后、写入之前发生了
+// InvalidateUserCache，旧快照不允许把已删除/禁用用户重新写回缓存。
+func backfillUserCacheSnapshotAtGeneration(user User, generation int64) error {
+	if !common.RedisEnabled {
+		return nil
+	}
+	ttl := time.Duration(common.RedisKeyCacheSeconds()) * time.Second
+	base := user.ToBaseUser()
+	skip := map[string]struct{}{"Quota": {}, "SessionEpoch": {}, "SchemaVersion": {}}
+	fields := common.ObjectHashData(base, skip)
+	args := make([]interface{}, 0, 6+len(fields)*2)
+	args = append(args, generation, "1", base.SchemaVersion, int64(ttl/time.Second), base.Quota, base.SessionEpoch)
+	for field, value := range fields {
+		args = append(args, field, value)
+	}
+	_, err := common.RDB.Eval(context.Background(), userCacheBackfillScript,
+		[]string{getUserCacheKey(user.Id), userCacheGenerationKey(user.Id)}, args...).Int()
+	return err
 }
 
 func writeUserCacheSnapshot(user User) error {
@@ -128,11 +230,12 @@ func writeUserCacheVolatileFields(user User, ttl time.Duration) error {
 func GetUserCache(userId int) (userCache *UserBase, err error) {
 	var user *User
 	var fromDB bool
+	var generation int64
 	defer func() {
 		// Update Redis cache asynchronously on successful DB read
 		if shouldUpdateRedis(fromDB, err) && user != nil {
 			gopool.Go(func() {
-				if err := backfillUserCacheSnapshot(*user); err != nil {
+				if err := backfillUserCacheSnapshotAtGeneration(*user, generation); err != nil {
 					common.SysLog("failed to update user status cache: " + err.Error())
 				}
 			})
@@ -147,6 +250,8 @@ func GetUserCache(userId int) (userCache *UserBase, err error) {
 
 	// If Redis fails, get from DB
 	fromDB = true
+	// 世代必须在读库之前捕获：读库之后若发生失效，旧快照不得再写回。
+	generation = userCacheGeneration(userId)
 	user, err = GetUserById(userId, false)
 	if err != nil {
 		return nil, err // Return nil and error if DB lookup fails

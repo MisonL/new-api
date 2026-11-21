@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -42,13 +43,151 @@ func cacheOverwriteToken(token Token) error {
 	return common.RedisHSetObj(fmt.Sprintf("token:%s", key), &token, time.Duration(common.RedisKeyCacheSeconds())*time.Second)
 }
 
-func cacheDeleteToken(key string) error {
-	key = common.GenerateHMAC(key)
-	err := common.RedisDelKey(fmt.Sprintf("token:%s", key))
-	if err != nil {
-		return err
+func cacheDeleteToken(key string, tokenId int) error {
+	if !common.RedisEnabled {
+		return nil
 	}
-	return nil
+	hmacKey := common.GenerateHMAC(key)
+	_, err := common.RDB.Eval(context.Background(), tokenCacheInvalidateScript,
+		[]string{
+			fmt.Sprintf("token:%s", hmacKey),
+			tokenIdCacheGenerationKey(tokenId),
+			tokenKeyCacheGenerationKey(hmacKey),
+		},
+		tokenCacheGenerationTTL.Milliseconds()).Int()
+	return err
+}
+
+const tokenCacheGenerationTTL = 24 * time.Hour
+
+func tokenKeyCacheGenerationKey(hmacKey string) string {
+	return fmt.Sprintf("token:gen:key:%s", hmacKey)
+}
+
+func tokenIdCacheGenerationKey(tokenId int) string {
+	return fmt.Sprintf("token:gen:id:%d", tokenId)
+}
+
+const tokenCacheBumpScript = `
+local idGen = redis.call('INCR', KEYS[1])
+local keyGen = redis.call('INCR', KEYS[2])
+if tonumber(ARGV[1]) >0 then
+ redis.call('PEXPIRE', KEYS[1], ARGV[1])
+ redis.call('PEXPIRE', KEYS[2], ARGV[1])
+end
+return idGen
+`
+
+const tokenCacheInvalidateScript = `
+redis.call('INCR', KEYS[2])
+redis.call('INCR', KEYS[3])
+if tonumber(ARGV[1]) >0 then
+ redis.call('PEXPIRE', KEYS[2], ARGV[1])
+ redis.call('PEXPIRE', KEYS[3], ARGV[1])
+end
+redis.call('DEL', KEYS[1])
+return(1)
+`
+
+const tokenCacheWriteScript = `
+local current = tonumber(redis.call('GET', KEYS[2]) or '0')
+if current ~= tonumber(ARGV[1]) then
+ return(0)
+end
+if redis.call('EXISTS', KEYS[1]) ==1 and redis.call('HEXISTS', KEYS[1], ARGV[2]) ==0 then
+ redis.call('DEL', KEYS[1])
+end
+local ttl = tonumber(ARGV[3])
+local fieldCount = tonumber(ARGV[4])
+local i =5
+local last =5 + fieldCount *2 -1
+while i <= last do
+ redis.call('HSET', KEYS[1], ARGV[i], ARGV[i +1])
+ i = i +2
+end
+while i <= #ARGV do
+ redis.call('HSETNX', KEYS[1], ARGV[i], ARGV[i +1])
+ i = i +2
+end
+if ttl >0 then
+ redis.call('EXPIRE', KEYS[1], ttl)
+end
+return(1)
+`
+
+func tokenCacheGeneration(generationKey string) int64 {
+	if !common.RedisEnabled {
+		return int64(0)
+	}
+	generation, err := common.RDB.Get(context.Background(), generationKey).Int64()
+	if err != nil {
+		return int64(0)
+	}
+	return generation
+}
+
+func tokenKeyCacheGeneration(key string) int64 {
+	return tokenCacheGeneration(tokenKeyCacheGenerationKey(common.GenerateHMAC(key)))
+}
+
+func bumpTokenCacheGenerations(tokenId int, key string) (int64, error) {
+	if !common.RedisEnabled {
+		return int64(0), nil
+	}
+	hmacKey := common.GenerateHMAC(key)
+	return common.RDB.Eval(context.Background(), tokenCacheBumpScript,
+		[]string{tokenIdCacheGenerationKey(tokenId), tokenKeyCacheGenerationKey(hmacKey)},
+		tokenCacheGenerationTTL.Milliseconds()).Int64()
+}
+
+// cacheSetTokenAtGeneration 只有在 Redis里的失效世代仍等于 expectedGeneration
+// 时才写入。普通写入跳过计费列并用 HSETNX建基数；includeBilling为真时整对象
+// 覆盖（管理端显式改额度）。
+func cacheSetTokenAtGeneration(token Token, generationKey string, expectedGeneration int64, includeBilling bool) error {
+	if !common.RedisEnabled {
+		return nil
+	}
+	redisKey := fmt.Sprintf("token:%s", common.GenerateHMAC(token.Key))
+	token.Clean()
+	skip := map[string]struct{}{
+		constant.TokenFiledRemainQuota: {},
+		constant.TokenFieldUsedQuota:   {},
+	}
+	var seeds map[string]interface{}
+	if includeBilling {
+		skip = map[string]struct{}{}
+	} else {
+		seeds = map[string]interface{}{
+			constant.TokenFiledRemainQuota: token.RemainQuota,
+			constant.TokenFieldUsedQuota:   token.UsedQuota,
+		}
+	}
+	fields := common.ObjectHashData(&token, skip)
+	ttl := time.Duration(common.RedisKeyCacheSeconds()) * time.Second
+	args := make([]interface{}, 0, 4+len(fields)*2+len(seeds)*2)
+	args = append(args, expectedGeneration, "Id", int64(ttl/time.Second), len(fields))
+	for field, value := range fields {
+		args = append(args, field, value)
+	}
+	for field, value := range seeds {
+		args = append(args, field, value)
+	}
+	_, err := common.RDB.Eval(context.Background(), tokenCacheWriteScript,
+		[]string{redisKey, generationKey}, args...).Int()
+	return err
+}
+
+// cacheSetTokenGuarded 用于权威写入：调用方先用 bumpTokenCacheGenerations
+// 取得新世代，再用它作为栅栏。更晚的变更会再次递增世代，让这次写入失效。
+func cacheSetTokenGuarded(token Token, generation int64, includeBilling bool) error {
+	if token.Id <= 0 {
+		return nil
+	}
+	return cacheSetTokenAtGeneration(token, tokenIdCacheGenerationKey(token.Id), generation, includeBilling)
+}
+
+func cacheSetTokenWithKeyGeneration(token Token, generation int64) error {
+	return cacheSetTokenAtGeneration(token, tokenKeyCacheGenerationKey(common.GenerateHMAC(token.Key)), generation, false)
 }
 
 func cacheIncrTokenQuota(key string, increment int64) error {

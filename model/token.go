@@ -240,11 +240,12 @@ func GetTokenById(id int) (*Token, error) {
 		return nil, errors.New("id 为空！")
 	}
 	token := Token{Id: id}
+	idGeneration := tokenCacheGeneration(tokenIdCacheGenerationKey(id))
 	var err error = nil
 	err = DB.First(&token, "id = ?", id).Error
 	if shouldUpdateRedis(true, err) {
 		gopool.Go(func() {
-			if err := cacheSetToken(token); err != nil {
+			if err := cacheSetTokenGuarded(token, idGeneration, false); err != nil {
 				common.SysLog("failed to update user status cache: " + err.Error())
 			}
 		})
@@ -253,11 +254,12 @@ func GetTokenById(id int) (*Token, error) {
 }
 
 func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
+	var keyGeneration int64
 	defer func() {
 		// Update Redis cache asynchronously on successful DB read
 		if shouldUpdateRedis(fromDB, err) && token != nil {
 			gopool.Go(func() {
-				if err := cacheSetToken(*token); err != nil {
+				if err := cacheSetTokenWithKeyGeneration(*token, keyGeneration); err != nil {
 					common.SysLog("failed to update user status cache: " + err.Error())
 				}
 			})
@@ -272,6 +274,7 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		// Don't return error - fall through to DB
 	}
 	fromDB = true
+	keyGeneration = tokenKeyCacheGeneration(key)
 	err = DB.Where(commonKeyCol+" = ?", key).First(&token).Error
 	return token, err
 }
@@ -287,10 +290,17 @@ func (token *Token) Insert() error {
 // (remain_quota = remain_quota - ?, used_quota = used_quota + ?)。管理端若需明确修改额度，应调用
 // UpdateWithExplicitRemainQuota；否则本方法只覆盖非计费字段，防止把编辑表单的陈旧快照写回余额。
 func (token *Token) Update() (err error) {
+	var cacheGeneration int64
+	var cacheGenerationReady bool
 	defer func() {
 		if shouldUpdateRedis(true, err) {
+			generation := cacheGeneration
+			ready := cacheGenerationReady
 			gopool.Go(func() {
-				err := cacheSetToken(*token)
+				if !ready {
+					return
+				}
+				err := cacheSetTokenGuarded(*token, generation, false)
 				if err != nil {
 					common.SysLog("failed to update token cache: " + err.Error())
 				}
@@ -312,6 +322,13 @@ func (token *Token) Update() (err error) {
 		Select("remain_quota", "used_quota").Take(token).Error; refreshErr != nil {
 		common.SysLog("failed to refresh token billing columns before cache write: " + refreshErr.Error())
 	}
+	generation, bumpErr := bumpTokenCacheGenerations(token.Id, token.Key)
+	if bumpErr != nil {
+		common.SysLog("failed to bump token cache generation: " + bumpErr.Error())
+	} else {
+		cacheGeneration = generation
+		cacheGenerationReady = true
+	}
 	return nil
 }
 
@@ -319,10 +336,17 @@ func (token *Token) Update() (err error) {
 // 校验过合法性。该路径会覆盖 remain_quota 并写回 Redis（含可能陈旧的快照值），因此仅当
 // 用户显式提交额度变更时调用。
 func (token *Token) UpdateWithExplicitRemainQuota() (err error) {
+	var cacheGeneration int64
+	var cacheGenerationReady bool
 	defer func() {
 		if shouldUpdateRedis(true, err) {
+			generation := cacheGeneration
+			ready := cacheGenerationReady
 			gopool.Go(func() {
-				err := cacheOverwriteToken(*token)
+				if !ready {
+					return
+				}
+				err := cacheSetTokenGuarded(*token, generation, true)
 				if err != nil {
 					common.SysLog("failed to update token cache: " + err.Error())
 				}
@@ -333,14 +357,31 @@ func (token *Token) UpdateWithExplicitRemainQuota() (err error) {
 		"name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry",
 	).Updates(token).Error
-	return err
+	if err != nil {
+		return err
+	}
+	generation, bumpErr := bumpTokenCacheGenerations(token.Id, token.Key)
+	if bumpErr != nil {
+		common.SysLog("failed to bump token cache generation: " + bumpErr.Error())
+	} else {
+		cacheGeneration = generation
+		cacheGenerationReady = true
+	}
+	return nil
 }
 
 func (token *Token) SelectUpdate() (err error) {
+	var cacheGeneration int64
+	var cacheGenerationReady bool
 	defer func() {
 		if shouldUpdateRedis(true, err) {
+			generation := cacheGeneration
+			ready := cacheGenerationReady
 			gopool.Go(func() {
-				err := cacheSetToken(*token)
+				if !ready {
+					return
+				}
+				err := cacheSetTokenGuarded(*token, generation, false)
 				if err != nil {
 					common.SysLog("failed to update token cache: " + err.Error())
 				}
@@ -348,14 +389,25 @@ func (token *Token) SelectUpdate() (err error) {
 		}
 	}()
 	// This can update zero values
-	return DB.Model(token).Select("accessed_time", "status").Updates(token).Error
+	err = DB.Model(token).Select("accessed_time", "status").Updates(token).Error
+	if err != nil {
+		return err
+	}
+	generation, bumpErr := bumpTokenCacheGenerations(token.Id, token.Key)
+	if bumpErr != nil {
+		common.SysLog("failed to bump token cache generation: " + bumpErr.Error())
+	} else {
+		cacheGeneration = generation
+		cacheGenerationReady = true
+	}
+	return nil
 }
 
 func (token *Token) Delete() (err error) {
 	defer func() {
 		if shouldUpdateRedis(true, err) {
 			gopool.Go(func() {
-				err := cacheDeleteToken(token.Key)
+				err := cacheDeleteToken(token.Key, token.Id)
 				if err != nil {
 					common.SysLog("failed to delete token cache: " + err.Error())
 				}
@@ -551,7 +603,7 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 	if common.RedisEnabled {
 		gopool.Go(func() {
 			for _, t := range tokens {
-				_ = cacheDeleteToken(t.Key)
+				_ = cacheDeleteToken(t.Key, t.Id)
 			}
 		})
 	}
@@ -589,7 +641,7 @@ func InvalidateUserTokensCache(userId int) error {
 		if t.Key == "" {
 			continue
 		}
-		if err := cacheDeleteToken(t.Key); err != nil && firstErr == nil {
+		if err := cacheDeleteToken(t.Key, t.Id); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

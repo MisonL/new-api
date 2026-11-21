@@ -135,6 +135,13 @@ func RedisHSetObjV2(key string, obj interface{}, expiration time.Duration, skip 
 
 // objectHashData 把结构体展开成哈希字段。字段名使用 Go 字段名，与
 // RedisHGetObj 的回读约定一致；skip 中的字段不写入。
+// ObjectHashData 暴露 RedisHSetObj使用的字段展开逻辑，供需要在 Lua
+// 脚本里做「校验后再写入」的调用方构造命令参数。写入语义仍由调用方的
+// 脚本负责，这里只做序列化。
+func ObjectHashData(obj interface{}, skip map[string]struct{}) map[string]interface{} {
+	return objectHashData(obj, skip)
+}
+
 func objectHashData(obj interface{}, skip map[string]struct{}) map[string]interface{} {
 	data := make(map[string]interface{})
 	v := reflect.ValueOf(obj).Elem()
