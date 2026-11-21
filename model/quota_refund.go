@@ -18,7 +18,7 @@ import (
 type QuotaRefundRecord struct {
 	Scope        string `json:"scope" gorm:"primaryKey;size:32"`
 	RefId        string `json:"ref_id" gorm:"primaryKey;size:128"`
-	Component    string `json:"component" gorm:"primaryKey;size:32"`
+	Component    string `json:"component" gorm:"primaryKey;size:128"`
 	AttemptToken string `json:"attempt_token" gorm:"size:64"`
 	Quota        int    `json:"quota"`
 	CreatedAt    int64  `json:"created_at" gorm:"bigint;index:idx_qrr_created_at"`
@@ -55,27 +55,40 @@ func newRefundRecord(scope, refId, component string, quota int) *QuotaRefundReco
 // RefundUserQuotaOnce 幂等地给用户钱包退还额度。applied 表示本次调用是否
 // 真正完成了累加；applied=false 且 err=nil 表示这笔退款此前已经提交过。
 func RefundUserQuotaOnce(scope, refId string, userId int, quota int) (applied bool, err error) {
-	if quota <= 0 {
+	return ApplyUserQuotaDeltaOnce(scope, refId, "refund", userId, -quota)
+}
+
+// ApplyUserQuotaDeltaOnce 幂等地把一笔额度增量应用到用户钱包：delta > 0
+// 表示扣费，delta < 0 表示退还。增量与去重记录在同一事务提交，lost-ack
+// 后的重试只应用一次。
+func ApplyUserQuotaDeltaOnce(scope, refId, component string, userId int, delta int) (applied bool, err error) {
+	if delta == 0 {
 		return false, nil
 	}
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		won, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, "wallet", quota))
+		won, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, component+":wallet", delta))
 		if err != nil {
 			return err
 		}
 		if !won {
 			return nil
 		}
+		expr := "quota + ?"
+		amount := -delta
+		if delta > 0 {
+			expr = "quota - ?"
+			amount = delta
+		}
 		result := tx.Model(&User{}).Where("id = ?", userId).
-			Update("quota", gorm.Expr("quota + ?", quota))
+			Update("quota", gorm.Expr(expr, amount))
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
-			// 目标行已不存在（并发硬删）：额度无处可退，回滚去重记录，
-			// 让调用方按失败处理并受重试上限约束，而不是把「没有退到钱」
+			// 目标行已不存在（并发硬删）：额度没有落点，回滚去重记录，
+			// 让调用方按失败处理并受重试上限约束，而不是把「没有动到钱」
 			// 记成已完成。
-			return errors.New("refund target user row no longer exists")
+			return errors.New("quota adjustment target user row no longer exists")
 		}
 		applied = true
 		return nil
@@ -84,7 +97,7 @@ func RefundUserQuotaOnce(scope, refId string, userId int, quota int) (applied bo
 		return false, err
 	}
 	if applied {
-		cacheAdjustUserQuotaAsync(userId, quota)
+		cacheAdjustUserQuotaAsync(userId, -delta)
 	}
 	return applied, nil
 }
@@ -92,11 +105,17 @@ func RefundUserQuotaOnce(scope, refId string, userId int, quota int) (applied bo
 // RefundTokenQuotaOnce 幂等地给令牌退还额度（remain_quota 增加、
 // used_quota 减少），与 IncreaseTokenQuota 的列语义一致。
 func RefundTokenQuotaOnce(scope, refId string, tokenId int, tokenKey string, quota int) (applied bool, err error) {
-	if quota <= 0 {
+	return ApplyTokenQuotaDeltaOnce(scope, refId, "refund", tokenId, tokenKey, -quota)
+}
+
+// ApplyTokenQuotaDeltaOnce 幂等地把一笔额度增量应用到令牌：delta > 0 表示
+// 扣费（remain_quota 减、used_quota 增），delta < 0 表示退还。
+func ApplyTokenQuotaDeltaOnce(scope, refId, component string, tokenId int, tokenKey string, delta int) (applied bool, err error) {
+	if delta == 0 {
 		return false, nil
 	}
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		won, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, "token", quota))
+		won, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, component+":token", delta))
 		if err != nil {
 			return err
 		}
@@ -105,8 +124,8 @@ func RefundTokenQuotaOnce(scope, refId string, tokenId int, tokenKey string, quo
 		}
 		result := tx.Model(&Token{}).Where("id = ?", tokenId).Updates(
 			map[string]interface{}{
-				"remain_quota":  gorm.Expr("remain_quota + ?", quota),
-				"used_quota":    gorm.Expr("used_quota - ?", quota),
+				"remain_quota":  gorm.Expr("remain_quota - ?", delta),
+				"used_quota":    gorm.Expr("used_quota + ?", delta),
 				"accessed_time": common.GetTimestamp(),
 			},
 		)
@@ -114,7 +133,7 @@ func RefundTokenQuotaOnce(scope, refId string, tokenId int, tokenKey string, quo
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
-			return errors.New("refund target token row no longer exists")
+			return errors.New("quota adjustment target token row no longer exists")
 		}
 		applied = true
 		return nil
@@ -123,7 +142,7 @@ func RefundTokenQuotaOnce(scope, refId string, tokenId int, tokenKey string, quo
 		return false, err
 	}
 	if applied {
-		cacheAdjustTokenQuotaAsync(tokenKey, int64(quota))
+		cacheAdjustTokenQuotaAsync(tokenKey, int64(-delta))
 	}
 	return applied, nil
 }
