@@ -127,8 +127,9 @@ var CacheQuotaDataLock = sync.Mutex{}
 // 笔用量再累加一遍。每次刷盘带一个唯一批次号，批号行与累加在同一事务里
 // 写入：重试时批号已存在说明该批已经提交过，直接跳过累加。
 type QuotaDataFlushBatch struct {
-	Id        string `json:"id" gorm:"primaryKey;size:64"`
-	CreatedAt int64  `json:"created_at" gorm:"bigint;index:idx_qdfb_created_at"`
+	Id           string `json:"id" gorm:"primaryKey;size:64"`
+	AttemptToken string `json:"attempt_token" gorm:"size:64"`
+	CreatedAt    int64  `json:"created_at" gorm:"bigint;index:idx_qdfb_created_at"`
 }
 
 // quotaDataFlushBatch 是待提交的一批桶增量。entries 在入批时从缓存整体
@@ -263,12 +264,20 @@ func flushQuotaDataBatchWithContext(ctx context.Context, batch *quotaDataFlushBa
 		db = db.WithContext(ctx)
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		marker := &QuotaDataFlushBatch{Id: batch.id, CreatedAt: time.Now().Unix()}
-		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(marker)
-		if result.Error != nil {
-			return result.Error
+		marker := &QuotaDataFlushBatch{Id: batch.id, AttemptToken: common.GetUUID(), CreatedAt: time.Now().Unix()}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(marker).Error; err != nil {
+			return err
 		}
-		if result.RowsAffected == 0 {
+		// 是否赢得本批写入权不用 RowsAffected 判定：MySQL 的
+		// ON DUPLICATE KEY UPDATE 在 CLIENT_FOUND_ROWS 下把未变化的重复行
+		// 报成 1 行影响，判定会静默失效、重试时重复累加。改为回读本次写入
+		// 的随机 AttemptToken，只有读到自己的值才应用增量。
+		var storedToken string
+		if err := tx.Model(&QuotaDataFlushBatch{}).Where("id = ?", batch.id).
+			Pluck("attempt_token", &storedToken).Error; err != nil {
+			return err
+		}
+		if storedToken != marker.AttemptToken {
 			return nil
 		}
 		for _, quotaData := range batch.entries {
