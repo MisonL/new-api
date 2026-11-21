@@ -1324,3 +1324,81 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | 容器健康 | `healthy`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 9.213s`、`main-log-cleanup in 5ms`，无 panic/fatal |
+
+## 23.第二十轮：全部优化收口与最终镜像（2026-11-21）
+
+用户要求「全部优化好」。本轮继续处理第22节之后新收到的审查结论（Claude安全子代理、Codex资金/中继 worker），并复核自己上一轮的额度泛化改动。所有修复均带可回归探针与反向验证；每条独立提交。
+
+### 23.1本轮修复（按提交顺序）
+
+|提交 |结论与探针 |
+| --- | --- |
+| `8c6a3c997` | MJ退款按「钱包 /令牌」组成幂等：`QuotaRefundRecord(scope, ref_id, component)`与额度更新同事务，判定用随机 `AttemptToken`回读而不是影响行数（MySQL `CLIENT_FOUND_ROWS`下重复行会报1行影响）。lost-ack重试只补做未完成层。 |
+| `505ea37ed` |看板刷盘批次去重同样改为写入令牌回读；`pendingQuotaDataFlushes`快照与新用量分离。 |
+| `7aa2b73cf` |兑换码在目标用户行缺失时 `RowsAffected==0`显式失败并回滚，不再把「没入账」记成成功。 |
+| `b455e6419` | `RefundUserQuotaOnce`/`RefundTokenQuotaOnce`泛化为有符号的 `ApplyUserQuotaDeltaOnce`/`ApplyTokenQuotaDeltaOnce`，component由调用方指定；钱包 SQL按符号取绝对值，避免负 delta拼进 `quota + ?`变成扣款。 |
+| `d07f328db` |订阅限购「计数 ->插入」前用 `forUpdate`锁用户行，并行订单回调不再各自读到未满额。真实 PostgreSQL探针：第二事务必须阻塞，提交后返回限额错误，最终一行订阅；去掉锁后探针按预期失败。 |
+| `653e2a8e4` | Task异步结算/退款接入幂等增量（组成 `refund`、`settle:<预扣>:<实际>`），新增 `ApplySubscriptionDeltaOnce`。令牌层失败改为返回 error：重试只补失败层；令牌失败时不回写任务额度，避免重试算出 delta=0；结算/退款日志只在资金层本次真正动账时记录。 |
+| `531e9fa27` |充值入账抽出 `creditUserQuotaForTopUp`统一检查 `RowsAffected`，易支付/管理端/Stripe/Creem/Waffo/Waffo Pancake六条路径接入；目标行缺失回滚订单，回调返回失败并保留待处理。 |
+| `d90212012` |新增 `PostConsumeQuotaGuarded`：钱包/订阅在 SQL层判定余额，令牌层失败回滚资金层；MJ提交与换脸两处固定价扣费改用它。探针覆盖两笔80/余额100的第二笔被拒、令牌写失败与令牌不足时钱包完整回滚。 |
+| `503944eeb` |预扣资金失败且令牌回滚失败、以及结算令牌调整失败，除 stderr外都落一条带 requestId的持久化 error日志；移除落库后探针按预期失败。 |
+| `85b92c905` |待回滚订阅读扣改用 `PostConsumeUserSubscriptionDeltaForRequest`，跨周期退款不再冲减新周期用量；同周期仍正常退回。 |
+| `a5d6875d6` | `GetModelRegion`改为逗号-ok取值，`{"default":123}`类坏配置不再 panic；`validateChannel`在配置层拒绝非字符串地区值。去掉逗号-ok后用例按预期 panic。 |
+| `5d0b2ea16` |邮箱绑定路由挂 `middleware.UserAuth()`；密码账户必须再次提交当前密码（bcrypt校验），OAuth无密码账户保持仅会话放行。web/default与 classic绑定弹窗增加密码输入。探针覆盖缺密码、错密码、正确密码与 OAuth账户四种路径；关闭校验后新探针按预期失败。 |
+| `11957d56a` | OpenAI流格式转换失败不再静默成功：数据帧错误另存并优先返回，末帧 `sendStreamData`失败返回502。末帧非 JSON探针在恢复 `_ =`后按预期失败。 |
+| `edf7acee0` | models/vendors建唯一索引前合并同名未删除行（保留 id最大的一行，其余软删除），避免升级时 UNIQUE失败导致启动失败。去掉合并步骤后按预期报 `UNIQUE constraint failed`。 |
+| `6e63e551f` | `/oauth/wechat/bind`补挂 `UserAuth`；Telegram绑定是浏览器跳转，继续依赖会话内 state校验。 |
+| `46b494f59` |补齐 MJ任务插入失败用例的 `QuotaRefundRecord`迁移，退款去重表缺失时该用例不再假红。 |
+| `b5d54149a` | `IsOidcIdAlreadyTaken`改用 `Unscoped`，与其他身份检查一致；软删除账户的 OIDC ID不再被重新认领。恢复 scoped查询后探针按预期失败。 |
+
+### 23.2反向验证汇总
+
+|探针 |反向扰动 |结果 |
+| --- | --- | --- |
+|订阅限购 PG并发 |去掉用户行锁 |第二事务立即成功，探针失败 |
+| Task退款/结算幂等 |去重判定恒为「赢」 |退款余额1600而非800 |
+|充值目标行缺失 |去掉 RowsAffected守卫 |订单被写成成功，探针失败 |
+| MJ守卫扣费 |改回无守卫扣减并去掉回滚 |余额 -60；两条回滚探针同时失败 |
+|结算/回滚持久化日志 |移除 `RecordLog` / `recordRefundFailure` | `record not found`，探针失败 |
+|待回滚订阅读扣 |改回不带 requestId |跨周期用量被冲减 |
+|顶点地区类型安全 |恢复 `.(string)` |用例 panic |
+|邮箱绑定再认证 |关闭密码校验 |缺密码也能绑定，探针失败 |
+|流末帧转换 |恢复 `_ = sendStreamData` |请求按成功返回，探针失败 |
+|迁移去重 |去掉合并步骤 | `UNIQUE constraint failed` |
+| OIDC身份占用 |改回 scoped查询 |软删除账户身份不被占用，探针失败 |
+
+### 23.3验证记录（2026-11-21）
+
+|命令 |结果 |
+| --- | --- |
+| `go test ./model ./service ./controller ./relay/common ./relay/helper ./relay/channel/openai ./relay/channel/vertex ./router -count=1` |全部 ok（controller18.7s、service23.6s、model11.1s） |
+| `go test ./relay/channel/openai -count=1`、`go test ./controller -run 'TestEmailBind' -count=1` | ok |
+| `go build ./...` |退出码0 |
+| `go vet ./controller ./model ./service ./relay ./relay/common ./relay/helper ./relay/channel/openai ./relay/channel/vertex ./router ./common` |退出码0 |
+| `cd web/default && bun run typecheck` |退出码0 |
+| `cd web/default && bun run lint` |0 errors，22条既有 warning（均不在本轮改动文件） |
+| `cd web/default && bun run build` |构建成功，Safari兼容性检查通过 |
+| PostgreSQL三库语义 | `NEW_API_POSTGRES_TEST_DSN`指向隔离实例 `newapi_test_pg1/2`的订阅限购探针通过；MySQL未在本轮重跑（本轮无 MySQL专属改动） |
+
+### 23.4本轮未修（已确认，留待后续）
+
+-用户/令牌缓存 `DEL`后异步回填可能复活旧快照：需要独立版本键 + Lua原子栅栏（捕获、校验、写入），改动面大，本轮未做。
+- `BillingSession.Settle`令牌失败仍标记 settled（资金已提交无法回滚）：已改为持久化错误日志，自动补偿需要跨表事务或重试队列。
+-订阅增量本身非幂等（只有 requestId跨周期守卫）：lost-ack重试仍可能重复应用；统一去重需要把订阅更新纳入增量账本。
+-标准 OAuth回调与 Telegram绑定是浏览器跳转，无法附加 `New-Api-User`；再认证依赖 IdP与 state，未改。
+-2FA初始化/启用、Passkey首绑仍只校验会话；需要前端增加密码/step-up输入，未做。
+-登录 CSRF与 GET登出/state写会话：未加来源校验；启用 Turnstile可拦住登录，但默认关闭。
+- SSE前缀判定只窥视512字节，异常长空白 prelude属未覆盖边界。
+-关闭流程轮询协程停止信号、`LogQuotaData` gopool排空未做。
+
+### 23.5隔离开发环境部署（2026-11-21 18:16）
+
+|项目 |结果 |
+| --- | --- |
+|构建时 HEAD | `b5d54149ad75d168739bf7a36e54a9c18342e83d`，工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go` |
+|镜像 |直接 `docker build`，`VCS_REF`显式取 `git rev-parse HEAD`（不走脚本，避免未跟踪文件标注 `-dirty`）；`org.opencontainers.image.revision`与 HEAD一致；`GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`，构建阶段经 `host.docker.internal:7890`代理 |
+|容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `--build-info` | `commit=b5d54149ad75d168739bf7a36e54a9c18342e83d`、`date=2026-11-21T10:11:37Z`，与 HEAD一致 |
+|容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+|迁移日志 | `database migration finished: main in 2.959s`、`main-log-cleanup in 3ms`，无 panic/fatal |
