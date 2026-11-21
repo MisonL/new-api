@@ -61,7 +61,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/oauth/desktop/poll", middleware.DisableCache(), middleware.DesktopOAuthPollRateLimit(), controller.PollDesktopOAuth)
 		apiRouter.GET("/oauth/desktop/confirm", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.DesktopOAuthConfirmPage)
 		apiRouter.POST("/oauth/desktop/confirm", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.DesktopOAuthConfirmSubmit)
-		apiRouter.POST("/oauth/email/bind", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.EmailBind)
+		apiRouter.POST("/oauth/email/bind", middleware.CriticalRateLimit(), middleware.UserAuth(), anonymousRequestBodyLimit, controller.EmailBind)
 		// Non-standard OAuth (WeChat, Telegram) - keep original routes
 		// 这些端点同样会通过 setupLogin 签发会话 cookie（登录 / 绑定后登录），
 		// 与上面标准 OAuth 回调一致，禁用缓存，避免共享代理或浏览器复用登录态。

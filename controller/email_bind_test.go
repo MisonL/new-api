@@ -46,10 +46,12 @@ func newEmailBindTestRouter(t *testing.T) *gin.Engine {
 
 func createEmailBindTestUser(t *testing.T, id int, username string, email string) *model.User {
 	t.Helper()
+	passwordHash, err := common.Password2Hash("password123")
+	require.NoError(t, err)
 	user := &model.User{
 		Id:          id,
 		Username:    username,
-		Password:    "password123",
+		Password:    passwordHash,
 		DisplayName: username,
 		Role:        common.RoleCommonUser,
 		Status:      common.UserStatusEnabled,
@@ -65,7 +67,7 @@ func createEmailBindTestUser(t *testing.T, id int, username string, email string
 
 func performEmailBindRequest(t *testing.T, client *http.Client, baseURL string, email string, code string) oauthJWTAPIResponse {
 	t.Helper()
-	body, err := common.Marshal(map[string]string{"email": email, "code": code})
+	body, err := common.Marshal(map[string]string{"email": email, "code": code, "password": "password123"})
 	require.NoError(t, err)
 	resp, err := client.Post(baseURL+"/api/oauth/email/bind", "application/json", bytes.NewReader(body))
 	require.NoError(t, err)

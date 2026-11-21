@@ -150,11 +150,14 @@ export async function sendEmailVerification(
 // Bind email to OAuth account
 export async function bindEmail(
   email: string,
-  code: string
+  code: string,
+  password?: string
 ): Promise<ApiResponse> {
   const res = await api.post('/api/oauth/email/bind', {
     email,
     code,
+    //密码账户必须再次验证当前密码；OAuth账户没有密码，留空即可。
+    ...(password ? { password } : {}),
   })
   return res.data
 }

@@ -389,6 +389,8 @@ const PersonalSetting = () => {
     const res = await API.post('/api/oauth/email/bind', {
       email: inputs.email,
       code: inputs.email_verification_code,
+      //密码账户必须再次验证当前密码；OAuth账户没有密码，留空即可。
+      password: inputs.original_password,
     });
     const { success, message } = res.data;
     if (success) {

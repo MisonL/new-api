@@ -1249,6 +1249,10 @@ func ManageUser(c *gin.Context) {
 type emailBindRequest struct {
 	Email string `json:"email"`
 	Code  string `json:"code"`
+	// Password是账户当前密码。账户已有密码时，绑定/更换恢复邮箱属于
+	//登录凭据变更，必须再次验证密码：只凭会话 Cookie就能改写恢复邮箱，
+	//随后用密码重置接口拿到新密码即可接管账户，改密也收不回来。
+	Password string `json:"password"`
 }
 
 func EmailBind(c *gin.Context) {
@@ -1262,6 +1266,19 @@ func EmailBind(c *gin.Context) {
 		common.ApiError(c, errors.New("invalid request body"))
 		return
 	}
+	// FillUserById刻意不回填密码哈希，需要校验时必须显式读 password列。
+	currentUser, err := model.GetUserById(user.Id, true)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if currentUser.Password != "" {
+		if req.Password == "" || !common.ValidatePasswordAndHash(req.Password, currentUser.Password) {
+			common.ApiErrorI18n(c, i18n.MsgUserOriginalPasswordError)
+			return
+		}
+	}
+
 	email := req.Email
 	code := req.Code
 	if !common.VerifyCodeWithKey(email, code, common.EmailVerificationPurpose) {
