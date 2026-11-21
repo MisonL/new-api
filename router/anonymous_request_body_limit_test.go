@@ -54,8 +54,6 @@ func TestAnonymousRoutesRejectOversizedBodies(t *testing.T) {
 	routes := []string{
 		"/api/setup",
 		"/api/user/reset",
-		"/api/oauth/email/bind",
-		"/api/oauth/wechat/bind",
 		"/api/auth/external/test-provider/jwt/login",
 		"/api/auth/external/test-provider/header/login",
 		"/api/stripe/webhook",
@@ -91,4 +89,14 @@ func TestAuthenticatedRouteIsNotBoundedByAnonymousLimit(t *testing.T) {
 
 	require.Equal(t, http.StatusUnauthorized, rec.Code,
 		"an oversized body on a session-gated route must reach auth, not the anonymous size limit")
+
+	// 邮箱/微信绑定在第二十轮补挂了 UserAuth，已经不属于匿名路由；超大
+	// 请求体必须先被鉴权拦下，而不是套用匿名请求体上限。
+	for _, path := range []string{"/api/oauth/email/bind", "/api/oauth/wechat/bind"} {
+		rec := httptest.NewRecorder()
+		body := bytes.NewReader(bytes.Repeat([]byte("a"), (512<<10)+1))
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, body))
+		require.Equal(t, http.StatusUnauthorized, rec.Code,
+			"%s is session-gated and must reach auth (got %d)", path, rec.Code)
+	}
 }
