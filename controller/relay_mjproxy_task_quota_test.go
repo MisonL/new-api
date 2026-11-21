@@ -33,7 +33,7 @@ func runMidjourneyProbe(t *testing.T, index int, path string, requestBody string
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	db := setupChannelControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.Log{}, &model.Midjourney{}))
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.Log{}, &model.Midjourney{}, &model.QuotaRefundRecord{}))
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
