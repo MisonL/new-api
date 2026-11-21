@@ -1010,7 +1010,9 @@ func IsDiscordIdAlreadyTaken(discordId string) bool {
 }
 
 func IsOidcIdAlreadyTaken(oidcId string) bool {
-	return identityInUse(DB.Where("oidc_id = ?", oidcId))
+	//与其他身份检查一致用 Unscoped：软删除行保留墓碑身份，硬删是唯一
+	//释放路径。用 scoped查询会让已注销账户的 OIDC ID被他人重新注册。
+	return identityInUse(DB.Unscoped().Where("oidc_id = ?", oidcId))
 }
 
 func IsTelegramIdAlreadyTaken(telegramId string) bool {
