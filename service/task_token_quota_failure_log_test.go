@@ -145,7 +145,8 @@ func TestRecalculateTaskQuotaRecordsTaskRowPersistFailureInLog(t *testing.T) {
 		require.NoError(t, model.DB.Exec("DROP TRIGGER IF EXISTS task_quota_update_fail").Error)
 	})
 
-	require.NoError(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe persist"))
+	err := RecalculateTaskQuota(context.Background(), task, actualQuota, "probe persist")
+	require.Error(t, err, "任务额度回写失败必须回传错误，让调用方回退终态重试")
 
 	logRow := getLastLog(t)
 	require.NotNil(t, logRow, "差额结算必须留下消费日志")

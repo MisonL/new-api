@@ -398,7 +398,7 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	// 日志只在资金层本次真正动账时记录：lost-ack 重试补做令牌层时，首次
 	// 调用已经写过这笔结算（带失败原因），再写一笔会让统计重复计数。
 	if !fundingApplied {
-		return nil
+		return taskQuotaPersistErr
 	}
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
 		UserId:    task.UserId,
@@ -411,7 +411,10 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		Group:     task.Group,
 		Other:     other,
 	})
-	return nil
+	// 任务行已是成功终态，轮询不会再选中它；只记日志会让库里 quota 永久
+	// 停在预扣值。返回错误让调用方回退终态重试：资金与令牌层的组成键已
+	// 幂等，重试只会补做这次额度回写。
+	return taskQuotaPersistErr
 }
 
 // taskFrozenBillingContext returns the billing snapshot captured at submission
