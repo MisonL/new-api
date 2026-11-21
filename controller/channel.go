@@ -780,6 +780,13 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		if regionMap["default"] == nil {
 			return fmt.Errorf("部署地区必须包含default字段")
 		}
+		//值必须全是字符串：请求时 GetModelRegion按字段取值，非字符串会在
+		//类型断言处 panic。校验层拦下来，不让渠道带着坏配置上线。
+		for key, value := range regionMap {
+			if _, ok := value.(string); !ok {
+				return fmt.Errorf("部署地区 %s的值必须是字符串", key)
+			}
+		}
 	}
 
 	// Codex OAuth key validation (optional, only when JSON object is provided)
