@@ -1343,6 +1343,57 @@ func PostConsumeUserSubscriptionDeltaForRequest(requestId string, userSubscripti
 	return applyUserSubscriptionDeltaForRequest(requestId, userSubscriptionId, delta, false)
 }
 
+// ApplySubscriptionDeltaOnce 幂等地把一笔订阅用量增量应用到订阅，与去重
+// 记录同一事务提交。lost-ack（语句已在服务端提交、客户端只收到错误）后的
+// 重试只应用一次，不会把同一笔预扣重复退回或重复扣减。
+//
+// crossPeriod 命中时本周期的预扣已被重置事务抹掉，负向增量不再回落，但
+// 去重记录照常留下：这次调用已经处理完，重试不应再尝试。
+func ApplySubscriptionDeltaOnce(scope, refId, component, requestId string, userSubscriptionId int, delta int64, allowOverage bool) (applied bool, err error) {
+	if userSubscriptionId <= 0 {
+		return false, errors.New("invalid userSubscriptionId")
+	}
+	if delta == 0 {
+		return false, nil
+	}
+	preConsumeCreatedAt, hasRecord, err := preConsumeRecordCreatedAt(requestId, userSubscriptionId)
+	if err != nil {
+		return false, err
+	}
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		won, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, component+":sub", int(delta)))
+		if err != nil {
+			return err
+		}
+		if !won {
+			return nil
+		}
+		crossPeriod := false
+		if delta < 0 && hasRecord {
+			// 与 applyUserSubscriptionDeltaForRequest 相同的加锁顺序：周期
+			// 归属必须在行锁之后判定。
+			lockedReset, err := lockSubscriptionLastResetTime(tx, userSubscriptionId)
+			if err != nil {
+				return err
+			}
+			crossPeriod = lockedReset > preConsumeCreatedAt
+		}
+		if crossPeriod {
+			applied = true
+			return nil
+		}
+		if err := applyUserSubscriptionDeltaTx(tx, userSubscriptionId, delta, allowOverage); err != nil {
+			return err
+		}
+		applied = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return applied, nil
+}
+
 func applyUserSubscriptionDelta(userSubscriptionId int, delta int64, allowOverage bool) error {
 	return applyUserSubscriptionDeltaForRequest("", userSubscriptionId, delta, allowOverage)
 }

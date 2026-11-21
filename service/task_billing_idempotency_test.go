@@ -1,0 +1,158 @@
+package service
+
+import (
+	"context"
+	"testing"
+
+	"github.com/QuantumNous/new-api/model"
+	"github.com/stretchr/testify/require"
+)
+
+// 退款链路在写库失败时会回退任务终态并重试。MySQL/PG 上「语句已提交、
+// 客户端只收到错误」的 lost-ack 会让第一次退款看起来失败；没有幂等记录时
+// 重试会给同一笔预扣再退一次钱包和令牌。
+func TestRefundTaskQuotaIsIdempotentAcrossRetries(t *testing.T) {
+	truncate(t)
+	model.KeyColumn()
+
+	const userId, tokenId, channelId = 81, 81, 81
+	const preConsumed = 800
+	seedUser(t, userId, 0)
+	seedToken(t, tokenId, userId, "task-refund-idem-key", 0)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenId).
+		Update("used_quota", preConsumed).Error)
+	seedChannel(t, channelId)
+
+	task := makeTask(userId, channelId, preConsumed, tokenId, BillingSourceWallet, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+
+	require.NoError(t, RefundTaskQuota(context.Background(), task, "probe failure"))
+	// 模拟 lost-ack 后的重试：同一任务再退一次。
+	require.NoError(t, RefundTaskQuota(context.Background(), task, "probe failure"))
+
+	var user model.User
+	require.NoError(t, model.DB.First(&user, userId).Error)
+	require.Equal(t, preConsumed, user.Quota, "同一笔预扣不得被退两次")
+
+	var token model.Token
+	require.NoError(t, model.DB.First(&token, tokenId).Error)
+	require.Equal(t, preConsumed, token.RemainQuota)
+	require.Zero(t, token.UsedQuota)
+
+	require.Equal(t, int64(1), countLogs(t), "lost-ack 重试不得重复记退款日志")
+}
+
+func TestRecalculateTaskQuotaIsIdempotentAcrossRetries(t *testing.T) {
+	truncate(t)
+	model.KeyColumn()
+
+	const userId, tokenId, channelId = 82, 82, 82
+	const preConsumed = 100
+	const actualQuota = 60
+	seedUser(t, userId, 1000)
+	seedToken(t, tokenId, userId, "task-settle-idem-key", 1000)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenId).
+		Update("used_quota", preConsumed).Error)
+	seedChannel(t, channelId)
+
+	task := makeTask(userId, channelId, preConsumed, tokenId, BillingSourceWallet, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+
+	require.NoError(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe settle"))
+	// 同一 (预扣, 实际) 的差额只应应用一次。
+	require.NoError(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe settle"))
+
+	var user model.User
+	require.NoError(t, model.DB.First(&user, 82).Error)
+	require.Equal(t, 1040, user.Quota, "差额退还只应用一次")
+
+	var token model.Token
+	require.NoError(t, model.DB.First(&token, tokenId).Error)
+	require.Equal(t, 1040, token.RemainQuota)
+	require.Equal(t, 60, token.UsedQuota)
+
+	var persisted model.Task
+	require.NoError(t, model.DB.First(&persisted, task.ID).Error)
+	require.Equal(t, actualQuota, persisted.Quota)
+
+	require.Equal(t, int64(1), countLogs(t), "同一笔差额结算不得重复记日志")
+}
+
+// 资金层已退、令牌层失败：返回 error 让调用方回退重试；重试只补做令牌层，
+// 钱包不重复累加，任务额度在令牌层成功后才回写。
+func TestRecalculateTaskQuotaTokenFailureRetriesOnlyTokenLayer(t *testing.T) {
+	truncate(t)
+	model.KeyColumn()
+
+	const userId, tokenId, channelId = 83, 83, 83
+	const preConsumed = 100
+	const actualQuota = 60
+	seedUser(t, userId, 1000)
+	seedToken(t, tokenId, userId, "task-settle-token-retry-key", 1000)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenId).
+		Update("used_quota", preConsumed).Error)
+	seedChannel(t, channelId)
+
+	task := makeTask(userId, channelId, preConsumed, tokenId, BillingSourceWallet, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+
+	installTokenQuotaUpdateFailure(t)
+	require.Error(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe settle"),
+		"令牌层失败必须返回 error 让调用方回退重试")
+	require.NoError(t, model.DB.Exec("DROP TRIGGER IF EXISTS token_quota_update_fail").Error)
+
+	var user model.User
+	require.NoError(t, model.DB.First(&user, userId).Error)
+	require.Equal(t, 1040, user.Quota, "第一次调用资金层已退")
+
+	var stillPre model.Task
+	require.NoError(t, model.DB.First(&stillPre, task.ID).Error)
+	require.Equal(t, preConsumed, stillPre.Quota, "令牌层失败时不得回写结算额度")
+
+	require.NoError(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe settle"))
+
+	require.NoError(t, model.DB.First(&user, userId).Error)
+	require.Equal(t, 1040, user.Quota, "重试不得再次累加钱包")
+	var token model.Token
+	require.NoError(t, model.DB.First(&token, tokenId).Error)
+	require.Equal(t, 1040, token.RemainQuota)
+	require.Equal(t, 60, token.UsedQuota)
+	var settled model.Task
+	require.NoError(t, model.DB.First(&settled, task.ID).Error)
+	require.Equal(t, actualQuota, settled.Quota)
+
+	require.Equal(t, int64(1), countLogs(t), "首次调用的失败日志之外不得再记一笔结算")
+}
+
+func TestRefundTaskQuotaTokenFailureRetriesOnlyTokenLayer(t *testing.T) {
+	truncate(t)
+	model.KeyColumn()
+
+	const userId, tokenId, channelId = 84, 84, 84
+	const preConsumed = 500
+	seedUser(t, userId, 0)
+	seedToken(t, tokenId, userId, "task-refund-token-retry-key", 0)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenId).
+		Update("used_quota", preConsumed).Error)
+	seedChannel(t, channelId)
+
+	task := makeTask(userId, channelId, preConsumed, tokenId, BillingSourceWallet, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+
+	installTokenQuotaUpdateFailure(t)
+	require.Error(t, RefundTaskQuota(context.Background(), task, "probe failure"))
+	require.NoError(t, model.DB.Exec("DROP TRIGGER IF EXISTS token_quota_update_fail").Error)
+
+	var user model.User
+	require.NoError(t, model.DB.First(&user, userId).Error)
+	require.Equal(t, preConsumed, user.Quota, "钱包层在第一次调用时已退")
+
+	require.NoError(t, RefundTaskQuota(context.Background(), task, "probe failure"))
+
+	require.NoError(t, model.DB.First(&user, userId).Error)
+	require.Equal(t, preConsumed, user.Quota, "重试不得再次累加钱包")
+	var token model.Token
+	require.NoError(t, model.DB.First(&token, tokenId).Error)
+	require.Equal(t, preConsumed, token.RemainQuota)
+	require.Zero(t, token.UsedQuota)
+}

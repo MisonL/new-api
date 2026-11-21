@@ -40,7 +40,9 @@ func TestRefundTaskQuotaRecordsTokenQuotaFailureInLog(t *testing.T) {
 
 	installTokenQuotaUpdateFailure(t)
 
-	require.NoError(t, RefundTaskQuota(context.Background(), task, "probe failure"))
+	// 令牌层失败后返回 error，调用方回退任务终态等待重试；资金层的幂等
+	// 记录保证重试只会补做令牌层。
+	require.Error(t, RefundTaskQuota(context.Background(), task, "probe failure"))
 
 	logRow := getLastLog(t)
 	require.NotNil(t, logRow, "退款必须留下消费日志")
@@ -69,7 +71,9 @@ func TestRecalculateTaskQuotaRecordsTokenQuotaFailureInLog(t *testing.T) {
 
 	installTokenQuotaUpdateFailure(t)
 
-	require.NoError(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe settle"))
+	// 令牌层失败后返回 error，调用方回退任务终态等待重试；不回写任务额度
+	// 是因为回写后重试会算出 delta=0，把令牌缺口当成已结清。
+	require.Error(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe settle"))
 
 	logRow := getLastLog(t)
 	require.NotNil(t, logRow, "差额结算必须留下消费日志")

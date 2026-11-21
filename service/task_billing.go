@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -88,55 +89,60 @@ func taskIsSubscription(task *model.Task) bool {
 	return task.PrivateData.BillingSource == BillingSourceSubscription && task.PrivateData.SubscriptionId > 0
 }
 
+// taskBillingScope 是任务计费幂等记录的 scope。资金与令牌调整按
+// 「任务行 + 组成」去重：退款链路在写库失败时会回退任务终态并重试
+// （lost-ack：语句已在服务端提交、客户端只收到错误），没有去重时重试会把
+// 同一笔预扣退第二次或把同一笔差额再扣一次。
+const taskBillingScope = "task"
+
+// taskRefId 是任务计费幂等记录的资源键。优先用本地行主键：任务行落库后
+// 主键稳定，重试一定能命中同一条去重记录。未落库的行没有重试入口（调用方
+// 只有一次同步机会），用上游 ID 或一次性键区分，避免与其他任务共用记录。
+func taskRefId(task *model.Task) string {
+	if task == nil {
+		return ""
+	}
+	if task.ID > 0 {
+		return fmt.Sprintf("task-%d", task.ID)
+	}
+	if task.TaskID != "" {
+		return "taskid-" + task.TaskID
+	}
+	return fmt.Sprintf("task-unpersisted-%d-%d", task.UserId, time.Now().UnixNano())
+}
+
 // taskAdjustFunding 调整任务的资金来源（钱包或订阅），delta > 0 表示扣费，delta < 0 表示退还。
+// component 区分同一任务上的不同资金动作（退款 / 某次差额结算）。
 //
 // allowSubscriptionOverage 供请求已执行完的差额结算使用：订阅超额必须落账，
 // 否则整笔差额被拒，这次执行就成了免费。退款与预扣路径保持严格拒绝。
-func taskAdjustFunding(task *model.Task, delta int, allowSubscriptionOverage bool) error {
-	if taskIsSubscription(task) {
-		// 没有计费上下文的历史任务行没有可回查的预扣键，退化为不带跨周期
-		// 守卫的调整，不能在这里空指针崩溃导致任务永远无法结清。
-		requestId := ""
-		if task.PrivateData.BillingContext != nil {
-			requestId = task.PrivateData.BillingContext.RequestId
-		}
-		if allowSubscriptionOverage {
-			return model.SettleUserSubscriptionDeltaForRequest(requestId, task.PrivateData.SubscriptionId, int64(delta))
-		}
-		return model.PostConsumeUserSubscriptionDeltaForRequest(requestId, task.PrivateData.SubscriptionId, int64(delta))
-	}
-	if delta > 0 {
-		return model.DecreaseUserQuota(task.UserId, delta, false)
-	}
-	return model.IncreaseUserQuota(task.UserId, -delta, false)
+func taskAdjustFunding(task *model.Task, delta int, allowSubscriptionOverage bool, component string) error {
+	_, err := taskAdjustFundingApplied(task, delta, allowSubscriptionOverage, component)
+	return err
 }
 
 // taskAdjustTokenQuota 调整任务的令牌额度，delta > 0 表示扣费，delta < 0 表示退还。
 // 需要通过 resolveTokenKey 运行时获取 key（不从 PrivateData 中读取）。
 //
-// 返回错误由调用方写进计费日志 other：令牌调整发生在资金来源变动之后，
-// 重试会重复退款/扣费，但缺口必须可对账，不能只留在 stderr。
-func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int) error {
+// applied 表示本次调用是否真正改动了令牌额度；false 且 err=nil 表示同一
+// 组成此前已经提交过（lost-ack 后的重试）。令牌层与资金来源层各自带幂等
+// 记录，某层失败后重试只补做失败的那一层。
+func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int, component string) (applied bool, err error) {
 	if task.PrivateData.TokenId <= 0 || delta == 0 {
-		return nil
+		return false, nil
 	}
 	tokenKey := resolveTokenKey(ctx, task.PrivateData.TokenId, task.TaskID)
 	if tokenKey == "" {
 		err := fmt.Errorf("无法解析令牌 key (tokenId=%d)", task.PrivateData.TokenId)
 		logger.LogWarn(ctx, fmt.Sprintf("调整令牌额度失败 (delta=%d, task=%s): %s", delta, task.TaskID, err.Error()))
-		return err
+		return false, err
 	}
-	var err error
-	if delta > 0 {
-		err = model.DecreaseTokenQuota(task.PrivateData.TokenId, tokenKey, delta)
-	} else {
-		err = model.IncreaseTokenQuota(task.PrivateData.TokenId, tokenKey, -delta)
-	}
+	applied, err = model.ApplyTokenQuotaDeltaOnce(taskBillingScope, taskRefId(task), component, task.PrivateData.TokenId, tokenKey, delta)
 	if err != nil {
 		logger.LogWarn(ctx, fmt.Sprintf("调整令牌额度失败 (delta=%d, task=%s): %s", delta, task.TaskID, err.Error()))
-		return err
+		return false, err
 	}
-	return nil
+	return applied, nil
 }
 
 // taskBillingOther 从 task 的 BillingContext 构建日志 Other 字段。
@@ -221,9 +227,11 @@ func RevertTaskTerminalTransition(ctx context.Context, task *model.Task, termina
 // RefundTaskQuota 统一的任务失败退款逻辑。
 // 当异步任务失败时，将预扣的 quota 退还给用户（支持钱包和订阅），并退还令牌额度。
 //
-// 返回值只表示资金来源（钱包或订阅）是否退款成功：那是第一步不可逆操作，
-// 失败时数据库未发生任何资金变动，调用方可以安全地回退任务终态并等待重试。
-// 令牌额度与日志失败发生在资金已变动之后，只记录错误，重试会导致重复退款。
+// 资金层与令牌层各自带幂等记录（scope=task，资源=任务行，组成=refund）：
+// lost-ack 后的重试只补做尚未提交的组成，不会把同一笔预扣退第二次。因此
+// 任一层失败都可以返回 error，让调用方回退任务终态并重试；超过重试上限后
+// 由调用方保留终态并告警。退款日志只在资金来源层本次真正到账时记录，重试
+// 补做令牌层不会重复记一笔退款。
 func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) error {
 	quota := task.Quota
 	if quota == 0 {
@@ -231,15 +239,19 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) error
 	}
 
 	// 1. 退还资金来源（钱包或订阅）
-	if err := taskAdjustFunding(task, -quota, false); err != nil {
+	walletApplied, err := taskAdjustFundingApplied(task, -quota, false, "refund")
+	if err != nil {
 		logger.LogWarn(ctx, fmt.Sprintf("退还资金来源失败 task %s: %s", task.TaskID, err.Error()))
 		return err
 	}
 
 	// 2. 退还令牌额度
-	tokenQuotaErr := taskAdjustTokenQuota(ctx, task, -quota)
+	tokenApplied, tokenQuotaErr := taskAdjustTokenQuota(ctx, task, -quota, "refund")
 
-	// 3. 记录日志
+	// 3. 记录日志：本次调用没有新动账（lost-ack 重试）时不重复记退款。
+	if !walletApplied && tokenQuotaErr == nil && !tokenApplied {
+		return nil
+	}
 	other := taskBillingOther(task)
 	other["task_id"] = task.TaskID
 	other["reason"] = reason
@@ -257,7 +269,27 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) error
 		Group:     task.Group,
 		Other:     other,
 	})
+	if tokenQuotaErr != nil {
+		return tokenQuotaErr
+	}
 	return nil
+}
+
+// taskAdjustFundingApplied 是 taskAdjustFunding 的 (applied, error) 形态，
+// 供退款链路区分「本次真正到账」与「此前已提交的重试」。
+func taskAdjustFundingApplied(task *model.Task, delta int, allowSubscriptionOverage bool, component string) (bool, error) {
+	if taskIsSubscription(task) {
+		requestId := ""
+		if task.PrivateData.BillingContext != nil {
+			requestId = task.PrivateData.BillingContext.RequestId
+		}
+		return model.ApplySubscriptionDeltaOnce(taskBillingScope, taskRefId(task), component, requestId,
+			task.PrivateData.SubscriptionId, int64(delta), allowSubscriptionOverage)
+	}
+	if delta == 0 {
+		return false, nil
+	}
+	return model.ApplyUserQuotaDeltaOnce(taskBillingScope, taskRefId(task), component, task.UserId, delta)
 }
 
 // RecalculateTaskQuota 通用的异步差额结算。
@@ -289,18 +321,56 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		reason,
 	))
 
-	// 调整资金来源（任务已执行完，订阅超额必须落账）
-	if err := taskAdjustFunding(task, quotaDelta, true); err != nil {
+	// 调整资金来源（任务已执行完，订阅超额必须落账）。组成键带上预扣与
+	// 实际额度：同一任务对同一 (预扣, 实际) 的差额只会应用一次，lost-ack
+	// 重试不会把同一笔补扣/退款重复执行。
+	settleComponent := fmt.Sprintf("settle:%d:%d", preConsumedQuota, actualQuota)
+	fundingApplied, err := taskAdjustFundingApplied(task, quotaDelta, true, settleComponent)
+	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("差额结算资金调整失败 task %s: %s", task.TaskID, err.Error()))
 		return err
 	}
 
 	// 调整令牌额度
-	tokenQuotaErr := taskAdjustTokenQuota(ctx, task, quotaDelta)
+	_, tokenQuotaErr := taskAdjustTokenQuota(ctx, task, quotaDelta, settleComponent)
 
-	task.Quota = actualQuota
+	var logType int
+	var logQuota int
+	if quotaDelta > 0 {
+		logType = model.LogTypeConsume
+		logQuota = quotaDelta
+	} else {
+		logType = model.LogTypeRefund
+		logQuota = -quotaDelta
+	}
+
+	if tokenQuotaErr != nil {
+		// 令牌层失败时不回写任务额度：回写后重试会按新额度算出 delta=0，
+		// 把令牌缺口当成已结清。保持预扣值让重试复用同一个组成键，资金层
+		// 因幂等记录跳过，令牌层补做。失败原因落进日志行后交回调用方回退重试。
+		other := taskBillingOther(task)
+		other["task_id"] = task.TaskID
+		other["pre_consumed_quota"] = preConsumedQuota
+		other["actual_quota"] = actualQuota
+		other[tokenQuotaErrorLogField] = tokenQuotaErr.Error()
+		model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+			UserId:    task.UserId,
+			LogType:   logType,
+			Content:   reason,
+			ChannelId: task.ChannelId,
+			ModelName: taskModelName(task),
+			Quota:     logQuota,
+			TokenId:   task.PrivateData.TokenId,
+			Group:     task.Group,
+			Other:     other,
+		})
+		return tokenQuotaErr
+	}
+
 	// 结算额度必须落库：任务列表读的是库里的 quota，只改内存会让用户看到的
 	// 扣费停留在预扣值，任何按行内 quota 计算的后续动作也会拿到旧值。
+	// lost-ack 重试时也照常回写：额度更新是幂等覆盖，补做一次不会重复扣费。
+	task.Quota = actualQuota
 	var taskQuotaPersistErr error
 	if task.ID > 0 {
 		if err := model.UpdateTaskQuota(task.ID, actualQuota); err != nil {
@@ -309,24 +379,14 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		}
 	}
 
-	var logType int
-	var logQuota int
 	var usageStatsErr error
-	if quotaDelta > 0 {
-		logType = model.LogTypeConsume
-		logQuota = quotaDelta
+	if quotaDelta > 0 && fundingApplied {
 		usageStatsErr = RecordUsageStats(task.UserId, task.ChannelId, quotaDelta)
-	} else {
-		logType = model.LogTypeRefund
-		logQuota = -quotaDelta
 	}
 	other := taskBillingOther(task)
 	other["task_id"] = task.TaskID
 	other["pre_consumed_quota"] = preConsumedQuota
 	other["actual_quota"] = actualQuota
-	if tokenQuotaErr != nil {
-		other[tokenQuotaErrorLogField] = tokenQuotaErr.Error()
-	}
 	if taskQuotaPersistErr != nil {
 		other[taskQuotaPersistErrorLogField] = taskQuotaPersistErr.Error()
 	}
@@ -334,6 +394,11 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		other[usageStatsErrorLogField] = usageStatsErr.Error()
 		logger.LogError(ctx, fmt.Sprintf("error recording task usage stats: %s (userId %d, channelId %d, quota %d)",
 			usageStatsErr.Error(), task.UserId, task.ChannelId, quotaDelta))
+	}
+	// 日志只在资金层本次真正动账时记录：lost-ack 重试补做令牌层时，首次
+	// 调用已经写过这笔结算（带失败原因），再写一笔会让统计重复计数。
+	if !fundingApplied {
+		return nil
 	}
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
 		UserId:    task.UserId,
