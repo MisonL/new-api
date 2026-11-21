@@ -33,7 +33,7 @@ func setupTopUpPaymentSecurityTestDB(t *testing.T) *gorm.DB {
 	DB = db
 	LOG_DB = db
 
-	require.NoError(t, db.AutoMigrate(&User{}, &TopUp{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &TopUp{}, &Log{}))
 
 	t.Cleanup(func() {
 		common.UsingSQLite = previousUsingSQLite

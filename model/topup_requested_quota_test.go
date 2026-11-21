@@ -56,7 +56,7 @@ func TestRechargeEpayCreditsRequestedQuotaInTokensMode(t *testing.T) {
 	require.NoError(t, DB.Create(&user).Error)
 
 	topUp := &TopUp{
-		UserId:          user.Id,
+		UserId: user.Id,
 		// Amount 是折算后的整数美元（1.5 美元截断成 1），精确额度在 RequestedQuota。
 		Amount:          1,
 		RequestedQuota:  TopUpQuotaForDisplayAmount(750000),
@@ -156,4 +156,11 @@ func TestRechargeCreemIsIdempotentOnReplay(t *testing.T) {
 	require.NoError(t, RechargeCreem(topUp.TradeNo, "buyer@example.com", "Buyer", "127.0.0.1"),
 		"a replayed Creem webhook for an already-credited order must not fail")
 	require.EqualValues(t, credited, rechargeQuotaForTest(t, user.Id), "a replay must not credit twice")
+
+	var topupLogs int64
+	require.NoError(t, DB.Model(&Log{}).
+		Where("user_id = ? AND type = ?", user.Id, LogTypeTopup).
+		Count(&topupLogs).Error)
+	require.EqualValues(t, 1, topupLogs,
+		"幂等重放不得再写一条额度为0的充值成功记录")
 }

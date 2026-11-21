@@ -185,7 +185,7 @@ func topUpQuotaToCredit(topUp *TopUp) int64 {
 	return int64(decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
 }
 
-// creditUserQuotaForTopUp在充值事务内把额度加到目标用户行。目标行不存在
+// creditUserQuotaForTopUp 在充值事务内把额度加到目标用户行。目标行不存在
 // （例如用户已自助删除，只剩软删除墓碑）时 Update影响0行且不返回错误：
 // 必须显式失败让整个事务回滚，否则订单被标记为已支付成功、额度却没有
 // 入账，支付平台也因为收到成功应答不再重试。用户已删除的已付款订单应由
@@ -220,6 +220,7 @@ func RechargeWithPaidAmount(referenceId string, customerId string, callerIp stri
 	var quota float64
 	var rebateQuota int
 	var inviterId int
+	var completed bool
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -279,12 +280,18 @@ func RechargeWithPaidAmount(referenceId string, customerId string, callerIp stri
 			return err
 		}
 
+		completed = true
+
 		return nil
 	})
 
 	if err != nil {
 		common.SysError("topup failed: " + err.Error())
 		return errors.New("充值失败，请稍后重试")
+	}
+	if !completed {
+		// 幂等重放：订单早已入账，不能再写一条额度为0的「充值成功」记录。
+		return nil
 	}
 
 	InvalidateUserQuotaAfterRecharge(topUp.UserId)
@@ -628,6 +635,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 	var quota int64
 	var rebateQuota int
 	var inviterId int
+	var completed bool
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -665,9 +673,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 		quota = topUp.Amount
 
 		// 构建更新字段，优先使用邮箱，如果邮箱为空则使用用户名
-		updateFields := map[string]interface{}{
-			"quota": gorm.Expr("quota + ?", quota),
-		}
+		updateFields := map[string]interface{}{}
 
 		// 如果有客户邮箱，尝试更新用户邮箱（仅当用户邮箱为空时）
 		if customerEmail != "" {
@@ -684,8 +690,16 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			}
 		}
 
-		err = tx.Model(&User{}).Where("id = ?", topUp.UserId).Updates(updateFields).Error
-		if err != nil {
+		if len(updateFields) > 0 {
+			result := tx.Model(&User{}).Where("id = ?", topUp.UserId).Updates(updateFields)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("充值目标用户不存在")
+			}
+		}
+		if err := creditUserQuotaForTopUp(tx, topUp.UserId, int(quota)); err != nil {
 			return err
 		}
 
@@ -697,12 +711,18 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			return err
 		}
 
+		completed = true
+
 		return nil
 	})
 
 	if err != nil {
 		common.SysError("creem topup failed: " + err.Error())
 		return errors.New("充值失败，请稍后重试")
+	}
+	if !completed {
+		//Creem 会重投同一事件；幂等重放不能再写额度为0的成功记录。
+		return nil
 	}
 
 	InvalidateUserQuotaAfterRecharge(topUp.UserId)
