@@ -137,6 +137,11 @@ func Redeem(key string, userId int) (quota int, err error) {
 		if redemption.ExpiredTime != 0 && redemption.ExpiredTime < common.GetTimestamp() {
 			return errors.New("该兑换码已过期")
 		}
+		// 兑换码额度由创建时指定，创建者自兑等于绕过补单/加额度的同级护栏
+		// 直接给自己发额度。创建者只能把码交给其他人使用。
+		if redemption.UserId == userId {
+			return errors.New("不能兑换自己创建的兑换码")
+		}
 		result := tx.Model(&User{}).Where("id = ?", userId).Update("quota", gorm.Expr("quota + ?", redemption.Quota))
 		if result.Error != nil {
 			return result.Error
