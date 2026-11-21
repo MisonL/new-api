@@ -114,6 +114,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	extraReserved := s.extraReserved
 	pendingFundingRollback := s.pendingFundingRollback
 	subscriptionId := s.relayInfo.SubscriptionId
+	requestId := s.relayInfo.RequestId
 	funding := s.funding
 
 	gopool.Go(func() {
@@ -133,10 +134,12 @@ func (s *BillingSession) Refund(c *gin.Context) {
 				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "subscription_extra", extraReserved, s.relayInfo.TokenId, err)
 			}
 		}
-		// 补充预扣失败时已经落到订阅上的扣款不在预扣记录里：refundWithRetry 重试的是
-		// 同一个叠加型增量（不可回滚），这里直接退还，失败则留下对账记录。
+		//补充预扣失败时已经落到订阅上的扣款不在预扣记录里：refundWithRetry重试的是
+		//同一个叠加型增量（不可回滚），这里直接退还，失败则留下对账记录。
+		//同样带 requestId：这笔扣款发生在预扣记录之后，跨周期时重置已把旧周期
+		//的预扣从用量口径里抹掉，再按订阅 ID直接回滚只会冲掉新周期的真实用量。
 		if pendingFundingRollback > 0 && funding.Source() == BillingSourceSubscription && subscriptionId > 0 {
-			if err := model.PostConsumeUserSubscriptionDelta(subscriptionId, -int64(pendingFundingRollback)); err != nil {
+			if err := model.PostConsumeUserSubscriptionDeltaForRequest(requestId, subscriptionId, -int64(pendingFundingRollback)); err != nil {
 				common.SysLog("error refunding pending subscription funding rollback: " + err.Error())
 				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "subscription_pending_rollback", pendingFundingRollback, s.relayInfo.TokenId, err)
 			}
