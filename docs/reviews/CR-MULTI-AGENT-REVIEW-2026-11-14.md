@@ -1312,3 +1312,15 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 同时复核了本轮其余新增写入：`UpdateChannelStatus`、`EditChannelByTag`、令牌缓存写入、看板批次写入均按主键或唯一键限定；`model` 中其余 `Updates(map)` 调用点逐一检查，均带 id、唯一键或业务范围条件。
 
 验证：`go test ./model -run TestMidjourneyRestoreSnapshotCAS -count=1` 通过（反向验证失败如上）；`go test ./model` 与 `go test ./controller ./service -count=1` 全部 ok。该提交晚于第 22.5 节的镜像，容器内二进制不含此修复，下一次重建镜像时生效。
+
+### 22.7 隔离开发环境重建（2026-11-21 09:51，含 22.6 修复）
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `35a9070f50be9cc2ae58eb2cfaaa79911ebbbbf3`（含 `d77fcffbe` 与两笔文档提交），工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go` |
+| 镜像构建 | 临时 `Dockerfile.round19b.tmp`（构建后删除），参数与 22.5 节相同；镜像 `org.opencontainers.image.revision` 与 HEAD 一致 |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `docker exec ... /new-api --build-info` | `commit=35a9070f50be9cc2ae58eb2cfaaa79911ebbbbf3`、`date=2026-11-21T01:43:09Z`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 9.213s`、`main-log-cleanup in 5ms`，无 panic/fatal |
