@@ -71,11 +71,14 @@ func (s *BillingSession) Settle(actualQuota int) error {
 			tokenErr = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -delta)
 		}
 		if tokenErr != nil {
-			// 资金来源已提交，令牌调整失败只能记录；标记 settled 防止 Refund 误退
-			// 资金。这会让该令牌的剩余额度多记 delta（可超出配额使用），必须按错误
-			// 级别带 requestId 留痕，便于对账，而不是混在普通日志里。
-			common.SysError(fmt.Sprintf("token quota adjust failed after funding settled, token quota now over-credited by %d (userId=%d, tokenId=%d, requestId=%s): %s",
-				delta, s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.RequestId, tokenErr.Error()))
+			//资金来源已提交，令牌调整失败只能记录；标记 settled防止 Refund误退
+			//资金。这会让该令牌的剩余额度多记 delta（可超出配额使用），必须带
+			// requestId落一条持久化错误日志便于对账：SysError只进 stderr，
+			//进程重启后连这条缺口都查不到。
+			message := fmt.Sprintf("token quota adjust failed after funding settled, token quota now over-credited by %d (userId=%d, tokenId=%d, requestId=%s): %s",
+				delta, s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.RequestId, tokenErr.Error())
+			common.SysError(message)
+			model.RecordLog(s.relayInfo.UserId, model.LogTypeError, message)
 		}
 	}
 	// 3) 更新 relayInfo 上的订阅 PostDelta（用于日志）
@@ -266,8 +269,12 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 		// 预扣费失败，回滚令牌额度
 		if s.tokenConsumed > 0 && !s.relayInfo.IsPlayground {
 			if rollbackErr := model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, s.tokenConsumed); rollbackErr != nil {
+				//会话因预扣失败不会挂到 relayInfo上，调用方不会再走 Refund：
+				//这笔令牌额度只在这里见过一次，必须留下持久化错误记录，否则
+				//用户 API key的可用额度永久少一截且无从对账。
 				common.SysLog(fmt.Sprintf("error rolling back token quota (userId=%d, tokenId=%d, amount=%d, fundingErr=%s): %s",
 					s.relayInfo.UserId, s.relayInfo.TokenId, s.tokenConsumed, err.Error(), rollbackErr.Error()))
+				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "token_preconsume_rollback", s.tokenConsumed, s.relayInfo.TokenId, rollbackErr)
 			}
 			s.tokenConsumed = 0
 		}
