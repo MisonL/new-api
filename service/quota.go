@@ -711,8 +711,13 @@ func PostConsumeQuotaGuarded(relayInfo *relaycommon.RelayInfo, quota int, preCon
 		}
 		if tokenErr != nil {
 			if rollbackErr := rollbackFundingCharge(relayInfo, quota); rollbackErr != nil {
-				common.SysError(fmt.Sprintf("rollback funding charge failed after token quota error (userId=%d, quota=%d, requestId=%s): %s",
-					relayInfo.UserId, quota, relayInfo.RequestId, rollbackErr.Error()))
+				message := fmt.Sprintf("rollback funding charge failed after token quota error (userId=%d, quota=%d, requestId=%s): %s",
+					relayInfo.UserId, quota, relayInfo.RequestId, rollbackErr.Error())
+				common.SysError(message)
+				// 资金回滚失败时钱包已少额度，任务行又按扣费失败清零，异步退款
+				// 路径覆盖不到它。把回滚错误并进返回值，调用方 MarkSettleFailure
+				// 会把它写进消费日志 other，留下可对账的记录。
+				return fmt.Errorf("%w; %s", tokenErr, message)
 			}
 			return tokenErr
 		}
