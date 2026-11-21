@@ -185,6 +185,23 @@ func topUpQuotaToCredit(topUp *TopUp) int64 {
 	return int64(decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
 }
 
+// creditUserQuotaForTopUp在充值事务内把额度加到目标用户行。目标行不存在
+// （例如用户已自助删除，只剩软删除墓碑）时 Update影响0行且不返回错误：
+// 必须显式失败让整个事务回滚，否则订单被标记为已支付成功、额度却没有
+// 入账，支付平台也因为收到成功应答不再重试。用户已删除的已付款订单应由
+// 人工核对处理，而不是静默吞掉。
+func creditUserQuotaForTopUp(tx *gorm.DB, userId int, quotaToAdd int) error {
+	result := tx.Model(&User{}).Where("id = ?", userId).
+		Update("quota", gorm.Expr("quota + ?", quotaToAdd))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errors.New("充值目标用户不存在")
+	}
+	return nil
+}
+
 func Recharge(referenceId string, customerId string, callerIp string) (err error) {
 	return RechargeWithPaidAmount(referenceId, customerId, callerIp, -1)
 }
@@ -244,9 +261,13 @@ func RechargeWithPaidAmount(referenceId string, customerId string, callerIp stri
 			common.SysLog(fmt.Sprintf("stripe topup paid %.2f exceeds order amount %.2f, crediting the order amount: trade_no=%s", paidAmount, topUp.Money, topUp.TradeNo))
 		}
 		quota = creditedMoney * common.QuotaPerUnit
-		err = tx.Model(&User{}).Where("id = ?", topUp.UserId).Updates(map[string]interface{}{"stripe_customer": customerId, "quota": gorm.Expr("quota + ?", quota)}).Error
-		if err != nil {
-			return err
+		stripeUpdate := tx.Model(&User{}).Where("id = ?", topUp.UserId).
+			Updates(map[string]interface{}{"stripe_customer": customerId, "quota": gorm.Expr("quota + ?", quota)})
+		if stripeUpdate.Error != nil {
+			return stripeUpdate.Error
+		}
+		if stripeUpdate.RowsAffected == 0 {
+			return errors.New("充值目标用户不存在")
 		}
 
 		creditedQuota := int(decimal.NewFromFloat(creditedMoney).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
@@ -320,7 +341,7 @@ func RechargeEpay(tradeNo string, callerIp string) (err error) {
 			return err
 		}
 
-		if err := tx.Model(&User{}).Where("id = ?", topUp.UserId).Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
+		if err := creditUserQuotaForTopUp(tx, topUp.UserId, quotaToAdd); err != nil {
 			return err
 		}
 
@@ -564,7 +585,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		}
 
 		// 增加用户额度（立即写库，保持一致性）
-		if err := tx.Model(&User{}).Where("id = ?", topUp.UserId).Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
+		if err := creditUserQuotaForTopUp(tx, topUp.UserId, quotaToAdd); err != nil {
 			return err
 		}
 
@@ -737,7 +758,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return err
 		}
 
-		if err := tx.Model(&User{}).Where("id = ?", topUp.UserId).Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
+		if err := creditUserQuotaForTopUp(tx, topUp.UserId, quotaToAdd); err != nil {
 			return err
 		}
 
@@ -812,7 +833,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return err
 		}
 
-		if err := tx.Model(&User{}).Where("id = ?", topUp.UserId).Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
+		if err := creditUserQuotaForTopUp(tx, topUp.UserId, quotaToAdd); err != nil {
 			return err
 		}
 
