@@ -213,6 +213,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var lastStreamData string
 	var secondLastStreamData string // 存储倒数第二个stream data，用于音频模型
 	var streamFrameError *types.OpenAIError
+	// 格式转换错误同样要浮到返回值：data handler 与扫描协程并发运行，
+	// [DONE]可能先于本帧的 sr.Stop 写入 Done，SetEndReason 是
+	// once 语义，靠 EndReason判定会把错误当成成功结算。
+	var streamFormatErr error
 
 	// 检查是否为音频模型
 	isAudioModel := strings.Contains(strings.ToLower(model), "audio")
@@ -230,6 +234,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog("error handling stream format: " + err.Error())
+				streamFormatErr = err
 				sr.Stop(err)
 				return
 			}
@@ -262,6 +267,12 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		return nil, types.WithOpenAIError(*streamFrameError, statusCode)
 	}
 
+	// [DONE]可能先于 data handler 的 Stop 写入 EndReason，不能只靠
+	// EndReason == HandlerStop 判定失败：留在本地变量里的转换错误
+	// 必须同样抢先返回错误，否则截断流会按成功结算。
+	if streamFormatErr != nil {
+		return nil, types.NewOpenAIError(streamFormatErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 	if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonHandlerStop && info.StreamStatus.EndError != nil {
 		return nil, types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
@@ -302,7 +313,13 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
 		if shouldSendLastResp {
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			//末帧未经过 HandleStreamFormat（它被压后到流结束才下发），
+			//这里的转换失败还没有任何人记过：忽略它会让客户端
+			//收不到末帧、请求却按成功结算。
+			if err := sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				logger.LogError(c, fmt.Sprintf("error sending last stream data: %s", err.Error()))
+				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			}
 		}
 	}
 
