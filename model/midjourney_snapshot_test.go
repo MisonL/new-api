@@ -15,6 +15,9 @@ func TestMidjourneyRestoreSnapshotCAS(t *testing.T) {
 
 	record := &Midjourney{MjId: "mj-snap", Status: "IN_PROGRESS", Progress: "40%", Quota: 25000, StartTime: 10}
 	require.NoError(t, DB.Create(record).Error)
+	// 同状态的其他任务：回退只允许命中本行，不能按 status 批量改写。
+	other := &Midjourney{MjId: "mj-snap-other", Status: "IN_PROGRESS", Progress: "70%", Quota: 9000, StartTime: 20}
+	require.NoError(t, DB.Create(other).Error)
 
 	loaded := &Midjourney{}
 	require.NoError(t, DB.First(loaded, record.Id).Error)
@@ -44,4 +47,11 @@ func TestMidjourneyRestoreSnapshotCAS(t *testing.T) {
 	require.Equal(t, "IN_PROGRESS", reloaded.Status)
 	require.Equal(t, "40%", reloaded.Progress)
 	require.Empty(t, reloaded.FailReason)
+
+	var untouched Midjourney
+	require.NoError(t, DB.First(&untouched, other.Id).Error)
+	require.Equal(t, "IN_PROGRESS", untouched.Status)
+	require.Equal(t, "70%", untouched.Progress, "回退不得改写同状态的其他任务")
+	require.Equal(t, 9000, untouched.Quota)
+	require.Equal(t, int64(20), untouched.StartTime)
 }

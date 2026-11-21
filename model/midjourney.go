@@ -343,7 +343,9 @@ func (midjourney *Midjourney) RestoreSnapshot(fromStatus string, snap Midjourney
 	if midjourney == nil {
 		return false, errors.New("midjourney is nil")
 	}
-	query := DB.Model(&Midjourney{})
+	// 必须按主键限定到这一行：只带 status 条件的 UPDATE 会改写所有处于
+	// 同一终态的 MJ 任务，把其他任务的进度与私有数据一并覆盖。
+	query := DB.Model(&Midjourney{}).Where("id = ?", midjourney.Id)
 	if fromStatus == "" {
 		query = query.Where("(status IS NULL OR status = ?)", "")
 	} else {
