@@ -1300,3 +1300,15 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | 新表 | 隔离 PostgreSQL 上 `quota_data_flush_batches` 已建出：`id varchar(64)` 主键、`idx_qdfb_created_at` 普通索引，与模型声明一致 |
 | 部署前全量验证 | `go test ./controller ./model ./service ./relay ./relay/common ./relay/helper ./relay/channel/... ./pkg/perf_metrics ./common -count=1` 退出码 0，全部 ok（controller 31s、model 20s、service 33s、relay 17s、helper 23s）；`go build ./...` 退出码 0；`go vet ./model ./controller ./service ./common ./constant` 退出码 0 |
 | 后续提交 | 记录本节部署的文档提交在镜像之后，仅改 `docs/`；容器内二进制对应的代码与最终 HEAD 一致 |
+
+### 22.6 复扫追加修复（自审本轮新代码）
+
+用户再次询问「本项目还有其他问题吗」后，先对本轮新增代码做了一遍自审。发现并修复一处越界更新：
+
+| 提交 | 结论 |
+| --- | --- |
+| `d77fcffbe` | 数据 P0（本轮引入）：`Midjourney.RestoreSnapshot` 的 UPDATE 只带 `status` 条件、没有按主键限定（`DB.Model(&Midjourney{})` 上 Id 为零值，GORM 不会补 id 条件）。退款失败回退终态时会把所有处于同一终态的 MJ 任务一并改写为快照值，覆盖其他任务的 progress / start_time / fail_reason / private_data（含重试计数），一次资金抖动即可破坏整批任务；CAS 还会因为命中多行而把「已被其他进程改写」误判为成功。Task 的 `RestoreSnapshot` 早已是 `id = ? AND status = ?`。修复：按 `id` 限定。探针新增同状态第二条任务，断言回退后其 progress 仍为 70%；反向验证（去掉 id 条件）时该行被改成 40%，且以错误 fromStatus 的回退被误判为成功。 |
+
+同时复核了本轮其余新增写入：`UpdateChannelStatus`、`EditChannelByTag`、令牌缓存写入、看板批次写入均按主键或唯一键限定；`model` 中其余 `Updates(map)` 调用点逐一检查，均带 id、唯一键或业务范围条件。
+
+验证：`go test ./model -run TestMidjourneyRestoreSnapshotCAS -count=1` 通过（反向验证失败如上）；`go test ./model` 与 `go test ./controller ./service -count=1` 全部 ok。该提交晚于第 22.5 节的镜像，容器内二进制不含此修复，下一次重建镜像时生效。
