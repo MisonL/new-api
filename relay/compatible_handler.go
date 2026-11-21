@@ -53,7 +53,7 @@ func settleUsageAfterResponseError(c *gin.Context, info *relaycommon.RelayInfo, 
 	// 产生任何费用（例如上游只发 error 事件且没有回报 usage）。此时失败属于
 	// 渠道级条件，必须保留换渠道 failover。会话已 settled 无法复用，丢弃引用
 	// 让控制器的重试按正常路径重新预扣。
-	info.Billing = nil
+	info.ResetBillingMetadata(c)
 }
 
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
