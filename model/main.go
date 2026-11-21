@@ -720,6 +720,7 @@ var autoMigrateModels = []interface{}{
 	&UserOAuthBinding{},
 	&PerfMetric{},
 	&QuotaDataFlushBatch{},
+	&QuotaRefundRecord{},
 }
 
 func migrateDB() error {

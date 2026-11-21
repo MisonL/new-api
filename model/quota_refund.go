@@ -1,0 +1,129 @@
+package model
+
+import (
+	"errors"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// QuotaRefundRecord 记录一笔已经提交的额度退款，按「业务范围 + 资源 +
+// 组成」去重，与额度累加在同一个事务里写入。
+//
+// 退款链路在写库失败时会回退任务终态并重试（lost-ack：语句已在服务端
+// 提交、客户端只收到错误）。没有去重时重试会把同一笔预扣退第二次；有
+// 记录后重试只补做未完成的组成部分（例如钱包已退、令牌未退）。
+type QuotaRefundRecord struct {
+	Scope        string `json:"scope" gorm:"primaryKey;size:32"`
+	RefId        string `json:"ref_id" gorm:"primaryKey;size:128"`
+	Component    string `json:"component" gorm:"primaryKey;size:32"`
+	AttemptToken string `json:"attempt_token" gorm:"size:64"`
+	Quota        int    `json:"quota"`
+	CreatedAt    int64  `json:"created_at" gorm:"bigint;index:idx_qrr_created_at"`
+}
+
+// insertRefundRecordOnce 尝试写入本次退款的去重记录，返回本次调用是否赢得
+// 写入权。判定不依赖 RowsAffected：MySQL 的 ON DUPLICATE KEY UPDATE 在
+// CLIENT_FOUND_ROWS 下把「未变化的重复行」报成 1 行影响，用影响行数判断
+// 会静默失效。这里改为回读 AttemptToken，只有读到本次写入的随机值才算赢。
+func insertRefundRecordOnce(tx *gorm.DB, rec *QuotaRefundRecord) (bool, error) {
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(rec).Error; err != nil {
+		return false, err
+	}
+	var storedToken string
+	if err := tx.Model(&QuotaRefundRecord{}).
+		Where("scope = ? AND ref_id = ? AND component = ?", rec.Scope, rec.RefId, rec.Component).
+		Pluck("attempt_token", &storedToken).Error; err != nil {
+		return false, err
+	}
+	return storedToken == rec.AttemptToken, nil
+}
+
+func newRefundRecord(scope, refId, component string, quota int) *QuotaRefundRecord {
+	return &QuotaRefundRecord{
+		Scope:        scope,
+		RefId:        refId,
+		Component:    component,
+		AttemptToken: common.GetUUID(),
+		Quota:        quota,
+		CreatedAt:    time.Now().Unix(),
+	}
+}
+
+// RefundUserQuotaOnce 幂等地给用户钱包退还额度。applied 表示本次调用是否
+// 真正完成了累加；applied=false 且 err=nil 表示这笔退款此前已经提交过。
+func RefundUserQuotaOnce(scope, refId string, userId int, quota int) (applied bool, err error) {
+	if quota <= 0 {
+		return false, nil
+	}
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		won, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, "wallet", quota))
+		if err != nil {
+			return err
+		}
+		if !won {
+			return nil
+		}
+		result := tx.Model(&User{}).Where("id = ?", userId).
+			Update("quota", gorm.Expr("quota + ?", quota))
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			// 目标行已不存在（并发硬删）：额度无处可退，回滚去重记录，
+			// 让调用方按失败处理并受重试上限约束，而不是把「没有退到钱」
+			// 记成已完成。
+			return errors.New("refund target user row no longer exists")
+		}
+		applied = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if applied {
+		cacheAdjustUserQuotaAsync(userId, quota)
+	}
+	return applied, nil
+}
+
+// RefundTokenQuotaOnce 幂等地给令牌退还额度（remain_quota 增加、
+// used_quota 减少），与 IncreaseTokenQuota 的列语义一致。
+func RefundTokenQuotaOnce(scope, refId string, tokenId int, tokenKey string, quota int) (applied bool, err error) {
+	if quota <= 0 {
+		return false, nil
+	}
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		won, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, "token", quota))
+		if err != nil {
+			return err
+		}
+		if !won {
+			return nil
+		}
+		result := tx.Model(&Token{}).Where("id = ?", tokenId).Updates(
+			map[string]interface{}{
+				"remain_quota":  gorm.Expr("remain_quota + ?", quota),
+				"used_quota":    gorm.Expr("used_quota - ?", quota),
+				"accessed_time": common.GetTimestamp(),
+			},
+		)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return errors.New("refund target token row no longer exists")
+		}
+		applied = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if applied {
+		cacheAdjustTokenQuotaAsync(tokenKey, int64(quota))
+	}
+	return applied, nil
+}
