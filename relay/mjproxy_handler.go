@@ -468,7 +468,7 @@ func applyMidjourneyExistingTaskResult(midjResponse *dto.MidjourneyResponse, mid
 // asynchronous failure refund will mint quota that was never charged.
 func chargeMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo, action string, result string, priceData types.PriceData, modelName string) (charged bool) {
 	other := service.GenerateMjOtherInfo(relayInfo, priceData)
-	if err := service.PostConsumeQuota(relayInfo, priceData.Quota, 0, true); err != nil {
+	if err := service.PostConsumeQuotaGuarded(relayInfo, priceData.Quota,0, true); err != nil {
 		common.SysLog("error consuming token remain quota: " + err.Error())
 		// 扣费失败只留 stderr 时，这笔消费日志仍记着全额费用而钱包没有
 		// 扣减，无法对账。按结算失败约定落进日志行的 other 字段。
@@ -697,7 +697,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		tokenName := c.GetString("token_name")
 		logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, constant.MjActionSwapFace)
 		other := service.GenerateMjOtherInfo(info, priceData)
-		if err := service.PostConsumeQuota(info, priceData.Quota, 0, true); err != nil {
+		if err := service.PostConsumeQuotaGuarded(info, priceData.Quota,0, true); err != nil {
 			common.SysLog("error consuming token remain quota: " + err.Error())
 			service.MarkSettleFailure(c, info, priceData.Quota, err, other)
 		} else {

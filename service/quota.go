@@ -672,6 +672,72 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 	return nil
 }
 
+// PostConsumeQuotaGuarded与 PostConsumeQuota相同，但扣费在 SQL层带余额
+// 守卫，且令牌层失败时回滚已扣的资金来源。
+//
+// 用于 Midjourney这类「先调上游、回来再按固定价格同步扣费」的路径：准入
+// 检查读到的余额与真正扣减之间没有锁，并发请求都能通过检查。不带守卫的
+// 扣减会把余额扣成负数；而「钱包已扣、令牌层失败」留下的半截状态又会被
+// 调用方用 rowQuota=0掩盖（任务行不留可退款金额），失败退款不会回补钱包。
+func PostConsumeQuotaGuarded(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) error {
+	if relayInfo == nil {
+		return errors.New("relayInfo is nil")
+	}
+	//负额度是结算退款，不涉及新的扣减，沿用原实现。
+	if quota <= 0 {
+		return PostConsumeQuota(relayInfo, quota, preConsumedQuota, sendEmail)
+	}
+
+	if relayInfo.BillingSource == BillingSourceSubscription {
+		if relayInfo.SubscriptionId == 0 {
+			return errors.New("subscription id is missing")
+		}
+		if err := model.PostConsumeUserSubscriptionDelta(relayInfo.SubscriptionId, int64(quota)); err != nil {
+			return err
+		}
+		relayInfo.SubscriptionPostDelta += int64(quota)
+	} else {
+		if err := model.DecreaseUserQuotaGuarded(relayInfo.UserId, quota); err != nil {
+			return err
+		}
+	}
+
+	if !relayInfo.IsPlayground {
+		var tokenErr error
+		if relayInfo.TokenUnlimited {
+			tokenErr = model.DecreaseTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota)
+		} else {
+			tokenErr = model.DecreaseTokenQuotaGuarded(relayInfo.TokenId, relayInfo.TokenKey, quota)
+		}
+		if tokenErr != nil {
+			if rollbackErr := rollbackFundingCharge(relayInfo, quota); rollbackErr != nil {
+				common.SysError(fmt.Sprintf("rollback funding charge failed after token quota error (userId=%d, quota=%d, requestId=%s): %s",
+					relayInfo.UserId, quota, relayInfo.RequestId, rollbackErr.Error()))
+			}
+			return tokenErr
+		}
+	}
+
+	if sendEmail {
+		if (quota + preConsumedQuota) != 0 {
+			checkAndSendQuotaNotify(relayInfo, quota, preConsumedQuota)
+		}
+	}
+	return nil
+}
+
+// rollbackFundingCharge退还 PostConsumeQuotaGuarded已扣的资金来源。
+func rollbackFundingCharge(relayInfo *relaycommon.RelayInfo, quota int) error {
+	if relayInfo.BillingSource == BillingSourceSubscription {
+		if err := model.PostConsumeUserSubscriptionDelta(relayInfo.SubscriptionId, -int64(quota)); err != nil {
+			return err
+		}
+		relayInfo.SubscriptionPostDelta -= int64(quota)
+		return nil
+	}
+	return model.IncreaseUserQuota(relayInfo.UserId, quota, false)
+}
+
 func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int) {
 	gopool.Go(func() {
 		userSetting := relayInfo.UserSetting
