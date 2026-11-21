@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"time"
 )
 
 // 软删除表用 composite unique (name, deleted_at) 对未删除行不约束：
@@ -86,6 +87,38 @@ func migrateVendorMetaUniqueIndex() error {
 	)
 }
 
+// mergeDuplicateLiveRows软删除同名的重复未删除行，只保留 id最大的一条。
+//
+// 旧版本没有部分唯一索引，并发写入可能已经落下同名未删除行；升级时直接
+// 建唯一索引会失败，让进程启动直接失败。保留最新一行与「最后一次写入
+// 生效」一致，其余只软删除、不硬删，数据仍可找回。
+func mergeDuplicateLiveRows(executor prefillGroupMigrationExecutor, table, sourceColumn string) error {
+	db := executor.DB()
+	if db == nil {
+		return nil
+	}
+	var duplicates []struct {
+		Name  string
+		MaxId int64
+	}
+	if err := db.Table(table).
+		Select(sourceColumn + " AS name, MAX(id) AS max_id").
+		Where("deleted_at IS NULL").
+		Group(sourceColumn).
+		Having("COUNT(*) >1").
+		Scan(&duplicates).Error; err != nil {
+		return fmt.Errorf("failed to scan duplicate %s rows: %w", table, err)
+	}
+	for _, duplicate := range duplicates {
+		if err := db.Table(table).
+			Where(sourceColumn+" = ? AND deleted_at IS NULL AND id <> ?", duplicate.Name, duplicate.MaxId).
+			UpdateColumn("deleted_at", time.Now()).Error; err != nil {
+			return fmt.Errorf("failed to soft-delete duplicate %s row %q: %w", table, duplicate.Name, err)
+		}
+	}
+	return nil
+}
+
 // migrateSoftDeleteUniqueIndexWithExecutor brings a soft-deleted table's name
 // uniqueness to "unique among live rows" on all three dialects.
 func migrateSoftDeleteUniqueIndexWithExecutor(
@@ -113,6 +146,13 @@ func migrateSoftDeleteUniqueIndexWithExecutor(
 	if dialect != "mysql" {
 		// 非 MySQL：确保表结构里有模型声明的部分唯一索引。AutoMigrate 会
 		// 按 gorm tag 的 where 条件重建索引。
+		//索引尚不存在时，存量表可能有旧版本并发写入留下的同名未删除行，
+		//必须先合并，否则建唯一索引失败会让启动直接失败。
+		if !executor.HasIndex(model, indexName) {
+			if err := mergeDuplicateLiveRows(executor, table, sourceColumn); err != nil {
+				return err
+			}
+		}
 		if err := executor.AutoMigrate(model); err != nil {
 			return err
 		}
@@ -148,6 +188,11 @@ func migrateSoftDeleteUniqueIndexWithExecutor(
 		return fmt.Errorf("failed to inspect %s index %s: %w", table, indexName, err)
 	}
 	if !covers {
+		//建唯一索引前先合并同名未删除行：旧库没有这个约束，同名行会让
+		// CREATE UNIQUE INDEX失败并让启动失败。
+		if err := mergeDuplicateLiveRows(executor, table, sourceColumn); err != nil {
+			return err
+		}
 		if executor.HasIndex(model, indexName) {
 			if err := executor.Exec("ALTER TABLE `" + table + "` DROP INDEX `" + indexName + "`"); err != nil {
 				return fmt.Errorf("failed to drop degraded %s index %s: %w", table, indexName, err)
