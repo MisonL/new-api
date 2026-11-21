@@ -228,8 +228,7 @@ func TestMidjourneySubmitClearsRefundableQuotaWhenDebitFails(t *testing.T) {
 			t.Cleanup(func() { _ = db.Callback().Update().Remove(callbackName) })
 		})
 
-	require.Equal(t, http.StatusOK, probe.recorder.Code,
-		"上游已受理，扣费失败不能改变已透传的响应: %s", probe.recorder.Body.String())
+	require.Equal(t, http.StatusBadRequest, probe.recorder.Code, "扣费失败必须让客户端看到失败，不能按成功返回: %s", probe.recorder.Body.String())
 
 	tasks := probe.tasks(t)
 	require.Len(t, tasks, 1, "扣费失败的提交仍要落任务行")
@@ -272,7 +271,7 @@ func TestSwapFaceTaskRowQuotaMatchesChargeDecision(t *testing.T) {
 			t.Cleanup(func() { _ = db.Callback().Update().Remove(callbackName) })
 		})
 
-		require.Equal(t, http.StatusOK, probe.recorder.Code, probe.recorder.Body.String())
+		require.Equal(t, http.StatusBadRequest, probe.recorder.Code, "扣费失败必须让客户端看到失败，不能按成功返回: %s", probe.recorder.Body.String())
 		tasks := probe.tasks(t)
 		require.Len(t, tasks, 1)
 		require.Zero(t, tasks[0].Quota, "扣费失败的 swap_face 任务行不得留下可退款金额")

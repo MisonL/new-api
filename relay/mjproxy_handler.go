@@ -468,7 +468,7 @@ func applyMidjourneyExistingTaskResult(midjResponse *dto.MidjourneyResponse, mid
 // asynchronous failure refund will mint quota that was never charged.
 func chargeMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo, action string, result string, priceData types.PriceData, modelName string) (charged bool) {
 	other := service.GenerateMjOtherInfo(relayInfo, priceData)
-	if err := service.PostConsumeQuotaGuarded(relayInfo, priceData.Quota,0, true); err != nil {
+	if err := service.PostConsumeQuotaGuarded(relayInfo, priceData.Quota, 0, true); err != nil {
 		common.SysLog("error consuming token remain quota: " + err.Error())
 		// 扣费失败只留 stderr 时，这笔消费日志仍记着全额费用而钱包没有
 		// 扣减，无法对账。按结算失败约定落进日志行的 other 字段。
@@ -690,14 +690,16 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	observeMidjourneyHTTPStatus(c, info, mjResp)
 	requestSucceeded = midjourneyResponseSucceeded(mjResp)
 	midjResponse := &mjResp.Response
+	swapFaceChargeAttempted := false
 	swapFaceCharged := false
 	if mjResp.StatusCode == 200 && midjResponse.Code == 1 {
+		swapFaceChargeAttempted = true
 		// 计费与消费日志在任务行落库前同步执行，扣费结果决定任务行是否
 		// 留下可退款金额：扣费失败仍留金额，失败退款会凭空加额度。
 		tokenName := c.GetString("token_name")
 		logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, constant.MjActionSwapFace)
 		other := service.GenerateMjOtherInfo(info, priceData)
-		if err := service.PostConsumeQuotaGuarded(info, priceData.Quota,0, true); err != nil {
+		if err := service.PostConsumeQuotaGuarded(info, priceData.Quota, 0, true); err != nil {
 			common.SysLog("error consuming token remain quota: " + err.Error())
 			service.MarkSettleFailure(c, info, priceData.Quota, err, other)
 		} else {
@@ -752,6 +754,10 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		}
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "insert_midjourney_task_failed")
 	}
+	if swapFaceChargeAttempted && !swapFaceCharged {
+		return &dto.MidjourneyResponse{Code: 4, Description: "billing_failed"}
+	}
+
 	c.Writer.WriteHeader(mjResp.StatusCode)
 	respBody, err := common.Marshal(midjResponse)
 	if err != nil {
@@ -1186,6 +1192,10 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			Code:        4,
 			Description: "insert_midjourney_task_failed",
 		}
+	}
+
+	if shouldCharge && !charged {
+		return &dto.MidjourneyResponse{Code: 4, Description: "billing_failed"}
 	}
 
 	if midjResponse.Code == 22 { //22-排队中，说明任务已存在
