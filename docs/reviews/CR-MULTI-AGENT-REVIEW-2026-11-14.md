@@ -1339,7 +1339,7 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | `b455e6419` | `RefundUserQuotaOnce`/`RefundTokenQuotaOnce`泛化为有符号的 `ApplyUserQuotaDeltaOnce`/`ApplyTokenQuotaDeltaOnce`，component由调用方指定；钱包 SQL按符号取绝对值，避免负 delta拼进 `quota + ?`变成扣款。 |
 | `d07f328db` |订阅限购「计数 ->插入」前用 `forUpdate`锁用户行，并行订单回调不再各自读到未满额。真实 PostgreSQL探针：第二事务必须阻塞，提交后返回限额错误，最终一行订阅；去掉锁后探针按预期失败。 |
 | `653e2a8e4` | Task异步结算/退款接入幂等增量（组成 `refund`、`settle:<预扣>:<实际>`），新增 `ApplySubscriptionDeltaOnce`。令牌层失败改为返回 error：重试只补失败层；令牌失败时不回写任务额度，避免重试算出 delta=0；结算/退款日志只在资金层本次真正动账时记录。 |
-| `531e9fa27` |充值入账抽出 `creditUserQuotaForTopUp`统一检查 `RowsAffected`，易支付/管理端/Stripe/Creem/Waffo/Waffo Pancake六条路径接入；目标行缺失回滚订单，回调返回失败并保留待处理。 |
+| `531e9fa27` |充值入账抽出 `creditUserQuotaForTopUp`统一检查 `RowsAffected`，易支付/管理端/Stripe/Waffo/Waffo Pancake五条路径接入；目标行缺失回滚订单，回调返回失败并保留待处理。（勘误：本节原记载「六条路径含 Creem」与提交实际 diff不符，Creem在该提交中未接入，由 `5e42c4b28`补齐。） |
 | `d90212012` |新增 `PostConsumeQuotaGuarded`：钱包/订阅在 SQL层判定余额，令牌层失败回滚资金层；MJ提交与换脸两处固定价扣费改用它。探针覆盖两笔80/余额100的第二笔被拒、令牌写失败与令牌不足时钱包完整回滚。 |
 | `503944eeb` |预扣资金失败且令牌回滚失败、以及结算令牌调整失败，除 stderr外都落一条带 requestId的持久化 error日志；移除落库后探针按预期失败。 |
 | `85b92c905` |待回滚订阅读扣改用 `PostConsumeUserSubscriptionDeltaForRequest`，跨周期退款不再冲减新周期用量；同周期仍正常退回。 |
@@ -1402,3 +1402,66 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 |容器健康 | `healthy`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
 |迁移日志 | `database migration finished: main in 2.959s`、`main-log-cleanup in 3ms`，无 panic/fatal |
+
+## 24. 第二十二轮（2026-11-21深夜）
+
+本轮起点为 `b5d54149a`之后的九次修复，其中前六次覆盖缓存世代、路由断言、
+充值目标行、订阅幂等重试、MJ扣费失败与渠道敏感字段，后三次由 codex第21
+轮审查与认证清单复核引出。
+
+### 24.1 本轮修复（9个提交，按提交顺序）
+
+| 提交 | 内容 |
+| --- | --- |
+| `196c07bc9` |用户/令牌缓存失效改为 Redis世代栅栏：失效原子 `INCR + PEXPIRE + DEL`，回填与权威写入在 Lua内校验世代，避免失效后的异步回填复活旧快照；新增4条 model探针并在去掉世代递增后全部按预期失败。 |
+| `79c173971` | `/api/oauth/email/bind`、`/api/oauth/wechat/bind`改为会话路由后，从匿名请求体上限清单移除，并在会话路由负向用例中断言缺 `New-Api-User`返回401。 |
+| `5e42c4b28` | Creem充值改为 `creditUserQuotaForTopUp`入账并检查目标用户行；重放时不再写额度为0的“充值成功”日志。 |
+| `22c131d23` |零用量错误的渠道重试轮换订阅预扣幂等键：失败尝试整笔退回后，成功那次不再被旧 `consumed`记录跳过结算；controller端到端 Dify双渠道探针断言订阅用量等于消费日志。 |
+| `0ca196b37` | MJ固定价扣费失败不再按上游成功返回：任务行插入成功后返回 `billing_failed`，失败退款不会凭空加额度。 |
+| `9eb112a2a` |渠道 `base_url`、`key`、`proxy`仅 Root可改，普通管理员不能再借保留密钥访问攻击者地址；管理员拒绝与 Root放行两条探针。 |
+| `571612089` |兑换码创建者不得兑换自己的码：在 `Redeem`事务内拒绝 `redemption.UserId == userId`，码保持可用、额度不变；探针覆盖自兑拒绝与他人兑换成功。 |
+| `be9f9ef81` |任务结算额度回写失败时返回错误，调用方回退终态重试；资金与令牌层组成键幂等，重试只补做额度回写。 |
+| `d8278ca62` |资金回滚失败时把回滚原因并进扣费返回值，调用方 `MarkSettleFailure`将其写进消费日志 `settle_error`，留下可检索的对账记录。 |
+
+### 24.2 反向验证汇总（本轮新增探针）
+
+| 探针 | 反向扰动 | 结果 |
+| --- | --- | --- |
+| `TestRedeemRejectsCreatorSelfRedeem` |删除 `redemption.UserId == userId`守卫 |自兑成功，探针在“期望错误”处失败 |
+| `TestRecalculateTaskQuotaReportsPersistFailure`、`TestRecalculateTaskQuotaRecordsTaskRowPersistFailureInLog` |两处 `return taskQuotaPersistErr`改回 `return nil` |两条探针同时失败 |
+| `TestPostConsumeQuotaGuardedSurfacesRollbackFailure` | `return fmt.Errorf(...)`改回 `return tokenErr` |返回值只剩 `token quota is insufficient`，探针失败 |
+
+### 24.3 验证记录（2026-11-21深夜）
+
+|命令 |结果 |
+| --- | --- |
+| `go test ./model -count=1` | ok（24.785s） |
+| `go test ./service -count=1` | ok（23.993s），含新增回滚与回写探针 |
+| `go test ./controller ./middleware ./router -count=1` |全部 ok（controller24.149s、middleware5.443s、router0.483s） |
+| `go build ./...` |退出码0 |
+| `go vet ./model ./service ./controller ./middleware ./router ./relay/common ./relay/helper` |退出码0 |
+|定向反向验证 |见24.2，全部按预期失败后恢复 |
+
+### 24.4 codex 第21轮复核结论
+
+| codex条目 |复核结论 |处置 |
+| --- | --- | --- |
+|1. `PostConsumeQuota`不查影响行、令牌失败不回滚钱包 |属实，但该函数只在无 `BillingSession`的兼容路径使用（违规费用扣费、无会话实时流）；主路径 `BillingSession`预扣带 SQL守卫，令牌失败已写持久化错误日志。`DecreaseUserQuota`影响行检查受 MySQL未开 `clientFoundRows`影响，无法用0行安全区分“行缺失”和“值未变”。 |未改，记录为兼容路径边界 |
+|2. MJ资金回滚失败吞掉钱包额度 |属实；已把回滚原因并进返回值，消费日志可按 requestId对账 |已修 `d8278ca62` |
+|3.待支付订阅订单未冻结套餐权益 |属实：订单只存 `PlanId`，回调按当前套餐落权益 |未修：需要给订单加套餐快照列并决定历史订单语义，跨三库迁移与四家支付回调都要同步 |
+|4.内置 OAuth身份查重与写入之间无唯一约束 |属实，检查后再写入存在并发窗口 |未修：身份列为普通索引且大量为空字符串，直接加唯一索引会与空值、软删除墓碑冲突；需要可空列或部分索引迁移 |
+|5.批量刷盘对已删除目标行静默丢账 |属实，`RowsAffected =0`被当作成功 |未修：目标行已删除时无入账落点，重新入队会永久循环；需要单独的失败账本而非简单重试 |
+|6.异步任务额度回写失败仍返回成功 |属实 |已修 `be9f9ef81` |
+|7.订阅跨周期退款秒级时间戳边界 |高度疑似；同一秒内“预扣后立即重置”与“重置后立即预扣”无法用现有列区分 |未修：需要亚秒时间列或周期序号，单靠比较加大符号会引入反向误判 |
+
+### 24.5 隔离开发环境重建（2026-11-22 09:21）
+
+|项目 |结果 |
+| --- | --- |
+|构建时 HEAD | `d8278ca629496795cae0941572f74e02ea6babb9`，工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go` |
+|镜像 |直接 `docker build`，`VCS_REF`显式取 `git rev-parse HEAD`；`GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`，构建阶段经 `host.docker.internal:7890`代理 |
+|容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `--build-info` | `commit=d8278ca629496795cae0941572f74e02ea6babb9`、`date=2026-11-22T01:17:48Z`，与 HEAD一致 |
+|容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+|迁移日志 | `database migration finished: main in 7.777s`、`main-log-cleanup in 3ms`，无 panic/fatal |
