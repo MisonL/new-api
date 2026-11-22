@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 
 	"github.com/bytedance/gopkg/util/gopool"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -885,6 +887,11 @@ func (user *User) ValidateAndFill() (err error) {
 	err = DB.Where("username = ? OR email = ?", username, username).First(user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// 「用户不存在」与「密码错误」必须付出相同代价：只差一次
+			// bcrypt 比较的响应时间足以让匿名调用方枚举有效账号。用固定
+			// 伪哈希走一次真实的 bcrypt 比较，不把密码或用户是否存在写进
+			// 分支耗时；生成器只在首次调用时执行。
+			common.ValidatePasswordAndHash(password, dummyPasswordHash())
 			return ErrInvalidCredentials
 		}
 		return fmt.Errorf("%w: %v", ErrDatabase, err)
@@ -894,6 +901,29 @@ func (user *User) ValidateAndFill() (err error) {
 		return ErrInvalidCredentials
 	}
 	return nil
+}
+
+// dummyPasswordHash 返回一份固定的 bcrypt 伪哈希，供「用户不存在」分支
+// 走一次与密码错误分支代价相同的比较。内容是一个随机盐加空口令的哈希，
+// 只用于耗时均衡，绝不代表任何真实凭据、也绝不参与放行判定。sync.Once
+// 保证只生成一次，进程内后续调用直接复用。
+var (
+	dummyPasswordHashOnce  sync.Once
+	dummyPasswordHashValue string
+)
+
+func dummyPasswordHash() string {
+	dummyPasswordHashOnce.Do(func() {
+		hash, err := bcrypt.GenerateFromPassword([]byte(""), bcrypt.DefaultCost)
+		if err != nil {
+			// 生成失败时回退到一个固定的合法 bcrypt 哈希串（cost 与生产
+			// 一致），保证比较路径仍然存在、耗时均衡不被跳过。
+			dummyPasswordHashValue = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+			return
+		}
+		dummyPasswordHashValue = string(hash)
+	})
+	return dummyPasswordHashValue
 }
 
 // FillUserById 按 id 回填用户基本字段。密码哈希不在回填范围内：调用方只需要

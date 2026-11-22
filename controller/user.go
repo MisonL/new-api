@@ -46,6 +46,19 @@ func Login(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
+	// 登录 CSRF 防线：浏览器请求的 Origin 必须与网关同站。放在密码校验
+	// 之前，跨站表单在触碰数据库与哈希之前就被拒绝。
+	if loginRequestBlockedByOrigin(c) {
+		common.ApiErrorMsg(c, "跨站登录请求被拒绝")
+		return
+	}
+	attemptKey := loginAttemptKey(username)
+	if !loginAttempts.Allow(attemptKey) {
+		// 冷却期内的文案与普通失败保持一致，不把「该账号存在且已被
+		// 反复尝试」暴露给正在撞库的一方。
+		common.ApiErrorI18n(c, i18n.MsgUserUsernameOrPasswordError)
+		return
+	}
 	user := model.User{
 		Username: username,
 		Password: password,
@@ -59,10 +72,12 @@ func Login(c *gin.Context) {
 		case errors.Is(err, model.ErrUserEmptyCredentials):
 			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		default:
+			loginAttempts.RecordFailure(attemptKey)
 			common.ApiErrorI18n(c, i18n.MsgUserUsernameOrPasswordError)
 		}
 		return
 	}
+	loginAttempts.Clear(attemptKey)
 
 	// 密码校验通过后统一走 setupLogin：二次验证门控与其它登录路径共用同一处
 	// 收口（见 setupLoginWithResult），密码表单不再单独维护一份。
