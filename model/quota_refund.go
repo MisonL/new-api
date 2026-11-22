@@ -102,6 +102,74 @@ func ApplyUserQuotaDeltaOnce(scope, refId, component string, userId int, delta i
 	return applied, nil
 }
 
+// ApplyTokenQuotaDeltaGuardedOnce 是 ApplyTokenQuotaDeltaOnce 的带守卫版本：
+// delta > 0 时只有 remain_quota 足额时语句才生效，否则返回
+// ErrTokenQuotaInsufficient，事务回滚（去重记录也不落库），调用方可按失败
+// 处理。Reserve 的令牌预扣既需要准入守卫，又需要 lost-ack 重试幂等。
+func ApplyTokenQuotaDeltaGuardedOnce(scope, refId, component string, tokenId int, tokenKey string, delta int) (applied bool, err error) {
+	if delta == 0 {
+		return false, nil
+	}
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		won, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, component+":token", delta))
+		if err != nil {
+			return err
+		}
+		if !won {
+			return nil
+		}
+		query := tx.Model(&Token{}).Where("id = ?", tokenId)
+		if delta > 0 {
+			query = query.Where("remain_quota >= ?", delta)
+		}
+		result := query.Updates(map[string]interface{}{
+			"remain_quota":  gorm.Expr("remain_quota - ?", delta),
+			"used_quota":    gorm.Expr("used_quota + ?", delta),
+			"accessed_time": common.GetTimestamp(),
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			if delta > 0 {
+				return ErrTokenQuotaInsufficient
+			}
+			return errors.New("quota adjustment target token row no longer exists")
+		}
+		applied = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if applied {
+		cacheAdjustTokenQuotaAsync(tokenKey, int64(-delta))
+	}
+	return applied, nil
+}
+
+// reserveAppliedTotal 汇总某个计费尝试在去重账本里已提交的预留净额。
+// 预留（reserve:…）与回滚（reserve-rollback:…）计入同一净额；补充缺额
+// （reserve-fill:…）同样计入，因为它把落后的那一条腿拉平到目标净额。
+func reserveAppliedTotal(scope, refId, suffix string) (int64, error) {
+	var total int64
+	err := DB.Model(&QuotaRefundRecord{}).
+		Where("scope = ? AND ref_id = ? AND component LIKE ?", scope, refId, "reserve%"+suffix).
+		Select("COALESCE(SUM(quota), 0)").
+		Scan(&total).Error
+	return total, err
+}
+
+// SubscriptionReserveAppliedTotal 返回该计费尝试已提交的订阅侧预留净额。
+func SubscriptionReserveAppliedTotal(scope, refId string) (int64, error) {
+	return reserveAppliedTotal(scope, refId, ":sub")
+}
+
+// TokenReserveAppliedTotal 返回该计费尝试已提交的令牌侧预留净额。
+func TokenReserveAppliedTotal(scope, refId string) (int64, error) {
+	return reserveAppliedTotal(scope, refId, ":token")
+}
+
 // RefundTokenQuotaOnce 幂等地给令牌退还额度（remain_quota 增加、
 // used_quota 减少），与 IncreaseTokenQuota 的列语义一致。
 func RefundTokenQuotaOnce(scope, refId string, tokenId int, tokenKey string, quota int) (applied bool, err error) {
