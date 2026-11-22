@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { SSE } from 'sse.js'
 import { getCommonHeaders } from '@/lib/api'
 import { API_ENDPOINTS, ERROR_MESSAGES } from '../constants'
@@ -127,6 +127,18 @@ export function useStreamRequest() {
     if (sseSourceRef.current) {
       sseSourceRef.current.close()
       sseSourceRef.current = null
+    }
+  }, [])
+
+  // 卸载时（路由切走、组件销毁）必须关掉在途 SSE：连接会一直挂着，
+  // message 回调继续往已卸载组件里写 onUpdate，并占着一条上游流式会话。
+  useEffect(() => {
+    return () => {
+      const source = sseSourceRef.current
+      if (source) {
+        source.close()
+        sseSourceRef.current = null
+      }
     }
   }, [])
 
