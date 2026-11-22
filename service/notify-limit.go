@@ -86,28 +86,40 @@ func checkMemoryLimit(userId int, notifyType string) (bool, error) {
 	cleanupOnce.Do(startCleanupTask)
 
 	key := fmt.Sprintf("%d:%s", userId, notifyType)
-	now := time.Now()
-
-	// Get current limit count or initialize new one
-	var currentLimit limitCount
-	if value, ok := notifyLimitStore.Load(key); ok {
-		currentLimit = value.(limitCount)
-		// Check if the entry has expired
-		if now.Sub(currentLimit.Timestamp) >= getDuration() {
-			currentLimit = limitCount{Count: 0, Timestamp: now}
-		}
-	} else {
-		currentLimit = limitCount{Count: 0, Timestamp: now}
-	}
-
-	// Increment count
-	currentLimit.Count++
-
-	// Check against limits
 	limit := constant.NotifyLimitCount
 
-	// Store updated count
-	notifyLimitStore.Store(key, currentLimit)
+	// Load -> 加一 -> Store 在并发下会互相覆盖：两个通知各自读到同一个旧
+	//计数、各自写回，一次通知被计成零次，窗口限流形同虚设。改成对快照的
+	// CompareAndSwap 重试循环：计数与窗口判定原子推进。
+	for {
+		now := time.Now()
+		var snapshot limitCount
+		found := false
+		if value, ok := notifyLimitStore.Load(key); ok {
+			entry, isLimitCount := value.(limitCount)
+			if !isLimitCount {
+				notifyLimitStore.Delete(key)
+				continue
+			}
+			snapshot = entry
+			found = true
+		}
 
-	return currentLimit.Count <= limit, nil
+		next := snapshot
+		if !found || now.Sub(snapshot.Timestamp) >= getDuration() {
+			next = limitCount{Count: 0, Timestamp: now}
+		}
+		next.Count++
+
+		if found {
+			if notifyLimitStore.CompareAndSwap(key, snapshot, next) {
+				return next.Count <= limit, nil
+			}
+			continue
+		}
+		if _, loaded := notifyLimitStore.LoadOrStore(key, next); !loaded {
+			return next.Count <= limit, nil
+		}
+		// 另一协程先建了条目：下一轮以它为快照重试。
+	}
 }
