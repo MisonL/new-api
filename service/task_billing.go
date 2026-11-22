@@ -246,29 +246,31 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) error
 	}
 
 	// 2. 退还令牌额度
-	tokenApplied, tokenQuotaErr := taskAdjustTokenQuota(ctx, task, -quota, "refund")
+	_, tokenQuotaErr := taskAdjustTokenQuota(ctx, task, -quota, "refund")
 
-	// 3. 记录日志：本次调用没有新动账（lost-ack 重试）时不重复记退款。
-	if !walletApplied && tokenQuotaErr == nil && !tokenApplied {
-		return nil
+	// 3. 记录日志：只在资金来源层本次真正到账时记一笔。lost-ack 重试补做
+	// 令牌层（无论成败）时，首次调用已经写过这笔退款（带或不带失败标记）；
+	// 旧条件多带了 !tokenApplied 一项，重试把令牌补成功时反而又落一行同额
+	// 退款，退款统计与对账金额翻倍。
+	if walletApplied {
+		other := taskBillingOther(task)
+		other["task_id"] = task.TaskID
+		other["reason"] = reason
+		if tokenQuotaErr != nil {
+			other[tokenQuotaErrorLogField] = tokenQuotaErr.Error()
+		}
+		model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+			UserId:    task.UserId,
+			LogType:   model.LogTypeRefund,
+			Content:   "",
+			ChannelId: task.ChannelId,
+			ModelName: taskModelName(task),
+			Quota:     quota,
+			TokenId:   task.PrivateData.TokenId,
+			Group:     task.Group,
+			Other:     other,
+		})
 	}
-	other := taskBillingOther(task)
-	other["task_id"] = task.TaskID
-	other["reason"] = reason
-	if tokenQuotaErr != nil {
-		other[tokenQuotaErrorLogField] = tokenQuotaErr.Error()
-	}
-	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   model.LogTypeRefund,
-		Content:   "",
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     quota,
-		TokenId:   task.PrivateData.TokenId,
-		Group:     task.Group,
-		Other:     other,
-	})
 	if tokenQuotaErr != nil {
 		return tokenQuotaErr
 	}
