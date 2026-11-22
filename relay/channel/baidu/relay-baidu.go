@@ -137,11 +137,24 @@ func embeddingResponseBaidu2OpenAI(response *BaiduEmbeddingResponse) *dto.OpenAI
 
 func baiduStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, *dto.Usage) {
 	usage := &dto.Usage{}
+	var streamErr *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var baiduResponse BaiduChatStreamResponse
 		if err := common.Unmarshal([]byte(data), &baiduResponse); err != nil {
 			common.SysLog("error unmarshalling stream response: " + err.Error())
 			sr.Error(err)
+			return
+		}
+		// 文心协议把 mid-stream失败也放进200的SSE帧：error_msg 带原因
+		//（配额、安全审核等），与非流式 baiduHandler 同一判定。原先只看
+		// Result/is_end：错误帧被转成空内容分片照常下发，整条流按成功
+		// 收尾，客户端拿到200空回复、计费按估算文本结算。错误帧必须
+		// 停止流并上抛，让重试判定与渠道健康看到真实失败。
+		if baiduResponse.ErrorMsg != "" {
+			streamErr = types.NewOpenAIError(
+				fmt.Errorf("baidu stream error_code=%d: %s", baiduResponse.ErrorCode, baiduResponse.ErrorMsg),
+				types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			sr.Stop(streamErr)
 			return
 		}
 		if baiduResponse.Usage.TotalTokens != 0 {
@@ -163,6 +176,9 @@ func baiduStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		}
 	})
 	service.CloseResponseBodyGracefully(resp)
+	if streamErr != nil {
+		return streamErr, usage
+	}
 	return nil, usage
 }
 
