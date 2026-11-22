@@ -58,6 +58,10 @@ const queryClient = new QueryClient({
             toast.error(i18next.t('Session expired!'))
           }
           useAuthStore.getState().auth.reset()
+          // 401 之后走的是 SPA 内跳转，页面不重载：缓存里仍留着上一个
+          // 用户的额度、令牌、日志等数据，下一个登录用户在 freshTime
+          // 内会直接读到前一个人的 query。必须整缓存清空。
+          void queryClient.clear()
           // 请求可能发生在 router 初始化之前，必须由这里带上重定向目标；
           // api 层的统一处理器只负责兜底其它调用路径。
           resetSessionVerified()
@@ -97,6 +101,9 @@ declare module '@tanstack/react-router' {
 // 这里统一把用户送回登录页，并复位模块级的会话校验标记，让下一次登录重新
 // 调用 getSelf。
 setSessionExpiredHandler(() => {
+  // 与 QueryCache.onError 同规则：SPA 跳转不重载页面，缓存必须清空，
+  // 否则下一个登录用户会读到上一个用户的 query 数据。
+  void queryClient.clear()
   resetSessionVerified()
   const redirect = `${router.history.location.href}`
   if (router.history.location.pathname.startsWith('/sign-in')) return
