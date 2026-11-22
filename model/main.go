@@ -743,6 +743,12 @@ func migrateDB() error {
 	if err := DB.AutoMigrate(autoMigrateModels...); err != nil {
 		return err
 	}
+	// 周期序号回填：迁移前创建的订阅 reset_seq 为 0，回填为 1 后，「预扣
+	// 记录的 reset_seq 为 NULL」唯一地表示迁移前写入的记录，判定回退到
+	// 秒级时间戳。幂等，且不覆盖已有更高序号。
+	if err := backfillSubscriptionResetSeq(DB); err != nil {
+		return err
+	}
 	if err := migrateChannelPinOrder(); err != nil {
 		return err
 	}

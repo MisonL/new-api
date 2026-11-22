@@ -294,6 +294,10 @@ type UserSubscription struct {
 
 	LastResetTime int64 `json:"last_reset_time" gorm:"type:bigint;default:0"`
 	NextResetTime int64 `json:"next_reset_time" gorm:"type:bigint;default:0;index"`
+	// ResetSeq 是订阅的周期序号：每次周期重置（AmountUsed 归零）在行锁内
+	// 自增。预扣记录冻结当时的序号，退款与结算据此判断周期归属。秒级
+	// 时间戳无法区分同一秒内先预扣还是先重置，序号可以。
+	ResetSeq int64 `json:"reset_seq" gorm:"type:bigint;not null;default:0"`
 
 	UpgradeGroup  string `json:"upgrade_group" gorm:"type:varchar(64);default:''"`
 	PrevUserGroup string `json:"prev_user_group" gorm:"type:varchar(64);default:''"`
@@ -580,6 +584,7 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		Source:        source,
 		LastResetTime: lastReset,
 		NextResetTime: nextReset,
+		ResetSeq:      1,
 		UpgradeGroup:  upgradeGroup,
 		PrevUserGroup: prevGroup,
 		CreatedAt:     common.GetTimestamp(),
@@ -1001,9 +1006,12 @@ type SubscriptionPreConsumeRecord struct {
 	UserId             int    `json:"user_id" gorm:"index"`
 	UserSubscriptionId int    `json:"user_subscription_id" gorm:"index"`
 	PreConsumed        int64  `json:"pre_consumed" gorm:"type:bigint;not null;default:0"`
-	Status             string `json:"status" gorm:"type:varchar(32);index"` // consumed/refunded
-	CreatedAt          int64  `json:"created_at" gorm:"bigint"`
-	UpdatedAt          int64  `json:"updated_at" gorm:"bigint;index"`
+	// ResetSeq 是写入该记录时订阅的周期序号。可空：迁移前写入的历史记录
+	// 没有序号（NULL），跨周期判定回退到秒级时间戳。
+	ResetSeq  *int64 `json:"reset_seq" gorm:"type:bigint"`
+	Status    string `json:"status" gorm:"type:varchar(32);index"` // consumed/refunded
+	CreatedAt int64  `json:"created_at" gorm:"bigint"`
+	UpdatedAt int64  `json:"updated_at" gorm:"bigint;index"`
 }
 
 func (r *SubscriptionPreConsumeRecord) BeforeCreate(tx *gorm.DB) error {
@@ -1065,7 +1073,18 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 	sub.AmountUsed = 0
 	sub.LastResetTime = base.Unix()
 	sub.NextResetTime = next
+	sub.ResetSeq++
 	return tx.Save(sub).Error
+}
+
+// backfillSubscriptionResetSeq 给迁移前创建的订阅补一个周期序号（1），
+// 使「预扣记录的 reset_seq 为 NULL」唯一地表示迁移前的写入。幂等：只更新
+// 序号仍为 0 的行，不覆盖已有序号；用 UpdateColumn 跳过钩子，不刷新
+// updated_at。
+func backfillSubscriptionResetSeq(db *gorm.DB) error {
+	return db.Model(&UserSubscription{}).
+		Where("reset_seq = ?", 0).
+		UpdateColumn("reset_seq", 1).Error
 }
 
 // lookupSubscriptionPreConsumeRecord reads the idempotency record through the
@@ -1155,6 +1174,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 				UserId:             userId,
 				UserSubscriptionId: sub.Id,
 				PreConsumed:        amount,
+				ResetSeq:           &sub.ResetSeq,
 				Status:             "consumed",
 			}
 			// 并发同 requestId 时唯一键必然冲突，回退路径要读已提交的胜者记录。
@@ -1245,7 +1265,7 @@ func RefundSubscriptionPreConsume(requestId string) error {
 			Where("id = ?", record.UserSubscriptionId).First(&sub).Error; err != nil {
 			return err
 		}
-		if sub.LastResetTime > record.CreatedAt {
+		if subscriptionResetAfterPreConsume(record.ResetSeq, record.CreatedAt, sub.ResetSeq, sub.LastResetTime) {
 			record.Status = "refunded"
 			return tx.Save(&record).Error
 		}
@@ -1389,7 +1409,7 @@ func ApplySubscriptionDeltaOnce(scope, refId, component, requestId string, userS
 	if delta == 0 {
 		return false, nil
 	}
-	preConsumeCreatedAt, hasRecord, err := preConsumeRecordCreatedAt(requestId, userSubscriptionId)
+	preConsume, hasRecord, err := preConsumeRecordPeriod(requestId, userSubscriptionId)
 	if err != nil {
 		return false, err
 	}
@@ -1405,11 +1425,11 @@ func ApplySubscriptionDeltaOnce(scope, refId, component, requestId string, userS
 		if delta < 0 && hasRecord {
 			// 与 applyUserSubscriptionDeltaForRequest 相同的加锁顺序：周期
 			// 归属必须在行锁之后判定。
-			lockedReset, err := lockSubscriptionLastResetTime(tx, userSubscriptionId)
+			lockedReset, lockedSeq, err := lockSubscriptionResetState(tx, userSubscriptionId)
 			if err != nil {
 				return err
 			}
-			crossPeriod = lockedReset > preConsumeCreatedAt
+			crossPeriod = subscriptionResetAfterPreConsume(preConsume.ResetSeq, preConsume.CreatedAt, lockedSeq, lockedReset)
 		}
 		if crossPeriod {
 			applied = true
@@ -1438,7 +1458,7 @@ func applyUserSubscriptionDeltaForRequest(requestId string, userSubscriptionId i
 	if delta == 0 {
 		return nil
 	}
-	preConsumeCreatedAt, hasRecord, err := preConsumeRecordCreatedAt(requestId, userSubscriptionId)
+	preConsume, hasRecord, err := preConsumeRecordPeriod(requestId, userSubscriptionId)
 	if err != nil {
 		return err
 	}
@@ -1447,11 +1467,11 @@ func applyUserSubscriptionDeltaForRequest(requestId string, userSubscriptionId i
 		if delta < 0 && hasRecord {
 			// 重置事务同样持有该行锁。周期归属必须在加锁读之后判定：
 			// 先读 LastResetTime、再加锁更新，重置可能插在两步之间。
-			lockedReset, err := lockSubscriptionLastResetTime(tx, userSubscriptionId)
+			lockedReset, lockedSeq, err := lockSubscriptionResetState(tx, userSubscriptionId)
 			if err != nil {
 				return err
 			}
-			crossPeriod = lockedReset > preConsumeCreatedAt
+			crossPeriod = subscriptionResetAfterPreConsume(preConsume.ResetSeq, preConsume.CreatedAt, lockedSeq, lockedReset)
 		}
 		if crossPeriod {
 			return nil
@@ -1460,41 +1480,53 @@ func applyUserSubscriptionDeltaForRequest(requestId string, userSubscriptionId i
 	})
 }
 
-// preConsumeRecordCreatedAt 读取该请求预扣记录的创建时间。没有记录或不属于
-// 该订阅时 hasRecord 为 false，调用方保持不带跨周期守卫的原行为。
+// preConsumeRecordPeriod 读取该请求的预扣记录，供跨周期判定使用。没有记录
+// 或不属于该订阅时 hasRecord 为 false，调用方保持不带跨周期守卫的原行为。
 //
 // 已退款（status=refunded）的记录同样参与判断：同一请求的退款可能分几步
 // （预扣记录退款 + 补充预扣回滚），前一步会把记录置为 refunded，后一步若因此
-// 失去守卫，跨周期时仍会冲掉新周期的用量。周期归属只看记录的创建时间。
-func preConsumeRecordCreatedAt(requestId string, userSubscriptionId int) (createdAt int64, hasRecord bool, err error) {
+// 失去守卫，跨周期时仍会冲掉新周期的用量。周期归属只看记录冻结的序号与
+// 创建时间。
+func preConsumeRecordPeriod(requestId string, userSubscriptionId int) (SubscriptionPreConsumeRecord, bool, error) {
 	if requestId == "" {
-		return 0, false, nil
+		return SubscriptionPreConsumeRecord{}, false, nil
 	}
 	var record SubscriptionPreConsumeRecord
-	err = DB.Where("request_id = ?", requestId).Limit(1).Find(&record).Error
+	err := DB.Where("request_id = ?", requestId).Limit(1).Find(&record).Error
 	if err != nil {
-		return 0, false, err
+		return SubscriptionPreConsumeRecord{}, false, err
 	}
 	if record.Id == 0 || record.UserSubscriptionId != userSubscriptionId {
-		return 0, false, nil
+		return SubscriptionPreConsumeRecord{}, false, nil
 	}
 	if record.Status != "consumed" && record.Status != "refunded" {
-		return 0, false, nil
+		return SubscriptionPreConsumeRecord{}, false, nil
 	}
-	return record.CreatedAt, true, nil
+	return record, true, nil
 }
 
-// lockSubscriptionLastResetTime 在事务内加行锁读取订阅的最近重置时间，
-// 与周期重置的事务串行化。
-func lockSubscriptionLastResetTime(tx *gorm.DB, userSubscriptionId int) (int64, error) {
+// subscriptionResetAfterPreConsume 判断预扣记录创建之后订阅是否发生过周期
+// 重置。记录冻结了当时的周期序号时按序号严格比较，同一秒内的先后也能区分；
+// 迁移前写入的历史记录序号为 NULL，回退到秒级 last_reset_time 比较，保持
+// 原有语义。
+func subscriptionResetAfterPreConsume(recordResetSeq *int64, recordCreatedAt int64, subResetSeq int64, subLastReset int64) bool {
+	if recordResetSeq != nil {
+		return subResetSeq > *recordResetSeq
+	}
+	return subLastReset > recordCreatedAt
+}
+
+// lockSubscriptionResetState 在事务内加行锁读取订阅的最近重置时间与周期
+// 序号，与周期重置的事务串行化。
+func lockSubscriptionResetState(tx *gorm.DB, userSubscriptionId int) (lastReset int64, resetSeq int64, err error) {
 	var sub UserSubscription
 	if err := forUpdate(tx).
-		Select("id", "last_reset_time").
+		Select("id", "last_reset_time", "reset_seq").
 		Where("id = ?", userSubscriptionId).
 		First(&sub).Error; err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return sub.LastResetTime, nil
+	return sub.LastResetTime, sub.ResetSeq, nil
 }
 
 // postConsumeUserSubscriptionDeltaTx applies the delta on the caller's
