@@ -50,6 +50,12 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			return
 		}
 
+		// xAI 上游对中断或空响应会发 `data: null`：字符串 "null" 解进
+		// 指针得到 nil 且无错误，随后解引用直接 panic 掉整条流。
+		if xAIResp == nil {
+			return
+		}
+
 		// 把 xAI 的usage转换为 OpenAI 的usage
 		if xAIResp.Usage != nil {
 			containStreamUsage = true
