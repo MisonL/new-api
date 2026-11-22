@@ -124,6 +124,34 @@ func StopBatchUpdater() {
 	}
 }
 
+// ErrQuotaTargetMissing 表示额度增量的目标行不存在：UPDATE语句本身没有
+// 报错，但额度没有落点。RowsAffected==0在 MySQL上有歧义（默认 clientFoundRows
+// 关闭时，命中行但值未变也报0），所以必须回探存在性再判定。
+var ErrQuotaTargetMissing = errors.New("quota adjustment target row missing")
+
+// 用 dest 模型而不是裸表名：软删除可见性必须与 UPDATE 的作用域一致，
+// 否则对墓碑行的探活会把「没更新到」误判成「值没变」。
+func quotaTargetExists(dest interface{}, id int) bool {
+	var count int64
+	if err := DB.Model(dest).Where("id = ?", id).Count(&count).Error; err != nil {
+		// 回探失败按存在处理：不能因为探测语句出错就把一次可能成功的扣减
+		// 判死，真正的写入错误已由调用方处理。
+		return true
+	}
+	return count > 0
+}
+
+// recordMissingTarget 为刷盘时目标行已不存在的增量留下持久化对账记录：
+// 请求路径已按扣费成功应答，内存增量被丢弃后没有任何库内痕迹。用户与
+// 令牌是计费主账本必须落错误日志；渠道 used_quota 只影响统计，stderr 足够。
+func recordMissingTarget(kind string, id int, delta int, err error) {
+	common.SysError(fmt.Sprintf("batch update dropped: %s %d missing, delta=%d, error=%s", kind, id, delta, err.Error()))
+	if kind == "channel" {
+		return
+	}
+	RecordLog(0, LogTypeError, fmt.Sprintf("批量额度刷盘丢账: target=%s id=%d delta=%d，请求路径已按成功扣费，需人工核对回补", kind, id, delta))
+}
+
 func addNewRecord(type_ int, id int, value int) {
 	batchUpdateLocks[type_].Lock()
 	defer batchUpdateLocks[type_].Unlock()
@@ -217,18 +245,33 @@ func batchUpdateOnce() {
 
 	for userId, delta := range collectUserBatchDeltas(stores) {
 		if err := updateUserBatchDelta(userId, delta); err != nil {
+			//目标行已被硬删：重新入队会在每个刷盘周期再失败一次，永久
+			//循环。丢弃增量并留下可检索的对账日志，扣掉的额度以日志为
+			//准人工回补。真实SQL错误仍然重新入队等下次重试。
+			if errors.Is(err, ErrQuotaTargetMissing) {
+				recordMissingTarget("user", userId, delta.quota, err)
+				continue
+			}
 			requeueUserBatchDelta(userId, delta)
 			common.SysLog("failed to batch update user counters: " + err.Error())
 		}
 	}
 	for key, value := range stores[BatchUpdateTypeTokenQuota] {
 		if err := increaseTokenQuota(key, value); err != nil {
+			if errors.Is(err, ErrQuotaTargetMissing) {
+				recordMissingTarget("token", key, value, err)
+				continue
+			}
 			requeueBatchDelta(BatchUpdateTypeTokenQuota, key, value)
 			common.SysLog("failed to batch update token quota: " + err.Error())
 		}
 	}
 	for key, value := range stores[BatchUpdateTypeChannelUsedQuota] {
 		if err := updateChannelUsedQuota(key, value); err != nil {
+			if errors.Is(err, ErrQuotaTargetMissing) {
+				recordMissingTarget("channel", key, value, err)
+				continue
+			}
 			requeueBatchDelta(BatchUpdateTypeChannelUsedQuota, key, value)
 		}
 	}
@@ -292,7 +335,15 @@ func updateUserBatchDelta(id int, delta userBatchDelta) error {
 	if len(updates) == 0 {
 		return nil
 	}
-	return DB.Model(&User{}).Where("id = ?", id).Updates(updates).Error
+	result := DB.Model(&User{}).Where("id = ?", id).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	// 同increaseUserQuota：0行且回探不存在才是丢账。
+	if result.RowsAffected == 0 && !quotaTargetExists(&User{}, id) {
+		return fmt.Errorf("%w: user %d", ErrQuotaTargetMissing, id)
+	}
+	return nil
 }
 
 func RecordExist(err error) (bool, error) {

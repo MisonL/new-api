@@ -1303,11 +1303,18 @@ func UpdateChannelUsedQuota(id int, quota int) error {
 }
 
 func updateChannelUsedQuota(id int, quota int) error {
-	err := DB.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error
-	if err != nil {
-		common.SysLog(fmt.Sprintf("failed to update channel used quota: channel_id=%d, delta_quota=%d, error=%v", id, quota, err))
+	result := DB.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota))
+	if result.Error != nil {
+		common.SysLog(fmt.Sprintf("failed to update channel used quota: channel_id=%d, delta_quota=%d, error=%v", id, quota, result.Error))
+		return result.Error
 	}
-	return err
+	// 渠道行被硬删时增量没有落点；used_quota统计缺口只留日志，不影响计费。
+	if result.RowsAffected == 0 && !quotaTargetExists(&Channel{}, id) {
+		err := fmt.Errorf("%w: channel %d", ErrQuotaTargetMissing, id)
+		common.SysLog(fmt.Sprintf("failed to update channel used quota: channel_id=%d, delta_quota=%d, error=%v", id, quota, err))
+		return err
+	}
+	return nil
 }
 
 func DeleteChannelByStatus(status int64) (int64, error) {

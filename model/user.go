@@ -1247,11 +1247,16 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 }
 
 func increaseUserQuota(id int, quota int) (err error) {
-	err = DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", quota)).Error
-	if err != nil {
-		return err
+	result := DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", quota))
+	if result.Error != nil {
+		return result.Error
 	}
-	return err
+	// 命中 0行的两种语义：MySQL 默认不开 clientFoundRows，命中行但值未变
+	// 也报0。所以只有回探确认目标行不存在才算丢账，否则正常返回。
+	if result.RowsAffected == 0 && !quotaTargetExists(&User{}, id) {
+		return fmt.Errorf("%w: user %d", ErrQuotaTargetMissing, id)
+	}
+	return nil
 }
 
 func DecreaseUserQuota(id int, quota int, db bool) (err error) {
@@ -1286,11 +1291,15 @@ func cacheAdjustUserQuotaAsync(id int, delta int) {
 }
 
 func decreaseUserQuota(id int, quota int) (err error) {
-	err = DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota)).Error
-	if err != nil {
-		return err
+	result := DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota))
+	if result.Error != nil {
+		return result.Error
 	}
-	return err
+	// 同increaseUserQuota ：0行且回探不存在才判丢账。
+	if result.RowsAffected == 0 && !quotaTargetExists(&User{}, id) {
+		return fmt.Errorf("%w: user %d", ErrQuotaTargetMissing, id)
+	}
+	return nil
 }
 
 // ErrUserQuotaInsufficient 表示带守卫的额度扣减因余额不足被拒绝。

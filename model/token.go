@@ -494,14 +494,22 @@ func cacheAdjustTokenQuotaAsync(key string, delta int64) {
 }
 
 func increaseTokenQuota(id int, quota int) (err error) {
-	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
+	result := DB.Model(&Token{}).Where("id = ?", id).Updates(
 		map[string]interface{}{
 			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
 			"used_quota":    gorm.Expr("used_quota - ?", quota),
 			"accessed_time": common.GetTimestamp(),
 		},
-	).Error
-	return err
+	)
+	if result.Error != nil {
+		return result.Error
+	}
+	// accessed_time 每次都会变，正常不可能命中0行；0行且令牌行不存在时
+	// 增量没有落点，必须报错而不是静默成功（软删除的墓碑行同样算缺失）。
+	if result.RowsAffected == 0 && !quotaTargetExists(&Token{}, id) {
+		return fmt.Errorf("%w: token %d", ErrQuotaTargetMissing, id)
+	}
+	return nil
 }
 
 // ErrTokenQuotaInsufficient 表示带守卫的令牌额度扣减因预算不足被拒绝。
@@ -560,14 +568,21 @@ func DecreaseTokenQuota(id int, key string, quota int) (err error) {
 }
 
 func decreaseTokenQuota(id int, quota int) (err error) {
-	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
+	result := DB.Model(&Token{}).Where("id = ?", id).Updates(
 		map[string]interface{}{
 			"remain_quota":  gorm.Expr("remain_quota - ?", quota),
 			"used_quota":    gorm.Expr("used_quota + ?", quota),
 			"accessed_time": common.GetTimestamp(),
 		},
-	).Error
-	return err
+	)
+	if result.Error != nil {
+		return result.Error
+	}
+	// 同increaseTokenQuota。
+	if result.RowsAffected == 0 && !quotaTargetExists(&Token{}, id) {
+		return fmt.Errorf("%w: token %d", ErrQuotaTargetMissing, id)
+	}
+	return nil
 }
 
 // CountUserTokens returns total number of tokens for the given user, used for pagination
