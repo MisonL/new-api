@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { StatusBadge } from '@/components/status-badge'
+import { toMediaUrl } from '@/lib/safe-url'
 
 export interface AudioClip {
   clip_id?: string
@@ -53,10 +54,14 @@ function AudioClipCard({ clip }: { clip: AudioClip }) {
   const title = clip.title || t('Untitled')
   const tags = clip.tags || clip.metadata?.tags || ''
   const duration = clip.duration || clip.metadata?.duration
-  const imageUrl = clip.image_url || clip.image_large_url
-  const audioUrl = clip.audio_url
+  // Suno 的 audio_url/image_url 来自上游 provider 响应，不是我们自己的接口。
+  // `window.open('javascript:...')` 会在当前页的同源上下文里执行脚本，所以
+  // 三个出口都必须先过 http(s) 白名单；相对地址按当前 origin 解析。
+  const imageUrl = toMediaUrl(clip.image_url || clip.image_large_url)
+  const rawAudioUrl = clip.audio_url
+  const audioUrl = toMediaUrl(rawAudioUrl)
 
-  if (!audioUrl) return null
+  if (!rawAudioUrl || !audioUrl) return null
 
   return (
     <div className='bg-card flex gap-4 rounded-lg border p-4'>
