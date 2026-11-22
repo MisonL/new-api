@@ -220,13 +220,46 @@ type SubscriptionOrder struct {
 	CompleteTime    int64  `json:"complete_time"`
 
 	ProviderPayload string `json:"provider_payload" gorm:"type:text"`
+
+	// 下单时冻结的套餐 JSON快照；履约只认快照，历史订单为空时按现行套餐。
+	PlanSnapshot string `json:"plan_snapshot" gorm:"type:text;column:plan_snapshot"`
 }
 
 func (o *SubscriptionOrder) Insert() error {
 	if o.CreateTime == 0 {
 		o.CreateTime = common.GetTimestamp()
 	}
+	if o.PlanSnapshot == "" && o.PlanId > 0 {
+		// 下单瞬间冻结套餐：管理员在支付回调前改套餐规格时，已支付金额
+		// 对应的权益必须仍是用户下单时看到的那一份。加载失败让下单显式
+		//失败，不带空快照继续。
+		plan, err := GetSubscriptionPlanById(o.PlanId)
+		if err != nil {
+			return err
+		}
+		snapshot, err := common.Marshal(plan)
+		if err != nil {
+			return err
+		}
+		o.PlanSnapshot = string(snapshot)
+	}
 	return DB.Create(o).Error
+}
+
+// SubscriptionPlanSnapshot 返回订单创建时冻结的套餐。历史订单没有快照时
+// 回退按 PlanId读现行套餐：升级前创建的在途订单不能因为缺字段而拒付。
+func (o *SubscriptionOrder) SubscriptionPlanSnapshot() (*SubscriptionPlan, error) {
+	if strings.TrimSpace(o.PlanSnapshot) != "" {
+		var plan SubscriptionPlan
+		if err := common.UnmarshalJsonStr(o.PlanSnapshot, &plan); err != nil {
+			return nil, fmt.Errorf("parse subscription plan snapshot: %w", err)
+		}
+		if plan.Id != o.PlanId {
+			return nil, fmt.Errorf("subscription plan snapshot id mismatch: order=%d snapshot=%d", o.PlanId, plan.Id)
+		}
+		return &plan, nil
+	}
+	return GetSubscriptionPlanById(o.PlanId)
 }
 
 func (o *SubscriptionOrder) Update() error {
@@ -588,7 +621,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		if order.Status != common.TopUpStatusPending {
 			return ErrSubscriptionOrderStatusInvalid
 		}
-		plan, err := GetSubscriptionPlanById(order.PlanId)
+		plan, err := order.SubscriptionPlanSnapshot()
 		if err != nil {
 			return err
 		}
