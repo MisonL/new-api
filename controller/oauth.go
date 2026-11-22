@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -267,6 +268,10 @@ func handleOAuthBindWithUser(c *gin.Context, provider oauth.Provider, oauthUser 
 			common.ApiErrorI18n(c, i18n.MsgOAuthAlreadyBound, providerParams(boundErr.Provider))
 			return
 		}
+		if errors.Is(err, common.ErrKeyLockTimeout) {
+			common.ApiErrorMsg(c, "该身份正在完成登录或绑定，请稍后重试")
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -371,6 +376,16 @@ func handleDesktopOAuthBind(c *gin.Context, provider oauth.Provider, request *de
 }
 
 func bindOAuthIdentityToCurrentUser(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser) error {
+	lockKeys := oauthIdentityLockKeys(provider, oauthUser.ProviderUserID)
+	if len(lockKeys) == 0 {
+		return bindOAuthIdentityToCurrentUserLocked(c, provider, oauthUser)
+	}
+	return common.WithKeyLocks(c.Request.Context(), lockKeys, registerIdentityLockTimeout, registerIdentityLockTTL, func() error {
+		return bindOAuthIdentityToCurrentUserLocked(c, provider, oauthUser)
+	})
+}
+
+func bindOAuthIdentityToCurrentUserLocked(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser) error {
 	// 绑定是公开回调：必须复读用户状态，被禁用账号的旧会话不得再绑定新身份。
 	user, err := resolveEnabledBindUser(c)
 	if err != nil {
@@ -426,7 +441,63 @@ type oauthUserResolutionResult struct {
 	EmailMergeTriggered   bool
 }
 
+var errOAuthIdentityAlreadyTaken = errors.New("该第三方账号已被绑定")
+
+// oauthIdentityLockKeys 返回内置 OAuth 身份认领的键锁 key。github_id 等
+// 身份列只有普通索引：两个并发回调都以「未占用」开始、都以写入结束，同
+// 一个外部身份就会落进两个账户，之后按身份 First 查询任意选边，等于登录
+// 错绑与接管面。custom 提供商由 user_oauth_bindings 的
+// (provider_id, provider_user_id) 唯一索引兜底，不叠加应用层锁。键锁与
+// 密码注册同一机制：Redis 下跨实例生效，无 Redis 退回进程内互斥。
+func oauthIdentityLockKeys(provider oauth.Provider, providerUserID string) []string {
+	return oauthIdentityLockKeysForSlug(oauthIdentitySlug(provider), providerUserID)
+}
+
+func oauthIdentityLockKeysForSlug(slug string, providerUserID string) []string {
+	providerUserID = strings.TrimSpace(providerUserID)
+	if slug == "" || providerUserID == "" {
+		return nil
+	}
+	return []string{"oauth:identity:" + slug + ":" + providerUserID}
+}
+
+// oauthIdentitySlug 为内置提供商给出固定命名空间；没有专属命名的按前缀
+// 归一。custom 提供商返回空串，交给绑定表的数据库唯一索引。
+func oauthIdentitySlug(provider oauth.Provider) string {
+	switch provider.(type) {
+	case *oauth.GitHubProvider:
+		return "github"
+	case *oauth.DiscordProvider:
+		return "discord"
+	case *oauth.OIDCProvider:
+		return "oidc"
+	case *oauth.LinuxDOProvider:
+		return "linuxdo"
+	}
+	if _, ok := provider.(oauth.CustomBindingProvider); ok {
+		return ""
+	}
+	return strings.TrimSuffix(provider.GetProviderPrefix(), "_")
+}
+
 func findOrCreateOAuthUserWithOptions(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser, session sessions.Session, options oauthFindOrCreateOptions) (*oauthUserResolutionResult, error) {
+	lockKeys := oauthIdentityLockKeys(provider, oauthUser.ProviderUserID)
+	if len(lockKeys) == 0 {
+		return findOrCreateOAuthUserLocked(c, provider, oauthUser, session, options)
+	}
+	var result *oauthUserResolutionResult
+	err := common.WithKeyLocks(c.Request.Context(), lockKeys, registerIdentityLockTimeout, registerIdentityLockTTL, func() error {
+		var innerErr error
+		result, innerErr = findOrCreateOAuthUserLocked(c, provider, oauthUser, session, options)
+		return innerErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func findOrCreateOAuthUserLocked(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser, session sessions.Session, options oauthFindOrCreateOptions) (*oauthUserResolutionResult, error) {
 	user := &model.User{}
 
 	// Check if user already exists with new ID
@@ -718,7 +789,21 @@ func getBuiltInProviderBinding(user *model.User, provider oauth.Provider) string
 	}
 }
 
+// bindOAuthIdentityToUser 把外部身份写入指定账户。绑定写入没有请求上下文
+// 可用（桌面确认链路从后台执行），所以等待上限只能靠键锁自身的
+// acquireTimeout；查重与写入同锁内完成，两个会话并发绑同一身份时后者
+// 显式失败，而不是双双静默成功留下双重身份行。
 func bindOAuthIdentityToUser(user *model.User, provider oauth.Provider, providerUserID string) error {
+	lockKeys := oauthIdentityLockKeys(provider, providerUserID)
+	if len(lockKeys) == 0 {
+		return bindOAuthIdentityToUserLocked(user, provider, providerUserID)
+	}
+	return common.WithKeyLocks(context.Background(), lockKeys, registerIdentityLockTimeout, registerIdentityLockTTL, func() error {
+		return bindOAuthIdentityToUserLocked(user, provider, providerUserID)
+	})
+}
+
+func bindOAuthIdentityToUserLocked(user *model.User, provider oauth.Provider, providerUserID string) error {
 	if customBindingProvider, ok := provider.(oauth.CustomBindingProvider); ok {
 		return model.UpdateUserOAuthBinding(user.Id, customBindingProvider.GetProviderId(), providerUserID)
 	}
@@ -994,6 +1079,10 @@ func handleOAuthUserError(c *gin.Context, err error) {
 	case *OAuthRegistrationDisabledError, *OAuthAutoRegisterDisabledError:
 		common.ApiErrorI18n(c, i18n.MsgUserRegisterDisabled)
 	default:
+		if errors.Is(err, common.ErrKeyLockTimeout) {
+			common.ApiErrorMsg(c, "该身份正在完成登录或绑定，请稍后重试")
+			return
+		}
 		common.ApiError(c, err)
 	}
 }

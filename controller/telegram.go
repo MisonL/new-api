@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"sort"
@@ -118,26 +119,31 @@ func TelegramBind(c *gin.Context) {
 		})
 		return
 	}
-	if model.IsTelegramIdAlreadyTaken(telegramId) {
+	// telegram_id 只有普通索引：两个会话并发绑定同一 Telegram 时，双方都
+	// 读到「未占用」再各自整行 Update，同一身份落进两个账户，之后用该
+	// Telegram 登录时 First 查询任意选边就是接管面。查重与写入放进与密码
+	// 注册同一把身份键锁；会话解析放进锁内，保证「检查-写入」原子。
+	user, sessionErr := getSessionUser(c)
+	if sessionErr != nil {
 		c.JSON(200, gin.H{
-			"message": "该 Telegram 账户已被绑定",
+			"message": sessionErr.Error(),
 			"success": false,
 		})
 		return
 	}
-
-	user, err := getSessionUser(c)
-	if err != nil {
+	// telegram_id 只有普通索引：两个会话并发绑定同一 Telegram 时，双方都
+	// 读到「未占用」再各自整行 Update，同一身份落进两个账户，之后经该
+	// Telegram 登录时 First 查询任意选边就是接管面。查重与写进放进同一把
+	// 身份键锁，与密码注册同机制。
+	if err := bindTelegramIdentity(c.Request.Context(), user, telegramId); err != nil {
+		message := err.Error()
+		if errors.Is(err, errOAuthIdentityAlreadyTaken) {
+			message = "该 Telegram 账户已被绑定"
+		} else if errors.Is(err, common.ErrKeyLockTimeout) {
+			message = "该身份正在完成登录或绑定，请稍后重试"
+		}
 		c.JSON(200, gin.H{
-			"message": err.Error(),
-			"success": false,
-		})
-		return
-	}
-	user.TelegramId = telegramId
-	if err := user.Update(false); err != nil {
-		c.JSON(200, gin.H{
-			"message": err.Error(),
+			"message": message,
 			"success": false,
 		})
 		return
@@ -203,6 +209,20 @@ func TelegramLogin(c *gin.Context) {
 		return
 	}
 	setupLogin(&user, c)
+}
+
+// bindTelegramIdentity 在身份键锁内完成「查重 -> 写入」，两个会话并发绑
+// 定同一 Telegram 时后者显式失败。
+func bindTelegramIdentity(ctx context.Context, user *model.User, telegramId string) error {
+	return common.WithKeyLocks(ctx,
+		[]string{"oauth:identity:telegram:" + strings.TrimSpace(telegramId)},
+		registerIdentityLockTimeout, registerIdentityLockTTL, func() error {
+			if model.IsTelegramIdAlreadyTaken(telegramId) {
+				return errOAuthIdentityAlreadyTaken
+			}
+			user.TelegramId = telegramId
+			return user.Update(false)
+		})
 }
 
 func checkTelegramAuthorization(params map[string][]string, token string) bool {
