@@ -1465,3 +1465,74 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 |容器健康 | `healthy`，`RestartCount=0` |
 | `/api/status` | HTTP 200 |
 |迁移日志 | `database migration finished: main in 7.777s`、`main-log-cleanup in 3ms`，无 panic/fatal |
+
+## 25. 第二十三轮（2026-11-22）
+
+本轮起点 `e354a76b3`，把第 24.4 节「codex 复核确认未修」与 agents 清单剩余项全部收口：10 个修复提交，每条独立探针与反向验证。
+
+### 25.1 本轮修复（按提交顺序）
+
+| 提交 | 内容 |
+| --- | --- |
+| `9ef6b5277` | 待支付订阅订单冻结套餐快照（codex#3）：`SubscriptionOrder` 新增可空 `plan_snapshot` 列，`Insert()` 下单瞬间序列化套餐；`CompleteSubscriptionOrder` 改读快照。无快照的历史在途订单回退现行套餐，不拒付。探针覆盖「下单后改套餐权益仍按快照」与「legacy 回退」；履约改回 `GetSubscriptionPlanById` 后探针按预期失败。 |
+| `c74371efc` | 额度增量目标行缺失报错（codex#1/#5）：`increase/decreaseUserQuota`、`increase/decreaseTokenQuota`、`updateChannelUsedQuota`、`updateUserBatchDelta` 在 `RowsAffected==0` 且软删除敏感回探确认行不存在时返回 `ErrQuotaTargetMissing`（MySQL 未开 clientFoundRows，同值更新也报 0，必须回探区分）。批量刷盘对缺失目标丢弃增量并落 `LogTypeError` 对账（重入队会永久循环），真实 SQL 错误仍重入队。四条探针，分别去掉守卫/丢弃/日志各自按预期失败。 |
+| `d91e48e7e` | 内置 OAuth 身份认领加键锁（codex#4）：`github_id` 等列只有普通索引，并发首登/绑定都先读「未占用」再各自写入，一个身份落进两个账户。`findOrCreateOAuthUserWithOptions`、`bindOAuthIdentityToCurrentUser`、`bindOAuthIdentityToUser`、微信/Telegram 绑定把「查重→写入」放进 `oauth:identity:<provider>:<id>` 键锁（与密码注册 `registerIdentityLock*` 同机制，Redis 跨实例、无 Redis 进程内互斥）。custom 提供商由 `user_oauth_bindings` 唯一索引兜底不加锁。GitHub 双会话探针与 Telegram/微信各 20 轮 x8 并发探针；绕过任一键锁后探针连续多轮按预期失败。 |
+| `7d3675d3a` | xAI 流跳过 `data:null` 帧：scanner 把 "null" 原样送进回调，`UnmarshalJsonStr` 解指针得 nil 且无错误，`xAIResp.Usage` 解引用 panic，数据协程 recover 后丢帧尾内容、流记 panic 结束。`xAIResp==nil` 跳过该帧。探针在 null 帧后放内容帧断言其仍下发；守卫改 `if false` 后探针抓到 panic。 |
+| `e4eeafca9` | 文心流内 error 帧上抛（agents 中继清单）：协议把 mid-stream 失败放进 200 SSE（`error_code`/`error_msg`），原先只看 Result/is_end，错误被吞成空回复、流以 [DONE] 记成功。与非流式 `baiduHandler` 同一判定，`sr.Stop` 并返回 502。双探针（错误帧上抛 / 健康流照常）。 |
+| `6fff2b7c1` | 任务退款日志只在资金层本次到账时记录（agents 资金清单#4）：原条件 `!walletApplied && err==nil && !tokenApplied` 使重试补做令牌成功时再落一笔同额退款日志，统计翻倍。改为仅 `walletApplied` 记账；注入令牌失败→重试补做探针断言退款日志恰一行。 |
+| `5508c9f66` | 内存通知限流 CAS 化（agents 缓存清单）：`checkMemoryLimit` 的 Load→+1→Store并发互相覆盖，实测 24 路并发放行 6–8 条（上限 5）。改 `CompareAndSwap` 重试循环 + `LoadOrStore` 建条目。探针断言恰好放行 5 条、计数恰 24；恢复裸 Store 后连续 5 轮按预期失败。 |
+| `3244bb8c9` | 前端媒体地址白名单：Suno `audio_url` 直入 `window.open`，`javascript:` 前缀在当前页同源执行脚本。新增 `src/lib/safe-url.ts` 的 `toMediaUrl`（只放行 http(s)，拒绝 javascript:/data:/blob:/file:/userinfo），弹窗三个出口全部过滤。bun test 两条用例。 |
+| `49a3a6059` | Playground 流式请求卸载清理：`useStreamRequest` 无 unmount cleanup，路由切走后 SSE 挂断不断、回调继续写已卸载组件。加卸载 effect close 并置空。运行时卸载行为本工具链无法探针化，以 typecheck/lint/build 收口。 |
+| `faa97bde4` | 401 清空 React Query 缓存：会话过期走 SPA 跳转不重载页面，缓存里留着上一个用户的额度/令牌/日志查询结果，下一个登录用户在 staleTime 内直接读到。`QueryCache.onError` 与 `sessionExpiredHandler` 两条 401 出口都先 `queryClient.clear()`。 |
+
+### 25.2 反向验证汇总
+
+| 探针 | 反向扰动 | 结果 |
+| --- | --- | --- |
+| 订阅快照 | 履约改回读现行套餐 | 权益额度断言失败 |
+| 目标行缺失（4 条） | 逐个去掉守卫 / 丢弃 / 对账日志 | 对应探针失败，其余不受影响 |
+| OAuth 键锁（GitHub+Telegram+微信） | 三入口分别绕过锁 | Telegram/微信 20 轮 x8 并发5/5 轮失败（双认领）；GitHub 双会话失败 |
+| xAI null 帧 | 守卫改 `if false` | panic: invalid memory address被探针捕获 |
+| 文心错误帧 | 守卫改 `if false` | apiErr 为 nil，探针失败 |
+| 退款日志 | 记账条件改恒真 | 两笔退款日志，探针失败 |
+| 通知限流 | CAS 恢复裸 Store | 放行 6–8 条，连续 5轮失败 |
+
+### 25.3 复核后确认无需改动（agents/codex 清单中不成立或已有兜底的条目）
+
+- 「2FA 备用码无限次尝试」不成立：`ValidateBackupCodeAndUpdateUsage` 失败递增 `FailedAttempts` 并触发 `LockedUntil` 锁定（`model/twofa.go:335`），登录侧另有 `twoFAAttemptLimiter` 每用户 5 次/15 分钟（`controller/twofa_attempt_limit.go`）。
+- 「按次计费价格溢出未饱和」不成立：主链路 `service/text_quota.go:454` 已经 `SafeQuotaIntFromDecimal` 饱和到 MaxInt64。
+- 「通知凭据写入 localStorage」已由 `sanitizeUserForStorage` 剔除 `webhook_secret/gotify_token/bark_url/webhook_url/gotify_token` 五字段（`src/stores/auth-store.ts:51`）。
+- 「管理员负额度覆盖」不是缺陷：后端 `add/subtract/override` 三态中 override 是显式设置任意值的管理操作（配 LogTypeManage 审计），add/subtract 已有 `<=0` 拒绝。
+- 「PaLM 客户端断开数据竞争」：正常退出路径都有 channel 收发同步边（happens-before成立）；构造断开探针在 `-race` 下未复现，判为不成立，未改。
+- 「登出不吊销」：登出走 `window.location.reload`，React 状态与在途请求随页面重载销毁；跨标签页吊销属 SessionEpoch 语义（改密已覆盖），维持原设计。
+- 「/api/setup 多副本竞态」：并发双建行被 `users.username` 唯一索引拒绝，第二实例返回创建失败；不存在两个 root。残余只是失败方需重试，属可用性而非安全问题。
+
+### 25.4 仍确认未修（需要更大设计决策，维持第 24.4 节结论）
+
+- 订阅跨周期退款秒级时间戳边界（codex#7）：同一秒内预扣/重置无法排序，需要亚秒列或周期序号。
+- Reserve 补充预扣资金走叠加型增量而非幂等键：语义与 Refund 注释一致（「重试的是同一个叠加型增量」），改造需要把订阅扣减纳入统一去重账本。
+- 登录 CSRF / 登录仅按 IP 限流 / 时序枚举：需要来源校验与按用户限频的产品级方案，第 23.4 节已记录。
+
+### 25.5 验证记录（2026-11-22）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go build ./...` | 退出码 0 |
+| `go vet ./model ./common ./controller ./middleware ./router ./relay ./relay/common ./relay/helper ./relay/channel/baidu ./relay/channel/xai ./service ./oauth` | 退出码 0 |
+| `go test ./model ./service ./controller ./middleware ./router ./relay ./relay/common ./relay/helper ./relay/channel/baidu ./relay/channel/xai ./oauth ./common -count=1` | 全部 ok（model 19.4s、service 29.3s、controller 23.1s、relay/helper 23.5s、oauth 5.7s） |
+| `go test ./service -race -run TestCheckNotificationLimitMemory...` | ok（3 轮） |
+| `bun test src/lib/safe-url.test.ts` | 2 pass 0 fail |
+| `bun run typecheck` / `bun run lint` / `bun run build` | 退出码 0；lint 0 errors、22 条既有 warning（均不在本轮改动文件） |
+
+### 25.6 隔离开发环境重建（2026-11-2215:06）
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `faa97bde443fb01b7acbf39864621b1c4ce78c39`，工作区仅剩其他会话的未跟踪 `setting/sensitive_test.go` |
+| 镜像 | 直接 `docker build`，`VCS_REF` 显式取 `git rev-parse HEAD`；`GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`，构建阶段经 `host.docker.internal:7890` 代理 |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api` |
+| `--build-info` | `commit=faa97bde443fb01b7acbf39864621b1c4ce78c39`、`date=2026-11-22T07:03:03Z`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 2.729s`、`main-log-cleanup in 3ms`，无 panic/fatal |
+| 新列核对 | PG `information_schema` 确认 `subscription_orders.plan_snapshot` 已建立（`9ef6b5277` 的 gorm AutoMigrate 纯加列路径） |
