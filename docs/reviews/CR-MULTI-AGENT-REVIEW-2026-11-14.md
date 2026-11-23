@@ -1536,3 +1536,77 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | `/api/status` | HTTP 200 |
 | 迁移日志 | `database migration finished: main in 2.729s`、`main-log-cleanup in 3ms`，无 panic/fatal |
 | 新列核对 | PG `information_schema` 确认 `subscription_orders.plan_snapshot` 已建立（`9ef6b5277` 的 gorm AutoMigrate 纯加列路径） |
+
+## 26. 第二十四轮：第 25.4 节三项未修收口 + 真实方言探针（2026-11-22/23）
+
+本轮起点 `faa97bde4`（第 25 轮最终提交），把 25.4 节「仍确认未修」的三项全部落地，并补上此前只覆盖 SQLite + miniredis 语义边界的真实 MySQL/PostgreSQL/Redis 方言探针。4 个提交，每条独立探针与反向验证。
+
+### 26.1 本轮修复（按提交顺序）
+
+| 提交 | 内容 |
+| --- | --- |
+| `6a78064c6` | 订阅周期序号（25.4 第 1 项）：`UserSubscription` 新增 `reset_seq`，每次周期重置在行锁事务内自增；`SubscriptionPreConsumeRecord` 新增可空 `reset_seq`，预扣瞬间冻结当时序号。跨周期判定从 `sub.last_reset_time > record.created_at` 改为「记录有序号则比序号、无序号（迁移前历史行）回退秒级时间戳」（`subscriptionResetAfterPreConsume`），同一秒内先预扣还是先重置可判。三处判定（退款、结算、幂等账本）统一走该函数；`lockSubscriptionLastResetTime` 扩为 `lockSubscriptionResetState`（同锁读 `last_reset_time`+`reset_seq`）。`model/main.go` AutoMigrate 后幂等回填 `reset_seq=1 WHERE reset_seq=0`，保证 NULL 只表示迁移前记录。新建订阅序号从 1 起。 |
+| `d70cf52b1` | 登录加固（25.4 第 3 项）：(a) 按用户名失败限速，进程内 tracker 5 次/15 分钟冷却，键做小写+trim 归一，冷却期返回与密码错误同文案，成功清零；(b) 用户不存在分支补付一次 bcrypt 伪哈希比较（`dummyPasswordHash` 进程内生成一次），使「用户名不存在」与「密码错误」耗时差小于半次哈希，时序枚举探针用本机标定哈希代价做相对断言；(c) Origin 同站校验：空 Origin 放行，同源或双方 loopback（开发跨端口）放行，`tauri.localhost` 放行，其余 Origin 或 `Sec-Fetch-Site: cross-site` 拒绝跨站登录。 |
+| `024095e84` | Reserve 幂等账本（25.4 第 2 项）：订阅补充预扣与回滚、退款腿全部纳入 `QuotaRefundRecord` 去重账本（component 命名 `reserve:<target>` / `reserve-rollback:<target>` / `reserve-fill:<expected>` / `extra-refund:<n>` / `pending-rollback:<n>`，键用 `BillingAttemptKey` 而非 RequestId）。新增 `ApplyTokenQuotaDeltaGuardedOnce`（去重记录与带 `remain_quota >= delta` 守卫的扣减同事务，不足则 `ErrTokenQuotaInsufficient` 回滚去重行）与 `SubscriptionReserveAppliedTotal`/`TokenReserveAppliedTotal`（账本净额 SUM）。`Reserve` 前先 `alignReserveLedgerLocked` 追平：以两侧账本净额最大值重算基线，缺额用 `reserve-fill:<expected>` 幂等补齐，只拉平不推高；lost-ack 重试同目标不双扣。同时修复 `Refund` 用 RequestId 查预扣记录导致跨周期守卫失效的真实缺陷（应使用 attempt key）。 |
+| `0e76cc38c` | 真实方言/跨实例探针：`model/subscription_reset_seq_dialect_test.go`（MySQL/PG 门控，各含 freeze/same_second/legacy_null/ledger 四个子验证 + `nextDialectSeq` 原子序号夹具）；`common/key_lock_real_redis_test.go`（真实 Redis DB15，双连接 `WithKeyLock` 互斥、超时 `ErrKeyLockTimeout` 不执行 fn、TTL 崩溃释放）。无对应 DSN/地址环境变量时 `t.Skip`，CI 与常规回归不受影响。 |
+
+### 26.2 反向验证汇总
+
+| 探针 | 反向扰动 | 结果 |
+| --- | --- | --- |
+| 同秒预扣先于重置判跨周期 / 同秒重置先于预扣照常退款 / NULL 回退时间戳（`model/subscription_reset_seq_test.go` 3 条） | 判定改回纯时间戳比较 | 3 条同秒探针按预期失败 |
+| 预扣内联重置冻结新序号 | 去掉重置事务内 `sub.ResetSeq++` | 冻结探针按预期失败 |
+| 同周期退款不误判跨周期 | 序号比较从 `>` 放宽为 `>=` | 同周期探针按预期失败 |
+| 回填幂等且不覆盖更高序号 | （初版 GORM `First` 带非零主键并入条件即已暴露，改独立变量后 GREEN） | — |
+| Reserve lost-ack 同目标不双扣（订阅+令牌两腿） | 撤掉账本去重（P1） | 双扣探针按预期失败 |
+| Reserve 扩大目标只补差额 / 仅订阅账本已提交时补齐令牌腿 | 撤掉追平层（P2）；P1+P2、P1+P2+P3 组合扰动 | 对应探针各自按预期失败，两层防护均有独立探针捕获 |
+| Refund 跨周期守卫用 attempt key | 撤掉 attempt key 改用 RequestId（P3，即修复前行为） | `TestBillingSessionRefundUsesAttemptKeyForCrossPeriodGuard` actual 50 vs expected 100 按预期失败 |
+| 登录按用户名冷却与自动解锁 | 去掉 `Allow` 拦截 | 冷却期第 6 次尝试探针按预期失败 |
+|登录跨站拒绝 | 去掉 Origin/Sec-Fetch-Site 校验 | 跨站探针按预期失败；同站与 loopback 跨端口仍放行 |
+| 不存在用户付哈希代价 | 去掉 `dummyPasswordHash` 比较 | 时序探针 RED（493µs vs 241ms，差大于半次哈希） |
+
+### 26.3 真实环境覆盖与门控
+
+| 依赖 | 实例 | 门控变量 | 结果 |
+| --- | --- | --- | --- |
+| MySQL 8.4 | 一次性容器 `new-api-mysql-test-20261122`（127.0.0.1:13401，root，库 `newapi_test`） | `NEW_API_TEST_MYSQL_DSN` | `TestSubscriptionResetSeqDialectOnMySQL` 4 子验证 PASS；用毕容器与卷已删除 |
+| PostgreSQL | 隔离开发实例（127.0.0.1:5433，库 `newapi_test_pg1`） | `NEW_API_POSTGRES_TEST_DSN` | `TestSubscriptionResetSeqDialectOnPostgres` PASS。注意 DSN 必须 key=value 形式；URL 形式会被既有夹具把 `search_path` options 拼坏，报 `unrecognized configuration parameter "+search_path"` |
+| Redis | 隔离开发实例（127.0.0.1:6380，DB 15） | `NEW_API_REDIS_TEST_ADDR` | 跨连接互斥与 TTL 崩溃释放 2 条 PASS |
+
+一次整包 PG 运行曾在机器高负载下挂起 600s，逐条与重跑整套均 PASS，判为负载偶发，非探针缺陷。
+
+### 26.4 前端运行时探针未取得有效证据（如实记录）
+
+第 25 轮两项前端修复（`49a3a6059` Playground 卸载关 SSE、`faa97bde4` 401 清 React Query 缓存）本轮尝试用一次性后端（web/default 生产构建直服）+ SSE 桩上游做运行时取证，结论是**两条探针都无效，维持 §25 的「构建面收口」口径不变**：
+
+- Probe A（401 清缓存）：报告 `A_sees_own_key=false`（`/keys` 表在挂载后 600ms 读取，早于行渲染，前提断言即未成立）；且 B 登录进 `/keys` 的时刻 `elapsedAtBLogin=25457ms`，已远超 10s staleTime——「B 看不到 A 的行」在此刻天然成立，既不能证明缓存被 401 清空，也不能证明失效。同文档标记与 401 跳转两项为 true。
+- Probe B（卸载关 SSE）：桩上游 `totalRequests` 全程停在 3（早先 curl 遗留）、`activeStreams` 始终 0——Playground 根本没有发出流式请求（模型选择未指向桩渠道），无任何有效证据。
+
+诊断（供后续补取证）：A 需把表可见等待延到渲染后并先断言 A 自己的行存在，且 B 的读取必须落在 A 挂载后 10s 内；B 需在挂载 `/playground` 前把 `playground_config`（model/group/stream）钉进 localStorage。宿主机长期高负载（load 峰值 >500）导致导航与渲染时序不稳定，是本轮取证失败的直接环境因素。
+
+### 26.5 验证记录（2026-11-23）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go build ./...` | 退出码 0（HEAD `0e76cc38c`） |
+| `go vet ./model ./common ./controller ./middleware ./router ./relay ./relay/common ./relay/helper ./relay/channel/baidu ./relay/channel/xai ./service ./oauth` | 退出码 0 |
+| `go test ./model ./service ./controller ./middleware ./router ./relay ./relay/common ./relay/helper ./relay/channel/baidu ./relay/channel/xai ./oauth ./common -count=1` | 12 包全部 ok（model 21.8s、service 40.0s、controller 33.2s、relay/helper 23.7s、oauth 6.1s）；首轮 `model` 失败为时序探针自身不稳，修正过程见下 |
+| `NEW_API_POSTGRES_TEST_DSN='host=127.0.0.1 port=5433 ...' go test ./model -run TestSubscriptionResetSeqDialectOnPostgres -v` | PASS，4 子验证（freeze/same_second/legacy_null/ledger），57.1s |
+| `NEW_API_REDIS_TEST_ADDR=127.0.0.1:6380 go test ./common -run TestWithKeyLock -v` | PASS，含跨连接互斥与 TTL 崩溃释放两条真实 Redis 探针 |
+| 时序探针反向验证 | 撤掉伪哈希比较后 `minMissing 241.8µs vs minWrong 76.3ms`（约 315 倍差），探针 RED；恢复后 15 轮连跑全绿 |
+
+时序探针（`TestValidateAndFillMissingUserPaysHashCost`）在首轮全量回归中失败，根因是探针自身在高负载下不稳：最初用均值 + 本机标定绝对基准，标定值在 76ms 到 260ms 间波动，均值被调度毛刺系统性抬高。修正为「两分支各 9 轮样本取最小值直接对比、双向十倍阈值」，并预热 `dummyPasswordHash` 的一次性生成。真实缺陷（缺失分支不付哈希）的差距是 2-3 个数量级，十倍阈值给出 10-40 倍余量；修正后 15 轮连跑无失败。这是探针质量修正，不涉及生产逻辑。
+
+### 26.6 隔离开发环境重建（2026-11-23 16:31）
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建时 HEAD | `0e76cc38cb8b4d45c424f1c93f15c7f2a62bc526`，工作区仅有本轮文档与探针修正待提交 |
+| 镜像 | `docker build`，`VCS_REF` 显式取 HEAD，`GOPROXY=https://goproxy.cn,...`，构建阶段经 `host.docker.internal:7890`；退出码 0，镜像 `new-api-local:dev`（manifest `sha256:50b6543a…`） |
+| 容器重建 | `docker compose -f deploy/compose/dev-isolated.yml --env-file deploy/env/dev-isolated.env up -d --no-deps --force-recreate new-api`；PG/Redis 复用未动 |
+| `--build-info` | `version=v1.1.0`、`commit=0e76cc38cb8b4d45c424f1c93f15c7f2a62bc526`、`date=2026-11-23T08:02:05Z`，与 HEAD 一致 |
+| 容器健康 | `healthy`，`RestartCount=0` |
+| `/api/status` | HTTP 200 |
+| 迁移日志 | `database migration finished: main in 15.101s`、`main-log-cleanup in 5ms`，无 panic/fatal |
+| 新列核对 | PG `information_schema`：`user_subscriptions.reset_seq` NOT NULL、`subscription_pre_consume_records.reset_seq` 可空，与「新订阅有序号、历史预扣记录 NULL」的设计一致 |
+
