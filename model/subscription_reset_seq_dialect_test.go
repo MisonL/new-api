@@ -191,8 +191,16 @@ func verifyDialectReserveLedgerDedup(t *testing.T) {
 func TestSubscriptionResetSeqDialectOnMySQL(t *testing.T) {
 	db := openSubscriptionMySQLDB(t)
 	require.NoError(t, db.AutoMigrate(&QuotaRefundRecord{}))
+	// 方言标记是进程级全局：不还原会让后续 model 测试继续按 MySQL 方言
+	// 拼 SQL，得到的通过或失败都不属于它们自己。
+	previousSQLite := common.UsingSQLite
+	previousMySQL := common.UsingMySQL
+	previousPostgreSQL := common.UsingPostgreSQL
 	t.Cleanup(func() {
 		_ = db.Exec("DROP TABLE IF EXISTS quota_refund_records").Error
+		common.UsingSQLite = previousSQLite
+		common.UsingMySQL = previousMySQL
+		common.UsingPostgreSQL = previousPostgreSQL
 	})
 	common.UsingSQLite = false
 	common.UsingMySQL = true

@@ -17,7 +17,9 @@ func openIsolatedRedis(t *testing.T) *redis.Client {
 	if addr == "" {
 		skipWithoutDSN(t, []string{"NEW_API_REDIS_TEST_ADDR"}, "三库语义未覆盖，本机无真实数据库")
 	}
-	client := redis.NewClient(&redis.Options{Addr: addr, Password: pass, DB: 15})
+	// 用 DB 14 而不是 15：common 包的真实 Redis 探针会整库清 DB 15，go test
+	// 默认并行跑包，共用同一个库会互相清空对方的数据。
+	client := redis.NewClient(&redis.Options{Addr: addr, Password: pass, DB: 14})
 	require.NoError(t, client.FlushDB(client.Context()).Err())
 	return client
 }
