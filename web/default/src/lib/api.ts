@@ -119,9 +119,12 @@ api.interceptors.response.use(
   },
   (error) => {
     const skip = error?.config?.skipErrorHandler
+    // 中继请求（/pg/chat/completions 等）的 401 来自上游渠道，不是本地会话
+    // 过期：调用方用 skipAuthReset 标记，避免把正常用户踢回登录页。
+    const skipAuthReset = error?.config?.skipAuthReset === true
     const status = error?.response?.status
 
-    if (status === 401) {
+    if (status === 401 && !skipAuthReset) {
       try {
         useAuthStore.getState().auth.reset()
       } catch (resetError) {

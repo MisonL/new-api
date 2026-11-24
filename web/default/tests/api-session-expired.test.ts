@@ -95,4 +95,70 @@ describe('api 401 session reset handling', () => {
     expect(toastError).toHaveBeenCalledWith('Session expired!')
     expect(consoleError).toHaveBeenCalled()
   })
+
+  // 中继请求的上游 401 是「渠道 key 失效」，不是本地会话过期：把会话和缓存
+  // 一起清掉会把正常登录的用户踢回登录页。调用方用 skipAuthReset 标记中继请求。
+  test('relay 401 marked skipAuthReset does not end the local session', async () => {
+    const { setSessionExpiredHandler } = await import('../src/lib/api')
+    let resetCalls = 0
+    let expiredCalls = 0
+    setSessionExpiredHandler(() => {
+      expiredCalls++
+    })
+    useAuthStore.setState((state) => ({
+      ...state,
+      auth: {
+        ...state.auth,
+        reset: () => {
+          resetCalls++
+        },
+      },
+    }))
+    const relayAdapter: AxiosAdapter = (config) =>
+      Promise.reject({
+        config,
+        response: {
+          status: 401,
+          data: { error: { message: 'invalid api key', type: 'invalid_request_error' } },
+        },
+      })
+
+    await expect(
+      api.post(
+        '/pg/chat/completions',
+        {},
+        { adapter: relayAdapter, skipAuthReset: true } as Record<string, unknown>
+      )
+    ).rejects.toBeTruthy()
+
+    expect(resetCalls).toBe(0)
+    expect(expiredCalls).toBe(0)
+    setSessionExpiredHandler(null)
+  })
+
+  test('gateway 401 still ends the session', async () => {
+    const { setSessionExpiredHandler } = await import('../src/lib/api')
+    let resetCalls = 0
+    let expiredCalls = 0
+    setSessionExpiredHandler(() => {
+      expiredCalls++
+    })
+    useAuthStore.setState((state) => ({
+      ...state,
+      auth: {
+        ...state.auth,
+        reset: () => {
+          resetCalls++
+        },
+      },
+    }))
+
+    await expect(
+      api.get('/api/user/self', { adapter: failing401Adapter() })
+    ).rejects.toBeTruthy()
+
+    expect(resetCalls).toBe(1)
+    expect(expiredCalls).toBe(1)
+    setSessionExpiredHandler(null)
+  })
 })
