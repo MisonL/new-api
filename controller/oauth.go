@@ -534,21 +534,27 @@ func findOrCreateOAuthUserLocked(c *gin.Context, provider oauth.Provider, oauthU
 	}
 
 	if options.AllowAutoMergeByEmail {
-		mergedUser, err := findOAuthMergeCandidateByEmail(oauthUser.Email)
-		if err != nil {
-			return nil, err
-		}
-		if mergedUser != nil {
-			if customBindingProvider, ok := provider.(oauth.CustomBindingProvider); ok {
-				if err := ensureUserHasNoCustomProviderBinding(mergedUser.Id, customBindingProvider.GetProviderId()); err != nil {
-					return nil, err
-				}
+		if oauthUser.EmailVerified != nil && !*oauthUser.EmailVerified {
+			// IdP 明确说这个邮箱未验证：把它当成身份凭据合并账户，等于任何
+			// 能在 IdP 侧填进受害者邮箱的人都能接管本地账户。
+			common.SysLog(fmt.Sprintf("[OAuth] skip auto merge by email: provider %s reports email_verified=false", provider.GetName()))
+		} else {
+			mergedUser, err := findOAuthMergeCandidateByEmail(oauthUser.Email)
+			if err != nil {
+				return nil, err
 			}
-			return &oauthUserResolutionResult{
-				User:                 mergedUser,
-				BindAfterStatusCheck: true,
-				EmailMergeTriggered:  true,
-			}, nil
+			if mergedUser != nil {
+				if customBindingProvider, ok := provider.(oauth.CustomBindingProvider); ok {
+					if err := ensureUserHasNoCustomProviderBinding(mergedUser.Id, customBindingProvider.GetProviderId()); err != nil {
+						return nil, err
+					}
+				}
+				return &oauthUserResolutionResult{
+					User:                 mergedUser,
+					BindAfterStatusCheck: true,
+					EmailMergeTriggered:  true,
+				}, nil
+			}
 		}
 	}
 

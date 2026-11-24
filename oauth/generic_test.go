@@ -97,3 +97,34 @@ func TestGenericOAuthGetUserInfoRejectsOversizedBody(t *testing.T) {
 		t.Fatalf("expected an explicit oversize error, got %q", err.Error())
 	}
 }
+
+// userinfo 里的 email_verified 必须原样传到 OAuthUser：自动按邮箱合并账户
+// 依赖这个断言，丢掉它等于把未验证邮箱当身份凭据。
+func TestGenericOAuthGetUserInfoCarriesEmailVerified(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sub":"42","preferred_username":"alice","email":"alice@example.com","email_verified":false}`))
+	}))
+	defer srv.Close()
+
+	provider := NewGenericOAuthProvider(&model.CustomOAuthProvider{
+		Name:             "Generic",
+		Slug:             "generic-email-verified-test",
+		UserInfoEndpoint: srv.URL,
+		UserIdField:      "sub",
+		UsernameField:    "preferred_username",
+		DisplayNameField: "preferred_username",
+		EmailField:       "email",
+	})
+
+	user, err := provider.GetUserInfo(context.Background(), &OAuthToken{AccessToken: "token", TokenType: "Bearer"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if user.EmailVerified == nil {
+		t.Fatal("email_verified=false from the IdP must be carried, not dropped")
+	}
+	if *user.EmailVerified {
+		t.Fatal("expected an explicit unverified email")
+	}
+}

@@ -257,6 +257,7 @@ func (p *JWTDirectProvider) resolveIdentityFromClaimsJSON(claimsJSON []byte) (*J
 			Username:       username,
 			DisplayName:    displayName,
 			Email:          email,
+			EmailVerified:  ParseEmailVerifiedClaim(string(claimsJSON)),
 			Extra: map[string]any{
 				"provider": p.config.Slug,
 			},

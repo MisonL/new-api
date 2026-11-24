@@ -184,6 +184,7 @@ func (p *CASProvider) resolveIdentityFromClaimsJSON(claimsJSON []byte) (*CASIden
 			Username:       username,
 			DisplayName:    displayName,
 			Email:          email,
+			EmailVerified:  ParseEmailVerifiedClaim(string(claimsJSON)),
 			Extra: map[string]any{
 				"provider": p.config.Slug,
 			},

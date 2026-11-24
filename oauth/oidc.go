@@ -38,6 +38,9 @@ type oidcUser struct {
 	Name              string `json:"name"`
 	PreferredUsername string `json:"preferred_username"`
 	Picture           string `json:"picture"`
+	// 用 any 承接：IdP 可能发布尔，也可能发 "true"/"false" 字符串，直接
+	// 声明 *bool 会让非布尔取值把整个 userinfo 解析打挂。
+	EmailVerified any `json:"email_verified"`
 }
 
 func (p *OIDCProvider) GetName() string {
@@ -156,6 +159,7 @@ func (p *OIDCProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*OAu
 		Username:       oidcUser.PreferredUsername,
 		DisplayName:    oidcUser.Name,
 		Email:          oidcUser.Email,
+		EmailVerified:  emailVerifiedFromClaimValue(oidcUser.EmailVerified),
 	}, nil
 }
 
