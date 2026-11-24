@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { SSE } from 'sse.js'
 import { getCommonHeaders } from '@/lib/api'
 import { API_ENDPOINTS, ERROR_MESSAGES } from '../constants'
@@ -10,6 +10,9 @@ import type { ChatCompletionRequest, ChatCompletionChunk } from '../types'
 export function useStreamRequest() {
   const sseSourceRef = useRef<SSE | null>(null)
   const isStreamCompleteRef = useRef(false)
+  // 发送后首个 chunk 之前 ref 的赋值不会触发渲染，禁用态要等下一个状态更新
+  // 才生效；用 state 让「生成中」立即反映到按钮上。
+  const [isStreaming, setIsStreaming] = useState(false)
 
   const sendStreamRequest = useCallback(
     (
@@ -19,6 +22,11 @@ export function useStreamRequest() {
       onError: (error: string, errorCode?: string) => void,
       onRawEvent?: (data: string) => void
     ) => {
+      // 新请求必须关掉在途流：旧引用被覆盖后既不能被 Stop，也不会在卸载时
+      // 关闭，两条上游流会同时往同一条 assistant 消息写内容并各自计费。
+      if (sseSourceRef.current) {
+        sseSourceRef.current.close()
+      }
       const source = new SSE(API_ENDPOINTS.CHAT_COMPLETIONS, {
         headers: getCommonHeaders(),
         method: 'POST',
@@ -26,11 +34,15 @@ export function useStreamRequest() {
       })
 
       sseSourceRef.current = source
+      setIsStreaming(true)
       isStreamCompleteRef.current = false
 
       const closeSource = () => {
         source.close()
-        sseSourceRef.current = null
+        if (sseSourceRef.current === source) {
+          sseSourceRef.current = null
+          setIsStreaming(false)
+        }
       }
 
       const handleError = (errorMessage: string, errorCode?: string) => {
@@ -117,7 +129,10 @@ export function useStreamRequest() {
         // eslint-disable-next-line no-console
         console.error('Failed to start SSE stream:', error)
         onError(ERROR_MESSAGES.STREAM_START_ERROR)
-        sseSourceRef.current = null
+        if (sseSourceRef.current === source) {
+          sseSourceRef.current = null
+          setIsStreaming(false)
+        }
       }
     },
     []
@@ -128,6 +143,7 @@ export function useStreamRequest() {
       sseSourceRef.current.close()
       sseSourceRef.current = null
     }
+    setIsStreaming(false)
   }, [])
 
   // 卸载时（路由切走、组件销毁）必须关掉在途 SSE：连接会一直挂着，
@@ -142,13 +158,9 @@ export function useStreamRequest() {
     }
   }, [])
 
-  // eslint-disable-next-line react-hooks/refs
-  const isStreaming = sseSourceRef.current !== null
-
   return {
     sendStreamRequest,
     stopStream,
-    // eslint-disable-next-line react-hooks/refs
     isStreaming,
   }
 }
