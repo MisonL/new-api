@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -113,4 +114,59 @@ func TestLoginRejectsCrossOrigin(t *testing.T) {
 
 	require.True(t, postLoginViaRouter(t, router, "origin-user", password, "http://api.example", "").Success,
 		"同站来源正常登录")
+}
+
+// 持续更换用户名的失败登录不能把内存无限撑大：tracker 必须有上界，并在
+// 窗口过期后回收条目。
+func TestLoginAttemptTrackerBoundsEntryCount(t *testing.T) {
+	tracker := newLoginAttemptTracker()
+	fixed := time.Unix(1700000000, 0)
+	tracker.now = func() time.Time { return fixed }
+
+	for i := 0; i < loginFailureHardCap*2; i++ {
+		tracker.RecordFailure("user-" + strconv.Itoa(i))
+	}
+	require.LessOrEqual(t, len(tracker.failures), loginFailureHardCap,
+		"一次性用户名的失败记录必须有界")
+
+	// 时间推进超过窗口后，新一次失败触发清理，过期条目全部回收。
+	fixed = fixed.Add(loginFailureWindow + time.Minute)
+	tracker.RecordFailure("user-after-window")
+	require.LessOrEqual(t, len(tracker.failures), 1,
+		"窗口过期后旧条目必须被回收")
+}
+
+// 冷却中的条目不得被容量清理提前丢弃：那会削弱账号级限速。
+func TestLoginAttemptTrackerKeepsBlockedEntries(t *testing.T) {
+	tracker := newLoginAttemptTracker()
+	fixed := time.Unix(1700000000, 0)
+	tracker.now = func() time.Time { return fixed }
+
+	for i := 0; i < loginFailureMax; i++ {
+		tracker.RecordFailure("victim")
+	}
+	require.False(t, tracker.Allow("victim"), "达到上限后必须冷却")
+
+	for i := 0; i < loginFailureMaxEntries*2; i++ {
+		tracker.RecordFailure("flood-" + strconv.Itoa(i))
+	}
+	require.False(t, tracker.Allow("victim"), "冷却中的条目不得被容量清理丢弃")
+}
+
+// 攻击者可以对每个用户名凑满失败次数使其全部进入冷却：这种洪水也必须
+// 有界，否则 map 依然能被撑到无界。
+func TestLoginAttemptTrackerBoundsBlockedFlood(t *testing.T) {
+	tracker := newLoginAttemptTracker()
+	fixed := time.Unix(1700000000, 0)
+	tracker.now = func() time.Time { return fixed }
+
+	names := loginFailureHardCap + 5000
+	for i := 0; i < names; i++ {
+		name := "blocked-" + strconv.Itoa(i)
+		for j := 0; j < loginFailureMax; j++ {
+			tracker.RecordFailure(name)
+		}
+	}
+	require.LessOrEqual(t, len(tracker.failures), loginFailureHardCap,
+		"全部处于冷却的洪水同样必须有界")
 }

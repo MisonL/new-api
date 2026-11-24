@@ -3,6 +3,7 @@ package controller
 import (
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,18 @@ const (
 	// loginFailureWindow 是失败计数窗与触发上限后的冷却时长：账号级锁定
 	// 抬高尝试成本，但到点自动解锁，正常用户敲错密码不会被永久封号。
 	loginFailureWindow = 15 * time.Minute
+	// loginFailureMaxEntries 是 tracker 的容量上限。每次失败都会写入一个
+	// 以用户名为键的条目，且只会在这个用户名再次出现时清理；不设上限时，
+	// 持续更换用户名的撞库请求会让 map 无限增长直到进程内存耗尽。超过
+	// 上限时先按窗口清理过期条目，仍然超限就丢弃最旧的计数（代价是那批
+	// 用户名暂时重新允许尝试，比内存耗尽更可取）。
+	loginFailureMaxEntries = 10000
+	// loginFailureSweepSlack 是触发清理前允许的溢出量。达到上限后每次写入
+	// 都做全量清理会让持续攻击变成锁内 O(n log n) 的 CPU 消耗；留一段余量
+	// 让清理摊薄到多次写入上，代价只是短暂超出上限。
+	loginFailureSweepSlack = loginFailureMaxEntries / 4
+	// loginFailureHardCap 是条目数的实际上界。
+	loginFailureHardCap = loginFailureMaxEntries + loginFailureSweepSlack
 )
 
 type loginAttemptRecord struct {
@@ -35,6 +48,7 @@ type loginAttemptTracker struct {
 	mu       sync.Mutex
 	now      func() time.Time
 	failures map[string]loginAttemptRecord
+	lastGC   time.Time
 }
 
 var loginAttempts = newLoginAttemptTracker()
@@ -88,6 +102,49 @@ func (t *loginAttemptTracker) RecordFailure(key string) {
 		rec.blockedUntil = now.Add(loginFailureWindow)
 	}
 	t.failures[key] = rec
+	if len(t.failures) > loginFailureHardCap || now.Sub(t.lastGC) >= loginFailureWindow {
+		t.sweepLocked(now)
+	}
+}
+
+// sweepLocked 清理过期条目，并在仍然超限时丢弃窗口最早的条目。调用方持锁。
+func (t *loginAttemptTracker) sweepLocked(now time.Time) {
+	t.lastGC = now
+	for key, rec := range t.failures {
+		// 仍在冷却中的条目不能因过期清理而删：提前解锁会削弱账号级限速。
+		if now.Before(rec.blockedUntil) {
+			continue
+		}
+		if now.Sub(rec.windowAt) >= loginFailureWindow {
+			delete(t.failures, key)
+		}
+	}
+	if len(t.failures) <= loginFailureMaxEntries {
+		return
+	}
+	// 仍然超限：优先按 windowAt 从旧到新丢弃未冷却的条目；连未冷却的都
+	// 不够时才动冷却中的条目，否则持续更换用户名（每个都凑满失败次数进入
+	// 冷却）仍能把 map 撑到无界。被删的用户名会重新允许尝试，内存有界优先。
+	type entry struct {
+		key     string
+		at      time.Time
+		blocked bool
+	}
+	candidates := make([]entry, 0, len(t.failures))
+	for key, rec := range t.failures {
+		candidates = append(candidates, entry{key: key, at: rec.windowAt, blocked: now.Before(rec.blockedUntil)})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].blocked != candidates[j].blocked {
+			return !candidates[i].blocked
+		}
+		return candidates[i].at.Before(candidates[j].at)
+	})
+	excess := len(t.failures) - loginFailureMaxEntries
+	for i := 0; i < len(candidates) && excess > 0; i++ {
+		delete(t.failures, candidates[i].key)
+		excess--
+	}
 }
 
 // Clear 在密码校验通过后复位该用户名的计数。
