@@ -20,6 +20,12 @@ func sessionConsumedKey(challenge string) string {
 	return "passkey_consumed:" + challenge
 }
 
+// SessionConsumedMarkerKey 暴露已消费标记的 session 键，供调用方把它与
+// PasskeyReady 等标记写进同一次 session.Save。
+func SessionConsumedMarkerKey(challenge string) string {
+	return sessionConsumedKey(challenge)
+}
+
 // MarkSessionChallengeConsumed 在完成验证成功后把该挑战标记为已消费。
 func MarkSessionChallengeConsumed(c *gin.Context, challenge string) error {
 	if challenge == "" || c == nil {

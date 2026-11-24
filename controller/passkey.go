@@ -562,6 +562,12 @@ func PasskeyVerifyFinish(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// 与第一因素登录同一判据：已经成功完成过的挑战不能再用来刷新安全验证
+	// 窗口。cookie store 的挑战由客户端持有，截获的旧 Cookie 里它仍完整。
+	if passkeysvc.SessionChallengeConsumed(c, sessionData.Challenge) {
+		common.ApiErrorMsg(c, "该 Passkey 挑战已被使用，请重新发起验证")
+		return
+	}
 
 	waUser := passkeysvc.NewWebAuthnUser(user, credential)
 	// FinishLogin 返回的凭证带着本次认证更新后的 SignCount / CloneWarning。
@@ -591,6 +597,8 @@ func PasskeyVerifyFinish(c *gin.Context) {
 	}
 
 	session := sessions.Default(c)
+	// 验证成功即标记该挑战已消费：后续重放会在上面的检查处被拒绝。
+	session.Set(passkeysvc.SessionConsumedMarkerKey(sessionData.Challenge), common.GetTimestamp())
 	// Mark passkey as ready; /api/verify will convert this into the final secure verification session.
 	session.Set(PasskeyReadySessionKey, time.Now().Unix())
 	session.Delete(SecureVerificationSessionKey)
