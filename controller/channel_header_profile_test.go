@@ -55,7 +55,9 @@ func setupChannelControllerTestDB(t *testing.T) *gorm.DB {
 	model.DB = db
 	model.LOG_DB = db
 
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.User{}))
+	// QuotaRefundRecord 是计费会话的预留账本：Settle/Refund 会读写它，所有
+	// 走真实结算路径的控制器测试都需要这张表。
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.User{}, &model.QuotaRefundRecord{}))
 
 	t.Cleanup(func() {
 		common.UsingSQLite = previousUsingSQLite

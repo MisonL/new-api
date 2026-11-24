@@ -28,50 +28,78 @@ const billingReserveScope = "billing-reserve"
 type BillingSession struct {
 	relayInfo        *relaycommon.RelayInfo
 	funding          FundingSource
-	preConsumedQuota int  // 实际预扣额度（信任用户可能为 0）
-	tokenConsumed    int  // 令牌额度实际扣减量
-	extraReserved    int  // 发送前补充预扣的额度（订阅退款时需要单独回滚）
-	trusted          bool // 是否命中信任额度旁路
-	fundingSettled   bool // funding.Settle 已成功，资金来源已提交
-	// 补充预扣的经费来源扣款已完成、但随后的令牌预扣失败或回滚失败时置位。
-	// 这笔钱不在 preConsumedQuota / tokenConsumed 里，NeedsRefund 原先看不到它，
-	// 请求被拒后钱包会少一笔额度且不会退还。
-	pendingFundingRollback int
-	settled                bool // Settle 全部完成（资金 + 令牌）
-	settledQuota           int  // Settle 落定的实际额度（0 表示整笔预扣已退还）
-	refunded               bool // Refund 已调用
-	mu                     sync.Mutex
+	preConsumedQuota int // 实际预扣额度（信任用户可能为 0）
+	tokenConsumed    int // 令牌额度实际扣减量
+	extraReserved    int // 发送前补充预扣的额度（订阅退款时需要单独回滚）
+	// reserveBase 是初始预扣额度，不随补充预扣变化。补充预扣的账本目标
+	// 一律是 reserveBase + extra；结算与退款把账本净额换算回总预扣时也以
+	// 它为基准，因此会话字段落后不会导致多收或多退。
+	reserveBase    int
+	trusted        bool // 是否命中信任额度旁路
+	fundingSettled bool // funding.Settle 已成功，资金来源已提交
+	settled        bool // Settle 全部完成（资金 + 令牌）
+	settledQuota   int  // Settle 落定的实际额度（0 表示整笔预扣已退还）
+	refunded       bool // Refund 已调用
+	mu             sync.Mutex
 }
 
 // Settle 根据实际消耗额度进行结算。
 // 资金来源和令牌额度分两步提交：若资金来源已提交但令牌调整失败，
 // 会标记 fundingSettled 防止 Refund 对已提交的资金来源执行退款。
+//
+// 结算基线取自预留账本净额而不是会话字段：中途失败的补充预扣（令牌不足
+// 后回滚、回滚 lost-ack、预留 lost-ack）都会改变资金来源实际占用的额度，
+// 而会话字段只在 Reserve 成功返回时推进。按会话字段结算会把同一笔钱再
+// 收一次（回滚失败后会话仍停在旧基线），按账本净额结算则总能收敛到实际
+// 用量。
 func (s *BillingSession) Settle(actualQuota int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.settled {
 		return nil
 	}
-	delta := actualQuota - s.preConsumedQuota
-	if delta == 0 {
-		s.settled = true
-		s.settledQuota = actualQuota
-		return nil
+	if s.refunded {
+		// 预扣已经整笔退还，再结算等于对同一用量重新收一次钱。
+		return fmt.Errorf("billing session already refunded")
 	}
+	fundingNet, err := s.fundingReserveNet()
+	if err != nil {
+		return fmt.Errorf("read funding reserve ledger: %w", err)
+	}
+	tokenNet, err := s.tokenReserveNet()
+	if err != nil {
+		return fmt.Errorf("read token reserve ledger: %w", err)
+	}
+	// 每条腿实际占用的额度 = 初始预扣 + 该腿账本净额。会话字段只在 Reserve
+	// 成功返回时推进，永远不高于实际占用；因此取两者较大值作为已收基线：
+	// 账本更前瞻（lost-ack、回滚失败）时按账本算，账本为空而会话有初始预扣
+	// （手工构造或未经账本的预扣）时按会话字段算。两者在正常路径上相等。
+	fundingTaken := s.reserveBase + int(fundingNet)
+	if s.preConsumedQuota > fundingTaken {
+		fundingTaken = s.preConsumedQuota
+	}
+	tokenTaken := s.reserveBase + int(tokenNet)
+	if s.preConsumedQuota > tokenTaken {
+		tokenTaken = s.preConsumedQuota
+	}
+	delta := actualQuota - fundingTaken
+	tokenDelta := actualQuota - tokenTaken
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
 	if !s.fundingSettled {
-		if err := s.funding.Settle(delta); err != nil {
-			return err
+		if delta != 0 {
+			if err := s.funding.Settle(delta); err != nil {
+				return err
+			}
 		}
 		s.fundingSettled = true
 	}
 	// 2) 调整令牌额度
 	var tokenErr error
-	if !s.relayInfo.IsPlayground {
-		if delta > 0 {
-			tokenErr = model.DecreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, delta)
+	if !s.relayInfo.IsPlayground && tokenDelta != 0 {
+		if tokenDelta > 0 {
+			tokenErr = model.DecreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, tokenDelta)
 		} else {
-			tokenErr = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -delta)
+			tokenErr = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -tokenDelta)
 		}
 		if tokenErr != nil {
 			//资金来源已提交，令牌调整失败只能记录；标记 settled防止 Refund误退
@@ -79,7 +107,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 			// requestId落一条持久化错误日志便于对账：SysError只进 stderr，
 			//进程重启后连这条缺口都查不到。
 			message := fmt.Sprintf("token quota adjust failed after funding settled, token quota now over-credited by %d (userId=%d, tokenId=%d, requestId=%s): %s",
-				delta, s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.RequestId, tokenErr.Error())
+				tokenDelta, s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.RequestId, tokenErr.Error())
 			common.SysError(message)
 			model.RecordLog(s.relayInfo.UserId, model.LogTypeError, message)
 		}
@@ -96,7 +124,17 @@ func (s *BillingSession) Settle(actualQuota int) error {
 // Refund 退还所有预扣费，幂等安全，异步执行。
 func (s *BillingSession) Refund(c *gin.Context) {
 	s.mu.Lock()
-	if s.settled || s.refunded || !s.needsRefundLocked() {
+	if s.settled || s.refunded || s.fundingSettled {
+		s.mu.Unlock()
+		return
+	}
+	// 会话字段看不到「补充预扣已扣、回滚 lost-ack」这类账本净额，是否退款
+	// 必须同时看账本：只在读成功且净额为 0 时才允许早退。
+	ledgerFundingNet, ledgerFundingErr := s.fundingReserveNet()
+	ledgerTokenNet, ledgerTokenErr := s.tokenReserveNet()
+	if !s.needsRefundLocked() &&
+		(ledgerFundingErr != nil || ledgerFundingNet <= 0) &&
+		(ledgerTokenErr != nil || ledgerTokenNet <= 0) {
 		s.mu.Unlock()
 		return
 	}
@@ -113,45 +151,69 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	tokenId := s.relayInfo.TokenId
 	tokenKey := s.relayInfo.TokenKey
 	isPlayground := s.relayInfo.IsPlayground
-	tokenConsumed := s.tokenConsumed
-	extraReserved := s.extraReserved
-	pendingFundingRollback := s.pendingFundingRollback
+	tokenBase := s.reserveBase
+	if tokenBase == 0 && s.preConsumedQuota > 0 {
+		// 与 Settle 相同的回退：手工构造的会话没有经历 preConsume。
+		tokenBase = s.preConsumedQuota
+	}
+	fundingNet, fundingNetErr := ledgerFundingNet, ledgerFundingErr
+	tokenNet, tokenNetErr := ledgerTokenNet, ledgerTokenErr
+	if fundingNetErr != nil {
+		common.SysLog("error reading funding reserve ledger for refund: " + fundingNetErr.Error())
+	}
+	if tokenNetErr != nil {
+		common.SysLog("error reading token reserve ledger for refund: " + tokenNetErr.Error())
+	}
+	userId := s.relayInfo.UserId
 	subscriptionId := s.relayInfo.SubscriptionId
+	if sub, ok := s.funding.(*SubscriptionFunding); ok && sub.subscriptionId > 0 {
+		// 预扣刚完成时 session 就是权威来源；relayInfo 字段可能因失败路径未同步。
+		subscriptionId = sub.subscriptionId
+	}
 	attemptKey := s.billingAttemptKey()
 	funding := s.funding
 
 	gopool.Go(func() {
-		// 1) 退还资金来源
+		// 1) 退还初始预扣
 		if err := funding.Refund(); err != nil {
 			common.SysLog("error refunding billing source: " + err.Error())
-			recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, funding.Source(), s.preConsumedQuota, s.relayInfo.TokenId, err)
+			recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, funding.Source(), tokenBase, s.relayInfo.TokenId, err)
 		}
-		// 补充预扣的退款必须用预扣记录真正的键（BillingAttemptKey）查跨周期
-		// 归属：bootstrap 恢复后 attemptKey 与 RequestId 不同，用 RequestId
-		// 查不到预扣记录，守卫失效，跨周期退款会冲掉新周期用量。退款本身
-		// 也走去重账本，重试不会重复退。
-		if extraReserved > 0 && funding.Source() == BillingSourceSubscription && subscriptionId > 0 {
-			component := fmt.Sprintf("extra-refund:%d", extraReserved)
-			if _, err := model.ApplySubscriptionDeltaOnce(billingReserveScope, attemptKey, component, attemptKey, subscriptionId, -int64(extraReserved), false); err != nil {
-				common.SysLog("error refunding subscription extra reserved quota: " + err.Error())
-				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "subscription_extra", extraReserved, s.relayInfo.TokenId, err)
+		// 2) 补充预扣按账本归零。状态行保存的是净额，重复调用差额为 0；
+		// 回滚已提交但调用方收到错误的场景也不会被多退一次。跨周期守卫由
+		// 账本函数按 attemptKey 判定——bootstrap 恢复后 attemptKey 与
+		// RequestId 不同，用 RequestId 查不到预扣记录会让守卫失效。
+		if fundingNetErr == nil {
+			switch funding.Source() {
+			case BillingSourceSubscription:
+				if subscriptionId > 0 {
+					if _, _, err := model.ApplyReserveSubscriptionToTarget(billingReserveScope, attemptKey, attemptKey, subscriptionId, 0); err != nil {
+						common.SysLog("error refunding subscription extra reserved quota: " + err.Error())
+						recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "subscription_extra", int(fundingNet), s.relayInfo.TokenId, err)
+					}
+				}
+			case BillingSourceWallet:
+				if _, _, err := model.ApplyReserveWalletToTarget(billingReserveScope, attemptKey, userId, 0); err != nil {
+					common.SysLog("error refunding wallet extra reserved quota: " + err.Error())
+					recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "wallet_extra", int(fundingNet), s.relayInfo.TokenId, err)
+				}
 			}
+		} else if s.extraReserved > 0 {
+			// 账本读失败时退回会话字段，宁可多退一次也不静默不退。
+			recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "reserve_ledger_unreadable", s.extraReserved, s.relayInfo.TokenId, fundingNetErr)
 		}
-		// 补充预扣失败时已经落到订阅上的扣款不在预扣记录里：refundWithRetry
-		// 重试的是同一个叠加型增量（不可回滚），这里直接退还，失败则留下
-		// 对账记录。同样用 attemptKey 判定跨周期归属、走去重账本。
-		if pendingFundingRollback > 0 && funding.Source() == BillingSourceSubscription && subscriptionId > 0 {
-			component := fmt.Sprintf("pending-rollback:%d", pendingFundingRollback)
-			if _, err := model.ApplySubscriptionDeltaOnce(billingReserveScope, attemptKey, component, attemptKey, subscriptionId, -int64(pendingFundingRollback), false); err != nil {
-				common.SysLog("error refunding pending subscription funding rollback: " + err.Error())
-				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "subscription_pending_rollback", pendingFundingRollback, s.relayInfo.TokenId, err)
-			}
-		}
-		// 2) 退还令牌额度
-		if tokenConsumed > 0 && !isPlayground {
-			if err := model.IncreaseTokenQuota(tokenId, tokenKey, tokenConsumed); err != nil {
+		// 3) 退还令牌：初始预扣走非幂等退还（失败留对账记录），补充预扣
+		// 按账本归零（幂等）。
+		if tokenBase > 0 && !isPlayground {
+			if err := model.IncreaseTokenQuota(tokenId, tokenKey, tokenBase); err != nil {
 				common.SysLog("error refunding token quota: " + err.Error())
-				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "token", tokenConsumed, s.relayInfo.TokenId, err)
+				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "token", tokenBase, s.relayInfo.TokenId, err)
+			}
+		}
+		if tokenNetErr == nil && tokenNet > 0 && !isPlayground {
+			if _, _, err := model.ApplyReserveTokenToTarget(billingReserveScope, attemptKey, tokenId, tokenKey, 0, false); err != nil {
+				common.SysLog("error refunding token extra reserved quota: " + err.Error())
+				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "token_extra", int(tokenNet), s.relayInfo.TokenId, err)
 			}
 		}
 	})
@@ -166,11 +228,24 @@ func recordRefundFailure(userId int, requestId string, source string, quota int,
 		source, logger.FormatQuota(quota), tokenId, requestId, err.Error()))
 }
 
-// NeedsRefund 返回是否存在需要退还的预扣状态。
+// NeedsRefund 返回是否存在需要退还的预扣状态。除了会话字段，还要看预留
+// 账本净额：补充预扣已扣、回滚 lost-ack 时会话字段看不到这笔额度。
 func (s *BillingSession) NeedsRefund() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.needsRefundLocked()
+	if s.settled || s.refunded || s.fundingSettled {
+		return false
+	}
+	if s.needsRefundLocked() {
+		return true
+	}
+	if net, err := s.fundingReserveNet(); err == nil && net > 0 {
+		return true
+	}
+	if net, err := s.tokenReserveNet(); err == nil && net > 0 {
+		return true
+	}
+	return false
 }
 
 // IsSettled 返回会话是否已按实际用量结算（含 delta 为 0 的直接结算）。
@@ -196,9 +271,6 @@ func (s *BillingSession) needsRefundLocked() bool {
 	if s.tokenConsumed > 0 {
 		return true
 	}
-	if s.pendingFundingRollback > 0 {
-		return true
-	}
 	// 订阅可能在 tokenConsumed=0 时仍预扣了额度
 	if sub, ok := s.funding.(*SubscriptionFunding); ok && sub.preConsumed > 0 {
 		return true
@@ -211,6 +283,9 @@ func (s *BillingSession) GetPreConsumedQuota() int {
 	return s.preConsumedQuota
 }
 
+// Reserve 把两条账本腿推进到目标额度。目标是绝对净额而不是增量：
+// 每条腿的状态行保存「已预留净额」，差额由账本函数在事务内计算并落账。
+// 因此同一目标在 lost-ack 后重试只补差额，在回滚后重试又能重新落账。
 func (s *BillingSession) Reserve(targetQuota int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -219,35 +294,24 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 		return nil
 	}
 
-	delta := targetQuota - s.preConsumedQuota
-	if delta <= 0 {
-		return nil
-	}
-
-	if err := s.alignReserveLedgerLocked(); err != nil {
+	desired := int64(targetQuota - s.reserveBase)
+	previousFunding, _, err := s.reserveFundingToTarget(desired)
+	if err != nil {
 		return err
 	}
-	if targetQuota <= s.preConsumedQuota {
-		return nil
-	}
-	delta = targetQuota - s.preConsumedQuota
-
-	if err := s.reserveFunding(delta, targetQuota); err != nil {
-		return err
-	}
-	if err := s.reserveToken(delta, targetQuota); err != nil {
-		if !s.rollbackFundingReserve(delta, targetQuota) {
-			// 回滚失败时资金方自己的 consumed/preConsumed 仍包含这笔扣款，
-			// funding.Refund 会走同一条非幂等退还路径再试一次；这里也必须让
-			// NeedsRefund 看到它，否则 Refund 直接早退、这笔额度永久损失。
-			s.pendingFundingRollback += delta
+	if _, _, err := s.reserveTokenToTarget(desired); err != nil {
+		if _, _, rbErr := s.reserveFundingToTarget(previousFunding); rbErr != nil {
+			// 回滚失败时账本净额仍是本次预留。结算与退款都以账本净额为准，
+			// 不依赖会话字段，这条预留会在终态被收敛掉，这里只留对账线索。
+			common.SysLog(fmt.Sprintf("error rolling back funding reserve (requestId=%s, target=%d): %s",
+				s.relayInfo.RequestId, previousFunding, rbErr.Error()))
 		}
 		return err
 	}
 
-	s.preConsumedQuota += delta
-	s.tokenConsumed += delta
-	s.extraReserved += delta
+	s.preConsumedQuota = targetQuota
+	s.tokenConsumed = targetQuota
+	s.extraReserved = int(desired)
 	s.syncRelayInfo()
 	return nil
 }
@@ -308,6 +372,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	}
 
 	s.preConsumedQuota = effectiveQuota
+	s.reserveBase = effectiveQuota
 
 	// ---- 同步 RelayInfo 兼容字段 ----
 	s.syncRelayInfo()
@@ -325,130 +390,78 @@ func (s *BillingSession) billingAttemptKey() string {
 	return s.relayInfo.RequestId
 }
 
-// alignReserveLedgerLocked 把会话状态追平到已提交的预留账本。Reserve 的
-// 扣款与账本在同一事务提交，之后才更新会话字段；若提交成功而调用方收到
-// 错误（lost-ack），会话状态落后于账本，下一轮 Reserve 会按旧基线重算
-// 差额、把同一笔预留再扣一遍。这里以「初始预扣 + 账本净额」为目标基线，
-// 只对落后的一侧补差，并把会话字段追平。
-//
-// 补差本身也走去重账本（reserve-fill），崩溃后重试同样只应用一次；补差
-// 只把较小一侧拉平到目标净额，不会推高目标，不会形成追平循环。
-func (s *BillingSession) alignReserveLedgerLocked() error {
-	sub, ok := s.funding.(*SubscriptionFunding)
-	if !ok || sub.subscriptionId <= 0 {
-		return nil
+// fundingReserveNet 返回资金来源腿的账本净额（该计费尝试当前已预留的
+// 额度）。结算与退款以它为准，而不是用可能落后的会话字段。
+func (s *BillingSession) fundingReserveNet() (int64, error) {
+	key := s.billingAttemptKey()
+	switch s.funding.(type) {
+	case *WalletFunding:
+		return model.ReserveLegNet(billingReserveScope, key, model.ReserveLegWallet)
+	case *SubscriptionFunding:
+		return model.ReserveLegNet(billingReserveScope, key, model.ReserveLegSubscription)
 	}
-	attemptKey := s.billingAttemptKey()
-	appliedSub, err := model.SubscriptionReserveAppliedTotal(billingReserveScope, attemptKey)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+	return 0, nil
+}
+
+// tokenReserveNet 返回令牌腿的账本净额。Playground 不扣令牌。
+func (s *BillingSession) tokenReserveNet() (int64, error) {
+	if s.relayInfo.IsPlayground {
+		return 0, nil
 	}
-	appliedToken, err := model.TokenReserveAppliedTotal(billingReserveScope, attemptKey)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
-	}
-	base := sub.preConsumed
-	expected := base + appliedSub
-	if base+appliedToken > expected {
-		expected = base + appliedToken
-	}
-	if expected <= int64(s.preConsumedQuota) {
-		return nil
-	}
-	component := fmt.Sprintf("reserve-fill:%d", expected)
-	if gap := expected - (base + appliedSub); gap > 0 {
-		if _, err := model.ApplySubscriptionDeltaOnce(billingReserveScope, attemptKey, component, attemptKey, sub.subscriptionId, gap, false); err != nil {
-			return types.NewErrorWithStatusCode(
+	return model.ReserveLegNet(billingReserveScope, s.billingAttemptKey(), model.ReserveLegToken)
+}
+
+// reserveFundingToTarget 把资金来源腿推进到目标净额，返回推进前的净额供
+// 回滚使用。账本状态行与额度变更同事务，lost-ack 重试只补差额。
+func (s *BillingSession) reserveFundingToTarget(desired int64) (previous int64, gap int64, err error) {
+	key := s.billingAttemptKey()
+	switch funding := s.funding.(type) {
+	case *WalletFunding:
+		previous, gap, err = model.ApplyReserveWalletToTarget(billingReserveScope, key, funding.userId, desired)
+		if err != nil {
+			if errors.Is(err, model.ErrUserQuotaInsufficient) {
+				return previous, gap, types.NewErrorWithStatusCode(
+					fmt.Errorf("用户额度不足"),
+					types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
+					types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+			}
+			return previous, gap, types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+		}
+		return previous, gap, nil
+	case *SubscriptionFunding:
+		if funding.subscriptionId <= 0 {
+			return 0, 0, types.NewError(fmt.Errorf("subscription funding without subscription id"), types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+		}
+		previous, gap, err = model.ApplyReserveSubscriptionToTarget(billingReserveScope, key, key, funding.subscriptionId, desired)
+		if err != nil {
+			return previous, gap, types.NewErrorWithStatusCode(
 				fmt.Errorf("订阅额度不足或未配置订阅: %s", err.Error()),
 				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
+		return previous, gap, nil
 	}
-	if gap := expected - (base + appliedToken); gap > 0 && !s.relayInfo.IsPlayground {
-		// 补令牌缺额不带余额守卫：这笔预留的订阅腿已经落账，令牌腿补齐是
-		// 同一笔预留的组成部分，欠账必须落（与 Settle 超额落账同理）。
-		if _, err := model.ApplyTokenQuotaDeltaOnce(billingReserveScope, attemptKey, component, s.relayInfo.TokenId, s.relayInfo.TokenKey, int(gap)); err != nil {
-			return types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry())
-		}
-	}
-	s.preConsumedQuota = int(expected)
-	s.tokenConsumed = int(expected)
-	s.extraReserved = int(expected - base)
-	s.syncRelayInfo()
-	return nil
+	return 0, 0, types.NewError(fmt.Errorf("unsupported funding source: %s", s.funding.Source()), types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 }
 
-func (s *BillingSession) reserveFunding(delta int, targetQuota int) error {
-	switch funding := s.funding.(type) {
-	case *WalletFunding:
-		if err := model.DecreaseUserQuotaGuarded(funding.userId, delta); err != nil {
-			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
-		}
-		funding.consumed += delta
-		return nil
-	case *SubscriptionFunding:
-		// 预留与去重账本同事务：lost-ack 后重试同一目标额度不会再扣一次。
-		component := fmt.Sprintf("reserve:%d", targetQuota)
-		if _, err := model.ApplySubscriptionDeltaOnce(billingReserveScope, s.billingAttemptKey(), component, s.billingAttemptKey(), funding.subscriptionId, int64(delta), false); err != nil {
-			return types.NewErrorWithStatusCode(
-				fmt.Errorf("订阅额度不足或未配置订阅: %s", err.Error()),
-				types.ErrorCodeInsufficientUserQuota,
-				http.StatusForbidden,
-				types.ErrOptionWithSkipRetry(),
-				types.ErrOptionWithNoRecordErrorLog(),
-			)
-		}
-		return nil
-	default:
-		return types.NewError(fmt.Errorf("unsupported funding source: %s", s.funding.Source()), types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+// reserveTokenToTarget 把令牌腿推进到目标净额。有限额令牌带额度守卫；
+// unlimited 令牌不加守卫（与旧行为一致）。
+func (s *BillingSession) reserveTokenToTarget(desired int64) (previous int64, gap int64, err error) {
+	if s.relayInfo.IsPlayground {
+		return 0, 0, nil
 	}
-}
-
-// rollbackFundingReserve 返回资金是否已成功退回。
-func (s *BillingSession) rollbackFundingReserve(delta int, targetQuota int) bool {
-	switch funding := s.funding.(type) {
-	case *WalletFunding:
-		if err := model.IncreaseUserQuota(funding.userId, delta, false); err != nil {
-			common.SysLog("error rolling back wallet funding reserve: " + err.Error())
-			// consumed 仍包含这笔扣款，Refund 会据此退还。
-			return false
-		}
-		funding.consumed -= delta
-		return true
-	case *SubscriptionFunding:
-		component := fmt.Sprintf("reserve-rollback:%d", targetQuota)
-		if _, err := model.ApplySubscriptionDeltaOnce(billingReserveScope, s.billingAttemptKey(), component, s.billingAttemptKey(), funding.subscriptionId, -int64(delta), false); err != nil {
-			common.SysLog("error rolling back subscription funding reserve: " + err.Error())
-			return false
-		}
-		return true
-	}
-	return true
-}
-
-func (s *BillingSession) reserveToken(delta int, targetQuota int) error {
-	if delta <= 0 || s.relayInfo.IsPlayground {
-		return nil
-	}
-	// 令牌预留与去重账本同事务，lost-ack 重试幂等；有额度上限的令牌保留
-	// SQL 层准入守卫（余额不足时语句不生效），unlimited 令牌无守卫。
-	component := fmt.Sprintf("reserve:%d", targetQuota)
-	var err error
-	if s.relayInfo.TokenUnlimited {
-		_, err = model.ApplyTokenQuotaDeltaOnce(billingReserveScope, s.billingAttemptKey(), component, s.relayInfo.TokenId, s.relayInfo.TokenKey, delta)
-	} else {
-		_, err = model.ApplyTokenQuotaDeltaGuardedOnce(billingReserveScope, s.billingAttemptKey(), component, s.relayInfo.TokenId, s.relayInfo.TokenKey, delta)
-	}
+	previous, gap, err = model.ApplyReserveTokenToTarget(billingReserveScope, s.billingAttemptKey(),
+		s.relayInfo.TokenId, s.relayInfo.TokenKey, desired, !s.relayInfo.TokenUnlimited)
 	if err != nil {
 		if errors.Is(err, model.ErrTokenQuotaInsufficient) {
-			return types.NewErrorWithStatusCode(
-				fmt.Errorf("token quota is not enough, need quota: %d", delta),
+			return previous, gap, types.NewErrorWithStatusCode(
+				fmt.Errorf("token quota is not enough, need quota: %d", desired-gap),
 				types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden,
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
-		return types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		return previous, gap, types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
-	return nil
+	return previous, gap, nil
 }
 
 // shouldTrust 统一信任额度检查，适用于钱包和订阅。

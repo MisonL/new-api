@@ -117,7 +117,7 @@ func TestReserveAlignFillsMissingTokenLeg(t *testing.T) {
 	require.NoError(t, model.DB.Create(sub).Error)
 
 	// 只写订阅账本：等价于「订阅扣款与账本已提交、随后进程崩溃，令牌腿没跑」。
-	_, err := model.ApplySubscriptionDeltaOnce("billing-reserve", "req-fill-attempt", "reserve:40", "req-fill-attempt", sub.Id, 40, false)
+	_, _, err := model.ApplyReserveSubscriptionToTarget("billing-reserve", "req-fill-attempt", "req-fill-attempt", sub.Id, 40)
 	require.NoError(t, err)
 
 	session := seedReserveSession(t, userId, sub.Id, "req-fill", "req-fill-attempt")
@@ -190,4 +190,82 @@ func TestBillingSessionRefundUsesAttemptKeyForCrossPeriodGuard(t *testing.T) {
 	require.NoError(t, model.DB.First(&after, sub.Id).Error)
 	require.Equal(t, int64(100), after.AmountUsed,
 		"跨周期时补充预扣退款必须被守卫跳过，不得冲掉新周期用量")
+}
+
+// 预留事务已提交但调用方收到提交错误（lost-ack）时，会话字段停在旧基线；
+// 随后 realtime 走终态 Settle(actual) 结算，必须按账本净额收敛到实际用量，
+// 不能按会话字段再扣一次已提交的那一腿。
+func TestSettleReconcilesCommittedReserveAfterLostAck(t *testing.T) {
+	truncate(t)
+	gin.SetMode(gin.TestMode)
+	const userId = 85
+
+	token := &model.Token{UserId: userId, Key: "settle-lost-ack-key", Name: "settle-lost-ack", RemainQuota: 100000, Status: 1}
+	require.NoError(t, model.DB.Create(token).Error)
+	sub := &model.UserSubscription{UserId: userId, PlanId: 1, AmountTotal: 10000, AmountUsed: 100, Status: "active", ResetSeq: 1}
+	require.NoError(t, model.DB.Create(sub).Error)
+
+	session := seedReserveSession(t, userId, sub.Id, "req-settle-lost-ack", "req-settle-lost-ack-attempt")
+	session.relayInfo.TokenId = token.Id
+	session.relayInfo.TokenKey = token.Key
+	session.reserveBase = 10
+	session.preConsumedQuota = 10
+	session.tokenConsumed = 10
+
+	// 模拟 lost-ack：两条腿的账本都已提交到 40（AmountUsed 100->140、令牌 -40），
+	// 但会话字段仍是旧基线 10。
+	_, _, err := model.ApplyReserveSubscriptionToTarget(billingReserveScope, "req-settle-lost-ack-attempt", "req-settle-lost-ack-attempt", sub.Id, 40)
+	require.NoError(t, err)
+	_, _, err = model.ApplyReserveTokenToTarget(billingReserveScope, "req-settle-lost-ack-attempt", token.Id, token.Key, 40, false)
+	require.NoError(t, err)
+
+	// 终态实际用量 50：资金与令牌都应落在 100+50=150 / 令牌 -50。
+	require.NoError(t, session.Settle(50))
+
+	var after model.UserSubscription
+	require.NoError(t, model.DB.First(&after, sub.Id).Error)
+	// 初始预扣 10 已含在 AmountUsed 100 里，账本再落 30 => 130？不：账本目标是
+	// 绝对净额 40（base 10 之后又预留 30），AmountUsed = 100 + 40 = 140，结算
+	// 差额为 0。按会话字段结算会再加 40 变成 180，即重复扣费。
+	require.Equal(t, int64(140), after.AmountUsed, "已提交的预留不得在结算时被重复扣减")
+
+	var tokenAfter model.Token
+	require.NoError(t, model.DB.Select("remain_quota").First(&tokenAfter, token.Id).Error)
+	require.Equal(t, 100000-40, tokenAfter.RemainQuota, "令牌腿同样只按账本净额结算")
+}
+
+// 同目标额度先成功预留、令牌腿失败并成功回滚后，重试同目标必须重新落账：
+// 回滚后再预留是一次新的扣款，不能被上一次的目标值去重吞掉。
+func TestReserveRetrySameTargetAfterRollbackChargesBothLegs(t *testing.T) {
+	truncate(t)
+	gin.SetMode(gin.TestMode)
+	const userId = 86
+
+	token := &model.Token{UserId: userId, Key: "retry-rollback-key", Name: "retry-rollback", RemainQuota: 0, Status: 1}
+	require.NoError(t, model.DB.Create(token).Error)
+	sub := &model.UserSubscription{UserId: userId, PlanId: 1, AmountTotal: 10000, AmountUsed: 100, Status: "active", ResetSeq: 1}
+	require.NoError(t, model.DB.Create(sub).Error)
+
+	session := seedReserveSession(t, userId, sub.Id, "req-retry-rollback", "req-retry-rollback-attempt")
+	session.relayInfo.TokenId = token.Id
+	session.relayInfo.TokenKey = token.Key
+	session.reserveBase = 10
+	session.preConsumedQuota = 10
+	session.tokenConsumed = 10
+
+	require.Error(t, session.Reserve(30), "令牌余额为 0 时应失败")
+	var mid model.UserSubscription
+	require.NoError(t, model.DB.First(&mid, sub.Id).Error)
+	require.Equal(t, int64(100), mid.AmountUsed, "回滚成功后订阅应回到初始值")
+
+	// 用户补足令牌后重试同一目标额度。
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", token.Id).Update("remain_quota", 100000).Error)
+	require.NoError(t, session.Reserve(30), "重试应成功")
+
+	var after model.UserSubscription
+	require.NoError(t, model.DB.First(&after, sub.Id).Error)
+	require.Equal(t, int64(120), after.AmountUsed, "重试同目标必须重新补上订阅腿差额 20")
+	var tokenAfter model.Token
+	require.NoError(t, model.DB.Select("remain_quota").First(&tokenAfter, token.Id).Error)
+	require.Equal(t, 100000-20, tokenAfter.RemainQuota)
 }

@@ -148,26 +148,240 @@ func ApplyTokenQuotaDeltaGuardedOnce(scope, refId, component string, tokenId int
 	return applied, nil
 }
 
-// reserveAppliedTotal 汇总某个计费尝试在去重账本里已提交的预留净额。
-// 预留（reserve:…）与回滚（reserve-rollback:…）计入同一净额；补充缺额
-// （reserve-fill:…）同样计入，因为它把落后的那一条腿拉平到目标净额。
-func reserveAppliedTotal(scope, refId, suffix string) (int64, error) {
-	var total int64
-	err := DB.Model(&QuotaRefundRecord{}).
-		Where("scope = ? AND ref_id = ? AND component LIKE ?", scope, refId, "reserve%"+suffix).
-		Select("COALESCE(SUM(quota), 0)").
-		Scan(&total).Error
-	return total, err
+// ---------------------------------------------------------------------------
+// 预留状态行
+// ---------------------------------------------------------------------------
+
+// 预留账本按「腿」保存净额：每个计费尝试的每条腿只有一行状态，quota 列
+// 保存当前已预留的净额（绝对值，不是流水累加）。状态行与额度变更在同一
+// 事务内提交，因此：
+//   - lost-ack 重试读到目标值，差额为 0，不会重复扣；
+//   - 回滚把状态写回旧值，之后重试同一目标又能重新落账；
+//   - 退款把状态归零，重试退款同样是差额 0。
+//
+// 早期实现用「reserve:<target> / reserve-rollback:<target>」这类一次性
+// 去重记录累加净额，无法表达「同一目标先回滚再重试」，且回滚记录本身
+// 第二次出现时会被去重吞掉。状态行是净额而不是流水，两个问题一并消失。
+const (
+	// ReserveLegWallet 表示用户钱包腿。
+	ReserveLegWallet = "wallet"
+	// ReserveLegSubscription 表示订阅腿。
+	ReserveLegSubscription = "sub"
+	// ReserveLegToken 表示令牌腿。
+	ReserveLegToken = "token"
+
+	reserveStateComponentPrefix = "reserve-state:"
+)
+
+func reserveStateComponent(leg string) string {
+	return reserveStateComponentPrefix + leg
 }
 
-// SubscriptionReserveAppliedTotal 返回该计费尝试已提交的订阅侧预留净额。
-func SubscriptionReserveAppliedTotal(scope, refId string) (int64, error) {
-	return reserveAppliedTotal(scope, refId, ":sub")
+// readReserveStateForUpdate 读取某条腿的预留净额；没有状态行表示 0。
+//
+// 并发安全的前提是「行一定存在才能加锁」：SELECT ... FOR UPDATE 查不到行
+// 时在 PostgreSQL 上不持有任何锁，两个事务会同时读到 0，各自按差额扣款后
+// upsert 互相覆盖，钱扣两次而状态行只记一次。因此这里先插入 quota=0 的
+// 初始化行（主键冲突即互斥，输的一方等待赢的一方提交），再加锁读——此后
+// 行必然存在，行锁串行化同一条腿的并发推进。SQLite 无行锁，由事务写锁
+// 与部署约定（同一 SQLite 库单进程）保证。
+func readReserveStateForUpdate(tx *gorm.DB, scope, refId, leg string) (int64, error) {
+	seed := &QuotaRefundRecord{
+		Scope:        scope,
+		RefId:        refId,
+		Component:    reserveStateComponent(leg),
+		AttemptToken: common.GetUUID(),
+		Quota:        0,
+		CreatedAt:    time.Now().Unix(),
+	}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(seed).Error; err != nil {
+		return 0, err
+	}
+	var rec QuotaRefundRecord
+	if err := forUpdate(tx).
+		Where("scope = ? AND ref_id = ? AND component = ?", scope, refId, reserveStateComponent(leg)).
+		First(&rec).Error; err != nil {
+		return 0, err
+	}
+	return int64(rec.Quota), nil
 }
 
-// TokenReserveAppliedTotal 返回该计费尝试已提交的令牌侧预留净额。
-func TokenReserveAppliedTotal(scope, refId string) (int64, error) {
-	return reserveAppliedTotal(scope, refId, ":token")
+// writeReserveState 把某条腿的预留净额写成 absolute。upsert 依赖三库都
+// 支持的 ON CONFLICT / ON DUPLICATE KEY 语义；与额度变更同事务提交。
+func writeReserveState(tx *gorm.DB, scope, refId, leg string, absolute int64) error {
+	rec := &QuotaRefundRecord{
+		Scope:        scope,
+		RefId:        refId,
+		Component:    reserveStateComponent(leg),
+		AttemptToken: common.GetUUID(),
+		Quota:        int(absolute),
+		CreatedAt:    time.Now().Unix(),
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "scope"}, {Name: "ref_id"}, {Name: "component"}},
+		DoUpdates: clause.AssignmentColumns([]string{"quota", "attempt_token", "created_at"}),
+	}).Create(rec).Error
+}
+
+// ReserveLegNet 返回某条腿当前已预留的净额（只读，不加锁）。结算与退款
+// 用它判断资金实际占用的额度，避免按可能落后的会话字段重复收退。
+func ReserveLegNet(scope, refId, leg string) (int64, error) {
+	var rec QuotaRefundRecord
+	err := DB.Where("scope = ? AND ref_id = ? AND component = ?", scope, refId, reserveStateComponent(leg)).
+		First(&rec).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return int64(rec.Quota), nil
+}
+
+// ApplyReserveWalletToTarget 在单个事务内把钱包腿的预留净额推进到 target，
+// 并对用户额度施加差额。previous 是推进前的净额，调用方在后续步骤失败时
+// 用它回滚。target < previous 表示退还。
+func ApplyReserveWalletToTarget(scope, refId string, userId int, target int64) (previous int64, gap int64, err error) {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		current, err := readReserveStateForUpdate(tx, scope, refId, ReserveLegWallet)
+		if err != nil {
+			return err
+		}
+		previous = current
+		gap = target - current
+		if gap == 0 {
+			return nil
+		}
+		if gap > 0 {
+			result := tx.Model(&User{}).Where("id = ? AND quota >= ?", userId, gap).
+				Update("quota", gorm.Expr("quota - ?", gap))
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				// 区分「余额不足」与「用户行已不存在」：前者是可预期的拒绝，
+				// 后者是数据异常，不能被当成额度不足静默吞掉。
+				var count int64
+				if err := tx.Model(&User{}).Where("id = ?", userId).Count(&count).Error; err != nil {
+					return err
+				}
+				if count == 0 {
+					return errors.New("quota adjustment target user row no longer exists")
+				}
+				return ErrUserQuotaInsufficient
+			}
+		} else {
+			result := tx.Model(&User{}).Where("id = ?", userId).
+				Update("quota", gorm.Expr("quota - ?", gap))
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("quota adjustment target user row no longer exists")
+			}
+		}
+		return writeReserveState(tx, scope, refId, ReserveLegWallet, target)
+	})
+	if err != nil {
+		return previous, 0, err
+	}
+	if gap != 0 {
+		cacheAdjustUserQuotaAsync(userId, int(-gap))
+	}
+	return previous, gap, nil
+}
+
+// ApplyReserveSubscriptionToTarget 在单个事务内把订阅腿的预留净额推进到
+// target。正向差额按订阅用量落账；负向差额走跨周期守卫：周期已重置时
+// 旧周期的预留已被抹掉，不能再冲减新周期用量，状态行归零表示这笔预留
+// 在本周期不存在。
+func ApplyReserveSubscriptionToTarget(scope, refId, requestId string, userSubscriptionId int, target int64) (previous int64, gap int64, err error) {
+	if userSubscriptionId <= 0 {
+		return 0, 0, errors.New("invalid userSubscriptionId")
+	}
+	preConsume, hasRecord, err := preConsumeRecordPeriod(requestId, userSubscriptionId)
+	if err != nil {
+		return 0, 0, err
+	}
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		current, err := readReserveStateForUpdate(tx, scope, refId, ReserveLegSubscription)
+		if err != nil {
+			return err
+		}
+		previous = current
+		gap = target - current
+		if gap == 0 {
+			return nil
+		}
+		if gap < 0 && hasRecord {
+			// 与 applyUserSubscriptionDeltaForRequest 相同的加锁顺序：周期
+			// 归属必须在行锁之后判定。
+			lockedReset, lockedSeq, err := lockSubscriptionResetState(tx, userSubscriptionId)
+			if err != nil {
+				return err
+			}
+			if subscriptionResetAfterPreConsume(preConsume.ResetSeq, preConsume.CreatedAt, lockedSeq, lockedReset) {
+				return writeReserveState(tx, scope, refId, ReserveLegSubscription, 0)
+			}
+		}
+		if err := applyUserSubscriptionDeltaTx(tx, userSubscriptionId, gap, false); err != nil {
+			return err
+		}
+		return writeReserveState(tx, scope, refId, ReserveLegSubscription, target)
+	})
+	if err != nil {
+		return previous, 0, err
+	}
+	return previous, gap, nil
+}
+
+// ApplyReserveTokenToTarget 在单个事务内把令牌腿的预留净额推进到 target。
+// guarded 为 true 时正向差额带 remain_quota 守卫（有限额令牌的准入检查）。
+func ApplyReserveTokenToTarget(scope, refId string, tokenId int, tokenKey string, target int64, guarded bool) (previous int64, gap int64, err error) {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		current, err := readReserveStateForUpdate(tx, scope, refId, ReserveLegToken)
+		if err != nil {
+			return err
+		}
+		previous = current
+		gap = target - current
+		if gap == 0 {
+			return nil
+		}
+		query := tx.Model(&Token{}).Where("id = ?", tokenId)
+		if gap > 0 && guarded {
+			query = query.Where("remain_quota >= ?", gap)
+		}
+		result := query.Updates(map[string]interface{}{
+			"remain_quota":  gorm.Expr("remain_quota - ?", gap),
+			"used_quota":    gorm.Expr("used_quota + ?", gap),
+			"accessed_time": common.GetTimestamp(),
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			if gap > 0 && guarded {
+				var count int64
+				if err := tx.Model(&Token{}).Where("id = ?", tokenId).Count(&count).Error; err != nil {
+					return err
+				}
+				if count == 0 {
+					return errors.New("quota adjustment target token row no longer exists")
+				}
+				return ErrTokenQuotaInsufficient
+			}
+			return errors.New("quota adjustment target token row no longer exists")
+		}
+		return writeReserveState(tx, scope, refId, ReserveLegToken, target)
+	})
+	if err != nil {
+		return previous, 0, err
+	}
+	if gap != 0 {
+		cacheAdjustTokenQuotaAsync(tokenKey, -gap)
+	}
+	return previous, gap, nil
 }
 
 // RefundTokenQuotaOnce 幂等地给令牌退还额度（remain_quota 增加、

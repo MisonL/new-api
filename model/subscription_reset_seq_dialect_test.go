@@ -138,9 +138,10 @@ func verifyDialectLegacyNullRecord(t *testing.T) {
 	require.Equal(t, int64(100), after.AmountUsed, "NULL 记录按时间戳判定跨周期（7>重置早于退款）")
 }
 
-// 预留账本的去重与净额：同 component 第二次不得再扣，回滚 component 计
-// 入净额。insertRefundRecordOnce 靠读回 attempt_token 判赢，这条语义在
-// MySQL 的 CLIENT_FOUND_ROWS 与 PG 的 READ COMMITTED 下才真正受检。
+// 预留账本的状态行语义：同一目标重复推进差额为 0（lost-ack 不双扣）、
+// 回滚把状态写回旧值、回滚后重试同一目标能重新落账。状态行是先插入
+// 再 FOR UPDATE 读取的，这两步在 MySQL 的 ON DUPLICATE KEY 与 PG 的
+// READ COMMITTED + 行锁下才真正受检。
 func verifyDialectReserveLedgerDedup(t *testing.T) {
 	now := GetDBTimestamp()
 	_, sub, seq := seedDialectFixture(t, now, 0)
@@ -148,28 +149,43 @@ func verifyDialectReserveLedgerDedup(t *testing.T) {
 		Updates(map[string]interface{}{"amount_used": 0, "next_reset_time": now + 86400}).Error)
 
 	attempt := "dialect-ledger-attempt-" + strconv.FormatInt(seq, 10)
-	applied, err := ApplySubscriptionDeltaOnce("billing-reserve", attempt, "reserve:40", "", sub.Id, 40, false)
-	require.NoError(t, err)
-	require.True(t, applied)
 
-	applied, err = ApplySubscriptionDeltaOnce("billing-reserve", attempt, "reserve:40", "", sub.Id, 40, false)
+	previous, gap, err := ApplyReserveSubscriptionToTarget("billing-reserve", attempt, "", sub.Id, 40)
 	require.NoError(t, err)
-	require.False(t, applied, "同 component 的 lost-ack 重试不得二次扣减")
+	require.Equal(t, int64(0), previous)
+	require.Equal(t, int64(40), gap)
 
-	total, err := SubscriptionReserveAppliedTotal("billing-reserve", attempt)
+	previous, gap, err = ApplyReserveSubscriptionToTarget("billing-reserve", attempt, "", sub.Id, 40)
 	require.NoError(t, err)
-	require.Equal(t, int64(40), total, "净额必须是单次 40")
+	require.Equal(t, int64(40), previous)
+	require.Zero(t, gap, "同目标的 lost-ack 重试差额必须为 0")
+
+	total, err := ReserveLegNet("billing-reserve", attempt, ReserveLegSubscription)
+	require.NoError(t, err)
+	require.Equal(t, int64(40), total, "状态行净额必须是单次 40")
 
 	var after UserSubscription
 	require.NoError(t, DB.First(&after, sub.Id).Error)
 	require.Equal(t, int64(40), after.AmountUsed)
 
-	applied, err = ApplySubscriptionDeltaOnce("billing-reserve", attempt, "reserve-rollback:40", "", sub.Id, -40, false)
+	// 回滚到旧值 0，随后重试同一目标必须重新落账。
+	previous, gap, err = ApplyReserveSubscriptionToTarget("billing-reserve", attempt, "", sub.Id, 0)
 	require.NoError(t, err)
-	require.True(t, applied)
-	total, err = SubscriptionReserveAppliedTotal("billing-reserve", attempt)
+	require.Equal(t, int64(40), previous)
+	require.Equal(t, int64(-40), gap)
+	require.NoError(t, DB.First(&after, sub.Id).Error)
+	require.Equal(t, int64(0), after.AmountUsed, "回滚后订阅用量归零")
+
+	previous, gap, err = ApplyReserveSubscriptionToTarget("billing-reserve", attempt, "", sub.Id, 40)
 	require.NoError(t, err)
-	require.Equal(t, int64(0), total, "回滚与预留净额相抵")
+	require.Equal(t, int64(0), previous)
+	require.Equal(t, int64(40), gap, "回滚后重试同一目标必须重新落账")
+	require.NoError(t, DB.First(&after, sub.Id).Error)
+	require.Equal(t, int64(40), after.AmountUsed)
+
+	total, err = ReserveLegNet("billing-reserve", attempt, ReserveLegSubscription)
+	require.NoError(t, err)
+	require.Equal(t, int64(40), total)
 }
 
 func TestSubscriptionResetSeqDialectOnMySQL(t *testing.T) {

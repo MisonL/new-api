@@ -34,7 +34,7 @@ func setupBillingRollbackLogTestDB(t *testing.T) *gorm.DB {
 		}),
 	})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Log{}, &model.QuotaRefundRecord{}))
 	previousDB := model.DB
 	previousLogDB := model.LOG_DB
 	previousRedis := common.RedisEnabled
