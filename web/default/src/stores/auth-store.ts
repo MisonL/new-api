@@ -57,8 +57,27 @@ const NOTIFICATION_SECRET_SETTING_FIELDS = [
 ] as const
 
 export function sanitizeUserForStorage(user: AuthUser): AuthUser {
-  if (!user.setting || typeof user.setting === 'string') {
+  if (!user.setting) {
     return user
+  }
+  if (typeof user.setting === 'string') {
+    // 生产 /api/user/self 下发的是 JSON 字符串（后端 Setting 为 string），
+    // 只处理对象形态等于从不生效。解析后按同一形态写回字符串。
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(user.setting)
+    } catch (_error) {
+      void _error
+      return user
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return user
+    }
+    const setting: Record<string, unknown> = { ...(parsed as Record<string, unknown>) }
+    for (const field of NOTIFICATION_SECRET_SETTING_FIELDS) {
+      delete setting[field]
+    }
+    return { ...user, setting: JSON.stringify(setting) }
   }
   const setting: Record<string, unknown> = { ...user.setting }
   for (const field of NOTIFICATION_SECRET_SETTING_FIELDS) {

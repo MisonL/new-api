@@ -66,9 +66,37 @@ describe('auth-store persistence', () => {
     expect(current?.setting?.webhook_secret).toBe('whsec_secret_value')
   })
 
-  test('string settings are passed through unchanged', () => {
-    auth.setUser({ id: 8, username: 's', role: 1, setting: '{"language":"en"}' })
+  test('string settings are parsed and sanitized like object settings', () => {
+    // 生产 /api/user/self 的 setting 是 JSON 字符串（model/user.go Setting 为
+    // string），清洗必须覆盖这个形态，否则通知凭据原样落盘。
+    auth.setUser({
+      id: 8,
+      username: 's',
+      role: 1,
+      setting: JSON.stringify({
+        language: 'en',
+        webhook_secret: 'whsec_string_secret',
+        gotify_token: 'gotify_string_secret',
+        bark_url: 'https://api.day.app/STRING_DEVICE_KEY/x',
+      }),
+    })
+    const raw = localStorageStub.getItem('user') as string
+    expect(raw).not.toContain('whsec_string_secret')
+    expect(raw).not.toContain('gotify_string_secret')
+    expect(raw).not.toContain('STRING_DEVICE_KEY')
+
+    const stored = JSON.parse(raw)
+    expect(typeof stored.setting).toBe('string')
+    const parsed = JSON.parse(stored.setting)
+    expect(parsed.language).toBe('en')
+    expect(parsed.webhook_secret).toBeUndefined()
+    expect(parsed.gotify_token).toBeUndefined()
+    expect(parsed.bark_url).toBeUndefined()
+  })
+
+  test('unparseable string settings are kept out of storage untouched', () => {
+    auth.setUser({ id: 9, username: 's', role: 1, setting: 'not-json' })
     const stored = JSON.parse(localStorageStub.getItem('user') as string)
-    expect(stored.setting).toBe('{"language":"en"}')
+    expect(stored.setting).toBe('not-json')
   })
 })
