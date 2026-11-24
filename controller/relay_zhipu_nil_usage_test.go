@@ -31,12 +31,11 @@ type zhipuNilUsageRecorder struct {
 
 func (r *zhipuNilUsageRecorder) CloseNotify() <-chan bool { return r.closeChan }
 
-// 智谱流式以 meta 事件（携带 usage）收尾；上游干净截断、没有 meta 时
-// zhipuStreamHandler 返回 nil usage 且无错误。TextHelper 在音频计费判定里
-// 直接对 usage.(*dto.Usage) 解引用，typed nil 会 panic，整条请求 500。
+// 智谱流式以 meta 事件收尾。上游干净截断、没有 meta 时，handler 必须把它
+// 判为中断并返回 502，不能补 [DONE] 按成功收尾；nil usage 在这个错误路径上
+// 不得被 TextHelper 解引用崩溃（此前 typed nil 会让整条请求 500）。
 //
-// 回归点：成功响应也可能没有 usage，计费必须走 PostTextConsumeQuota 的
-// nil 分支（按估算 token 计费），不能解引用崩溃。
+// 回归点：截断流 = 请求失败，客户端拿到 502，计费不应按成功落账。
 func TestTextHelperHandlesNilUsageFromTruncatedZhipuStream(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := setupChannelControllerTestDB(t)
@@ -48,7 +47,7 @@ func TestTextHelperHandlesNilUsageFromTruncatedZhipuStream(t *testing.T) {
 		upstreamCalls.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		// 只发数据帧就结束：没有 meta 事件，usage 停在 nil。
+		// 只发数据帧就结束：没有 meta 终止事件，上游流被截断。
 		_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n"))
 	}))
 	defer upstream.Close()
@@ -142,14 +141,18 @@ func TestTextHelperHandlesNilUsageFromTruncatedZhipuStream(t *testing.T) {
 	Relay(ctx, types.RelayFormatOpenAI)
 
 	require.Equal(t, int32(1), upstreamCalls.Load())
-	require.Equal(t, http.StatusOK, recorder.Code)
-	require.Contains(t, recorder.Body.String(), "hi")
+	// SSE 头在首帧前已提交，状态码无法再改成 502。chat 补全流的错误契约是
+	// 错误帧（controller/relay_stream_error_test.go），中断的可见效果就是
+	// 这份 in-band 错误帧；它之后的 [DONE] 是流终止符，不改变失败语义。
+	require.Contains(t, recorder.Body.String(), "hi",
+		"已下发的内容不受影响")
+	require.Contains(t, recorder.Body.String(), `data: {"error":`,
+		"截断流必须以 in-band 错误帧告知客户端失败")
+	require.Contains(t, recorder.Body.String(), types.ErrorCodeUpstreamTransportInterrupted,
+		"错误帧必须携带中断错误码")
 
-	// null usage 不等于免费请求：必须按估算 token 计费。
+	// 失败请求不得按成功落账：没有正额度消费日志。
 	var chargedLogs []model.Log
 	require.NoError(t, db.Where("type = ? AND quota > 0", model.LogTypeConsume).Find(&chargedLogs).Error)
-	require.Len(t, chargedLogs, 1)
-	var remainingQuota int
-	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 4401).Select("quota").Scan(&remainingQuota).Error)
-	require.Equal(t, initialQuota-chargedLogs[0].Quota, remainingQuota)
+	require.Empty(t, chargedLogs)
 }

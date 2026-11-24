@@ -1,6 +1,7 @@
 package coze
 
 import (
+	"github.com/QuantumNous/new-api/types"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +18,7 @@ import (
 // classifyStreamStatus 会把每条健康流记成 "error"，渠道健康探针也永远无法标记
 // 成功（controller/relay.go:97 依赖 IsSuccessfulEnd）。
 
-func runCozeStream(t *testing.T, body string) *relaycommon.RelayInfo {
+func runCozeStream(t *testing.T, body string) (*relaycommon.RelayInfo, *types.NewAPIError) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
@@ -38,8 +39,7 @@ func runCozeStream(t *testing.T, body string) *relaycommon.RelayInfo {
 	}
 
 	_, apiErr := cozeChatStreamHandler(c, info, resp)
-	require.Nil(t, apiErr, "健康的 Coze 流不得返回错误")
-	return info
+	return info, apiErr
 }
 
 func cozeDeltaEvent() string {
@@ -53,7 +53,8 @@ func TestCozeStreamWithCompletedEndsNormally(t *testing.T) {
 	body := cozeDeltaEvent() +
 		"event: conversation.chat.completed\n" +
 		"data: {\"usage\":{\"input_count\":3,\"output_count\":2,\"token_count\":5}}\n\n"
-	info := runCozeStream(t, body)
+	info, apiErr := runCozeStream(t, body)
+	require.Nil(t, apiErr, "健康的 Coze 流不得返回错误")
 
 	require.True(t, info.StreamStatus.IsNormalEnd(),
 		"completed 事件收尾的 Coze 流必须记为正常结束，实际 EndReason=%q",
@@ -65,8 +66,9 @@ func TestCozeStreamWithCompletedEndsNormally(t *testing.T) {
 // TestCozeStreamWithoutCompletedStaysInterrupted 是反向对照：干净结束但缺少
 // completed 事件的流（上游截断）必须仍被判定为中断。
 func TestCozeStreamWithoutCompletedStaysInterrupted(t *testing.T) {
-	info := runCozeStream(t, cozeDeltaEvent())
+	info, apiErr := runCozeStream(t, cozeDeltaEvent())
 
+	require.NotNil(t, apiErr, "缺少 completed 事件的 Coze 流不得按成功返回")
 	require.False(t, info.StreamStatus.IsNormalEnd(),
 		"缺少 completed 事件的 Coze 流必须仍记为中断，实际 EndReason=%q",
 		info.StreamStatus.EndReason)

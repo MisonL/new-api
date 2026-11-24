@@ -250,6 +250,7 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	}()
 	helper.SetEventStreamHeaders(c)
 	var streamErr error
+	upstreamEnded := false
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
@@ -282,13 +283,22 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 			helper.RecordStreamFrame(info)
 			return true
 		case <-stopChan:
-			c.Render(-1, &common.CustomEvent{Data: "data: [DONE]"})
+			// 上游 EOF 不一定是正常结束：缺 meta 终包时这是截断流。终止帧
+			// 必须等 RecordStreamEnd 判定后再写，否则截断流也带着 [DONE]
+			// 让客户端误以为收得完整。
+			upstreamEnded = true
 			return false
 		case err := <-errChan:
+			upstreamEnded = true
 			streamErr = err
 			return false
 		}
 	})
+	if !upstreamEnded {
+		// c.Stream 提前返回是客户端断开：上游没发完是客户端离开的结果。
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+		return usage, nil
+	}
 	helper.RecordStreamEnd(c, info, sawMeta && streamErr == nil)
 	if streamErr != nil {
 		common.SysLog("error reading zhipu stream: " + streamErr.Error())
@@ -299,6 +309,13 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 			fmt.Errorf("zhipu stream interrupted after content was delivered: %w", streamErr),
 			types.ErrorCodeBadResponseBody,
 		)
+	}
+	// 干净 EOF 但缺 meta 终包同样是截断流，不能按成功收尾。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		return usage, newAPIError
+	}
+	if sawMeta {
+		c.Render(-1, &common.CustomEvent{Data: "data: [DONE]"})
 	}
 	return usage, nil
 }

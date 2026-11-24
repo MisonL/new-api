@@ -144,6 +144,7 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	helper.SetEventStreamHeaders(c)
 	isFirst := true
 	sawFinished := false
+	upstreamEnded := false
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
@@ -202,11 +203,25 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			helper.RecordStreamFrame(info)
 			return true
 		case <-stopChan:
-			c.Render(-1, &common.CustomEvent{Data: "data: [DONE]"})
+			// 上游 EOF 不一定是正常结束：缺 is_finished 时这是截断流。
+			// 终止帧等 RecordStreamEnd 判定后再写。
+			upstreamEnded = true
 			return false
 		}
 	})
-	helper.RecordStreamEnd(c, info, sawFinished)
+	if !upstreamEnded {
+		// c.Stream 提前返回说明客户端先断开了，上游没有发够数据是客户端离开
+		// 的结果，不是上游中断：记为 client_gone，不向上抛错误。
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+	} else {
+		helper.RecordStreamEnd(c, info, sawFinished)
+		if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+			return usage, newAPIError
+		}
+		if sawFinished {
+			c.Render(-1, &common.CustomEvent{Data: "data: [DONE]"})
+		}
+	}
 	if usage.PromptTokens == 0 {
 		usage = service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
 	}

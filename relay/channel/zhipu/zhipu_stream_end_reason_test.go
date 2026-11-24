@@ -1,6 +1,7 @@
 package zhipu
 
 import (
+	"github.com/QuantumNous/new-api/types"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +27,7 @@ type closeNotifyRecorder struct {
 
 func (r *closeNotifyRecorder) CloseNotify() <-chan bool { return r.closeChan }
 
-func runZhipuStream(t *testing.T, body string) *relaycommon.RelayInfo {
+func runZhipuStream(t *testing.T, body string) (*relaycommon.RelayInfo, *types.NewAPIError) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	recorder := &closeNotifyRecorder{ResponseRecorder: httptest.NewRecorder(), closeChan: make(chan bool)}
@@ -47,8 +48,7 @@ func runZhipuStream(t *testing.T, body string) *relaycommon.RelayInfo {
 	}
 
 	_, apiErr := zhipuStreamHandler(c, info, resp)
-	require.Nil(t, apiErr, "健康的智谱流不得返回错误")
-	return info
+	return info, apiErr
 }
 
 // TestZhipuStreamWithMetaEndsNormally 是回归：以 meta 事件（携带 usage）收尾的
@@ -56,7 +56,8 @@ func runZhipuStream(t *testing.T, body string) *relaycommon.RelayInfo {
 func TestZhipuStreamWithMetaEndsNormally(t *testing.T) {
 	body := "data: hi\n" +
 		"meta: {\"request_id\":\"r1\",\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n"
-	info := runZhipuStream(t, body)
+	info, apiErr := runZhipuStream(t, body)
+	require.Nil(t, apiErr, "健康的智谱流不得返回错误")
 
 	require.True(t, info.StreamStatus.IsNormalEnd(),
 		"meta 事件收尾的智谱流必须记为正常结束，实际 EndReason=%q",
@@ -68,8 +69,9 @@ func TestZhipuStreamWithMetaEndsNormally(t *testing.T) {
 // TestZhipuStreamWithoutMetaStaysInterrupted 是反向对照：干净结束但缺少 meta
 // 事件的流（上游截断）必须仍被判定为中断。
 func TestZhipuStreamWithoutMetaStaysInterrupted(t *testing.T) {
-	info := runZhipuStream(t, "data: hi\n")
+	info, apiErr := runZhipuStream(t, "data: hi\n")
 
+	require.NotNil(t, apiErr, "缺少 meta 事件的智谱流不得按成功返回")
 	require.False(t, info.StreamStatus.IsNormalEnd(),
 		"缺少 meta 事件的智谱流必须仍记为中断，实际 EndReason=%q",
 		info.StreamStatus.EndReason)

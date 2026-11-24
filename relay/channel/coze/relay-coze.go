@@ -170,6 +170,9 @@ func cozeChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 		return nil, types.NewError(streamErr, types.ErrorCodeBadResponseBody)
 	}
 	helper.RecordStreamEnd(c, info, sawCompleted)
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		return nil, newAPIError
+	}
 	helper.Done(c)
 
 	if usage.TotalTokens == 0 {

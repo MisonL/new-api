@@ -34,3 +34,25 @@ func RetryableUpstreamStreamInterruptedError(c *gin.Context, info *RelayInfo) *t
 	}
 	return types.NewOpenAIError(err, types.ErrorCodeUpstreamTransportInterrupted, http.StatusBadGateway)
 }
+
+// UpstreamStreamInterruptedError 是 RetryableUpstreamStreamInterruptedError 的
+// 完整版：首帧前的中断保持可重试（控制器可以安全换渠道），内容已下发后的
+// 中断返回不可重试的 502。没有这个区分时，自管扫描器的渠道会把截断流当
+// 成功收尾并补发 [DONE]，客户端拿到半截回复却以为完整。
+func UpstreamStreamInterruptedError(c *gin.Context, info *RelayInfo) *types.NewAPIError {
+	if retryable := RetryableUpstreamStreamInterruptedError(c, info); retryable != nil {
+		return retryable
+	}
+	if info == nil || info.StreamStatus == nil {
+		return nil
+	}
+	if info.StreamStatus.EndReason != StreamEndReasonUpstreamInterrupted {
+		return nil
+	}
+	err := info.StreamStatus.EndError
+	if err == nil {
+		err = io.ErrUnexpectedEOF
+	}
+	return types.NewOpenAIError(err, types.ErrorCodeUpstreamTransportInterrupted,
+		http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+}

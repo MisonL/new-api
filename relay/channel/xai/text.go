@@ -77,6 +77,14 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		usage.CompletionTokens += toolCount * 7
 	}
 
+	// 干净 EOF 但缺终止标记时上游其实是中断的：补发 [DONE] 并按成功结算会让
+	// 客户端把截断回复当完整答案。首帧前中断返回可重试错误（控制器可换渠道），
+	// 内容已下发后返回 502 并停止补 [DONE]。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		service.CloseResponseBodyGracefully(resp)
+		return usage, newAPIError
+	}
+
 	helper.Done(c)
 	service.CloseResponseBodyGracefully(resp)
 	return usage, nil

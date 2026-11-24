@@ -207,6 +207,10 @@ func tencentStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 		)
 	}
 
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		service.CloseResponseBodyGracefully(resp)
+		return nil, newAPIError
+	}
 	helper.Done(c)
 
 	service.CloseResponseBodyGracefully(resp)

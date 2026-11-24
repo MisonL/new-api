@@ -1,6 +1,7 @@
 package cohere
 
 import (
+	"github.com/QuantumNous/new-api/types"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +27,7 @@ type closeNotifyRecorder struct {
 
 func (r *closeNotifyRecorder) CloseNotify() <-chan bool { return r.closeChan }
 
-func runCohereStream(t *testing.T, body string) *relaycommon.RelayInfo {
+func runCohereStream(t *testing.T, body string) (*relaycommon.RelayInfo, *types.NewAPIError) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	recorder := &closeNotifyRecorder{ResponseRecorder: httptest.NewRecorder(), closeChan: make(chan bool)}
@@ -47,8 +48,7 @@ func runCohereStream(t *testing.T, body string) *relaycommon.RelayInfo {
 	}
 
 	_, apiErr := cohereStreamHandler(c, info, resp)
-	require.Nil(t, apiErr, "健康的 Cohere 流不得返回错误")
-	return info
+	return info, apiErr
 }
 
 // TestCohereStreamWithFinishedEndsNormally 是回归：以 is_finished=true 收尾的流
@@ -56,7 +56,8 @@ func runCohereStream(t *testing.T, body string) *relaycommon.RelayInfo {
 func TestCohereStreamWithFinishedEndsNormally(t *testing.T) {
 	body := "{\"text\":\"hi\",\"is_finished\":false}\n" +
 		"{\"is_finished\":true,\"finish_reason\":\"COMPLETE\",\"response\":{\"meta\":{\"billed_units\":{\"input_tokens\":3,\"output_tokens\":2}}}}\n"
-	info := runCohereStream(t, body)
+	info, apiErr := runCohereStream(t, body)
+	require.Nil(t, apiErr, "健康的 Cohere 流不得返回错误")
 
 	require.True(t, info.StreamStatus.IsNormalEnd(),
 		"is_finished 收尾的 Cohere 流必须记为正常结束，实际 EndReason=%q",
@@ -68,8 +69,9 @@ func TestCohereStreamWithFinishedEndsNormally(t *testing.T) {
 // TestCohereStreamWithoutFinishedStaysInterrupted 是反向对照：干净结束但缺少
 // is_finished 收尾块的流（上游截断）必须仍被判定为中断。
 func TestCohereStreamWithoutFinishedStaysInterrupted(t *testing.T) {
-	info := runCohereStream(t, "{\"text\":\"hi\",\"is_finished\":false}\n")
+	info, apiErr := runCohereStream(t, "{\"text\":\"hi\",\"is_finished\":false}\n")
 
+	require.NotNil(t, apiErr, "缺少 is_finished 的 Cohere 流不得按成功返回")
 	require.False(t, info.StreamStatus.IsNormalEnd(),
 		"缺少 is_finished 的 Cohere 流必须仍记为中断，实际 EndReason=%q",
 		info.StreamStatus.EndReason)

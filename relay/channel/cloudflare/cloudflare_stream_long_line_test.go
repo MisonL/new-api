@@ -17,7 +17,8 @@ func TestCloudflareStreamCarriesFrameOver64KiB(t *testing.T) {
 	body := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n" +
 		"data: {\"choices\":[{\"delta\":{\"content\":\"" + long + "\"}}]}\n\n" +
 		"data: [DONE]\n\n"
-	info, recorder := runCloudflareStream(t, body)
+	info, recorder, apiErr := runCloudflareStream(t, body)
+	require.Nil(t, apiErr, "带 [DONE] 的健康流不得返回错误")
 
 	require.True(t, info.StreamStatus.IsNormalEnd(),
 		"超过 64KiB 的帧不得截断流，[DONE] 必须仍然可达，实际 EndReason=%q",

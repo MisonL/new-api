@@ -134,6 +134,12 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 			logger.LogError(c, "error_rendering_final_usage_response: "+err.Error())
 		}
 	}
+	// 干净 EOF 但缺终止标记等于截断流：补 [DONE] 会让客户端把半截回复当
+	// 完整答案，计费也按成功结算。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		service.CloseResponseBodyGracefully(resp)
+		return newAPIError, nil
+	}
 	helper.Done(c)
 
 	service.CloseResponseBodyGracefully(resp)
