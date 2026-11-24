@@ -92,17 +92,20 @@ func TestUserUpdateWritesPostUpdateStateToCache(t *testing.T) {
 	}
 	require.NoError(t, DB.Create(&seed).Error)
 
+	// 状态由管理员目标写入变更；Update 只改资料列，缓存必须反映库内真实状态
+	// 而不是快照里的旧 Status。
+	require.NoError(t, UpdateUserStatus(702, common.UserStatusEnabled))
+
 	var loaded User
 	require.NoError(t, DB.First(&loaded, 702).Error)
 	loaded.Username = "after"
 	loaded.Group = "vip"
-	loaded.Status = common.UserStatusEnabled
 	require.NoError(t, loaded.Update(false))
 
 	cached := readCachedUserBase(t, 702)
 	require.Equal(t, "after", cached.Username, "缓存必须是更新后的用户名")
 	require.Equal(t, "vip", cached.Group, "缓存必须是更新后的分组")
-	require.Equal(t, common.UserStatusEnabled, cached.Status, "缓存必须是更新后的状态")
+	require.Equal(t, common.UserStatusEnabled, cached.Status, "缓存必须是库内当前状态")
 	require.Equal(t, 500, cached.Quota)
 }
 

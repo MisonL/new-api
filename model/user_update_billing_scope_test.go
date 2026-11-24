@@ -70,7 +70,8 @@ func TestUpdateDoesNotClobberConcurrentQuotaSettle(t *testing.T) {
 	require.Equal(t, "zh", parsed.Language, "调用方真正修改的列必须落库")
 }
 
-// Update 仍要写调用方真正修改的普通列——上面的保护不能靠"整体不写"来实现。
+// Update 仍要写调用方真正修改的普通列——上面的保护不能靠"整体不写"来实现；
+// Status/Role 例外，它们是管理员裁决，只走 UpdateUserStatus/UpdateUserRole。
 func TestUpdateStillWritesCallerColumns(t *testing.T) {
 	db := openTestDB(t, &User{})
 	previousDB := DB
@@ -89,10 +90,15 @@ func TestUpdateStillWritesCallerColumns(t *testing.T) {
 
 	final, err := GetUserById(user.Id, false)
 	require.NoError(t, err)
-	require.Equal(t, common.UserStatusDisabled, final.Status)
+	require.Equal(t, common.UserStatusEnabled, final.Status, "Status 不得随整对象快照回写")
 	require.Equal(t, "reviewed", final.Remark)
 	require.Equal(t, "reviewed@example.com", final.Email)
 	// 未被修改的结算列保持原值。
 	require.Equal(t, 1000, final.Quota)
 	require.Equal(t, 200, final.UsedQuota)
+
+	require.NoError(t, UpdateUserStatus(user.Id, common.UserStatusDisabled))
+	final, err = GetUserById(user.Id, false)
+	require.NoError(t, err)
+	require.Equal(t, common.UserStatusDisabled, final.Status, "目标写入必须落库")
 }

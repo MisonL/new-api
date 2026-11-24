@@ -911,9 +911,11 @@ func syncOAuthUserLoginAttributes(user *model.User, oauthUser *oauth.OAuthUser, 
 	}
 
 	oldRole := user.Role
+	roleChanged := false
 	if options.SyncRoleOnLogin && isOAuthSyncRole(options.NextRole) && options.NextRole != user.Role {
 		changes = append(changes, fmt.Sprintf("role %s -> %s", oauthRoleLabel(user.Role), oauthRoleLabel(options.NextRole)))
 		user.Role = options.NextRole
+		roleChanged = true
 	}
 
 	if len(changes) == 0 && len(skips) == 0 {
@@ -923,6 +925,13 @@ func syncOAuthUserLoginAttributes(user *model.User, oauthUser *oauth.OAuthUser, 
 	if len(changes) > 0 {
 		if err := ensureOAuthSidebarForRoleChange(user, oldRole, user.Role); err != nil {
 			common.SysLog(fmt.Sprintf("[OAuth] Failed to align sidebar for user %d after role sync: %v", user.Id, err))
+		}
+		// Role 不走 Update 的整对象回写（快照可能早于管理员的并发调整），
+		// 只在这里显式写目标值。
+		if roleChanged {
+			if err := model.UpdateUserRole(user.Id, user.Role); err != nil {
+				return err
+			}
 		}
 		if err := user.Update(false); err != nil {
 			return err

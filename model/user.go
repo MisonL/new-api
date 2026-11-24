@@ -645,7 +645,42 @@ var billingColumns = []string{
 // 路径是「管理员读到用户（含哈希）→ 用户重置密码 → 管理员保存资料」，此时
 // 快照里的旧哈希会被整对象回写，而这条路径不递增世代——旧密码重新可登录。
 // 改密码只走 updatePassword=true 分支里的显式单列写入。
-var userUpdateOmittedColumns = append(append([]string{}, billingColumns...), "SessionEpoch", "Password")
+//
+// Status 与 Role 是管理员裁决，Update 的调用方（资料编辑、OAuth 登录同步）
+// 手里是若干秒前的快照：整对象回写会把并发发生的禁用或角色调整悄悄回滚。
+// 这两列只走 UpdateUserStatus / UpdateUserRole 的目标写入。
+var userUpdateOmittedColumns = append(append([]string{}, billingColumns...), "SessionEpoch", "Password", "Status", "Role")
+
+// updateUserColumnAndRefresh 以单列写入修改用户的一个受控字段，与 Update 一样
+// 在事务内推进 schema 版本后整行回读刷新缓存。
+func updateUserColumnAndRefresh(userId int, column string, value any) error {
+	if userId == 0 {
+		return errors.New("user id is empty")
+	}
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&User{}).Where("id = ?", userId).UpdateColumn(column, value).Error; err != nil {
+			return err
+		}
+		return bumpUserSchemaVersionTx(tx, userId)
+	}); err != nil {
+		return err
+	}
+	var row User
+	if err := DB.First(&row, userId).Error; err != nil {
+		return err
+	}
+	return updateUserCache(row)
+}
+
+// UpdateUserStatus 是用户启用/禁用的唯一写入路径：不允许整对象快照改写该列。
+func UpdateUserStatus(userId int, status int) error {
+	return updateUserColumnAndRefresh(userId, "status", status)
+}
+
+// UpdateUserRole 是用户角色的唯一写入路径：不允许整对象快照改写该列。
+func UpdateUserRole(userId int, role int) error {
+	return updateUserColumnAndRefresh(userId, "role", role)
+}
 
 // bumpUserSessionEpoch 递增用户的会话世代，使该用户此前签发的会话全部失效。
 // 用 SQL 相对更新而不是读写快照：并发改密码时两次递增都必须生效。

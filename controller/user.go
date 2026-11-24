@@ -1233,9 +1233,25 @@ func ManageUser(c *gin.Context) {
 		return
 	}
 
-	if err := user.Update(false); err != nil {
-		common.ApiError(c, err)
-		return
+	// Status/Role 是管理员裁决，Update 的整对象回写已不再写这两列（调用方
+	// 手里的快照可能早于其它管理员的并发变更）。这里只显式写动作实际改的
+	// 那一列。
+	switch req.Action {
+	case "disable", "enable":
+		if err := model.UpdateUserStatus(user.Id, user.Status); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case "promote", "demote":
+		if err := model.UpdateUserRole(user.Id, user.Role); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	default:
+		if err := user.Update(false); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 	// 禁用 / 角色调整后，强制失效用户缓存与其全部令牌缓存，
 	// 避免在 Redis TTL 过期前仍使用旧状态（尤其是禁用后仍可发起请求的问题）。

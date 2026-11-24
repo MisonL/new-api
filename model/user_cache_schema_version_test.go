@@ -26,7 +26,7 @@ func TestUserUpdateBumpsSchemaVersionAndRefreshesCache(t *testing.T) {
 
 	loaded := &User{Id: 401}
 	require.NoError(t, DB.First(loaded, 401).Error)
-	loaded.Status = common.UserStatusDisabled
+	loaded.Username = "bumped"
 	require.NoError(t, loaded.Update(false))
 
 	var stored User
@@ -35,6 +35,13 @@ func TestUserUpdateBumpsSchemaVersionAndRefreshesCache(t *testing.T) {
 
 	cached, err := cacheGetUserBase(401)
 	require.NoError(t, err)
+	require.Equal(t, "bumped", cached.Username)
+	require.Equal(t, common.UserStatusEnabled, cached.Status, "Status 不再随整对象回写")
+
+	// 管理员的启用/禁用走目标写入，同样必须刷新缓存。
+	require.NoError(t, UpdateUserStatus(401, common.UserStatusDisabled))
+	cached, err = cacheGetUserBase(401)
+	require.NoError(t, err)
 	require.Equal(t, common.UserStatusDisabled, cached.Status)
-	require.Equal(t, int64(1), cached.SchemaVersion)
+	require.Equal(t, int64(2), cached.SchemaVersion)
 }
