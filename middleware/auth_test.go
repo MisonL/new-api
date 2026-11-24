@@ -210,8 +210,8 @@ func TestUserAuthRejectsDisabledSessionImmediately(t *testing.T) {
 	client := newAuthMiddlewareTestClient(t)
 	establishAuthMiddlewareSession(t, client, server.URL, user.Id)
 
-	user.Status = common.UserStatusDisabled
-	if err := user.Update(false); err != nil {
+	// Status 是管理员裁决，只走目标写入：User.Update 已不再回写该列。
+	if err := model.UpdateUserStatus(user.Id, common.UserStatusDisabled); err != nil {
 		t.Fatalf("failed to disable user: %v", err)
 	}
 
@@ -236,8 +236,8 @@ func TestAdminAuthRejectsDowngradedSessionImmediately(t *testing.T) {
 	client := newAuthMiddlewareTestClient(t)
 	establishAuthMiddlewareSession(t, client, server.URL, user.Id)
 
-	user.Role = common.RoleCommonUser
-	if err := user.Update(false); err != nil {
+	// Role 同理只走目标写入。
+	if err := model.UpdateUserRole(user.Id, common.RoleCommonUser); err != nil {
 		t.Fatalf("failed to downgrade user: %v", err)
 	}
 
