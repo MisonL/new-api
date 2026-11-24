@@ -72,6 +72,14 @@ var passthroughSkipHeaderNamesLower = map[string]struct{}{
 	"sec-websocket-key":        {},
 	"sec-websocket-version":    {},
 	"sec-websocket-extensions": {},
+
+	// 网关自身的身份与寻址头：发给上游会把本站用户 ID、客户端真实地址和
+	// 前一跳信息泄漏给第三方。直连上游时这些值对上游也没有意义。
+	"new-api-user":      {},
+	"x-forwarded-for":   {},
+	"x-forwarded-host":  {},
+	"x-forwarded-proto": {},
+	"x-real-ip":         {},
 }
 
 var headerPassthroughRegexCache sync.Map // map[string]*regexp.Regexp

@@ -82,3 +82,28 @@ func TestProcessHeaderOverride_WildcardPassthroughKeepsNormalHeaders(t *testing.
 	require.Equal(t, "trace-123", headers["x-trace-id"])
 	require.Equal(t, "hint", headers["x-client-hint"])
 }
+
+// 网关自身的身份与转发头不属于客户端可透传的内容：New-Api-User 是本网关的
+// 用户 ID，X-Forwarded-* / X-Real-IP 是前一跳的寻址结果。通配透传把它们发给
+// 上游会把内部身份和客户端真实地址泄漏给第三方，也会让上游按错误的来源
+// 归属计费或封禁。
+func TestProcessHeaderOverride_WildcardPassthroughSkipsGatewayHeaders(t *testing.T) {
+	t.Parallel()
+
+	incoming := map[string]string{
+		"New-Api-User":      "42",
+		"X-Forwarded-For":   "203.0.113.7",
+		"X-Forwarded-Host":  "api.example.com",
+		"X-Forwarded-Proto": "https",
+		"X-Real-Ip":         "203.0.113.7",
+		"X-Trace-Id":        "trace-123",
+	}
+
+	headers := passthroughHeadersFor(t, incoming)
+
+	for _, name := range []string{"new-api-user", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"} {
+		_, present := headers[name]
+		require.Falsef(t, present, "网关内部头 %s 不得被通配透传转发到上游", name)
+	}
+	require.Equal(t, "trace-123", headers["x-trace-id"], "普通追踪头仍需透传")
+}
