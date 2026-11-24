@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -923,6 +924,14 @@ func UnbindCustomOAuth(c *gin.Context) {
 		return
 	}
 
+	// 解绑登录身份属于登录凭据变更：只凭会话 Cookie 就能完成，意味着一次
+	// 会话劫持即可切断受害者的第三方登录入口。与删除 Passkey、改密同级，
+	// 要求安全验证窗口内（2FA 或 Passkey）才能解绑。用户尚未启用任何第二
+	// 因素时没有可验证的对象，维持原行为。
+	if !requireLoginIdentityChangeVerification(c, userId) {
+		return
+	}
+
 	if err := model.DeleteUserOAuthBinding(userId, providerId); err != nil {
 		common.ApiError(c, err)
 		return
@@ -932,6 +941,32 @@ func UnbindCustomOAuth(c *gin.Context) {
 		"success": true,
 		"message": "解绑成功",
 	})
+}
+
+// requireLoginIdentityChangeVerification 检查用户是否在安全验证窗口内。
+// 用户没有任何已启用的第二因素（2FA / Passkey）时返回 true：此时没有可用
+// 的验证方式，强制验证会让用户永远无法解绑；这类账户的凭据变更本来就只
+// 受会话保护。
+func requireLoginIdentityChangeVerification(c *gin.Context, userId int) bool {
+	twoFA, err := model.GetTwoFAByUserId(userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	has2FA := twoFA != nil && twoFA.IsEnabled
+	_, passkeyErr := model.GetPasskeyByUserID(userId)
+	hasPasskey := passkeyErr == nil
+	if passkeyErr != nil && !errors.Is(passkeyErr, model.ErrPasskeyNotFound) {
+		common.ApiError(c, passkeyErr)
+		return false
+	}
+	if !has2FA && !hasPasskey {
+		return true
+	}
+	if has2FA {
+		return requireSecureVerificationMethod(c, secureVerificationMethod2FA)
+	}
+	return requireSecureVerificationMethod(c, secureVerificationMethodPasskey)
 }
 
 func UnbindCustomOAuthByAdmin(c *gin.Context) {
