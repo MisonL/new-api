@@ -1610,3 +1610,99 @@ realtime 两条结算路径的图像 token、7 个自建扫描器渠道与 SSE �
 | 迁移日志 | `database migration finished: main in 15.101s`、`main-log-cleanup in 5ms`，无 panic/fatal |
 | 新列核对 | PG `information_schema`：`user_subscriptions.reset_seq` NOT NULL、`subscription_pre_consume_records.reset_seq` 可空，与「新订阅有序号、历史预扣记录 NULL」的设计一致 |
 
+
+## 27. 第二十五轮：多代理全维度复审与 25 项修复（2026-11-24）
+
+本轮起点 `27887dd64`（第二十四轮收口）。执行方式：本地只读子代理覆盖中继协议、计费与账本、认证与安全、数据层、运维部署、前端 `web/default` 六个维度；主代理对每条结论独立读码、跑探针复核后才决定修复，代理给出的人名与行号只作线索。子代理全程只读，所有修改由主代理完成。
+
+### 27.1 计费与账本
+
+| 提交 | 内容 |
+| --- | --- |
+| `ba2e0ed9d` | 预扣账本改为绝对额度状态行。原实现靠 `SUM(quota)` 推断已扣金额：lost-ack 或回滚失败后账本与余额不一致，`Settle` 按 `reserveBase` 记账会重复扣费；同一目标的重试预扣又被去重规则吞掉导致少扣。每腿（wallet/sub/token）用 `reserve-state:` 状态行保存绝对净预扣额度，先插种子行再 `SELECT FOR UPDATE`（PG 对缺失行不产生锁，这是本轮对自有代码新引入缺陷的修复），`ApplyReserve*ToTarget` 统一按目标额度差分。`Settle` 以 `max(reserveBase + 账本净额, preConsumedQuota)` 为基数对账。探针覆盖 lost-ack 后结算（期望 140）与回滚后重试（期望 120）两个此前会出错的场景。 |
+
+### 27.2 中继协议与流式
+
+| 提交 | 内容 |
+| --- | --- |
+| `39e29905a` | zhipu/coze/cohere/cloudflare/tencent/xai 六个自管扫描器渠道，干净 EOF 但缺终止标记时仍补 `[DONE]` 并按成功结算。新增 `UpstreamStreamInterruptedError`：首帧前中断保持可重试，内容已下发后返回不可重试 502；zhipu/cohere 的 `[DONE]` 移到判定之后再写。客户端断开仍记 `ClientGone`。 |
+| `d0a2607c2` | Gemini/Vertex 的 `geminiStreamHandler` 把流中 `{"error":{...}}` 当空分片吞掉（静默截断 + 丢失上游原因）；内容已下发但无 `finishReason` 的 EOF 按成功返回。现在错误帧结束流并保留上游信息（内容后不可重试），截断流返回不可重试 502。 |
+| `626739397` | 通配头透传排除网关身份与转发头：`New-Api-User`、`X-Forwarded-For/Host/Proto`、`X-Real-Ip` 不再发给上游（此前会泄漏本站用户 ID 与客户端真实地址）。普通追踪头保持透传。 |
+
+### 27.3 认证与安全
+
+| 提交 | 内容 |
+| --- | --- |
+| `2a33fae71` | 登录失败计数表加上限（10000 + 25% 溢出余量）。原本只在同名再次失败时清理，持续更换用户名的撞库请求让 map 无界增长。冷却中条目在还有未冷却候选时不优先丢弃；全部处于冷却的洪水同样受界（第二条探针覆盖）。 |
+| `1c3f00cec` | `User.Update` 的 Omit 列表加入 `Status`/`Role`：调用方手里的快照可能早于管理员的禁用或角色调整，整对象回写会静默回滚。新增 `UpdateUserStatus`/`UpdateUserRole` 目标写入（事务内单列写 + schema 版本推进 + 整行回读刷缓存），`ManageUser` 与 OAuth `SyncRoleOnLogin` 改走该入口。 |
+| `abffe8405` | step-up Passkey 验证（`PasskeyVerifyFinish`）补上与第一因素登录相同的「挑战已消费」检查。此前旧 Cookie 里的挑战可反复刷新安全验证窗口。 |
+| `5306d1009` | 自定义 OAuth 自助解绑要求安全验证。已启用 2FA/Passkey 的账户只凭会话 Cookie 不能解绑登录身份；无第二因素的账户维持原行为。 |
+| `9f442d3d7` | `GET /api/verification` 不再回显邮箱是否已注册：占用时同样回成功但不发信，邮件发送失败也只记日志（否则占用与邮服故障在响应上仍可区分）。与 `SendPasswordResetEmail` 同一策略。 |
+| `7bf154305` | `AutoMergeByEmail` 增加邮箱验证门：`OAuthUser` 新增三态 `EmailVerified`，generic/CAS/JWT/OIDC 解析 `email_verified`（只认布尔与 `"true"/"false"`），IdP 明确断言未验证时跳过合并。此前任何能在 IdP 侧填进受害者邮箱的人都能接管本地账户。 |
+
+### 27.4 前端（web/default）
+
+| 提交 | 内容 |
+| --- | --- |
+| `e577ed2e0` | 本地缓存 `user.setting` 的字符串形态也剔除通知凭据。生产 `/api/user/self` 下发的是 JSON 字符串，原清洗对字符串直接透传，`webhook_secret`/`gotify_token`/`bark_url` 仍整份写入 localStorage。原测试把「字符串原样透传」写成期望，已改为断言清洗生效。 |
+| `79557f0a2` | 中继请求的上游 401 不再触发全局登出：拦截器支持 `skipAuthReset` 配置，Playground 非流式请求标记它；网关自身的 401 仍按会话过期处理。 |
+| `51f682e44` | Playground 新发送关闭在途流：首个 chunk 前 `isGenerating` 仍为 false，重复提交会挂两条上游流同时写一条消息并各自计费。`isStreaming` 改为 state 让禁用态立即生效，建议按钮生成中忽略点击。 |
+
+### 27.5 环境、构建与测试基础设施
+
+| 提交 | 内容 |
+| --- | --- |
+| `a3c115aa9` | `DoWssRequest` 走渠道代理：原实现用 `websocket.DefaultDialer`，绕过 `ChannelSetting.Proxy`，需要代理出网的渠道 realtime 路径直连失败。新增 `buildUpstreamWebsocketDialer` 支持 http/https 与 socks5/socks5h，未知协议显式报错。 |
+| `63340c5c4` | 本地镜像构建转发宿主 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`（BuildKit 不继承宿主环境），AGENTS.md 同步说明。 |
+| `85dc68aac` | `TestSubscriptionResetSeqDialectOnMySQL` 还原 `UsingMySQL` 等进程级全局；`model` 包真实 Redis 探针从 DB 15 改 DB 14（与 `common` 包同库且整库清空，`go test` 并行跑包时互相清数据）。 |
+| `da0405ddb` | `ResetDueSubscriptions` 补周期序号推进探针：后台任务路径此前没有断言 `ResetSeq` 递增，而同秒内预扣记录正是靠它区分前后周期。 |
+| `dc6533c43` | middleware 会话失效探针改用 `UpdateUserStatus`/`UpdateUserRole`（`Update` 不再回写这两列后，原探针的改动不会落库）。 |
+
+### 27.6 反向验证汇总
+
+| 探针 | 反向扰动 | 结果 |
+| --- | --- | --- |
+| lost-ack 后结算 / 回滚后重试（`service/billing_reserve_idempotency_test.go`） | 撤掉账本净额参与结算 | 期望 140 实得 120、期望 120 实得 100，按预期失败 |
+| 六渠道截断流 | 撤掉中断判定 | 各渠道 `NotNil(apiErr)` 断言按预期失败 |
+| Gemini 错误帧与截断 | 撤掉错误帧识别与上游中断检查 | 6 条探针全部按预期失败 |
+| 登录失败表容量（含全冷却洪水） | 关掉 `sweepLocked` 触发条件 | 25000 > 12500、17500 > 12500，按预期失败 |
+| 资料保存不回滚状态/角色 | Omit 列表去掉 Status/Role | `expected 2 actual 1`、`expected 10 actual 1`，按预期失败 |
+| 缓存字符串形态剔除凭据 | 恢复「字符串直接透传」 | 缓存原文包含 `whsec_string_secret`，按预期失败 |
+| 中继 401 不登出 | 去掉 `skipAuthReset` 判定 | `resetCalls` 期望 0 实得 1，按预期失败 |
+| Playground 并发流 | 去掉「新建前关闭旧流」 | 旧流 `closed` 期望 true 实得 false，按预期失败 |
+| 按邮箱合并的验证门 | 关掉 `EmailVerified=false` 分支 | `EmailMergeTriggered` 期望 false 实得 true（登录进受害者账户），按预期失败 |
+| step-up Passkey 挑战重放 | 关掉已消费检查 | 重放请求仍返回成功消息，按预期失败 |
+| 自定义 OAuth 解绑门禁 | 关掉验证分支 | 未验证解绑成功删绑定，按预期失败 |
+| 邮箱验证码枚举 | 恢复 `git show HEAD:controller/misc.go`（修复前版本） | 响应回显「邮箱地址已被占用」，按预期失败 |
+| 后台周期重置序号 | 去掉 `sub.ResetSeq++` | `expected 4 actual 3`，按预期失败 |
+| 通配头透传网关头 | （探针先于修复存在，HTTP 实测 5 个网关头全部 LEAK） | 修复后 5 个全被阻断，普通追踪头仍透传 |
+| WSS 拨号器代理 | （探针为新增能力测试） | http 代理进入 `dialer.Proxy`、socks 接管 `NetDialContext`、未知协议报错 |
+
+### 27.7 真实依赖覆盖
+
+| 依赖 | 实例 | 门控变量 | 结果 |
+| --- | --- | --- | --- |
+| PostgreSQL | 隔离开发实例 `new-api-dev-isolated-postgres-1`（127.0.0.1:5433） | `NEW_API_POSTGRES_TEST_DSN`（key=value 形式） | `TestSubscriptionResetSeqDialectOnPostgres` 4 子验证 PASS（2.7s） |
+| Redis | 隔离开发实例 `new-api-dev-isolated-redis-1`（127.0.0.1:6380） | `NEW_API_REDIS_TEST_ADDR` + `_PASSWORD` | `TestRecharge*` 5 条 PASS（DB 14） |
+| MySQL | 本机无长期实例，未运行 | `NEW_API_TEST_MYSQL_DSN` | 未覆盖；方言测试跳过 |
+
+### 27.8 验证记录（2026-11-24）
+
+| 命令 | 结果 |
+| --- | --- |
+| `go build ./...` | 退出码 0 |
+| `go test ./model ./service ./controller ./middleware ./router ./relay/... ./oauth ./common ./setting -count=1` | 47 包全部 ok（model 40.5s、service 56.0s、controller 71.9s、relay/helper 23.4s） |
+| `cd web/default && bun test` | 349 pass / 0 fail（55 文件） |
+| `cd web/default && bun run lint` | 0 errors / 22 warnings（存量 `set-state-in-effect`） |
+| `TSX_TSCONFIG_PATH` tsc 双工程 | 0 错误（前端子代理实测） |
+| 方言/Redis 门控探针 | 见 27.7 |
+
+首轮全量回归中 `controller` 的 `TestGetChannelReleasesHalfOpenProbeWhenResponsesPrecheckReturnsError` 单次失败、单独重跑与整包重跑均通过，判为高负载下的偶发；`middleware` 两条失败是 `Update` 契约变更后未同步的探针，已在 `dc6533c43` 修正。
+
+### 27.9 本轮未修项（已确认、留待后续）
+
+以下问题已由代理报告并经读码复核，但属于独立改动面，本轮未动：
+
+- `ResetDueSubscriptions` 之后 `subscriptionResetAfterPreConsume` 的跨周期守卫在「重置先行、预扣后到」的同秒场景仍依赖 `ResetSeq` 快照，未做端到端并发探针。
+- 生产 `docker-compose.yml` 的 `SQL_STARTUP_RETRY_ATTEMPTS=10 × 2s` 对虚拟机重启后 PostgreSQL 崩溃恢复窗口可能偏短（未实测）。
+- 前端 `playground_messages` 跨账号残留（localStorage 不清）、`window.open` 对上游/管理员可控 URL 未校验协议、本地裸 `go run main.go` 缺 `new-api-release.json` 会 FATAL，均为前端代理报告的 P2，未在本轮改动。
