@@ -433,10 +433,14 @@ func SendEmailVerification(c *gin.Context) {
 		}
 	}
 
+	// 邮箱是否已被注册不能由这个匿名接口回答：对占用邮箱回「已被占用」等于
+	// 把「该邮箱注册过本站」开成查询接口，攻击者据此筛出有效账号再做定向
+	// 撞库。占用时同样回成功但不发信，与 SendPasswordResetEmail 同一策略：
+	// 是否占用只能由本人通过「收到了验证码」得知。
 	if model.IsEmailAlreadyTaken(email) {
 		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "邮箱地址已被占用",
+			"success": true,
+			"message": "",
 		})
 		return
 	}
@@ -446,10 +450,11 @@ func SendEmailVerification(c *gin.Context) {
 	content := fmt.Sprintf("<p>您好，你正在进行%s邮箱验证。</p>"+
 		"<p>您的验证码为: <strong>%s</strong></p>"+
 		"<p>验证码 %d 分钟内有效，如果不是本人操作，请忽略。</p>", common.SystemName, code, common.VerificationValidMinutes)
-	err := common.SendEmail(subject, email, content)
-	if err != nil {
-		common.ApiError(c, err)
-		return
+	if err := common.SendEmail(subject, email, content); err != nil {
+		// 与 SendPasswordResetEmail 同一策略：发送失败只记日志、仍回成功。
+		// 回错误会让「占用邮箱」与「未占用但邮服故障」在响应上可区分，重新
+		// 打开枚举通道；能否收到邮件本身才是用户侧的信号。
+		logger.LogError(c.Request.Context(), fmt.Sprintf("failed to send email verification to %s: %s", email, err.Error()))
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
