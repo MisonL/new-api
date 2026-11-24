@@ -76,12 +76,13 @@ func TestGeminiStreamInterruptedAfterContentIsNotRetryable(t *testing.T) {
 	})
 	resp := &http.Response{Body: io.NopCloser(bytes.NewReader([]byte(body)))}
 
-	usage, apiErr := geminiStreamHandler(c, info, resp, func(_ string, _ *dto.GeminiChatResponse) bool {
+	_, apiErr := geminiStreamHandler(c, info, resp, func(_ string, _ *dto.GeminiChatResponse) bool {
 		return true
 	})
 
-	require.Nil(t, apiErr, "内容已下发后断流保持原行为，不能重放")
-	require.NotNil(t, usage)
+	require.NotNil(t, apiErr, "内容已下发后断流不能按成功返回")
+	require.Equal(t, types.ErrorCodeUpstreamTransportInterrupted, apiErr.GetErrorCode())
+	require.True(t, types.IsSkipRetryError(apiErr), "内容已下发后断流不能重放")
 	require.False(t, common.GetContextKeyBool(c, constant.ContextKeyResponsesStreamPreludeRetrySafe),
 		"内容帧到达后必须清掉 prelude 重试标记")
 }

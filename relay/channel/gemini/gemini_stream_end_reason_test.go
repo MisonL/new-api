@@ -81,12 +81,14 @@ func TestGeminiStreamWithFinishReasonEndsNormally(t *testing.T) {
 }
 
 // TestGeminiStreamWithoutFinishReasonStaysInterrupted 是反向对照：缺少终止分片的流
-// （上游中途断开）必须仍被判定为中断。
+// （上游中途断开）必须仍被判定为中断，并且不能按成功返回。
 func TestGeminiStreamWithoutFinishReasonStaysInterrupted(t *testing.T) {
 	body := geminiChunk("hi", "", `{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}`)
 
-	info, _ := runGeminiStream(t, body)
+	info, apiErr := runGeminiStreamRaw(t, body)
 
+	require.NotNil(t, apiErr, "缺少 finishReason 的流不能按成功返回")
+	require.Equal(t, types.ErrorCodeUpstreamTransportInterrupted, apiErr.GetErrorCode())
 	require.False(t, info.StreamStatus.IsNormalEnd(),
 		"缺少 finishReason 的 Gemini 流必须仍记为中断，实际 EndReason=%q",
 		info.StreamStatus.EndReason)

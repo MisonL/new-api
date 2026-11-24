@@ -1593,12 +1593,35 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, true)
 	var usage = &dto.Usage{}
 	var imageCount int
+	contentDelivered := false
 	responseText := strings.Builder{}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var geminiResponse dto.GeminiChatResponse
 		if err := common.UnmarshalJsonStr(data, &geminiResponse); err != nil {
 			sr.Stop(fmt.Errorf("unmarshal: %w", err))
+			return
+		}
+
+		// 上游可在流中途用 {"error":{...}} 通知失败。错误帧不属于正常分片：
+		// 继续当空分片处理会让流静默截断，并丢掉上游给出的原因。
+		if geminiResponse.Error != nil {
+			message := strings.TrimSpace(geminiResponse.Error.Message)
+			if message == "" {
+				message = "upstream returned an error frame"
+			}
+			options := make([]types.NewAPIErrorOptions, 0, 1)
+			if contentDelivered {
+				// 内容已下发，换渠道重放会让客户端看到重复内容。
+				options = append(options, types.ErrOptionWithSkipRetry())
+			}
+			sr.Stop(types.NewOpenAIError(
+				fmt.Errorf("gemini stream error: %s (code=%d status=%s)",
+					message, geminiResponse.Error.Code, geminiResponse.Error.Status),
+				types.ErrorCodeBadResponseBody,
+				http.StatusBadGateway,
+				options...,
+			))
 			return
 		}
 
@@ -1627,6 +1650,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 				}
 				if part.Text != "" || part.InlineData != nil || part.FunctionCall != nil {
 					// 内容已下发，重放会重复内容，不能再重试。
+					contentDelivered = true
 					common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, false)
 				}
 			}
@@ -1668,6 +1692,12 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		if info.StreamStatus.EndError != nil {
 			return nil, types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
+	}
+
+	// 内容已下发后上游截断（未见 finishReason）：与自管扫描器渠道一致，
+	// 返回不可重试 502，不能按成功结算。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		return nil, newAPIError
 	}
 
 	if imageCount != 0 {
