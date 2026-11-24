@@ -133,6 +133,11 @@ docker exec new-api-dev-isolated-new-api-1 /new-api --build-info
 curl -fsS http://127.0.0.1:3001/api/status
 ```
 
+构建容器不继承宿主代理环境：外网不可直连时用
+`HTTPS_PROXY=http://host.docker.internal:7890 scripts/build-docker-local.sh ...`
+把代理显式传进 build（脚本会转发 HTTP_PROXY/HTTPS_PROXY/NO_PROXY），
+`GOPROXY` 仍可用同名环境变量覆盖。
+
 判断开发环境是否为最新版本时，必须比对：
 
 ```bash
