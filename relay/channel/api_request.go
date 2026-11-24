@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -26,6 +27,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"golang.org/x/net/proxy"
 )
 
 func SetupApiRequestHeader(info *common.RelayInfo, c *gin.Context, req *http.Header) {
@@ -761,6 +763,51 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	return resp, nil
 }
 
+// buildUpstreamWebsocketDialer 让 WSS 上游请求与 HTTP 中继走同一个渠道代理。
+// websocket.DefaultDialer 会绕过 ChannelSetting.Proxy：需要代理才能出网的
+// 渠道在 HTTP 路径正常、在 realtime 等 WSS 路径连接失败，且出口不一致。
+func buildUpstreamWebsocketDialer(info *common.RelayInfo) (*websocket.Dialer, error) {
+	dialer := *websocket.DefaultDialer
+	if info == nil {
+		return &dialer, nil
+	}
+	proxyRaw := strings.TrimSpace(info.ChannelSetting.Proxy)
+	if proxyRaw == "" {
+		return &dialer, nil
+	}
+	parsed, err := url.Parse(proxyRaw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid channel proxy url: %w", err)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		dialer.Proxy = http.ProxyURL(parsed)
+	case "socks5", "socks5h":
+		var auth *proxy.Auth
+		if parsed.User != nil {
+			auth = &proxy.Auth{User: parsed.User.Username()}
+			if password, ok := parsed.User.Password(); ok {
+				auth.Password = password
+			}
+		}
+		socksDialer, err := proxy.SOCKS5("tcp", parsed.Host, auth, proxy.Direct)
+		if err != nil {
+			return nil, fmt.Errorf("invalid socks proxy: %w", err)
+		}
+		// 显式走 SOCKS 时关闭环境代理，否则 gorilla 会先连代理再被再代理一层。
+		dialer.Proxy = nil
+		dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if contextDialer, ok := socksDialer.(proxy.ContextDialer); ok {
+				return contextDialer.DialContext(ctx, network, addr)
+			}
+			return socksDialer.Dial(network, addr)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported proxy scheme %q", parsed.Scheme)
+	}
+	return &dialer, nil
+}
+
 func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*websocket.Conn, error) {
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
@@ -786,7 +833,11 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if !service.StartUpstreamRateLimitRetryFollowup(c) {
 		return nil, service.NewUpstreamRateLimitRetryExhaustedError()
 	}
-	targetConn, resp, err := websocket.DefaultDialer.DialContext(common.GinRequestContext(c), fullRequestURL, targetHeader)
+	dialer, err := buildUpstreamWebsocketDialer(info)
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
+	}
+	targetConn, resp, err := dialer.DialContext(common.GinRequestContext(c), fullRequestURL, targetHeader)
 	if err != nil {
 		if resp != nil {
 			if resp.Body != nil {
