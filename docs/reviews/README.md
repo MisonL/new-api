@@ -76,6 +76,7 @@
 | [CR-CHANNEL-HEALTH-ROUTING-2026-08-25.md](CR-CHANNEL-HEALTH-ROUTING-2026-08-25.md) | 渠道健康与路由治理 |
 | [CR-DEV-ROUTING-CONCURRENCY-2026-08-27.md](CR-DEV-ROUTING-CONCURRENCY-2026-08-27.md) | 路由并发 |
 | [CR-TASK-ROUTING-504-RECHECK-2026-09-02.md](CR-TASK-ROUTING-504-RECHECK-2026-09-02.md) | 任务路由 504 复核 |
+| [CR-CHANNEL-224-REASONING-ECHO-2026-11-25.md](CR-CHANNEL-224-REASONING-ECHO-2026-11-25.md) | 渠道 224 的 `400 The reasoning_content in the thinking mode must be passed back`：直连上游确认触发条件是带 `tool_calls` 的 assistant 消息缺该键（空串合法、null 不合法），生产提交的 Claude→OpenAI 转换不会补；用渠道 param override 的 `set` + `keep_origin` 补齐并实测生效，含缓存命中、流式、三模型与 `/v1/responses` 验证，另记两张 401 截图不属于本机网关的核对结论 |
 
 ### 计费与价格
 
