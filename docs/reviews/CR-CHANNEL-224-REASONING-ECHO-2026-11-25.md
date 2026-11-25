@@ -149,3 +149,80 @@
 - `_bp` 标记 `8268d9d6` 不是本实例签名，而是
   `hex(sha256("github.com/QuantumNous/new-api")[:4])`，所有模块路径相同的构建都会相同；
   它只能区分"不是本模块"，不能区分具体部署。
+
+## 8. 追加：渠道 222 的同类 400 与副本渠道 228 验证
+
+采样时间 2026-11-25 23:30 至 2026-11-26 00:10。222（straitapi.com，`type=14` Anthropic 原生）
+在 23:31-23:32 出现 73 条同一文案的 400，全部由管理员 token 触发，全部在重试后由
+224 或 213 救回。
+
+### 8.1 222 的 Anthropic 端点不接受任何注入形态
+
+用 222 的 key 直连 `https://straitapi.com/v1/messages`（`x-api-key` 鉴权），
+在一段含 `tool_use` 的历史上穷举注入方式，全部 400：
+
+| 注入 | 结果 |
+| --- | --- |
+| 空 thinking 块 / 非空 thinking 块 | 400 |
+| thinking 块带 UUID 形态 signature / 空 signature | 400 |
+| `redacted_thinking` 块 | 400 |
+| assistant 消息级 `reasoning_content` 空串 / 非空文本 | 400 |
+| 请求级 `thinking` 参数 enabled / disabled | 400 |
+| 两轮工具历史两轮都带非空 thinking | 400 |
+| 回放 222 自己刚返回的 tool_use（原 id、无 thinking） | 200 |
+
+最后一行说明它要的推理内容不在请求体里，而在它自己的调用状态中：只有完全由它产出的
+tool_call 才能通过。历史里只要有一轮工具调用来自其它渠道（211/224/213 都产出过），
+再打到 222 的 `/v1/messages` 必然 400。单轮带 tools、多轮纯文本带 tools 均 200。
+
+### 8.2 222 的 OpenAI 端点可用，但 1017 模型不可用
+
+同一 key 打 `https://straitapi.com/v1/chat/completions`（`Authorization: Bearer` 鉴权，
+与 Anthropic 端点的鉴权头不同）：
+
+| 用例 | 结果 |
+| --- | --- |
+| 带 `tool_calls` 的历史，缺 `reasoning_content` | 400（同一文案） |
+| 同请求补 `reasoning_content: ""` | 200 |
+| 流式 + 工具 + `stream_options.include_usage` | 200，76 帧，usage 完整 |
+| 两轮工具循环（一轮真实推理、一轮空串） | 200 |
+| `deepseek-flash` / `deepseek-v4.1-flash` | 200 |
+| `deepseek-v4.1-flash-1017`，非流式 | 524（127 秒） |
+| `deepseek-v4.1-flash-1017`，流式 | 524（127 秒） |
+| 同一 OpenAI 端点、同一鉴权，改为 `deepseek-v4.1-flash` | 200（3 秒） |
+
+1017 在 222 的 Anthropic 路径上今天有 1209 次成功（平均首字节 6.9 秒，最长 116 秒），
+因此 1017 只能继续走 222 的 Anthropic 端点；它与 flash 在该上游分属不同协议路径。
+
+### 8.3 副本渠道 228
+
+用 `insert into channels ... select` 克隆 222 建成渠道 228：`type=1`、`base_url=https://straitapi.com`、
+`models=deepseek-v4.1-flash`（1017 在 OpenAI 路径验证失败后已从模型清单移除）、
+`param_override` 同 224 的补齐规则、`priority=1`。`abilities` 同步只保留
+`default/deepseek-v4.1-flash`。验证完成后置为停用（`status=2`），停用后固定请求返回
+403 `This channel has been disabled`。
+
+用 `Bearer sk-<token>-228` 固定该渠道的实测：
+
+| 用例 | 结果 |
+| --- | --- |
+| `/v1/messages` 带 tool_use 历史（无 thinking 块） | 200，上游 `/v1/chat/completions` |
+| `/v1/messages` 流式 | 200，20 个事件齐全 |
+| `/v1/messages` 跨渠道混合历史（一轮有 thinking、一轮没有） | 200 |
+| `/v1/chat/completions` 原生 OpenAI 工具历史（无 reasoning） | 200 |
+| `/v1/responses` | 200，completed |
+| `deepseek-v4.1-flash-1017` | 524，与直连一致 |
+
+全部 7 条日志的 `admin_info.use_channel` 都是 `["228"]`，即只收到固定请求，
+没有普通请求被路由进来（优先级 1，且未超过重试层级）。
+
+### 8.4 边界
+
+- 228 是直接写库创建的，没有走管理 API；界面可见、可编辑、可删除，但创建动作本身不在
+  `channels` 之外留下审计记录。
+- 若把 222 的 flash 流量切到 228，222 需保留 Anthropic 类型以继续服务 1017；
+  即"按模型拆渠道"，而不是整条渠道改类型。
+- 1017 仍留在 222 的 Anthropic 路径上，跨渠道工具历史打过去仍会 400；它今天占 222 请求量的
+  约 2.7%，失败后会重试到其它拥有该模型的渠道，未单独评估。
+- 222 每天 68 条 `/v1/responses` 失败的原因仍未定位，切到 228 后该路径改由网关转换，
+  行为与现在不同，未验证。
