@@ -125,8 +125,11 @@ func TestClaudeToOpenAIRequestDoesNotFillReasoningForNonDeepSeekToolCalls(t *tes
 	require.NotContains(t, string(body), `"reasoning_content"`)
 }
 
-// 客户端显式关闭 thinking 时上游不在 thinking 模式，不得凭空构造推理历史。
-func TestClaudeToOpenAIRequestDoesNotFillReasoningWhenThinkingDisabled(t *testing.T) {
+// 客户端声明 thinking.type=disabled 不会改变通用 OpenAI 兼容渠道的上游状态：
+// 这个字段在线上没有表示，上游仍在 thinking 模式，缺 reasoning_content 照样
+// 400，所以这里仍要补空串。真正向上游传达 disabled 的适配器（SenseNova）在
+// 自己的归一化里清掉这个补出来的空字段。
+func TestClaudeToOpenAIRequestFillsReasoningForDisabledThinkingOnGenericUpstream(t *testing.T) {
 	claudeRequest := deepSeekToolCallHistoryRequest("deepseek-v4.1-flash")
 	claudeRequest.Thinking = &dto.Thinking{Type: "disabled"}
 
@@ -138,8 +141,9 @@ func TestClaudeToOpenAIRequestDoesNotFillReasoningWhenThinkingDisabled(t *testin
 	})
 	require.NoError(t, err)
 	require.Len(t, openAIRequest.Messages, 3)
-	require.Nil(t, openAIRequest.Messages[1].ReasoningContent,
-		"thinking.type=disabled 时不得补 reasoning_content")
+	require.NotNil(t, openAIRequest.Messages[1].ReasoningContent,
+		"thinking.type=disabled 在通用渠道没有线上语义，仍须补 reasoning_content")
+	require.Empty(t, *openAIRequest.Messages[1].ReasoningContent)
 }
 
 // 上游只拒绝"带 tool_calls 的 assistant 缺 reasoning_content"（声明 tools 但

@@ -106,6 +106,31 @@ func TestConvertClaudeRequestMapsSenseNovaDeepSeekFlashThinkingAndDisabledMode(t
 	require.Nil(t, got.Messages[1].ReasoningContent, "disabled thinking must not fabricate reasoning history")
 }
 
+func TestConvertClaudeRequestDropsFabricatedThinkingForSenseNovaDisabledPro(t *testing.T) {
+	info := senseNovaDeepSeekInfo("deepseek-v4-pro")
+	info.RelayFormat = "claude"
+	request := &dto.ClaudeRequest{
+		Model:    "deepseek-v4-pro",
+		Thinking: &dto.Thinking{Type: "disabled"},
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "look this up"},
+			{Role: "assistant", Content: []dto.ClaudeMediaMessage{{
+				Type:  "tool_use",
+				Id:    "call_1",
+				Name:  "lookup",
+				Input: map[string]any{},
+			}}},
+		},
+	}
+
+	converted, err := (&Adaptor{}).ConvertClaudeRequest(nil, info, request)
+	require.NoError(t, err)
+	got := converted.(*dto.GeneralOpenAIRequest)
+	require.Equal(t, "none", got.ReasoningEffort)
+	require.Nil(t, got.Messages[1].ReasoningContent, "disabled thinking must not fabricate reasoning history")
+	require.Nil(t, got.Messages[1].ThinkingContent)
+}
+
 func TestConvertClaudeRequestMapsSenseNovaDeepSeekProThinkingType(t *testing.T) {
 	info := senseNovaDeepSeekInfo("deepseek-v4-pro")
 	request := &dto.ClaudeRequest{

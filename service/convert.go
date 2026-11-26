@@ -414,7 +414,7 @@ func ClaudeToOpenAIRequest(claudeRequest dto.ClaudeRequest, info *relaycommon.Re
 			if reasoningBuilder.Len() > 0 {
 				thinking := reasoningBuilder.String()
 				openAIMessage.ReasoningContent = &thinking
-			} else if hasDeepSeekModelName(claudeRequest.Model, info) && claudeReasoningEchoRequired(claudeRequest, openAIRequest, len(toolCalls), emptyThinkingBlock) {
+			} else if hasDeepSeekModelName(claudeRequest.Model, info) && (len(toolCalls) > 0 || (emptyThinkingBlock && len(openAIRequest.Tools) > 0)) {
 				// DeepSeek thinking mode requires reasoning_content on every prior
 				// assistant turn that carries tool_calls; a missing key (or null)
 				// is rejected with 400 "The `reasoning_content` in the thinking
@@ -423,6 +423,12 @@ func ClaudeToOpenAIRequest(claudeRequest dto.ClaudeRequest, info *relaycommon.Re
 				// the only faithful representation: it satisfies the echo
 				// requirement without inventing reasoning text. Opaque blocks are
 				// rejected above; this branch only covers absent/empty reasoning.
+				//
+				// thinking.type=disabled is deliberately not consulted here: on a
+				// generic OpenAI-compatible channel it has no wire representation,
+				// so the upstream stays in thinking mode and still rejects the
+				// missing key. Adaptors that do convey disabled (SenseNova) strip
+				// the fabricated empty field in their own request normalizer.
 				emptyThinking := ""
 				openAIMessage.ReasoningContent = &emptyThinking
 			}
@@ -456,29 +462,6 @@ func ClaudeToOpenAIRequest(claudeRequest dto.ClaudeRequest, info *relaycommon.Re
 	openAIRequest.Messages = openAIMessages
 
 	return &openAIRequest, nil
-}
-
-// claudeReasoningEchoRequired decides whether a prior assistant turn needs an
-// explicit reasoning_content for a DeepSeek upstream.
-//
-// Turns that carry an empty thinking block keep the field whenever the request
-// carries tools: the block exists in the client history, so dropping it would
-// turn a valid empty block into a missing key.
-//
-// Turns with no thinking block at all still need the field when they carry
-// tool_calls, because the upstream rejects such a message whether or not
-// tools are declared. The exception is a client that explicitly disables
-// thinking (thinking.type=disabled): the upstream is then not in thinking
-// mode, and fabricating reasoning history would be wrong.
-func claudeReasoningEchoRequired(claudeRequest dto.ClaudeRequest, openAIRequest dto.GeneralOpenAIRequest, toolCallCount int, emptyThinkingBlock bool) bool {
-	if emptyThinkingBlock && (toolCallCount > 0 || len(openAIRequest.Tools) > 0) {
-		return true
-	}
-	if toolCallCount == 0 {
-		return false
-	}
-	thinkingDisabled := claudeRequest.Thinking != nil && strings.EqualFold(strings.TrimSpace(claudeRequest.Thinking.Type), "disabled")
-	return !thinkingDisabled
 }
 
 func claudeOpaqueThinkingConversionError(messageIndex int, contentIndex int, blockType string) error {

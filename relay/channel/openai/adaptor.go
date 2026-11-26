@@ -235,6 +235,18 @@ func normalizeSenseNovaDeepSeekMessages(request *dto.GeneralOpenAIRequest, varia
 		if err != nil {
 			return fmt.Errorf("messages[%d]: %w", messageIndex, err)
 		}
+		if !thinkingEnabled {
+			// 通用 Claude→OpenAI 转换会给 DeepSeek 系上游的 tool_calls 轮次补
+			// 空 reasoning_content（上游 thinking 模式要求回显）。SenseNova 能
+			// 真正把 disabled 传给上游，这时上游不在 thinking 模式，空串字段
+			// 只是伪造的推理历史，必须清掉；客户端历史里的真实推理文本保留。
+			if message.ReasoningContent != nil && *message.ReasoningContent == "" {
+				message.ReasoningContent = nil
+			}
+			if message.ThinkingContent != nil && *message.ThinkingContent == "" {
+				message.ThinkingContent = nil
+			}
+		}
 		hasReasoning := message.ReasoningContent != nil || message.ThinkingContent != nil || message.Reasoning != nil
 		reasoningText := message.GetReasoningContent()
 		if variant == senseNovaDeepSeekV4Pro {
