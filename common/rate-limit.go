@@ -10,7 +10,20 @@ type InMemoryRateLimiter struct {
 	mutex              sync.Mutex
 	expirationDuration time.Duration
 	cleanupStarted     bool
+	// reservations 记录 AllowForRecord 占下、尚未落账的名额及其占用时刻。
+	reservations *reservationBook
 }
+
+// reservationBook tracks permits taken by AllowForRecord before the request
+// outcome is known. Entries older than reservationTTL are swept: a request
+// that never finished (panic, abandoned goroutine) must not hold a permit
+// forever.
+type reservationBook struct {
+	mutex sync.Mutex
+	byKey map[string][]time.Time
+}
+
+const reservationTTL = 10 * time.Minute
 
 func (l *InMemoryRateLimiter) Init(expirationDuration time.Duration) {
 	l.mutex.Lock()
@@ -84,6 +97,131 @@ func (l *InMemoryRateLimiter) Allow(key string, maxRequestNum int, duration int6
 	return now-(*queue)[0] >= duration
 }
 
+// AllowForRecord is the atomic form of "check now, record after the request":
+// a passing check immediately takes a permit, so concurrent requests cannot all
+// see the pre-request count and pass together. The caller must finish the
+// permit through RecordReserved (outcome recorded) or ReleaseReserved (failed).
+func (l *InMemoryRateLimiter) AllowForRecord(key string, maxRequestNum int, duration int64, now time.Time) bool {
+	if maxRequestNum <= 0 {
+		return true
+	}
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	queue := l.storeQueue(key)
+	// 有效计数 = 已落账 + 挂起占用。窗口外（已过期）的落账记录不计入。
+	recorded := 0
+	for _, at := range queue {
+		if now.Unix()-at < duration {
+			recorded++
+		}
+	}
+	effective := recorded + l.reservationBook().countAt(key, now)
+	if effective >= maxRequestNum {
+		return false
+	}
+	l.reservationBook().take(key, now)
+	return true
+}
+
+// RecordReserved turns a permit taken by AllowForRecord into a recorded entry
+// at the request's finish time. It reports false when the permit was already
+// released; the caller then takes the permit again instead of recording an
+// outcome nobody reserved.
+func (l *InMemoryRateLimiter) RecordReserved(key string, maxRequestNum int, duration int64, now time.Time) bool {
+	if maxRequestNum <= 0 {
+		return true
+	}
+	if !l.reservationBook().finish(key) {
+		return false
+	}
+	maxRequestNum, duration = normalizeRateLimit(maxRequestNum, duration)
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	if l.store == nil {
+		l.store = make(map[string]*[]int64)
+	}
+	nowUnix := now.Unix()
+	queue, ok := l.store[key]
+	if !ok {
+		values := make([]int64, 0, maxRequestNum)
+		l.store[key] = &values
+		queue = l.store[key]
+	}
+	if len(*queue) >= maxRequestNum {
+		*queue = (*queue)[1:]
+	}
+	*queue = append(*queue, nowUnix)
+	_ = duration
+	return true
+}
+
+// ReleaseReserved drops a permit taken by AllowForRecord without recording.
+func (l *InMemoryRateLimiter) ReleaseReserved(key string) {
+	l.reservationBook().finish(key)
+}
+
+func (l *InMemoryRateLimiter) storeQueue(key string) []int64 {
+	if queue, ok := l.store[key]; ok && queue != nil {
+		return *queue
+	}
+	return nil
+}
+
+func (l *InMemoryRateLimiter) reservationBook() *reservationBook {
+	if l.reservations == nil {
+		l.reservations = &reservationBook{byKey: make(map[string][]time.Time)}
+	}
+	return l.reservations
+}
+
+func (b *reservationBook) take(key string, now time.Time) {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	b.byKey[key] = append(b.byKey[key], now)
+}
+
+// countAt returns the live reservations for key, dropping expired ones.
+func (b *reservationBook) countAt(key string, now time.Time) int {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	return b.retain(key, now)
+}
+
+func (b *reservationBook) finish(key string) bool {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	times := b.byKey[key]
+	if len(times) == 0 {
+		return false
+	}
+	if len(times) == 1 {
+		delete(b.byKey, key)
+	} else {
+		b.byKey[key] = times[1:]
+	}
+	return true
+}
+
+func (b *reservationBook) retain(key string, now time.Time) int {
+	times := b.byKey[key]
+	if len(times) == 0 {
+		return 0
+	}
+	cutoff := now.Add(-reservationTTL)
+	kept := times[:0]
+	for _, t := range times {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) == 0 {
+		delete(b.byKey, key)
+		return 0
+	}
+	b.byKey[key] = kept
+	return len(kept)
+}
+
 // normalizeRateLimit 把后台配置的限流参数钳到安全区间：负数上限会��� make
 // 拿到负容量而 panic，0 或负窗口会让每次请求都通过（限流被静默关闭）。
 func normalizeRateLimit(maxRequestNum int, duration int64) (int, int64) {
@@ -127,4 +265,9 @@ func (l *InMemoryRateLimiter) Request(key string, maxRequestNum int, duration in
 		*(l.store[key]) = append(*(l.store[key]), now)
 	}
 	return true
+}
+
+// PendingCount is a test helper: live reservations for key.
+func (l *InMemoryRateLimiter) PendingCount(key string, now time.Time) int {
+	return l.reservationBook().countAt(key, now)
 }

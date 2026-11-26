@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,57 +22,113 @@ const (
 	ModelRequestRateLimitSuccessCountMark = "MRRLS"
 )
 
-// 检查Redis中的请求限制
-func checkRedisRateLimit(ctx context.Context, rdb *redis.Client, key string, maxCount int, duration int64) (bool, error) {
-	// 如果maxCount为0，表示不限制
+// redisSuccessQuotaScript 把"数窗口内条目 + 数挂起占用 + 判定 + 预占"合并为
+// 一次 EVAL：分条执行时并发请求会在任何一方落账前都看到未满并一起放行。
+//
+//	KEYS[1] 成功记录列表（最旧在尾）
+//	KEYS[2] 挂起占用哈希
+//	ARGV[1] 阈值，ARGV[2] 窗口毫秒，ARGV[3] 当前时间毫秒，ARGV[4] 占用事件时间，
+//	ARGV[5] 占用键 TTL 秒，ARGV[6] 占用成员
+//
+// 返回 1 表示已预占，0 表示达到限制。
+var redisSuccessQuotaScript = redis.NewScript(`
+local key = KEYS[1]
+local reserveKey = KEYS[2]
+local maxCount = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local nowMs = tonumber(ARGV[3])
+local count = 0
+local length = redis.call('LLEN', key)
+if length > 0 then
+  local entries = redis.call('LRANGE', key, 0, length - 1)
+  for _, entry in ipairs(entries) do
+    local at = 0
+    local y, mo, d, h, mi, s, ms = string.match(entry, '^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+).(%d+)Z$')
+    if y then
+      at = os.time({year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h), min = tonumber(mi), sec = tonumber(s)}) * 1000 + tonumber(ms)
+    end
+    if nowMs - at < windowMs then
+      count = count + 1
+    end
+  end
+end
+local pending = tonumber(redis.call('HLEN', reserveKey))
+if length == 0 and pending == 0 then
+  -- 空结算：与旧的 LLen 预检一致，直接放行并占位。
+elseif count + pending >= maxCount then
+  return 0
+end
+redis.call('HSET', reserveKey, ARGV[6], ARGV[4])
+redis.call('EXPIRE', reserveKey, ARGV[5])
+return 1
+`)
+
+// reserveSuccessPermit 为成功请求预占一个名额：窗口内落账条目与挂起占用
+// 合计达到阈值即拒绝，否则写入挂起占用。挂起占用解决"预检与落账分离"的
+// 并发超发，与内存版的 AllowForRecord 对应。
+func reserveSuccessPermit(ctx context.Context, rdb *redis.Client, key string, reserveKey string, maxCount int, duration int64) (token string, allowed bool, err error) {
 	if maxCount == 0 {
-		return true, nil
+		return "", true, nil
 	}
-
-	// 获取当前计数
-	length, err := rdb.LLen(ctx, key).Result()
+	token = newSuccessPermitToken()
+	expireSeconds := duration
+	if ttl := int64(common.RateLimitKeyExpirationDuration / time.Second); ttl > expireSeconds {
+		expireSeconds = ttl
+	}
+	now := time.Now()
+	result, err := redisSuccessQuotaScript.Run(ctx, rdb, []string{key, reserveKey},
+		maxCount, duration*1000, now.UnixMilli(), now.UnixMilli(), expireSeconds, token).Int()
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-
-	// 如果未达到限制，允许请求
-	if length < int64(maxCount) {
-		return true, nil
-	}
-
-	// 检查时间窗口
-	oldTimeStr, _ := rdb.LIndex(ctx, key, -1).Result()
-	oldTime, err := time.Parse(timeFormat, oldTimeStr)
-	if err != nil {
-		return false, err
-	}
-
-	nowTimeStr := time.Now().Format(timeFormat)
-	nowTime, err := time.Parse(timeFormat, nowTimeStr)
-	if err != nil {
-		return false, err
-	}
-	// 如果在时间窗口内已达到限制，拒绝请求
-	subTime := nowTime.Sub(oldTime).Seconds()
-	if int64(subTime) < duration {
-		rdb.Expire(ctx, key, time.Duration(setting.ModelRequestRateLimitDurationMinutes)*time.Minute)
-		return false, nil
-	}
-
-	return true, nil
+	return token, result == 1, nil
 }
 
-// 记录Redis请求
-func recordRedisRequest(ctx context.Context, rdb *redis.Client, key string, maxCount int) {
-	// 如果maxCount为0，不记录请求
+// newSuccessPermitToken returns a unique member for the pending hash: two
+// requests finishing in the same nanosecond must not overwrite each other.
+func newSuccessPermitToken() string {
+	return strconv.FormatInt(time.Now().UnixNano(), 10) + "-" + strconv.FormatUint(successPermitCounter.Add(1), 10)
+}
+
+var successPermitCounter atomic.Uint64
+
+// redisSettleScript 原子地结束一个挂起占用：释放占用键，成功时同期落账。
+// 分两条命令时，HDEL 与 LPUSH 之间的窗口会让其他并发请求看到"占用已减、
+// 记录未加"而多放行。
+//
+//	KEYS[1] 成功记录列表，KEYS[2] 挂起占用哈希
+//	ARGV[1] 占用成员，ARGV[2] 是否成功（"1"/"0"），ARGV[3] 记录时间，
+//	ARGV[4] 列表上限，ARGV[5] 列表 TTL 秒
+var redisSettleScript = redis.NewScript(`
+redis.call('HDEL', KEYS[2], ARGV[1])
+if ARGV[2] == '1' then
+  redis.call('LPUSH', KEYS[1], ARGV[3])
+  redis.call('LTRIM', KEYS[1], 0, tonumber(ARGV[4]) - 1)
+  redis.call('EXPIRE', KEYS[1], ARGV[5])
+end
+return 1
+`)
+
+// finishSuccessPermit 结束一个挂起占用：请求失败只释放，请求成功同时落账。
+func finishSuccessPermit(ctx context.Context, rdb *redis.Client, key string, reserveKey string, token string, maxCount int, succeeded bool) {
 	if maxCount == 0 {
 		return
 	}
-
-	now := time.Now().Format(timeFormat)
-	rdb.LPush(ctx, key, now)
-	rdb.LTrim(ctx, key, 0, int64(maxCount-1))
-	rdb.Expire(ctx, key, time.Duration(setting.ModelRequestRateLimitDurationMinutes)*time.Minute)
+	ttlSeconds := int64(setting.ModelRequestRateLimitDurationMinutes * 60)
+	if ttl := int64(common.RateLimitKeyExpirationDuration / time.Second); ttl > ttlSeconds {
+		ttlSeconds = ttl
+	}
+	succeededFlag := "0"
+	if succeeded {
+		succeededFlag = "1"
+	}
+	if token == "" {
+		token = "unknown"
+	}
+	if err := redisSettleScript.Run(ctx, rdb, []string{key, reserveKey},
+		token, succeededFlag, time.Now().Format(timeFormat), maxCount, ttlSeconds).Err(); err != nil {
+		fmt.Println("结算成功请求名额失败:", err.Error())
+	}
 }
 
 // Redis限流处理器
@@ -80,9 +137,12 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 		ctx := context.Background()
 		rdb := common.RDB
 
-		// 1. 检查成功请求数限制
+		// 1. 检查成功请求数限制并预占名额。预检与落账分离时，一批并发请求会在
+		// 任何一个成功请求落账前都看到未满并一起放行；预占占用让它们立刻看到
+		// 彼此，与内存版 AllowForRecord 语义一致。
 		successKey := fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, subject)
-		allowed, err := checkRedisRateLimit(ctx, rdb, successKey, successMaxCount, duration)
+		successReserveKey := successKey + ":pending"
+		successPermitToken, allowed, err := reserveSuccessPermit(ctx, rdb, successKey, successReserveKey, successMaxCount, duration)
 		if err != nil {
 			fmt.Println("检查成功请求数限制失败:", err.Error())
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
@@ -92,6 +152,18 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 			abortWithOpenAiMessage(c, http.StatusTooManyRequests, fmt.Sprintf("您已达到请求数限制：%d分钟内最多请求%d次", setting.ModelRequestRateLimitDurationMinutes, successMaxCount))
 			return
 		}
+		// 从这里开始持有一个挂起占用；无论中间哪个检查失败、是否进入处理，
+		// 结束时都必须释放或落账，否则名额会被永久占住（直到 TTL 到期）。
+		successPermitHeld := successMaxCount > 0
+		successPermitSettled := false
+		settle := func(succeeded bool) {
+			if !successPermitHeld || successPermitSettled {
+				return
+			}
+			successPermitSettled = true
+			finishSuccessPermit(ctx, rdb, successKey, successReserveKey, successPermitToken, successMaxCount, succeeded)
+		}
+		defer func() { settle(false) }()
 
 		//2.检查总请求数限制并记录总请求（当totalMaxCount为0时会自动跳过，使用令牌桶限流器
 		if totalMaxCount > 0 {
@@ -117,13 +189,11 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 			}
 		}
 
-		// 4. 处理请求
+		// 5. 处理请求
 		c.Next()
 
-		// 5. 如果请求成功，记录成功请求
-		if c.Writer.Status() < 400 {
-			recordRedisRequest(ctx, rdb, successKey, successMaxCount)
-		}
+		// 6. 请求成功才把预占名额转为成功记录；失败只释放，不占"仅成功请求"配额。
+		settle(c.Writer.Status() < 400)
 	}
 }
 
@@ -142,22 +212,38 @@ func memoryRateLimitHandler(subject string, duration int64, totalMaxCount, succe
 			return
 		}
 
-		// 2. 检查成功请求数限制。只读计数、不写入：用临时 key 预检会把
-		// 失败请求也算进"仅成功请求"的配额，与 Redis 版语义不一致，连续
-		// 失败后连正常请求都会被误 429。
-		if !inMemoryRateLimiter.Allow(successKey, successMaxCount, duration) {
+		// 2. 检查成功请求数限制并预占名额。只读预检（Allow）在"结果落账"之前
+		// 看不见任何并发成功请求，一批并发会一起放行；AllowForRecord 把预检与
+		// 占位合并成一次加锁。失败请求在结束时只释放占用，不计入"仅成功请求"
+		// 配额，与 Redis 版语义一致。
+		if !inMemoryRateLimiter.AllowForRecord(successKey, successMaxCount, duration, time.Now()) {
 			c.Status(http.StatusTooManyRequests)
 			c.Abort()
 			return
 		}
+		successPermitHeld := successMaxCount > 0
+		successPermitSettled := false
+		defer func() {
+			if successPermitHeld && !successPermitSettled {
+				inMemoryRateLimiter.ReleaseReserved(successKey)
+			}
+		}()
 
 		// 3. 处理请求
 		c.Next()
 
-		// 4. 如果请求成功，记录到实际的成功请求计数中；阈值为 0 时与
-		// recordRedisRequest 一致，不写入无意义的遗留条目。
-		if successMaxCount > 0 && c.Writer.Status() < 400 {
-			inMemoryRateLimiter.Request(successKey, successMaxCount, duration)
+		// 4. 请求成功才把预占名额转为成功记录；阈值为 0 时与
+		// Redis 版落账语义一致，不写入无意义的遗留条目。
+		if successPermitHeld {
+			successPermitSettled = true
+			if c.Writer.Status() < 400 {
+				if !inMemoryRateLimiter.RecordReserved(successKey, successMaxCount, duration, time.Now()) {
+					// 占用已被超时回收：按语义不该计入本次成功，下次请求重新预检。
+					common.SysLog("model rate limit: success permit for " + successKey + " expired before the request finished; outcome not recorded")
+				}
+			} else {
+				inMemoryRateLimiter.ReleaseReserved(successKey)
+			}
 		}
 	}
 }
