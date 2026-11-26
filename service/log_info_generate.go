@@ -49,6 +49,28 @@ func appendRequestPath(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other
 	}
 }
 
+// AppendRequestPathForLog is the error-log entry point for request paths. It
+// records the client path always and the upstream path only when an upstream
+// request was actually built, so a failure row without upstream_request_path
+// is evidence that the request never reached the upstream.
+func AppendRequestPathForLog(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	appendRequestPath(ctx, relayInfo, other)
+}
+
+// AppendRequestConversionChainForLog records which protocol conversions the
+// request went through before failing, so a gateway-side conversion error can
+// be told apart from an upstream rejection.
+func AppendRequestConversionChainForLog(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	appendRequestConversionChain(relayInfo, other)
+}
+
+// AppendParamOverrideInfoForLog records the param override audit for failure
+// rows; without it failures caused by a channel-level override are
+// indistinguishable from conversion bugs.
+func AppendParamOverrideInfoForLog(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	appendParamOverrideInfo(relayInfo, other)
+}
+
 func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelRatio, groupRatio, completionRatio float64,
 	cacheTokens int, cacheRatio float64, modelPrice float64, userGroupRatio float64) map[string]interface{} {
 	other := make(map[string]interface{})

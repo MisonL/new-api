@@ -3364,8 +3364,14 @@ func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 	userGroup := c.GetString("group")
 	channelId := responsesRoutingAttributedChannelID(c, c.GetInt("channel_id"))
 	other := make(map[string]interface{})
-	if c.Request != nil && c.Request.URL != nil {
-		other["request_path"] = c.Request.URL.Path
+	service.AppendRequestPathForLog(c, relayInfo, other)
+	if relayInfo != nil && relayInfo.ChannelMeta != nil {
+		if upstreamModel := strings.TrimSpace(relayInfo.UpstreamModelName); upstreamModel != "" {
+			other["upstream_model_name"] = upstreamModel
+		}
+		if relayInfo.IsModelMapped {
+			other["is_model_mapped"] = true
+		}
 	}
 	other["error_type"] = err.GetErrorType()
 	other["error_code"] = err.GetErrorCode()
@@ -3392,6 +3398,8 @@ func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 	service.AppendChannelHealthRoutingAdminInfo(c, adminInfo)
 	other["admin_info"] = adminInfo
 	service.AppendRequestHeaderPolicyInfo(c, other)
+	service.AppendRequestConversionChainForLog(relayInfo, other)
+	service.AppendParamOverrideInfoForLog(relayInfo, other)
 	service.AppendResponsesRelayInfo(c, relayInfo, other)
 	service.AppendResponsesRequestShape(c, relayInfo, other)
 	service.AppendStreamStatusForLog(relayInfo, other)
