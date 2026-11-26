@@ -271,6 +271,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.force_format ||
     values.thinking_to_content ||
     values.pass_through_body_enabled ||
+    values.repair_tool_history ||
     values.system_prompt_override ||
     Boolean(
       values.request_body_limit_max_bytes &&
@@ -4070,6 +4071,29 @@ export function ChannelMutateDrawer({
                                 <FormLabel>{t('Pass Through Body')}</FormLabel>
                                 <FormDescription>
                                   {t('Pass request body directly to upstream')}
+                                </FormDescription>
+                              </div>
+                              <FormControl>
+                                <Switch
+                                  checked={field.value}
+                                  onCheckedChange={field.onChange}
+                                />
+                              </FormControl>
+                            </FormItem>
+                          )}
+                        />
+
+                        <FormField
+                          control={form.control}
+                          name='repair_tool_history'
+                          render={({ field }) => (
+                            <FormItem className='flex items-center justify-between px-4 py-3'>
+                              <div className='space-y-0.5'>
+                                <FormLabel>{t('Repair Tool History')}</FormLabel>
+                                <FormDescription>
+                                  {t(
+                                    'Drop tool calls without a tool reply and tool replies without a call'
+                                  )}
                                 </FormDescription>
                               </div>
                               <FormControl>

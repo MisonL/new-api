@@ -174,8 +174,9 @@ type ChannelMeta struct {
 
 // TokenCountMeta stores token counting metadata derived during relay setup.
 type TokenCountMeta struct {
-	//promptTokens int
-	estimatePromptTokens int
+	estimatePromptTokens         int
+	baselineEstimatePromptTokens int
+	repairEstimateOverridden     bool
 }
 
 // RelayInfo carries request-scoped relay metadata, billing state, and conversion context.
@@ -266,6 +267,10 @@ type RelayInfo struct {
 	ChannelHealthRoute        *ChannelRouteIdentity
 	UseRuntimeHeadersOverride bool
 	ParamOverrideAudit        []string
+	// ToolHistoryRepair is the audit of the tool-history repair for the current
+	// channel attempt. Reset on every attempt (InitChannelMeta), so success and
+	// failure rows attribute only what this attempt actually sent.
+	ToolHistoryRepair *ToolHistoryRepairStats
 	// UpstreamRequestBodySize retains the marshaled upstream body size when a
 	// type-erased BodyStorage reader is used, so HTTP requests keep an explicit
 	// Content-Length instead of silently falling back to chunked transfer.
@@ -429,6 +434,17 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ChannelHealthRoute = nil
 	info.UseRuntimeHeadersOverride = false
 	info.ParamOverrideAudit = nil
+	info.ToolHistoryRepair = nil
+	// A prior attempt may have replaced the working estimate with the count of
+	// its repaired body. Restore the inbound baseline before this attempt runs:
+	// otherwise a channel that does not repair inherits the shrunk number and
+	// settles low when the upstream omits usage.
+	if info.repairEstimateOverridden {
+		if info.baselineEstimatePromptTokens > 0 {
+			info.estimatePromptTokens = info.baselineEstimatePromptTokens
+		}
+		info.repairEstimateOverridden = false
+	}
 	info.UpstreamRequestBodySize = 0
 	info.UpstreamRequestGetBody = nil
 	info.CodexFoldedBaseRequestBody = nil
@@ -962,6 +978,33 @@ func (info *RelayInfo) SetEstimatePromptTokens(promptTokens int) {
 
 func (info *RelayInfo) GetEstimatePromptTokens() int {
 	return info.estimatePromptTokens
+}
+
+// SetBaselineEstimatePromptTokens records the estimate derived from the inbound
+// request. A per-attempt repair that shrinks the outbound history replaces the
+// working estimate; attempts that do not repair restore this baseline instead of
+// inheriting a previous attempt's number.
+func (info *RelayInfo) SetBaselineEstimatePromptTokens(promptTokens int) {
+	info.baselineEstimatePromptTokens = promptTokens
+}
+
+func (info *RelayInfo) GetBaselineEstimatePromptTokens() int {
+	return info.baselineEstimatePromptTokens
+}
+
+// MarkRepairEstimateOverride / ClearRepairEstimateOverride / RepairEstimate-
+// Overridden let the relay layer tell whether an earlier attempt already
+// replaced the working estimate.
+func (info *RelayInfo) MarkRepairEstimateOverride() {
+	info.repairEstimateOverridden = true
+}
+
+func (info *RelayInfo) ClearRepairEstimateOverride() {
+	info.repairEstimateOverridden = false
+}
+
+func (info *RelayInfo) RepairEstimateOverridden() bool {
+	return info.repairEstimateOverridden
 }
 
 func (info *RelayInfo) SetFirstResponseTime() {

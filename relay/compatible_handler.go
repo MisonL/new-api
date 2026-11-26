@@ -131,6 +131,8 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	var requestBody io.Reader
 
 	if passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled {
+		// Body is forwarded verbatim; the repair never rewrites pass-through.
+		recordToolHistoryRepairSkipped(info, toolHistoryRepairEntryOpenAIChat, relaycommon.ToolHistoryRepairReasonPassthrough)
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -173,6 +175,13 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 			if err != nil {
 				return newAPIErrorFromParamOverride(err)
 			}
+		}
+
+		// Repair runs on the final body: override rules may have deleted or
+		// rewritten tool_calls and reintroduced orphans.
+		jsonData, repairErr := applyToolHistoryRepair(c, info, toolHistoryRepairEntryOpenAIChat, jsonData)
+		if repairErr != nil {
+			return repairErr
 		}
 
 		logger.LogDebug(c, fmt.Sprintf("text request body: %s", string(jsonData)))

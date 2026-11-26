@@ -68,6 +68,7 @@
 | [CR-RETRY-STATUS-CODES-2026-10-30.md](CR-RETRY-STATUS-CODES-2026-10-30.md) | 402/400 纳入自动重试 |
 | [CR-RETRY-RELEASE-AUDIT-2026-11-01.md](CR-RETRY-RELEASE-AUDIT-2026-11-01.md) | 重试链路改造批次的全维度审查（5 个并行只读 agent + 主代理复核）：重试端到端、启动迁移与三库兼容、变更影响面、开发服务运行态、前端双端一致性 |
 | [CR-EMPTY-REPLY-218-224-2026-11-02.md](CR-EMPTY-REPLY-218-224-2026-11-02.md) | 渠道 218/224 空回复定位：首帧后立即断流被计为 200 空流；修复 `00a691d22`、`222876349`，生产二进制 `4527d7666` 未含 |
+| [CR-TOOL-HISTORY-REPAIR-2026-11-26.md](CR-TOOL-HISTORY-REPAIR-2026-11-26.md) | 渠道级孤儿工具调用历史修复（`repair_tool_history`）：三处执行点覆盖 OpenAI→Chat、Claude→Chat、OpenAI/Claude→Responses；纯函数删除配对、审计入 `logs.other`、修复后重算估算；隔离环境 222/224 副本探针矩阵（S1-S10/S13，开=200/关=400），生产未部署 |
 
 ### 渠道与路由
 

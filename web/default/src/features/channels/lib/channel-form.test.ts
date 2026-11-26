@@ -371,3 +371,31 @@ test('remote compaction first data timeout is bounded for OpenAI and removed els
     undefined
   )
 })
+
+test('repair tool history setting round trips through the channel form', () => {
+  const values = makeChannelFormValues({ repair_tool_history: true })
+  const createPayload = transformFormDataToCreatePayload(values)
+  assert.equal(
+    JSON.parse(String(createPayload.channel.setting)).repair_tool_history,
+    true
+  )
+
+  const updatePayload = transformFormDataToUpdatePayload(values, 123)
+  assert.equal(
+    JSON.parse(String(updatePayload.setting)).repair_tool_history,
+    true
+  )
+
+  const restored = transformChannelToFormDefaults({
+    type: 1,
+    name: 'channel-a',
+    setting: JSON.stringify({ repair_tool_history: true }),
+    channel_info: {
+      is_multi_key: false,
+      multi_key_size: 0,
+      multi_key_polling_index: 0,
+      multi_key_mode: 'random',
+    },
+  } as Channel)
+  assert.equal(restored.repair_tool_history, true)
+})

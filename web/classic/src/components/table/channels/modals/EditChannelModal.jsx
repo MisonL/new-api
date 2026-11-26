@@ -273,6 +273,7 @@ const EditChannelModal = (props) => {
     thinking_to_content: false,
     proxy: '',
     pass_through_body_enabled: false,
+    repair_tool_history: false,
     system_prompt: '',
     system_prompt_override: false,
     settings: '',
@@ -859,6 +860,7 @@ const EditChannelModal = (props) => {
     thinking_to_content: false,
     proxy: '',
     pass_through_body_enabled: false,
+    repair_tool_history: false,
     system_prompt: '',
   });
   const showApiConfigCard = true; // 控制是否显示 API 配置卡片
@@ -1491,6 +1493,8 @@ const EditChannelModal = (props) => {
           data.proxy = parsedSettings.proxy || '';
           data.pass_through_body_enabled =
             parsedSettings.pass_through_body_enabled || false;
+          data.repair_tool_history =
+            parsedSettings.repair_tool_history || false;
           data.system_prompt = parsedSettings.system_prompt || '';
           data.system_prompt_override =
             parsedSettings.system_prompt_override || false;
@@ -1500,6 +1504,7 @@ const EditChannelModal = (props) => {
           data.thinking_to_content = false;
           data.proxy = '';
           data.pass_through_body_enabled = false;
+          data.repair_tool_history = false;
           data.system_prompt = '';
           data.system_prompt_override = false;
         }
@@ -1508,6 +1513,7 @@ const EditChannelModal = (props) => {
         data.thinking_to_content = false;
         data.proxy = '';
         data.pass_through_body_enabled = false;
+        data.repair_tool_history = false;
         data.system_prompt = '';
         data.system_prompt_override = false;
       }
@@ -1701,6 +1707,7 @@ const EditChannelModal = (props) => {
         thinking_to_content: data.thinking_to_content,
         proxy: data.proxy,
         pass_through_body_enabled: data.pass_through_body_enabled,
+        repair_tool_history: data.repair_tool_history || false,
         system_prompt: data.system_prompt,
         system_prompt_override: data.system_prompt_override || false,
       });
@@ -1752,6 +1759,7 @@ const EditChannelModal = (props) => {
         (data.system_prompt && data.system_prompt.trim()) ||
         data.thinking_to_content ||
         data.pass_through_body_enabled ||
+        data.repair_tool_history ||
         data.force_format ||
         data.claude_beta_query ||
         data.system_prompt_override ||
@@ -2109,6 +2117,7 @@ const EditChannelModal = (props) => {
       thinking_to_content: false,
       proxy: '',
       pass_through_body_enabled: false,
+      repair_tool_history: false,
       system_prompt: '',
       system_prompt_override: false,
     });
@@ -2533,6 +2542,7 @@ const EditChannelModal = (props) => {
       thinking_to_content: localInputs.thinking_to_content || false,
       proxy: localInputs.proxy || '',
       pass_through_body_enabled: localInputs.pass_through_body_enabled || false,
+      repair_tool_history: localInputs.repair_tool_history || false,
       system_prompt: localInputs.system_prompt || '',
       system_prompt_override: localInputs.system_prompt_override || false,
     };
@@ -2694,6 +2704,7 @@ const EditChannelModal = (props) => {
     delete localInputs.thinking_to_content;
     delete localInputs.proxy;
     delete localInputs.pass_through_body_enabled;
+    delete localInputs.repair_tool_history;
     delete localInputs.system_prompt;
     delete localInputs.system_prompt_override;
     delete localInputs.is_enterprise_account;
@@ -4420,6 +4431,18 @@ const EditChannelModal = (props) => {
                       )
                     }
                     extraText={t('启用请求体透传功能')}
+                  />
+                  <Form.Switch
+                    field='repair_tool_history'
+                    label={t('修复工具历史')}
+                    checkedText={t('开')}
+                    uncheckedText={t('关')}
+                    onChange={(value) =>
+                      handleChannelSettingsChange('repair_tool_history', value)
+                    }
+                    extraText={t(
+                      '丢弃没有工具回复的工具调用，以及没有对应调用的工具回复',
+                    )}
                   />
 
                   <div

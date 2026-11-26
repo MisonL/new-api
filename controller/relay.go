@@ -222,6 +222,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	relayInfo.SetEstimatePromptTokens(tokens)
+	relayInfo.SetBaselineEstimatePromptTokens(tokens)
 
 	priceData, err := helper.ModelPriceHelper(c, relayInfo, tokens, meta)
 	if err != nil {
@@ -3400,6 +3401,7 @@ func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 	service.AppendRequestHeaderPolicyInfo(c, other)
 	service.AppendRequestConversionChainForLog(relayInfo, other)
 	service.AppendParamOverrideInfoForLog(relayInfo, other)
+	service.AppendToolHistoryRepairInfoForLog(relayInfo, other)
 	service.AppendResponsesRelayInfo(c, relayInfo, other)
 	service.AppendResponsesRequestShape(c, relayInfo, other)
 	service.AppendStreamStatusForLog(relayInfo, other)

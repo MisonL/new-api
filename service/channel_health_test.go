@@ -1854,3 +1854,19 @@ func TestChannelHealthAutoGroupStateIsolatedBySelectedGroup(t *testing.T) {
 	require.True(t, defaultGroup.Allow)
 	require.Equal(t, ChannelHealthSelectionHealthy, defaultGroup.Action)
 }
+
+// 工具历史修复失败是请求级问题：修复前就判定畸形/清空的 400 只记 ignore，
+// 不冷却、不禁用渠道，也不该被统计为上游故障。
+func TestClassifyChannelHealthFailureTreatsToolHistoryRepairRejectionAsRequest(t *testing.T) {
+	err := types.NewErrorWithStatusCode(
+		errors.New("tool history repair failed"),
+		types.ErrorCodeInvalidRequest,
+		http.StatusBadRequest,
+		types.ErrOptionWithSkipRetry(),
+	)
+	decision := ClassifyChannelHealthFailure(nil, nil, err)
+	require.Equal(t, ChannelHealthFailureClassParameter, decision.Class)
+	require.Equal(t, "request", decision.Scope)
+	require.Equal(t, "ignore", decision.HealthAction)
+	require.Equal(t, "allow", decision.AutoBanAction)
+}

@@ -122,6 +122,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendResponsesRequestShape(ctx, relayInfo, other)
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
+	appendToolHistoryRepairInfo(relayInfo, other)
 	AppendRequestHeaderPolicyInfo(ctx, other)
 	appendStreamStatus(relayInfo, other)
 	appendUpstreamMetadata(relayInfo, other)
@@ -496,6 +497,20 @@ func appendParamOverrideInfo(relayInfo *relaycommon.RelayInfo, other map[string]
 		return
 	}
 	other["po"] = relayInfo.ParamOverrideAudit
+}
+
+// AppendToolHistoryRepairInfoForLog records whether the tool-history repair ran
+// on this attempt and what it dropped. Failure rows need it most: a request
+// rejected after repair must not look identical to one that was never touched.
+func AppendToolHistoryRepairInfoForLog(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	appendToolHistoryRepairInfo(relayInfo, other)
+}
+
+func appendToolHistoryRepairInfo(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if relayInfo == nil || other == nil || relayInfo.ToolHistoryRepair == nil {
+		return
+	}
+	other["tool_history_repair"] = relayInfo.ToolHistoryRepair
 }
 
 func sanitizeStreamErrorForLog(value string) string {

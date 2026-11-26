@@ -151,6 +151,8 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	var requestBody io.Reader
 	if model_setting.GlobalSettingsSnapshot().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+		// Body is forwarded verbatim; the repair never rewrites pass-through.
+		recordToolHistoryRepairSkipped(info, toolHistoryRepairEntryClaudeChat, relaycommon.ToolHistoryRepairReasonPassthrough)
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -181,6 +183,13 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			if err != nil {
 				return newAPIErrorFromParamOverride(err)
 			}
+		}
+
+		// Only OpenAI-shaped outbound bodies can carry orphan tool history.
+		// Claude-native bodies are skipped inside the repair (non_openai_shape).
+		jsonData, repairErr := applyToolHistoryRepair(c, info, toolHistoryRepairEntryClaudeChat, jsonData)
+		if repairErr != nil {
+			return repairErr
 		}
 
 		if common.DebugEnabled {

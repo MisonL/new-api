@@ -93,6 +93,14 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 		}
 	}
 
+	// Repair before the protocol conversion so both entry shapes (OpenAI and
+	// Claude, converted upstream of this call) reach Responses with paired
+	// tool history.
+	chatJSON, repairErr := applyToolHistoryRepair(c, info, toolHistoryRepairEntryChatViaResponses, chatJSON)
+	if repairErr != nil {
+		return nil, repairErr
+	}
+
 	var overriddenChatReq dto.GeneralOpenAIRequest
 	if err := common.Unmarshal(chatJSON, &overriddenChatReq); err != nil {
 		return nil, types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid, types.ErrOptionWithSkipRetry())

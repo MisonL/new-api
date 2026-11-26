@@ -12,8 +12,12 @@ type ChannelSettings struct {
 	ThinkingToContent      bool   `json:"thinking_to_content,omitempty"`
 	Proxy                  string `json:"proxy"`
 	PassThroughBodyEnabled bool   `json:"pass_through_body_enabled,omitempty"`
-	SystemPrompt           string `json:"system_prompt,omitempty"`
-	SystemPromptOverride   bool   `json:"system_prompt_override,omitempty"`
+	// RepairToolHistory drops tool references an upstream cannot accept
+	// (tool_calls without an adjacent tool reply, and replies without a call).
+	// Defaults to false; stored on the singular channel setting column.
+	RepairToolHistory    bool   `json:"repair_tool_history,omitempty"`
+	SystemPrompt         string `json:"system_prompt,omitempty"`
+	SystemPromptOverride bool   `json:"system_prompt_override,omitempty"`
 }
 
 type VertexKeyType string
