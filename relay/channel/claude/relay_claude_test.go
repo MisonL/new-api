@@ -439,6 +439,38 @@ func TestRequestOpenAI2ClaudeMessage_DoesNotMergeAssistantReasoningWithAdjacentT
 	require.Equal(t, "Final answer.", claudeRequest.Messages[2].Content)
 }
 
+// OpenAI 协议不承载 thinking 签名：经 OpenAI 协议往返的历史只能还原推理
+// 文本，无法还原 signature。该用例固化"转换不得伪造签名"这一约束；真实
+// Anthropic 上游是否接受无签名块尚无实测（见 docs/reviews/
+// CR-CHANNEL-THINKING-SIGNATURE-ROUNDTRIP-2026-11-26.md）。若上游强制
+// 签名，请求会在上游被拒，不会被网关静默当成成功。
+func TestRequestOpenAI2ClaudeMessage_DoesNotFabricateThinkingSignature(t *testing.T) {
+	reasoning := "the signature was dropped by the OpenAI hop"
+	request := dto.GeneralOpenAIRequest{
+		Model: "claude-sonnet-4-5-20250929",
+		Messages: []dto.Message{
+			{Role: "user", Content: "run it"},
+			{
+				Role:             "assistant",
+				Content:          "running",
+				ReasoningContent: &reasoning,
+			},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.NoError(t, err)
+	require.Len(t, claudeRequest.Messages, 2)
+
+	content, ok := claudeRequest.Messages[1].Content.([]dto.ClaudeMediaMessage)
+	require.True(t, ok)
+	require.Len(t, content, 2)
+	require.Equal(t, "thinking", content[0].Type)
+	require.NotNil(t, content[0].Thinking)
+	require.Equal(t, reasoning, *content[0].Thinking)
+	require.Empty(t, content[0].Signature, "OpenAI reasoning_content carries no signature; the converter must not fabricate one")
+}
+
 func TestResponseClaude2OpenAI_PreservesThinkingAndToolUse(t *testing.T) {
 	thinking := "Need to call a tool before answering."
 	text := "Let me check that."

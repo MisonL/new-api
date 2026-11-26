@@ -807,6 +807,13 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 				claudeMediaMessages := make([]dto.ClaudeMediaMessage, 0)
 				if message.Role == "assistant" {
 					if reasoningContent := message.GetReasoningContent(); reasoningContent != "" {
+						// OpenAI 协议没有 thinking 签名字段：走到这里的推理文本
+						// 已经丢掉了原始 signature，转换只能产出无签名块，且不得
+						// 伪造 signature。真实 Anthropic 上游是否接受无签名块
+						// 尚无实测证据（见 docs/reviews/
+						// CR-CHANNEL-THINKING-SIGNATURE-ROUNDTRIP-2026-11-26.md）；
+						// 若上游强制签名，请求会在上游被拒（fail-closed），而不是
+						// 被网关静默当作成功。
 						claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
 							Type:     "thinking",
 							Thinking: common.GetPointer[string](reasoningContent),
