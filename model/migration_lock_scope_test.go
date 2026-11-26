@@ -61,3 +61,28 @@ func TestMigrationLockIdentityNormalizesEquivalentDSNs(t *testing.T) {
 		migrationLockIdentity("u:p@tcp(db:3306)/newapi"),
 		migrationLockIdentity("u:p@tcp(db:3307)/newapi"))
 }
+
+// 同一台机器上的 localhost / 127.0.0.1 / ::1 指向同一个数据库服务。若锁身份
+// 按字面主机名区分，两个 master 配置写法不同就会各拿一把锁并发迁移。
+func TestMigrationLockIdentityNormalizesLoopbackHosts(t *testing.T) {
+	require.Equal(t,
+		migrationLockIdentity("postgres://u:p@localhost:5432/newapi"),
+		migrationLockIdentity("postgres://u:p@127.0.0.1:5432/newapi"),
+		"localhost 与 127.0.0.1 指向同一库，锁身份必须相同")
+	require.Equal(t,
+		migrationLockIdentity("postgres://u:p@127.0.0.1:5432/newapi"),
+		migrationLockIdentity("postgres://u:p@[::1]:5432/newapi"),
+		"IPv6 回环与 IPv4 回环必须同一锁身份")
+	require.Equal(t,
+		migrationLockIdentity("u:p@tcp(localhost:3306)/newapi"),
+		migrationLockIdentity("u:p@tcp(127.0.0.1:3306)/newapi"),
+		"MySQL 回环别名必须同一锁身份")
+	require.NotEqual(t,
+		migrationLockIdentity("postgres://u:p@localhost:5432/newapi"),
+		migrationLockIdentity("postgres://u:p@db:5432/newapi"),
+		"回环与真实主机名必须区分")
+	require.Equal(t,
+		migrationLockIdentity("postgres://u:p@DB.EXAMPLE.COM:5432/newapi"),
+		migrationLockIdentity("postgres://u:p@db.example.com:5432/newapi"),
+		"DNS 主机名大小写不敏感，锁身份必须一致")
+}

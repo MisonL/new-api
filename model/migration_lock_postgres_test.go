@@ -114,3 +114,43 @@ func TestAcquireMigrationLockOnPostgresWaitsForHolder(t *testing.T) {
 	require.True(t, acquired, "持锁方释放后必须取得锁")
 	require.GreaterOrEqual(t, time.Since(start), time.Second, "必须等待持锁方而不是立即跳过")
 }
+
+// 真实 PG 上验证新的超时语义：另一会话持 advisory lock 超过等待上限时，
+// runDBMigration 必须返回错误（启动失败），不得在未迁移的库上继续；持锁方
+// 释放后重试立即成功。仅在对 NEW_API_TEST_POSTGRES_DSN 指向一次性库时运行。
+func TestRunDBMigrationFailsWhenPostgresLockTimesOut(t *testing.T) {
+	dsn := os.Getenv("NEW_API_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
+	}
+	db, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{})
+	require.NoError(t, err)
+	holderDB, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{})
+	require.NoError(t, err)
+
+	previous := common.UsingPostgreSQL
+	common.UsingPostgreSQL = true
+	t.Cleanup(func() { common.UsingPostgreSQL = previous })
+	t.Setenv("MIGRATION_LOCK_TIMEOUT_SECONDS", "1")
+
+	release, acquired, lockErr := acquireMigrationLock(holderDB, dsn, false)
+	require.NoError(t, lockErr)
+	require.True(t, acquired, "前置条件：测试连接应能先取得迁移锁")
+
+	migrateCalled := false
+	err = runDBMigration("pg-timeout", db, dsn, false, func() error {
+		migrateCalled = true
+		return nil
+	})
+	require.Error(t, err, "持锁方未释放时启动必须失败")
+	require.Contains(t, err.Error(), "migration lock")
+	require.False(t, migrateCalled, "未取得锁时不得执行迁移")
+
+	release()
+	err = runDBMigration("pg-retry", db, dsn, false, func() error {
+		migrateCalled = true
+		return nil
+	})
+	require.NoError(t, err, "持锁方释放后重试必须成功")
+	require.True(t, migrateCalled)
+}

@@ -432,14 +432,13 @@ func runDBMigration(name string, db *gorm.DB, dsn string, isLog bool, migrate fu
 		return fmt.Errorf("failed to acquire migration lock: %w", lockErr)
 	}
 	if !acquired {
-		// Another master is migrating. It is already fine for this process to
-		// exit the migration step: if that master succeeds, this one can start
-		// serving; if it crashes, the next startup retries. Refusing to run
-		// concurrent DDL is the goal, not a failure mode. 锁等待超时（默认 120s）
-		// 后仍走这条路径：可用性优先，可能让本进程在对方尚未完成迁移时开始服务，
-		// 这是已知取舍，不是静默回退（日志明确记录 skipped）。
+		// 另一 master 超过 MIGRATION_LOCK_TIMEOUT_SECONDS 仍持锁时，本进程不得
+		// 在未确认迁移完成的情况下开始服务：未完成的 schema 会让请求在运行时
+		// 撞上缺列/缺索引，比启动失败更难定位。持锁方崩溃时连接关闭、锁随之
+		// 释放，重试即可成功；需要更长等待时调大 MIGRATION_LOCK_TIMEOUT_SECONDS。
 		common.SysLog(fmt.Sprintf("database migration skipped: another master holds the migration lock: %s", name))
-		return nil
+		return fmt.Errorf("database migration lock %q is still held by another master after %d seconds; refusing to start before migrations are confirmed complete (raise MIGRATION_LOCK_TIMEOUT_SECONDS to wait longer)",
+			name, common.GetEnvOrDefault("MIGRATION_LOCK_TIMEOUT_SECONDS", defaultMigrationLockTimeoutSecs))
 	}
 	defer release()
 
@@ -466,7 +465,9 @@ func runDBMigration(name string, db *gorm.DB, dsn string, isLog bool, migrate fu
 //     so this path serialises the whole migrate step through a process mutex
 //     instead (SQLite deployments are single-process in practice).
 //
-// acquired=false means another master owns the lock; lockErr is a real error.
+// acquired=false means another master still owns the lock after the wait
+// budget; the caller must treat that as a startup failure rather than start
+// serving on a schema it cannot vouch for. lockErr is a real error.
 // ensureMigrationPoolCapacity 保证持锁连接之外至少还有一个可用连接：迁移锁
 // 来自同一连接池（sqlDB.Conn），若池上限为 1，迁移 DDL 将永远等不到连接，
 // 启动挂死（SQL_MAX_OPEN_CONNS=1）。这里临时把上限抬到 2，并在释放锁时还原；
@@ -498,7 +499,7 @@ func acquireMigrationLock(db *gorm.DB, dsn string, isLog bool) (release func(), 
 		}
 		// 持锁方可能正在对新列/索引做 DDL。用带超时的等待锁取代 try 锁：
 		// 拿到锁即在对方完成后执行一次幂等迁移；超时后仍视为未获取，由调用方
-		// 按原先语义跳过。参数为毫秒。
+		// 按启动失败处理。参数为毫秒。
 		waitMs := common.GetEnvOrDefault("MIGRATION_LOCK_TIMEOUT_SECONDS", defaultMigrationLockTimeoutSecs) * 1000
 		var got bool
 		if err := conn.QueryRowContext(context.Background(), "SELECT pg_try_advisory_lock($1)", advisoryKey).Scan(&got); err != nil {
@@ -566,7 +567,8 @@ func acquireMigrationLock(db *gorm.DB, dsn string, isLog bool) (release func(), 
 
 const (
 	migrationBaseLockName = "new-api:migration"
-	// 等待另一 master 完成迁移的上限。超时仍走 skip 语义，保持原有启动行为。
+	// 等待另一 master 完成迁移的上限。超时后启动失败（runDBMigration 返回
+	// 错误），不进入未迁移 schema 提供服务；慢迁移按需调大本值。
 	defaultMigrationLockTimeoutSecs = 120
 	migrationLockPollInterval       = 500 * time.Millisecond
 )
@@ -602,7 +604,7 @@ func canonicalMigrationTarget(dsn string) string {
 		if port == "" {
 			port = "5432"
 		}
-		return "postgres|" + parsed.Hostname() + "|" + port + "|" + strings.TrimPrefix(parsed.Path, "/")
+		return "postgres|" + migrationLockHost(parsed.Hostname()) + "|" + port + "|" + strings.TrimPrefix(parsed.Path, "/")
 	}
 	// MySQL DSN: user[:pass]@tcp(host:port)/db?params or unix(socket)/db.
 	rest := dsn
@@ -626,10 +628,23 @@ func canonicalMigrationTarget(dsn string) string {
 			if port == "" {
 				port = "3306"
 			}
-			return "mysql|" + addr + "|" + port + "|" + dbName
+			return "mysql|" + migrationLockHost(addr) + "|" + port + "|" + dbName
 		}
 	}
 	return "raw|" + rest
+}
+
+// migrationLockHost normalizes hostnames that name the same server: DNS is
+// case-insensitive, and localhost / 127.0.0.1 / ::1 all reach the loopback
+// interface. Two masters configured with equivalent spellings must agree on
+// the lock, or they would migrate the same database concurrently.
+func migrationLockHost(host string) string {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	switch host {
+	case "localhost", "127.0.0.1", "::1", "[::1]", "0:0:0:0:0:0:0:1":
+		return "loopback"
+	}
+	return host
 }
 
 func migrationAdvisoryLockKeyFor(dsn string) int64 {
