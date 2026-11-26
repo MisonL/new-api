@@ -495,7 +495,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if err != nil {
 		logger.LogError(c, "failed to record log: "+err.Error())
 	}
-	if common.DataExportEnabled {
+	if common.DataExportEnabled.Load() {
 		gopool.Go(func() {
 			LogQuotaData(userId, username, params.ModelName, params.Quota, common.GetTimestamp(), params.PromptTokens+params.CompletionTokens)
 		})
@@ -547,7 +547,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 	// quota_data，任务消费若只写日志不写聚合，看板长期缺失这部分；一旦
 	// 有人跑修复脚本，这些任务又会整批补上，数值出现无法解释的跳变。
 	// 退款不是消费，不进入聚合（修复脚本同样只按 type=2 重建）。
-	if params.LogType == LogTypeConsume && common.DataExportEnabled {
+	if params.LogType == LogTypeConsume && common.DataExportEnabled.Load() {
 		gopool.Go(func() {
 			LogQuotaData(params.UserId, username, params.ModelName, params.Quota, common.GetTimestamp(), 0)
 		})

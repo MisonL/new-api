@@ -61,16 +61,17 @@ func restoreBooleanOptionGlobals(t *testing.T) {
 		&common.LogConsumeEnabled:              common.LogConsumeEnabled,
 		&common.DrawingEnabled:                 common.DrawingEnabled,
 		&common.TaskEnabled:                    common.TaskEnabled,
-		&common.DataExportEnabled:              common.DataExportEnabled,
 		&common.SMTPSSLEnabled:                 common.SMTPSSLEnabled,
 		&common.DisplayTokenStatEnabled:        common.DisplayTokenStatEnabled,
 		&common.DefaultCollapseSidebar:         common.DefaultCollapseSidebar,
 		&common.SMTPForceAuthLogin:             common.SMTPForceAuthLogin,
 	}
+	previousDataExport := common.DataExportEnabled.Load()
 	t.Cleanup(func() {
 		for ptr, value := range snapshot {
 			*ptr = value
 		}
+		common.DataExportEnabled.Store(previousDataExport)
 	})
 }
 

@@ -109,7 +109,7 @@ func runDashboardAggregateQuery(db *gorm.DB, scan func(*gorm.DB) error) error {
 
 func UpdateQuotaData() {
 	for {
-		if common.DataExportEnabled {
+		if common.DataExportEnabled.Load() {
 			common.SysLog("正在更新数据看板数据...")
 			common.RunMaintenanceTickSafely("quota data flush", SaveQuotaDataCache)
 		}

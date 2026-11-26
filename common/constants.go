@@ -47,7 +47,9 @@ var DisplayInCurrencyEnabled = true
 var DisplayTokenStatEnabled = true
 var DrawingEnabled = true
 var TaskEnabled = true
-var DataExportEnabled = true
+
+// DataExportEnabled 由管理员运行时修改，必须原子读写。
+var DataExportEnabled = NewAtomicFlag(true)
 var DataExportInterval = 5         // unit: minute
 var DataExportDefaultTime = "hour" // unit: minute
 var DefaultCollapseSidebar = false // default value of collapse sidebar

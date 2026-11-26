@@ -284,7 +284,7 @@ func main() {
 	// 看板聚合缓存（CacheQuotaData）只在 DataExportInterval（默认 5 分钟）的
 	// 定时器里落盘；不在这里补一次，重启会丢掉最近一个窗口的聚合。放在
 	// FlushBatchUpdates 之后：请求路径已排空，不会再产生新聚合。
-	if common.DataExportEnabled {
+	if common.DataExportEnabled.Load() {
 		// 有界落盘：DB 不可用时不能把关闭流程挂住（外部强杀同样丢缓存，
 		// 但没有明确的超时日志）。超时后未写入的条目按既有语义保留缓存，
 		// 由下一次启动的定时器重试。

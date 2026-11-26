@@ -16,11 +16,11 @@ func TestRecordTaskBillingLogUpdatesQuotaData(t *testing.T) {
 	db := openTestDB(t, &QuotaData{}, &Log{}, &User{})
 	previousDB, previousLogDB := DB, LOG_DB
 	DB, LOG_DB = db, db
-	previousExport := common.DataExportEnabled
-	common.DataExportEnabled = true
+	previousExport := common.DataExportEnabled.Load()
+	common.DataExportEnabled.Store(true)
 	t.Cleanup(func() {
 		DB, LOG_DB = previousDB, previousLogDB
-		common.DataExportEnabled = previousExport
+		common.DataExportEnabled.Store(previousExport)
 		CacheQuotaDataLock.Lock()
 		CacheQuotaData = map[quotaDataBucketKey]*QuotaData{}
 		CacheQuotaDataLock.Unlock()
@@ -65,11 +65,11 @@ func TestRecordTaskBillingLogRefundSkipsQuotaData(t *testing.T) {
 	db := openTestDB(t, &QuotaData{}, &Log{}, &User{})
 	previousDB, previousLogDB := DB, LOG_DB
 	DB, LOG_DB = db, db
-	previousExport := common.DataExportEnabled
-	common.DataExportEnabled = true
+	previousExport := common.DataExportEnabled.Load()
+	common.DataExportEnabled.Store(true)
 	t.Cleanup(func() {
 		DB, LOG_DB = previousDB, previousLogDB
-		common.DataExportEnabled = previousExport
+		common.DataExportEnabled.Store(previousExport)
 	})
 
 	CacheQuotaDataLock.Lock()
