@@ -1227,13 +1227,18 @@ func geminiResponseHasFinishReason(resp *dto.GeminiChatResponse) bool {
 func geminiFinishReasonToOpenAI(reason string) (*string, error) {
 	var mapped string
 	switch strings.TrimSpace(reason) {
-	case "STOP":
+	case "STOP", "FINISH_REASON_UNSPECIFIED", "LANGUAGE":
+		// UNSPECIFIED 是文档标注的未使用默认值；LANGUAGE 只是输出语言不受支持，
+		// 内容本身完整，两者都按正常结束处理。
 		mapped = constant.FinishReasonStop
 	case "MAX_TOKENS":
 		mapped = constant.FinishReasonLength
-	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER":
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER", "IMAGE_SAFETY":
+		// 上游因安全/内容策略截断或改写输出，与 OpenAI 的 content_filter 同义。
 		mapped = constant.FinishReasonContentFilter
 	default:
+		// 含 MALFORMED_FUNCTION_CALL：工具调用不可用，按成功收尾会让客户端拿着
+		// 残缺的工具循环继续，属于伪成功；未知的新枚取值同理 fail-closed。
 		return nil, fmt.Errorf("Gemini finishReason %q is not supported by OpenAI Chat Completions", reason)
 	}
 	return &mapped, nil
@@ -1666,7 +1671,11 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		// 之后再看就晚了。
 		hasFinishReason := geminiResponseHasFinishReason(&geminiResponse)
 		if !callback(data, &geminiResponse) {
-			sr.Stop(fmt.Errorf("gemini callback stopped"))
+			stopErr := error(fmt.Errorf("gemini callback stopped"))
+			if specific, ok := common.GetContextKeyType[error](c, constant.ContextKeyStreamHandlerStopReason); ok && specific != nil {
+				stopErr = specific
+			}
+			sr.Stop(stopErr)
 			return
 		}
 		// Gemini 以候选分片携带 finishReason 作为生成终止信号，且从不发送
@@ -1724,12 +1733,17 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	toolCallIndexByChoice := make(map[int]map[string]int)
 	nextToolCallIndexByChoice := make(map[int]int)
 	var conversionErr error
+	// 回调停下时把真实原因交给扫描器，StreamStatus 不能只记通用文案。
+	stopWithConversionError := func(err error) bool {
+		conversionErr = err
+		common.SetContextKey(c, constant.ContextKeyStreamHandlerStopReason, err)
+		return false
+	}
 
 	usage, err := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
 		response, isStop, convertErr := streamResponseGeminiChat2OpenAIWithError(geminiResponse)
 		if convertErr != nil {
-			conversionErr = convertErr
-			return false
+			return stopWithConversionError(convertErr)
 		}
 
 		response.Id = id
@@ -1783,8 +1797,7 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 				finishReason = constant.FinishReasonToolCalls
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
-					conversionErr = err
-					return false
+					return stopWithConversionError(err)
 				}
 
 				// 启动帧只带了 choice 0 的工具调用身份：其余 choice（n>1）的
@@ -1796,22 +1809,19 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 			} else {
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
-					conversionErr = err
-					return false
+					return stopWithConversionError(err)
 				}
 			}
 		}
 
 		err := handleStream(c, info, response)
 		if err != nil {
-			conversionErr = err
-			return false
+			return stopWithConversionError(err)
 		}
 		if isStop {
 			if info.RelayFormat != types.RelayFormatClaude {
 				if err := handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)); err != nil {
-					conversionErr = err
-					return false
+					return stopWithConversionError(err)
 				}
 			}
 		}
