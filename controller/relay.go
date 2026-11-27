@@ -147,9 +147,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
-			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.MaskSensitiveErrorWithStatusCode())))
-			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
-			writeRelayErrorResponse(c, relayFormat, relayInfo, ws, newAPIError)
+			// Pick the attempt whose error best explains the failure before
+			// writing the response. This runs after the refund defer (registered
+			// later, so deferred earlier), billing therefore stays keyed to the
+			// last attempt and only the client-facing error changes.
+			finalError := pickTerminalRelayError(c, newAPIError)
+			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(finalError.MaskSensitiveErrorWithStatusCode())))
+			finalError.SetMessage(common.MessageWithRequestId(finalError.Error(), requestId))
+			writeRelayErrorResponse(c, relayFormat, relayInfo, ws, finalError)
 		}
 	}()
 
@@ -454,7 +459,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				relayInfo.LastError = newAPIError
 			}
 
-			recordRelayErrorAttempt(c, newAPIError)
+			recordRelayErrorAttempt(c, relayInfo, channel.Id, newAPIError)
 			completeResponsesRoutingAttempt(c, attemptIndex, newAPIError)
 
 			channelError := *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan())
@@ -713,10 +718,28 @@ const relayUpstreamErrorStateKey constant.ContextKey = "relay_upstream_error_sta
 // key to attribute a failure to the channel that actually produced it.
 const relayAttemptChannelIdKey constant.ContextKey = "relay_attempt_channel_id"
 
+// relayErrorAttempt records one failed channel attempt. The list lets the
+// terminal response name the attempt that best explains the failure instead of
+// always surfacing the last one (for example a 400 body rejection followed by
+// unrelated 5xx retries). Billing and refunds never read this list: they are
+// keyed to the last attempt, which is what actually ran last.
+type relayErrorAttempt struct {
+	// sequence is the 1-based order in which the attempt failed within this
+	// request (equal to relayInfo.RetryIndex+1 for loop attempts).
+	sequence          int
+	channelID         int
+	statusCode        int
+	errorCode         types.ErrorCode
+	retryAfterSeconds int
+	category          string
+	err               *types.NewAPIError
+}
+
 type relayUpstreamErrorState struct {
 	lastModelNotFoundError *types.NewAPIError
 	modelNotFoundAttempts  int
 	otherFailures          int
+	attempts               []relayErrorAttempt
 }
 
 func isDeterministicModelNotFoundError(err *types.NewAPIError) bool {
@@ -763,7 +786,7 @@ func isDeterministicModelNotFoundError(err *types.NewAPIError) bool {
 	return false
 }
 
-func recordRelayErrorAttempt(c *gin.Context, err *types.NewAPIError) {
+func recordRelayErrorAttempt(c *gin.Context, relayInfo *relaycommon.RelayInfo, channelID int, err *types.NewAPIError) {
 	if c == nil || err == nil {
 		return
 	}
@@ -772,6 +795,18 @@ func recordRelayErrorAttempt(c *gin.Context, err *types.NewAPIError) {
 		state = &relayUpstreamErrorState{}
 		common.SetContextKey(c, relayUpstreamErrorStateKey, state)
 	}
+	// The category is classified while this attempt's stream state is still the
+	// current one; classifying later (from the response defer) would read the
+	// last attempt's StreamStatus and attribute a stale error class.
+	state.attempts = append(state.attempts, relayErrorAttempt{
+		sequence:          len(state.attempts) + 1,
+		channelID:         channelID,
+		statusCode:        err.StatusCode,
+		errorCode:         err.GetErrorCode(),
+		retryAfterSeconds: err.RetryAfterSeconds,
+		category:          classifyRelayErrorCategory(c, relayInfo, err),
+		err:               err,
+	})
 	if isDeterministicModelNotFoundError(err) {
 		state.modelNotFoundAttempts++
 		state.lastModelNotFoundError = err
@@ -780,21 +815,147 @@ func recordRelayErrorAttempt(c *gin.Context, err *types.NewAPIError) {
 	state.otherFailures++
 }
 
+// preservedModelNotFoundError returns the error the existing deterministic
+// rule keeps when every failed attempt was the same model_not_found answer;
+// nil means the rule does not apply to this batch.
+func preservedModelNotFoundError(state *relayUpstreamErrorState) *types.NewAPIError {
+	if state == nil || state.modelNotFoundAttempts == 0 || state.otherFailures != 0 || state.lastModelNotFoundError == nil {
+		return nil
+	}
+	return state.lastModelNotFoundError
+}
+
 func terminalRelayErrorAfterChannelExhaustion(c *gin.Context, fallback *types.NewAPIError) *types.NewAPIError {
 	if c == nil {
 		return fallback
 	}
 	state, ok := common.GetContextKeyType[*relayUpstreamErrorState](c, relayUpstreamErrorStateKey)
-	if !ok || state == nil || state.modelNotFoundAttempts == 0 || state.otherFailures != 0 || state.lastModelNotFoundError == nil {
+	if !ok {
+		return fallback
+	}
+	preserved := preservedModelNotFoundError(state)
+	if preserved == nil {
 		return fallback
 	}
 	logger.LogInfo(c, fmt.Sprintf(
 		"preserve deterministic upstream model_not_found after channel exhaustion: attempts=%d status_code=%d error=%s",
 		state.modelNotFoundAttempts,
-		state.lastModelNotFoundError.StatusCode,
-		state.lastModelNotFoundError.MaskSensitiveError(),
+		preserved.StatusCode,
+		preserved.MaskSensitiveError(),
 	))
-	return state.lastModelNotFoundError
+	return preserved
+}
+
+// terminalErrorTier ranks how well a failed attempt explains why the request
+// as a whole did not succeed. Lower is more informative; tierTerminalErrorLast
+// is not a tier but "fall back to the last attempt" (the pre-selection behavior).
+const (
+	tierTerminalErrorBodyRejection = iota
+	tierTerminalErrorRetryAfter
+	tierTerminalErrorOtherClient
+	tierTerminalErrorLast
+)
+
+func terminalErrorTier(attempt relayErrorAttempt) int {
+	if attempt.category != "upstream_4xx" {
+		return tierTerminalErrorLast
+	}
+	if attempt.statusCode == http.StatusBadRequest {
+		return tierTerminalErrorBodyRejection
+	}
+	if attempt.statusCode == http.StatusTooManyRequests && attempt.retryAfterSeconds > 0 {
+		return tierTerminalErrorRetryAfter
+	}
+	return tierTerminalErrorOtherClient
+}
+
+func terminalErrorTierName(tier int) string {
+	switch tier {
+	case tierTerminalErrorBodyRejection:
+		return "body_rejection_400"
+	case tierTerminalErrorRetryAfter:
+		return "retry_after_429"
+	case tierTerminalErrorOtherClient:
+		return "other_4xx"
+	default:
+		return "last_attempt"
+	}
+}
+
+// pickTerminalRelayError chooses the attempt whose error to surface after all
+// channel attempts failed. The fixed order is: upstream body-rejection 400 >
+// 429 carrying a Retry-After hint > other upstream 4xx > last attempt; within
+// one tier the first occurrence wins, keeping that attempt's original upstream
+// message, status code and any ResetStatusCode result. A 400 explains that the
+// request body is deterministically invalid, which outranks a timing hint:
+// resending the same body after waiting would fail again. When nothing ranks
+// (only 5xx/transport failures), the last attempt is returned unchanged.
+// Fewer than two attempts never reorder anything.
+func pickTerminalRelayError(c *gin.Context, fallback *types.NewAPIError) *types.NewAPIError {
+	if c == nil || fallback == nil {
+		return fallback
+	}
+	// Once bytes reached the client the response belongs to the attempt that
+	// wrote them: mid-stream errors must keep describing that attempt, so the
+	// selection never reorders post-write failures.
+	if c.Writer != nil && c.Writer.Written() {
+		return fallback
+	}
+	// The terminal error can also be the one that settled usage (the retry gate
+	// stops there): the response must describe the attempt the client was
+	// billed for, so no reordering happens on that path.
+	if common.GetContextKeyBool(c, constant.ContextKeyUsageSettledBeforeRelayError) {
+		return fallback
+	}
+	// A violation fee was charged against the last attempt inside the refund
+	// defer, which rewrites the error into a skip-retry violation error. That
+	// wrapped error explains the charge; replacing it with an earlier attempt's
+	// 400 would tell the client the request was merely invalid.
+	if service.IsViolationFeeCode(fallback.GetErrorCode()) || service.HasCSAMViolationMarker(fallback) {
+		return fallback
+	}
+	state, ok := common.GetContextKeyType[*relayUpstreamErrorState](c, relayUpstreamErrorStateKey)
+	if !ok || state == nil || len(state.attempts) < 2 {
+		return fallback
+	}
+	// The model_not_found preservation rule is decided first and owns batches
+	// where every attempt was the same deterministic answer; mixing in a tier
+	// pick would silently swap in another channel's wording.
+	if preserved := preservedModelNotFoundError(state); preserved != nil {
+		if preserved != fallback {
+			logger.LogInfo(c, fmt.Sprintf(
+				"preserve deterministic upstream model_not_found after channel exhaustion: attempts=%d status_code=%d error=%s",
+				state.modelNotFoundAttempts,
+				preserved.StatusCode,
+				preserved.MaskSensitiveError(),
+			))
+		}
+		return preserved
+	}
+	bestTier := tierTerminalErrorLast
+	bestIndex := len(state.attempts) - 1
+	for i, attempt := range state.attempts {
+		tier := terminalErrorTier(attempt)
+		if tier < bestTier && attempt.err != nil {
+			bestTier = tier
+			bestIndex = i
+		}
+	}
+	picked := state.attempts[bestIndex]
+	if bestTier == tierTerminalErrorLast || picked.err == fallback {
+		return fallback
+	}
+	logger.LogInfo(c, fmt.Sprintf(
+		"terminal error selected over last attempt: attempts=%d selected_sequence=%d selected_channel=%d selected_status_code=%d selected_tier=%s last_status_code=%d selected_error=%s",
+		len(state.attempts),
+		picked.sequence,
+		picked.channelID,
+		picked.statusCode,
+		terminalErrorTierName(bestTier),
+		fallback.StatusCode,
+		picked.err.MaskSensitiveError(),
+	))
+	return picked.err
 }
 
 func addUsedChannel(c *gin.Context, channelId int) {

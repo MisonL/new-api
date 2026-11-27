@@ -91,13 +91,13 @@ func TestRelayModelNotFoundStatePreservesOriginalErrorWhenAllAttemptsMatch(t *te
 		Code:    string(types.ErrorCodeModelNotFound),
 	}, http.StatusBadRequest)
 
-	recordRelayErrorAttempt(ctx, modelErr)
+	recordRelayErrorAttempt(ctx, nil, 0, modelErr)
 	lastModelErr := types.WithOpenAIError(types.OpenAIError{
 		Message: "unknown model gpt-5.6-sol",
 		Type:    "invalid_request_error",
 		Code:    string(types.ErrorCodeModelNotFound),
 	}, http.StatusNotFound)
-	recordRelayErrorAttempt(ctx, lastModelErr)
+	recordRelayErrorAttempt(ctx, nil, 0, lastModelErr)
 
 	terminalErr := terminalRelayErrorAfterChannelExhaustion(ctx, types.NewError(
 		errors.New("no available channel"),
@@ -124,8 +124,8 @@ func TestRelayModelNotFoundStateDoesNotPreserveAfterOtherFailure(t *testing.T) {
 		http.StatusBadGateway,
 	)
 
-	recordRelayErrorAttempt(ctx, modelErr)
-	recordRelayErrorAttempt(ctx, otherErr)
+	recordRelayErrorAttempt(ctx, nil, 0, modelErr)
+	recordRelayErrorAttempt(ctx, nil, 0, otherErr)
 
 	terminalErr := terminalRelayErrorAfterChannelExhaustion(ctx, otherErr)
 
@@ -152,7 +152,7 @@ func TestGetChannelPreservesModelNotFoundAfterCandidateExhaustion(t *testing.T) 
 			Code:    string(types.ErrorCodeModelNotFound),
 		}, http.StatusBadRequest),
 	}
-	recordRelayErrorAttempt(ctx, info.LastError)
+	recordRelayErrorAttempt(ctx, info, 0, info.LastError)
 
 	channel, err := getChannel(ctx, info, &service.RetryParam{
 		Ctx:        ctx,

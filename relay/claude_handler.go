@@ -186,7 +186,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 
 		// Only OpenAI-shaped outbound bodies can carry orphan tool history.
-		// Claude-native bodies are skipped inside the repair (non_openai_shape).
+		// Claude-native bodies are skipped inside the repair (claude_shape).
 		jsonData, repairErr := applyToolHistoryRepair(c, info, toolHistoryRepairEntryClaudeChat, jsonData)
 		if repairErr != nil {
 			return repairErr

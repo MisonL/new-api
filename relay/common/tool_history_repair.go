@@ -33,9 +33,20 @@ const (
 	ToolHistoryRepairStatusSkipped   = "skipped"
 	ToolHistoryRepairStatusError     = "error"
 
-	ToolHistoryRepairReasonPassthrough    = "passthrough"
-	ToolHistoryRepairReasonNonOpenAIShape = "non_openai_shape"
+	ToolHistoryRepairReasonPassthrough  = "passthrough"
+	ToolHistoryRepairReasonClaudeShape  = "claude_shape"
+	ToolHistoryRepairReasonNoToolFields = "no_tool_fields"
 )
+
+// ToolHistoryRepairSkipReason explains why a body without OpenAI tool markers
+// was left alone: a Claude Messages request (content blocks instead of
+// tool_calls), or a plain OpenAI body that never mentioned tools at all.
+func ToolHistoryRepairSkipReason(body []byte) string {
+	if LooksLikeClaudeMessagesBody(body) {
+		return ToolHistoryRepairReasonClaudeShape
+	}
+	return ToolHistoryRepairReasonNoToolFields
+}
 
 // ErrToolHistoryRepairEmptyHistory reports that the repair removed every
 // message. Sending an empty history would be a new invalid request, so the

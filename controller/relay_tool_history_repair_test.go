@@ -345,6 +345,51 @@ func TestTextHelperRejectsEmptyHistoryAfterRepair(t *testing.T) {
 	require.Equal(t, int32(0), harness.upstream.calls.Load())
 }
 
+// 缺 role 的消息经 dto 往返后序列化为 role:""。开关打开时，带 tool_calls 的
+// 空 role 消息在修复层显式失败，不把角色非法的请求发给上游。
+func TestTextHelperFailsClosedOnToolCallsMessageWithoutRole(t *testing.T) {
+	harness := newToolRepairHarness(t)
+	channel := harness.createChannel(t, 4633, dto.ChannelSettings{RepairToolHistory: true})
+	previousErrorLogEnabled := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = previousErrorLogEnabled })
+
+	body := `{"model":"` + toolRepairProbeModel + `","messages":[` +
+		`{"role":"user","content":"hi"},` +
+		`{"content":"no role","tool_calls":[{"id":"call_a","type":"function","function":{"name":"lookup","arguments":"{}"}}]}]}`
+	recorder, _ := harness.run(t, channel, types.RelayFormatOpenAI, "/v1/chat/completions", body)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Contains(t, recorder.Body.String(), types.ErrorCodeInvalidRequest)
+	require.Equal(t, int32(0), harness.upstream.calls.Load(), "角色非法的请求不得发往上游")
+
+	other := logOtherMap(t, harness.latestLog(t, model.LogTypeError))
+	audit, ok := other["tool_history_repair"].(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, "error", audit["status"])
+	require.Equal(t, "malformed", audit["reason"])
+}
+
+// 缺 role 且完全没有工具字段时不触发修复：按 no_tool_fields 跳过，body 原样
+// 转发（role 以空串出现在上游请求里）。
+func TestTextHelperSkipsMessageWithoutRoleAndWithoutToolFields(t *testing.T) {
+	harness := newToolRepairHarness(t)
+	channel := harness.createChannel(t, 4634, dto.ChannelSettings{RepairToolHistory: true})
+
+	body := `{"model":"` + toolRepairProbeModel + `","messages":[` +
+		`{"role":"user","content":"hi"},` +
+		`{"content":"no role"}]}`
+	recorder, _ := harness.run(t, channel, types.RelayFormatOpenAI, "/v1/chat/completions", body)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, int32(1), harness.upstream.calls.Load())
+	require.Contains(t, harness.upstream.lastBody(t), `"role":""`)
+
+	other := logOtherMap(t, harness.latestLog(t, model.LogTypeConsume))
+	audit, ok := other["tool_history_repair"].(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, "skipped", audit["status"])
+	require.Equal(t, "no_tool_fields", audit["reason"])
+}
+
 // Claude 入站、OpenAI 上游：转换出的孤儿 tool_calls 同样被修复。
 func TestClaudeHelperRepairsOrphanToolHistory(t *testing.T) {
 	harness := newToolRepairHarness(t)

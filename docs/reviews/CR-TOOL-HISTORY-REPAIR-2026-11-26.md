@@ -19,7 +19,7 @@
 - 仅做"删除"，不补造、不重排、不改写幸存字段。
 - 执行点固定在 `param_override` 之后、真正发出上游请求之前，共三处：
   1. `relay/compatible_handler.go` `TextHelper` 普通分支；
-  2. `relay/claude_handler.go` `ClaudeHelper` 普通分支（仅当最终 body 是 OpenAI 形状；Claude 原生块记 `non_openai_shape` 跳过）；
+  2. `relay/claude_handler.go` `ClaudeHelper` 普通分支（仅当最终 body 是 OpenAI 形状；无工具字段的普通 body 记 `no_tool_fields`、Claude 原生块记 `claude_shape` 跳过）；
   3. `relay/chat_completions_via_responses.go` `chatCompletionsViaResponses`，覆盖 OpenAI→Responses 与 Claude→Responses 两条桥接。
 - pass-through（全局或渠道级）不重写 body，只在开关打开时记录 `skipped/passthrough` 审计。
 - 严格解析：`tool_calls` 不是数组、元素不是对象、`id` 非字符串等畸形输入返回 `invalid_request`（400）并携带 SkipRetry，避免换渠道重复失败。空/空白 `call id` 按"丢弃该调用并计数"处理，不报错；重复 `call id` 整组丢弃并计入 `ambiguous_call_ids`。

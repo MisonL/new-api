@@ -1061,7 +1061,10 @@ func TestRelayStopsAfterOneOutboundUpstreamRateLimitFollowup(t *testing.T) {
 
 	Relay(ctx, types.RelayFormatOpenAI)
 
-	require.Equal(t, http.StatusBadGateway, recorder.Code)
+	// 终态错误选择：首个尝试的上游 429（其余 4xx 档）优先于跟进尝试的 502
+	// （最后一次尝试档），客户端看到的是解释了限流的那条错误。本用例的
+	// 核心契约是"只跟进一次"，调用次数与渠道序列断言不受影响。
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
 	require.Equal(t, int32(1), firstCalls.Load())
 	require.Equal(t, int32(1), secondCalls.Load()+thirdCalls.Load())
 	require.Len(t, ctx.GetStringSlice("use_channel"), 2)

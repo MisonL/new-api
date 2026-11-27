@@ -55,7 +55,7 @@ func applyToolHistoryRepair(c *gin.Context, info *relaycommon.RelayInfo, entry s
 		return body, nil
 	}
 	if !relaycommon.HasOpenAIToolHistoryMarkers(body) {
-		recordToolHistoryRepairSkipped(info, entry, relaycommon.ToolHistoryRepairReasonNonOpenAIShape)
+		recordToolHistoryRepairSkipped(info, entry, relaycommon.ToolHistoryRepairSkipReason(body))
 		restoreWorkingEstimate(info)
 		return body, nil
 	}

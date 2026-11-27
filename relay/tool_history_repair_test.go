@@ -66,7 +66,7 @@ func TestApplyToolHistoryRepairSkipsPassThrough(t *testing.T) {
 	require.Equal(t, toolHistoryRepairEntryOpenAIChat, info.ToolHistoryRepair.Entry)
 }
 
-// Claude 原生块形状没有消息级 tool_calls，跳过并说明原因。
+// Claude 原生块形状没有消息级 tool_calls，跳过并在 reason 里标出块形状。
 func TestApplyToolHistoryRepairSkipsNonOpenAIShape(t *testing.T) {
 	c := newToolRepairContext()
 	info := newToolRepairInfo(true)
@@ -77,8 +77,22 @@ func TestApplyToolHistoryRepairSkipsNonOpenAIShape(t *testing.T) {
 	require.Equal(t, claudeBody, string(out))
 	require.NotNil(t, info.ToolHistoryRepair)
 	require.Equal(t, relaycommon.ToolHistoryRepairStatusSkipped, info.ToolHistoryRepair.Status)
-	require.Equal(t, relaycommon.ToolHistoryRepairReasonNonOpenAIShape, info.ToolHistoryRepair.Reason)
+	require.Equal(t, relaycommon.ToolHistoryRepairReasonClaudeShape, info.ToolHistoryRepair.Reason)
 	require.Equal(t, toolHistoryRepairEntryClaudeChat, info.ToolHistoryRepair.Entry)
+}
+
+// 完全不含工具字段的普通 OpenAI body 也跳过，但 reason 区分成 no_tool_fields。
+func TestApplyToolHistoryRepairSkipsPlainBodyWithoutToolFields(t *testing.T) {
+	c := newToolRepairContext()
+	info := newToolRepairInfo(true)
+	plainBody := `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
+
+	out, newAPIError := applyToolHistoryRepair(c, info, toolHistoryRepairEntryOpenAIChat, []byte(plainBody))
+	require.Nil(t, newAPIError)
+	require.Equal(t, plainBody, string(out))
+	require.NotNil(t, info.ToolHistoryRepair)
+	require.Equal(t, relaycommon.ToolHistoryRepairStatusSkipped, info.ToolHistoryRepair.Status)
+	require.Equal(t, relaycommon.ToolHistoryRepairReasonNoToolFields, info.ToolHistoryRepair.Reason)
 }
 
 // 畸形 tool_calls 必须显式失败且跳过重试：畸形结构换个渠道也一样失败。
