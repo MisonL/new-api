@@ -134,3 +134,22 @@ controller 全量包含既有 Responses 预检/路由/重试全部用例，均�
   桥相关用例在 controller 全量中保持通过。
 - 本改动无 SQL/迁移变更，未覆盖 MySQL/PostgreSQL 差异。
 - 新原因码在前端按既有 usage-logs 渲染路径显示为纯文本，未单独做前端验证。
+
+## 6. 同批次 F3：rerank 转换失败前置
+
+`claude`/`xai`/`mistral` 的 `ConvertRerankRequest` 由返回 `(nil, nil)` 改为返回
+包裹 `service.ErrProtocolConversionUnsupported` 的明确错误
+（`relay/channel/claude/adaptor.go:105-107`、`relay/channel/xai/adaptor.go:94-96`、
+`relay/channel/mistral/adaptor.go:61-63`）。此前该路径会把 `null` 作为请求体
+发往上游（`relay/rerank_handler.go:54-62` 的 `common.Marshal(nil)`）；现在
+`RerankHelper` 在本地以 `convert_request_failed` + SkipRetry 失败，不发上游请求。
+仅影响 `/v1/rerank` 打到这三类渠道的请求，无正常路径变化。
+
+新增 `relay/rerank_protocol_conversion_test.go`：三渠道表驱动（转换必须返回
+可 `errors.Is` 命中哨兵的错误）+ RerankHelper 层（错误码
+`convert_request_failed`、SkipRetry、哨兵）。反向验证：回退 claude 为
+`(nil, nil)` 后两个用例失败，链路直接尝试发出上游请求。
+
+验证：`go build ./...` exit 0；
+`go test ./relay ./relay/channel/claude ./relay/channel/xai ./relay/channel/mistral ./relay/common ./controller ./model ./service -count=1`
+全部 ok（relay 4.3s，controller 18.0s，model 11.9s，service 20.5s）。
