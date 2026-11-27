@@ -4969,6 +4969,20 @@
     "Seed": "随机种子",
     "无法发起微信登录，请刷新页面重试": "无法发起微信登录，请刷新页面重试",
     "无法发起 Telegram 登录，请刷新页面重试": "无法发起 Telegram 登录，请刷新页面重试",
-    "无法发起 Telegram 绑定，请刷新页面重试": "无法发起 Telegram 绑定，请刷新页面重试"
+    "无法发起 Telegram 绑定，请刷新页面重试": "无法发起 Telegram 绑定，请刷新页面重试",
+    "Greater than or equal": "大于或等于",
+    "Greater than": "大于",
+    "Less than or equal": "小于或等于",
+    "Less than": "小于",
+    "Overnight range": "跨天区间",
+    "Year": "年",
+    "Auto Detect": "自动检测",
+    "Params (in body)": "参数（请求体内）",
+    "Header (Basic Auth)": "请求头（Basic Auth）",
+    "User enabled successfully": "用户启用成功",
+    "User disabled successfully": "用户禁用成功",
+    "User promoted to admin successfully": "已成功将用户提升为管理员",
+    "User demoted to regular user successfully": "已成功将用户降级为普通用户",
+    "User deleted successfully": "用户删除成功"
   }
 }

@@ -4969,6 +4969,20 @@
     "Seed": "Seed",
     "无法发起微信登录，请刷新页面重试": "Không thể bắt đầu đăng nhập WeChat. Vui lòng làm mới trang và thử lại.",
     "无法发起 Telegram 登录，请刷新页面重试": "Không thể bắt đầu đăng nhập Telegram. Vui lòng làm mới trang và thử lại.",
-    "无法发起 Telegram 绑定，请刷新页面重试": "Không thể bắt đầu liên kết Telegram. Vui lòng làm mới trang và thử lại."
+    "无法发起 Telegram 绑定，请刷新页面重试": "Không thể bắt đầu liên kết Telegram. Vui lòng làm mới trang và thử lại.",
+    "Greater than or equal": "Lớn hơn hoặc bằng",
+    "Greater than": "Lớn hơn",
+    "Less than or equal": "Nhỏ hơn hoặc bằng",
+    "Less than": "Nhỏ hơn",
+    "Overnight range": "Khoảng qua đêm",
+    "Year": "Năm",
+    "Auto Detect": "Tự động phát hiện",
+    "Params (in body)": "Tham số (trong body)",
+    "Header (Basic Auth)": "Header (Basic Auth)",
+    "User enabled successfully": "Đã kích hoạt người dùng thành công",
+    "User disabled successfully": "Đã vô hiệu hóa người dùng thành công",
+    "User promoted to admin successfully": "Đã thăng cấp người dùng lên quản trị viên thành công",
+    "User demoted to regular user successfully": "Đã hạ cấp người dùng xuống người dùng thường thành công",
+    "User deleted successfully": "Đã xóa người dùng thành công"
   }
 }

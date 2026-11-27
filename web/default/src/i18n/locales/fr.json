@@ -4969,6 +4969,20 @@
     "Seed": "Graine",
     "无法发起微信登录，请刷新页面重试": "Impossible de démarrer la connexion WeChat. Veuillez actualiser la page et réessayer.",
     "无法发起 Telegram 登录，请刷新页面重试": "Impossible de démarrer la connexion Telegram. Veuillez actualiser la page et réessayer.",
-    "无法发起 Telegram 绑定，请刷新页面重试": "Impossible de démarrer la liaison Telegram. Veuillez actualiser la page et réessayer."
+    "无法发起 Telegram 绑定，请刷新页面重试": "Impossible de démarrer la liaison Telegram. Veuillez actualiser la page et réessayer.",
+    "Greater than or equal": "Supérieur ou égal à",
+    "Greater than": "Supérieur à",
+    "Less than or equal": "Inférieur ou égal à",
+    "Less than": "Inférieur à",
+    "Overnight range": "Plage de nuit",
+    "Year": "Année",
+    "Auto Detect": "Détection automatique",
+    "Params (in body)": "Paramètres (dans le corps)",
+    "Header (Basic Auth)": "En-tête (Basic Auth)",
+    "User enabled successfully": "Utilisateur activé avec succès",
+    "User disabled successfully": "Utilisateur désactivé avec succès",
+    "User promoted to admin successfully": "Utilisateur promu administrateur avec succès",
+    "User demoted to regular user successfully": "Utilisateur rétrogradé au rang d'utilisateur ordinaire",
+    "User deleted successfully": "Utilisateur supprimé avec succès"
   }
 }

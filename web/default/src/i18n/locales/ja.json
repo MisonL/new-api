@@ -4969,6 +4969,20 @@
     "Seed": "シード",
     "无法发起微信登录，请刷新页面重试": "WeChat ログインを開始できませんでした。ページを再読み込みして、もう一度お試しください。",
     "无法发起 Telegram 登录，请刷新页面重试": "Telegram ログインを開始できませんでした。ページを再読み込みして、もう一度お試しください。",
-    "无法发起 Telegram 绑定，请刷新页面重试": "Telegram の連携を開始できませんでした。ページを再読み込みして、もう一度お試しください。"
+    "无法发起 Telegram 绑定，请刷新页面重试": "Telegram の連携を開始できませんでした。ページを再読み込みして、もう一度お試しください。",
+    "Greater than or equal": "以上",
+    "Greater than": "より大きい",
+    "Less than or equal": "以下",
+    "Less than": "より小さい",
+    "Overnight range": "日をまたぐ範囲",
+    "Year": "年",
+    "Auto Detect": "自動検出",
+    "Params (in body)": "パラメータ（本文内）",
+    "Header (Basic Auth)": "ヘッダー（Basic Auth）",
+    "User enabled successfully": "ユーザーを有効化しました",
+    "User disabled successfully": "ユーザーを無効化しました",
+    "User promoted to admin successfully": "ユーザーを管理者に昇格しました",
+    "User demoted to regular user successfully": "ユーザーを一般ユーザーに降格しました",
+    "User deleted successfully": "ユーザーを削除しました"
   }
 }
