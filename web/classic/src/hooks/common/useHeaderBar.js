@@ -25,6 +25,7 @@ import { StatusContext } from '../../context/Status';
 import { useSetTheme, useTheme, useActualTheme } from '../../context/Theme';
 import { parseHeaderNavModules } from '../../helpers/headerNavModules';
 import { API, updateAPI } from '../../helpers/apiCore';
+import { clearPlaygroundStorage } from '../../helpers/playgroundStorage';
 import { getLogo, getSystemName, showSuccess } from '../../helpers/utils';
 import { postMessageToIframe } from '../../helpers/iframeMessaging';
 import { normalizeLanguage } from '../../i18n/language';
@@ -139,6 +140,7 @@ export const useHeaderBar = ({ onMobileMenuToggle, drawerOpen }) => {
     showSuccess(t('注销成功!'));
     userDispatch({ type: 'logout' });
     localStorage.removeItem('user');
+    clearPlaygroundStorage();
     // axios 实例的默认头在创建时就固定了 New-API-User；不重建实例，退出后
     // 发出的请求仍会带上一个已注销用户的 id。updateAPI 会用当前（已清空的）
     // localStorage 重建实例，与登录路径保持一致。

@@ -35,6 +35,7 @@ import { Modal } from '@douyinfe/semi-ui';
 import i18n from '../i18n/i18n';
 import { MESSAGE_ROLES } from '../constants/playground.constants';
 import { isDesktopApp, openDesktopExternalUrl } from './desktopRuntime';
+import { clearPlaygroundStorage } from './playgroundStorage';
 const DESKTOP_OAUTH_POLL_INTERVAL_MS = 1000;
 const DESKTOP_OAUTH_TIMEOUT_MS = 2 * 60 * 1000;
 
@@ -403,6 +404,7 @@ async function prepareOAuthState(options = {}) {
       await API.get('/api/user/logout', { skipErrorHandler: true });
     } catch (err) {}
     localStorage.removeItem('user');
+    clearPlaygroundStorage();
     updateAPI();
   }
   return await getOAuthState();
@@ -417,6 +419,7 @@ async function prepareDesktopOAuthStart(providerSlug, options = {}) {
       await API.get('/api/user/logout', { skipErrorHandler: true });
     } catch (err) {}
     localStorage.removeItem('user');
+    clearPlaygroundStorage();
     updateAPI();
   }
 

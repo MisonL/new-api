@@ -17,6 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+import { clearPlaygroundStorage } from './playgroundStorage';
+
 const AUTH_REDIRECT_TARGET_KEY = 'new-api-auth-redirect-target';
 const AUTH_EXPIRED_REDIRECTING_KEY = 'new-api-auth-expired-redirecting';
 const AUTH_REDIRECT_BASE_URL = 'https://new-api.local';
@@ -103,6 +105,7 @@ export function handleAuthExpired(currentLocation = globalThis.location) {
   } catch (error) {
     // localStorage may be unavailable in restricted browsers.
   }
+  clearPlaygroundStorage();
 
   const storage = getSessionStorage();
   if (storage) {
