@@ -271,6 +271,11 @@ type RelayInfo struct {
 	// channel attempt. Reset on every attempt (InitChannelMeta), so success and
 	// failure rows attribute only what this attempt actually sent.
 	ToolHistoryRepair *ToolHistoryRepairStats
+	// OutboundRequestBodyForAudit holds the final outbound body of the current
+	// attempt so the error-log path can run the read-only tool-history audit.
+	// Mounted only when the repair switch is on or the body carries tool
+	// markers; reset every attempt like ToolHistoryRepair, and never forwarded.
+	OutboundRequestBodyForAudit []byte
 	// UpstreamRequestBodySize retains the marshaled upstream body size when a
 	// type-erased BodyStorage reader is used, so HTTP requests keep an explicit
 	// Content-Length instead of silently falling back to chunked transfer.
@@ -435,6 +440,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.UseRuntimeHeadersOverride = false
 	info.ParamOverrideAudit = nil
 	info.ToolHistoryRepair = nil
+	info.OutboundRequestBodyForAudit = nil
 	// A prior attempt may have replaced the working estimate with the count of
 	// its repaired body. Restore the inbound baseline before this attempt runs:
 	// otherwise a channel that does not repair inherits the shrunk number and

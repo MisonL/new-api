@@ -191,10 +191,12 @@ func TestInitChannelMetaRestoresBaselineAndResetsAudit(t *testing.T) {
 	info.SetEstimatePromptTokens(400)
 	info.MarkRepairEstimateOverride()
 	info.ToolHistoryRepair = &relaycommon.ToolHistoryRepairStats{Status: relaycommon.ToolHistoryRepairStatusChanged}
+	info.OutboundRequestBodyForAudit = []byte(`{"messages":[]}`)
 
 	info.InitChannelMeta(c)
 
 	require.Equal(t, 1000, info.GetEstimatePromptTokens())
 	require.False(t, info.RepairEstimateOverridden())
 	require.Nil(t, info.ToolHistoryRepair)
+	require.Nil(t, info.OutboundRequestBodyForAudit, "重试不得复用上一渠道的审计 body")
 }

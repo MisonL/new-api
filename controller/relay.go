@@ -3538,7 +3538,11 @@ func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 	other["error_type"] = err.GetErrorType()
 	other["error_code"] = err.GetErrorCode()
 	other["status_code"] = err.StatusCode
-	other["error_category"] = classifyRelayErrorCategory(c, relayInfo, err)
+	errorCategory := classifyRelayErrorCategory(c, relayInfo, err)
+	other["error_category"] = errorCategory
+	if errorCategory == "upstream_4xx" {
+		appendToolHistoryAuditForLog(relayInfo, other)
+	}
 	openAIError := err.ToOpenAIError()
 	if errorType := sanitizeRelayErrorField(openAIError.Type); errorType != "" {
 		other["upstream_error_type"] = errorType
@@ -3587,6 +3591,22 @@ func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 		userGroup,
 		other,
 	)
+}
+
+// appendToolHistoryAuditForLog runs the read-only tool-history audit over the
+// final outbound body of the attempt that failed. The body is only mounted for
+// attempts where a tool-history problem is possible (repair switch on, or the
+// body carries tool markers), so most traffic pays nothing. The audit holds ids
+// and counts only; message content never reaches the log row.
+func appendToolHistoryAuditForLog(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if relayInfo == nil || other == nil || len(relayInfo.OutboundRequestBodyForAudit) == 0 {
+		return
+	}
+	audit := relaycommon.AnalyzeOpenAIToolHistory(relayInfo.OutboundRequestBodyForAudit)
+	if !audit.HasMessages && !audit.Malformed {
+		return
+	}
+	other["tool_history_audit"] = audit
 }
 
 func sanitizeRelayErrorField(value string) string {

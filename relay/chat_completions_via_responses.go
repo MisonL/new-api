@@ -100,6 +100,7 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 	if repairErr != nil {
 		return nil, repairErr
 	}
+	mountOutboundBodyForAudit(info, chatJSON)
 
 	var overriddenChatReq dto.GeneralOpenAIRequest
 	if err := common.Unmarshal(chatJSON, &overriddenChatReq); err != nil {

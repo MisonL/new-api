@@ -36,6 +36,43 @@ func recordToolHistoryRepairSkipped(info *relaycommon.RelayInfo, entry string, r
 	}
 }
 
+// mountOutboundBodyForAudit retains the final outbound body of this attempt for
+// the failure-time tool-history audit in recordRelayErrorLog. With the repair
+// switch on the body is always kept (the repair may have removed the markers);
+// with it off the body is kept only when it actually carries OpenAI tool
+// markers, so plain traffic pays no memory. Claude-shaped bodies are never
+// mounted: the analyzer reads OpenAI message fields only and would report
+// false zeros on a body whose tool blocks live in content arrays.
+// InitChannelMeta clears the mount per attempt, so a retry never audits a
+// previous channel's body.
+func mountOutboundBodyForAudit(info *relaycommon.RelayInfo, body []byte) {
+	if info == nil {
+		return
+	}
+	if relaycommon.HasOpenAIToolHistoryMarkers(body) {
+		info.OutboundRequestBodyForAudit = body
+		return
+	}
+	if info.ChannelSetting.RepairToolHistory && !relaycommon.LooksLikeClaudeMessagesBody(body) {
+		info.OutboundRequestBodyForAudit = body
+	}
+}
+
+// openAIRequestHasToolHistoryMarkers is the cheap parsed-request twin of
+// relaycommon.HasOpenAIToolHistoryMarkers, used by the pass-through branch to
+// avoid materializing a disk-backed body for traffic that never mentions tools.
+func openAIRequestHasToolHistoryMarkers(request *dto.GeneralOpenAIRequest) bool {
+	if request == nil {
+		return false
+	}
+	for _, message := range request.Messages {
+		if len(message.ToolCalls) > 0 || message.ToolCallId != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // applyToolHistoryRepair runs the drop-only tool-history repair on the final
 // outbound body of one channel attempt. It must be called after param_override:
 // override rules can delete or rewrite tool_calls and would otherwise recreate

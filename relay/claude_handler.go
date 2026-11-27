@@ -191,6 +191,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if repairErr != nil {
 			return repairErr
 		}
+		mountOutboundBodyForAudit(info, jsonData)
 
 		if common.DebugEnabled {
 			println("requestBody: ", string(jsonData))

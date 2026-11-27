@@ -137,6 +137,15 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		// The failure-time audit needs the bytes the upstream actually got.
+		// Pass-through bodies live in storage, so materialize them only when
+		// the channel opted into repair or the parsed request carries tool
+		// fields; plain traffic stays streamed from storage untouched.
+		if info.ChannelSetting.RepairToolHistory || openAIRequestHasToolHistoryMarkers(request) {
+			if bodyBytes, bErr := storage.Bytes(); bErr == nil {
+				mountOutboundBodyForAudit(info, bodyBytes)
+			}
+		}
 		if common.DebugEnabled {
 			if debugBytes, bErr := storage.Bytes(); bErr == nil {
 				println("requestBody: ", string(debugBytes))
@@ -183,6 +192,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		if repairErr != nil {
 			return repairErr
 		}
+		mountOutboundBodyForAudit(info, jsonData)
 
 		logger.LogDebug(c, fmt.Sprintf("text request body: %s", string(jsonData)))
 
