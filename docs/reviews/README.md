@@ -71,6 +71,7 @@
 | [CR-TOOL-HISTORY-REPAIR-2026-11-26.md](CR-TOOL-HISTORY-REPAIR-2026-11-26.md) | 渠道级孤儿工具调用历史修复（`repair_tool_history`）：三处执行点覆盖 OpenAI→Chat、Claude→Chat、OpenAI/Claude→Responses；纯函数删除配对、审计入 `logs.other`、修复后重算估算；隔离环境 222/224 副本探针矩阵（S1-S10/S13，开=200/关=400），生产未部署 |
 | [CR-RETRY-FINAL-ERROR-AND-TOOL-AUDIT-2026-11-26.md](CR-RETRY-FINAL-ERROR-AND-TOOL-AUDIT-2026-11-26.md) | 重试耗尽后的终态错误选择（400 body 拒绝 > 带 Retry-After 的 429 > 其余 4xx > 最后一次尝试，计费/退款/写流后/usage 已结算/违规扣费路径不变）与上游 4xx 的只读工具历史审计（`logs.other.tool_history_audit`，只记 id 与计数）；含 v2 审查两项收口、重试总时长上限评测；§7 后续项 P2-8：default/classic 登出与 401 汇聚点清空 Playground 会话键；隔离环境副本渠道 233/234 真实验收，生产未部署 |
 | [CR-I18N-DYNAMIC-KEY-GATE-2026-11-27.md](CR-I18N-DYNAMIC-KEY-GATE-2026-11-27.md) | P2-9：web/default i18n 覆盖度门禁扩展——绕过 t( 正则的 labelKey 常量表与 *MESSAGES 表值纳入静态断言（只查 en.json，t 遮蔽按初始化器判定），夹具走 node --test；实测补齐 14 个全语言缺失键；含 P2-8 classic 的 test:node 回归修复（node 直接加载链需显式 .js 扩展名）；label: 形态414/131 只报数不修 |
+| [CR-PROTOCOL-PATH-EVALUATION-2026-11-27.md](CR-PROTOCOL-PATH-EVALUATION-2026-11-27.md) | P3-10 纯评估：入站协议由 URL 固定、上游协议由渠道类型固定、选渠不看端点能力；生产 7 天实测 2032 次 `/v1/responses` 在 Anthropic 协议渠道转换失败（该组合 100% 失败、未计费、SkipRetry 不换渠），另列 embeddings/rerank/图像/音频/Gemini 原生入口静态缺口与 rerank `null` body 缺陷；未改码，待立项决定 |
 
 ### 渠道与路由
 
