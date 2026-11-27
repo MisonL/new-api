@@ -69,7 +69,7 @@
 | [CR-RETRY-RELEASE-AUDIT-2026-11-01.md](CR-RETRY-RELEASE-AUDIT-2026-11-01.md) | 重试链路改造批次的全维度审查（5 个并行只读 agent + 主代理复核）：重试端到端、启动迁移与三库兼容、变更影响面、开发服务运行态、前端双端一致性 |
 | [CR-EMPTY-REPLY-218-224-2026-11-02.md](CR-EMPTY-REPLY-218-224-2026-11-02.md) | 渠道 218/224 空回复定位：首帧后立即断流被计为 200 空流；修复 `00a691d22`、`222876349`，生产二进制 `4527d7666` 未含 |
 | [CR-TOOL-HISTORY-REPAIR-2026-11-26.md](CR-TOOL-HISTORY-REPAIR-2026-11-26.md) | 渠道级孤儿工具调用历史修复（`repair_tool_history`）：三处执行点覆盖 OpenAI→Chat、Claude→Chat、OpenAI/Claude→Responses；纯函数删除配对、审计入 `logs.other`、修复后重算估算；隔离环境 222/224 副本探针矩阵（S1-S10/S13，开=200/关=400），生产未部署 |
-| [CR-RETRY-FINAL-ERROR-AND-TOOL-AUDIT-2026-11-26.md](CR-RETRY-FINAL-ERROR-AND-TOOL-AUDIT-2026-11-26.md) | 重试耗尽后的终态错误选择（400 body 拒绝 > 带 Retry-After 的 429 > 其余 4xx > 最后一次尝试，计费/退款/写流后/usage 已结算/违规扣费路径不变）与上游 4xx 的只读工具历史审计（`logs.other.tool_history_audit`，只记 id 与计数）；含 v2 审查两项收口、重试总时长上限评测；隔离环境副本渠道 233/234 真实验收，生产未部署 |
+| [CR-RETRY-FINAL-ERROR-AND-TOOL-AUDIT-2026-11-26.md](CR-RETRY-FINAL-ERROR-AND-TOOL-AUDIT-2026-11-26.md) | 重试耗尽后的终态错误选择（400 body 拒绝 > 带 Retry-After 的 429 > 其余 4xx > 最后一次尝试，计费/退款/写流后/usage 已结算/违规扣费路径不变）与上游 4xx 的只读工具历史审计（`logs.other.tool_history_audit`，只记 id 与计数）；含 v2 审查两项收口、重试总时长上限评测；§7 后续项 P2-8：default/classic 登出与 401 汇聚点清空 Playground 会话键；隔离环境副本渠道 233/234 真实验收，生产未部署 |
 
 ### 渠道与路由
 

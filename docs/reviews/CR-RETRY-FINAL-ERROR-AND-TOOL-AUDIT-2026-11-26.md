@@ -262,3 +262,82 @@ request_id          失败 202611270520367456005338268d9d6huX2Km38
   GORM 既有路径，无新 SQL）；Claude 原生块出站（tool_use/tool_result）没有
   OpenAI 消息级字段，审计不适用（设计上不挂载）。
 - 生产未部署：本记录只证明源码与隔离环境行为，正式环境仍是旧二进制。
+
+## 7. 后续项：P2-8 Playground 数据跨账号残留收口（2026-11-27，default / classic）
+
+本节不属于上面的中继任务，是同一批优化清单里的后续 P2-8，记录并入本文档。
+
+### 7.1 问题与现状核实
+
+- Playground 的配置、消息与参数开关存于与账号无关的全局 localStorage 键：
+  default 为 `playground_config` / `playground_messages` /
+  `playground_parameter_enabled`，classic 为前两者（classic 没有参数开关键）。
+  两前端同 origin 共用这批键。
+- default 的 `clearPlaygroundData()`（`features/playground/lib/storage.ts:177`）
+  键清单取自同一份 `STORAGE_KEYS`，但修复前全仓库零调用，是死代码。
+- 登出/会话失效时此前只清 `'user'` 键，下一个在这台浏览器登录的账号会在
+  Playground 读到上一个账号的对话。
+- 汇聚点核实：default 的 `auth.reset()`（zustand store）是唯一汇聚点，6 处
+  调用（sign-out-dialog、OAuth 登录换号、api.ts 401、main.tsx 401、
+  `_authenticated` 路由守卫 2 处）。classic 没有统一登出函数：401 路径
+  （`apiCore.js` 响应拦截、`utils.jsx` showError、`PageLayout.jsx` 桌面刷新）
+  全部收敛到 `handleAuthExpired`；主动登出（useHeaderBar）、删号
+  （PersonalSetting）、换号（`prepareOAuthState` /
+  `prepareDesktopOAuthStart`）各自独立，共 5 个 `removeItem('user')` 站点
+  4 个函数，逐一核对均可达。
+- 方案取舍：不做按 user id 命名空间化（要迁移旧键、改读写点、登出仍要清理），
+  直接在登出/401 汇聚点清键；代价是同账号登出再登录也不再保留 Playground
+  会话，这正是本次修复目标。
+
+### 7.2 落点
+
+- default（`2067f1f6a`）：`auth.reset()` 在 window 守卫内调用
+  `clearPlaygroundData()`；键清单仍在 playground constants，不出现第二份
+  字面量。新增 `src/stores/auth-store.test.ts`：bun test 不提供
+  `window`/`localStorage` 全局，用例先装 Map 替身再动态 import store，
+  断言三个 playground 键与 `'user'` 被清、无关键保留，finally 还原全局
+  避免污染同进程其它用例。
+- classic（`10eb97de3`）：新增 `helpers/playgroundStorage.js` 的
+  `clearPlaygroundStorage(storage = globalThis.localStorage)`，键取自
+  `constants/playground.constants` 的 `STORAGE_KEYS`，storage 可注入以便
+  单测，storage 缺失或 removeItem 抛错时跳过且不阻断登出。放在 helpers
+  层而非复用 `components/playground/configStorage.clearConfig`：调用方在
+  hooks/helpers 里，反向 import 组件模块是依赖倒置，且 configStorage 顶层
+  依赖 i18next 会被拖进 `authRedirect`/`api` 加载链。接线 5 站点：
+  `handleAuthExpired`、`useHeaderBar` logout、`PersonalSetting` 删号、
+  `prepareOAuthState` 与 `prepareDesktopOAuthStart`。
+
+### 7.3 测试与反向验证
+
+- default：RED（store 未接清理时 `playground_config` 残留、断言失败）→
+  GREEN → 反向验证（摘掉 `clearPlaygroundData()` 调用，用例因同一断言红）。
+  全量 `bun test` 351 pass / 0 fail（56 文件）。
+- classic：共置测试基座是纯函数级（`bun:test`，与 `channelRouteWeight.test.js`
+  同型）。用例 2 例：两键被清且 `'user'` 保留；storage 为 null 不抛错。
+  RED 两次成立（先是模块缺失，写好后反向摘掉 `removeItem` 又红，no-op
+  用例符合断言保持绿）。
+
+### 7.4 验证记录（本机，2026-11-27）
+
+| 命令 | 结果 |
+| --- | --- |
+| `cd web/default && bun test`（全量） | 351 pass / 0 fail，1085 expect，56 文件，106.9s |
+| `cd web/default && bun run lint` | exit 0，0 error；22 warning 全部为存量 `set-state-in-effect`，改动文件不在其中 |
+| `cd web/default && tsc -b` | exit 0，0 error |
+| `cd web/default && bun run build` | exit 0，built in 3m35.6s，Safari 兼容检查通过 |
+| `eslint` / `prettier --check`（改动文件） | eslint exit 0；测试文件 prettier 合规。`auth-store.ts` 的 `sanitizeUserForStorage` 长行在 HEAD 版本即不合规（项目形态是 eslint lint、prettier 非正式 gate），未顺手改 |
+| `cd web/classic && bun test src/helpers/playgroundStorage.test.js` | 2 pass / 0 fail，4 expect |
+| `cd web/classic && prettier --check` / `eslint`（6 个改动文件） | 全部通过，exit 0 |
+| `cd web/classic && bun run build` | exit 0，built in 5m58s，Safari 兼容检查通过 |
+
+### 7.5 边界与未覆盖
+
+- classic 无组件/hooks 测试基座：5 个接线点以静态核对（grep 站点 + 往返
+  调用链）+ 生产构建覆盖，未在真实浏览器点击登出/触发 401。
+- default 未在真实浏览器验证登出后 localStorage 实际清空（无头验证以
+  bun test 用例为准）。
+- classic 不清 `playground_parameter_enabled`（其 constants 无该键，
+  该键只由 default 写入）；default 自己的 `auth.reset()` 会清它，classic
+  登出残留该键只在"default 写入参数开关 -> classic 登出 -> 换号进 default"
+  的路径上残留一份参数开关配置（非对话内容），记录为已知残留。
+- 未在隔离容器里加载本轮前端产物；生产未部署。
