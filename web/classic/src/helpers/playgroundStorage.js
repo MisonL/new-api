@@ -24,7 +24,7 @@ For commercial licensing, please contact support@quantumnous.com
 // 点在 hooks 和 helpers 里，从那里反向 import 组件模块会形成依赖倒置。
 // 键名一律取自 constants，避免第二份清单漂移。
 
-import { STORAGE_KEYS } from '../constants/playground.constants';
+import { STORAGE_KEYS } from '../constants/playground.constants.js';
 
 export function clearPlaygroundStorage(storage = globalThis.localStorage) {
   if (!storage) {
