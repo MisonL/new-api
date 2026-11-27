@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { clearPlaygroundData } from '../features/playground/lib/storage'
 
 export type UserPermissions = {
   sidebar_settings?: boolean
@@ -136,6 +137,9 @@ export const useAuthStore = create<AuthState>()((set) => {
             } catch (_error) {
               void _error
             }
+            // playground 数据放在与账号无关的全局键下，登出/401 汇聚于此；
+            // 不清会让下一个登录的账号看到上一个账号的对话。
+            clearPlaygroundData()
           }
           return {
             ...state,
