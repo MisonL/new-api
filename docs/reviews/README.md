@@ -73,6 +73,7 @@
 | [CR-I18N-DYNAMIC-KEY-GATE-2026-11-27.md](CR-I18N-DYNAMIC-KEY-GATE-2026-11-27.md) | P2-9：web/default i18n 覆盖度门禁扩展——绕过 t( 正则的 labelKey 常量表与 *MESSAGES 表值纳入静态断言（只查 en.json，t 遮蔽按初始化器判定），夹具走 node --test；实测补齐 14 个全语言缺失键；含 P2-8 classic 的 test:node 回归修复（node 直接加载链需显式 .js 扩展名）；label: 形态414/131 只报数不修 |
 | [CR-PROTOCOL-PATH-EVALUATION-2026-11-27.md](CR-PROTOCOL-PATH-EVALUATION-2026-11-27.md) | P3-10 纯评估：入站协议由 URL 固定、上游协议由渠道类型固定、选渠不看端点能力；生产 7 天实测 2032 次 `/v1/responses` 在 Anthropic 协议渠道转换失败（该组合 100% 失败、未计费、SkipRetry 不换渠），另列 embeddings/rerank/图像/音频/Gemini 原生入口静态缺口与 rerank `null` body 缺陷；未改码，待立项决定 |
 | [CR-SQL-STARTUP-RETRY-VS-PG-RECOVERY-2026-11-27.md](CR-SQL-STARTUP-RETRY-VS-PG-RECOVERY-2026-11-27.md) | P3-11 纯评估：启动重试预算 10 x 2s（仅 transient 连接错误）vs 生产 PG 三次真实崩溃恢复（ready 0.03-1.41s、redo 0-0.25s、回放 0.18-2.61MiB）；当前 WAL 24.7KB/s 下检查点间约 7.1MiB，预算充足；1GB 极端回放需约 46s 超预算但由 restart:always 收敛；并指出生产二进制 4527d7666 尚无该重试、容器环境也未配置该变量 |
+| [CR-RESPONSES-PROTOCOL-CAPABILITY-GATE-2026-11-27.md](CR-RESPONSES-PROTOCOL-CAPABILITY-GATE-2026-11-27.md) | F1 修复：Responses 候选预检增加协议能力闸门（原生支持 OR responses-to-chat 桥可用），非原生类型跳过并返回 503 哨兵（SkipRetry、reason `unsupported_responses_protocol`，已登记 isProtocolIncompatibleSkip）；覆盖首跳/重试/selector 三入口，grok-4.6/glm-5.3/全 type14/桥启用四形态测试 + handler 级全链路（type14 零调用）+ 两组反向验证；记录 specific_channel_id 与 OnlyWhenToolBridgeRequired 边界、F4 仍在；生产未部署 |
 
 ### 渠道与路由
 

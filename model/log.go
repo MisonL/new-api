@@ -198,6 +198,7 @@ var userVisibleResponsesRoutingReasons = map[string]struct{}{
 	"unsupported_custom_tools":               {},
 	"unsupported_namespace_tools":            {},
 	"unsupported_tool_search":                {},
+	"unsupported_responses_protocol":         {},
 	"responses_to_chat_incompatible":         {},
 }
 

@@ -1434,7 +1434,8 @@ func isProtocolIncompatibleSkip(err *types.NewAPIError) bool {
 			errors.Is(err, errResponsesFunctionToolsUnsupported) ||
 			errors.Is(err, errResponsesCustomToolsUnsupported) ||
 			errors.Is(err, errResponsesNamespaceToolsUnsupported) ||
-			errors.Is(err, errResponsesToolSearchUnsupported))
+			errors.Is(err, errResponsesToolSearchUnsupported) ||
+			errors.Is(err, errResponsesProtocolUnsupported))
 }
 
 func shouldSkipChannelForResponsesToChatCompatibility(c *gin.Context, info *relaycommon.RelayInfo, channel *model.Channel) (bool, error) {
@@ -1461,6 +1462,41 @@ func shouldSkipChannelForResponsesToChatCompatibility(c *gin.Context, info *rela
 	if request == nil && !isOpaqueReplayRequest {
 		return false, nil
 	}
+	channelOtherSettings := responsesCompactionChannelOtherSettings(c, info, channel)
+	// A channel type that cannot speak the Responses protocol can only serve this
+	// request through an explicit responses-to-chat conversion rule. Selecting it
+	// otherwise guarantees a conversion failure that is SkipRetry, so the request
+	// would never reach a protocol-compatible channel at a lower priority.
+	if !channelOtherSettings.ResolveResponsesChannelCapability(channel.Type).SupportsResponses {
+		bridgeAvailable := false
+		if info.RelayMode == relayconstant.RelayModeResponses {
+			rule, ruleErr := service.FindResponsesViaChatRule(
+				c.Request.Context(),
+				info.RelayMode,
+				model_setting.GlobalSettingsSnapshot().PassThroughRequestEnabled,
+				nativeCompactionChannelSetting(c, info, channel),
+				channel.Id,
+				channel.Type,
+				info.OriginModelName,
+				request,
+				channelOtherSettings,
+			)
+			if ruleErr != nil {
+				return false, ruleErr
+			}
+			bridgeAvailable = rule != nil
+		}
+		if !bridgeAvailable {
+			markResponsesCompatibilityChannelSkip(
+				c,
+				info,
+				channel,
+				responsesRoutingChannelSkipReasonUnsupportedResponsesProtocol,
+				unsupportedResponsesProtocolChannelError(channel),
+			)
+			return true, nil
+		}
+	}
 	if missingDynamicHeaders := missingResponsesCodexDynamicHeaders(c, info, channel); len(missingDynamicHeaders) > 0 {
 		markResponsesCompatibilityChannelSkip(
 			c,
@@ -1482,7 +1518,6 @@ func shouldSkipChannelForResponsesToChatCompatibility(c *gin.Context, info *rela
 			return false, opaqueErr
 		}
 	}
-	channelOtherSettings := responsesCompactionChannelOtherSettings(c, info, channel)
 	if isOpaqueReplayRequest {
 		capability := channelOtherSettings.ResolveResponsesEncryptedReasoningReplayCapability(channel.Type)
 		relaycommon.MarkResponsesEncryptedReasoningReplayDecision(c, capability)
@@ -1812,6 +1847,7 @@ const (
 	responsesRoutingChannelSkipReasonUnsupportedNamespaceTools              = "unsupported_namespace_tools"
 	responsesRoutingChannelSkipReasonUnsupportedToolSearch                  = "unsupported_tool_search"
 	responsesRoutingChannelSkipReasonResponsesToChatIncompatible            = "responses_to_chat_incompatible"
+	responsesRoutingChannelSkipReasonUnsupportedResponsesProtocol           = "unsupported_responses_protocol"
 )
 
 func skipExplicitlyUnsupportedResponsesTools(c *gin.Context, info *relaycommon.RelayInfo, channel *model.Channel, unsupported responsesUnsupportedToolCapabilities) bool {
@@ -2080,6 +2116,25 @@ var errResponsesCustomToolsUnsupported = errors.New("responses custom tools unsu
 var errResponsesNamespaceToolsUnsupported = errors.New("responses namespace tools unsupported")
 var errResponsesToolSearchUnsupported = errors.New("responses tool search unsupported")
 var errResponsesCodexDynamicHeadersUnsupported = errors.New("responses Codex dynamic header passthrough unsupported")
+var errResponsesProtocolUnsupported = errors.New("responses protocol unsupported by channel type")
+
+// unsupportedResponsesProtocolChannelError reports a channel type that cannot
+// speak the Responses protocol at all. The retry option stops bootstrap
+// recovery from re-selecting the same class of channel after the skip.
+func unsupportedResponsesProtocolChannelError(channel *model.Channel) *types.NewAPIError {
+	channelID := 0
+	channelType := 0
+	if channel != nil {
+		channelID = channel.Id
+		channelType = channel.Type
+	}
+	return types.NewErrorWithStatusCode(
+		fmt.Errorf("%w: channel #%d (type %d) cannot serve the OpenAI Responses protocol and no responses-to-chat conversion rule applies; choose a native Responses-capable channel", errResponsesProtocolUnsupported, channelID, channelType),
+		types.ErrorCodeChannelModelMappedError,
+		http.StatusServiceUnavailable,
+		types.ErrOptionWithSkipRetry(),
+	)
+}
 
 func unsupportedResponsesNativeToolIdentityChannelError(channel *model.Channel) *types.NewAPIError {
 	channelID := 0
