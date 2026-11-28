@@ -184,6 +184,10 @@ Class=ignore、RequestRetry=retry、AutoBanAction=allow、
 
 已知边界：
 
+- claude（type14）之外的其它约 28 个 adaptor 仍有未包裹哨兵的
+  `not implemented` 端点转换（embeddings/audio/images/gemini 等）；选中后
+  仍以转换错误 + SkipRetry 失败、不换渠。生产只有 type1/type14 渠道（type1
+  走 openai adaptor 完整实现），这些类型不可达，属可机械补齐的 Phase 2。
 - embeddings/audio 端点没有 pass-through 分支（仅 image/gemini/rerank 有），
   embedding 请求总会经过转换；pass-through 绕过仅对后三者成立。
 - 固定渠道（`specific_channel_id`）语义与 F1 一致：不静默换渠，显式失败。
@@ -199,11 +203,13 @@ vertex、volcengine、minimax、tencent、zhipu、palm、perplexity。生产无�
 渠道（仅 1/14），属潜伏；type 1 走 openai 透传，type14 已由 F3 修复。
 
 已修（同一提交）：16 处改为返回包裹 `service.ErrProtocolConversionUnsupported`
-的明确错误，链路在本地以 `convert_request_failed` + SkipRetry 失败；pass-through
-（全局或渠道级）路径不经转换，行为不变。表驱动测试由 3 个渠道扩展到 19 个
-（`relay/rerank_protocol_conversion_test.go`）；反向验证把 volcengine 整文件
-回退到旧实现后仅其子用例变红（断言失败而非编译错误），恢复后全绿。全量验证
-见 §6。
+的明确错误，pass-through（全局或渠道级）路径不经转换，行为不变。该契约随后
+被 §3 的 F2 变更取代：rerank 转换错误同样命中协议哨兵，映射为
+`ChannelModelMappedError` + 503（不带 SkipRetry），由 controller 主循环做
+不消耗重试预算的优先级推进（`relay/rerank_protocol_conversion_test.go`
+断言已同步更新）。表驱动测试由 3 个渠道扩展到 19 个；反向验证把 volcengine
+整文件回退到旧实现后仅其子用例变红（断言失败而非编译错误），恢复后全绿。
+全量验证见 §6。
 
 ## 5. F4 现状（已修）/ F5 现状
 
