@@ -632,6 +632,17 @@ func defaultSupportsResponsesCapability(channelType int) bool {
 	switch channelType {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure, constant.ChannelTypeCodex:
 		return true
+	// These channel types implement the Responses protocol in their adaptors:
+	// request conversion, an upstream /responses path, and Responses response
+	// handlers. Leaving them out would make channel selection treat them as
+	// protocol-incompatible even though they can serve the request.
+	case constant.ChannelTypeAli,
+		constant.ChannelTypePerplexity,
+		constant.ChannelCloudflare,
+		constant.ChannelTypeDeepSeek,
+		constant.ChannelTypeVolcEngine,
+		constant.ChannelTypeXai:
+		return true
 	default:
 		return false
 	}

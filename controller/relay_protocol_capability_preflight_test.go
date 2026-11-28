@@ -147,6 +147,67 @@ func TestResponsesPreflightSkipsNonNativeChannelWhenBridgeRequiresToolBridgeButR
 	require.True(t, errors.Is(info.LastError, errResponsesProtocolUnsupported))
 }
 
+// The capability default must include every channel type whose adaptor
+// implements the Responses protocol; otherwise channel selection rejects a
+// channel that can serve the request.
+func TestResponsesPreflightKeepsNativeResponsesChannelTypesEligible(t *testing.T) {
+	disableResponsesProtocolConversionPolicy(t)
+	ctx, info := newResponsesProtocolGateContext(t, relayconstant.RelayModeResponses)
+
+	extendedTypes := []int{
+		constant.ChannelTypeAli,
+		constant.ChannelTypePerplexity,
+		constant.ChannelCloudflare,
+		constant.ChannelTypeDeepSeek,
+		constant.ChannelTypeVolcEngine,
+		constant.ChannelTypeXai,
+	}
+	settings := dto.ChannelOtherSettings{}
+	for _, channelType := range extendedTypes {
+		channel := newProtocolGateChannel(7100+channelType, channelType)
+		require.True(t, settings.ResolveResponsesChannelCapability(channelType).SupportsResponses,
+			"channel type %d must be treated as Responses-capable", channelType)
+		skipped, err := shouldSkipChannelForResponsesToChatCompatibility(ctx, info, channel)
+		require.NoError(t, err)
+		require.False(t, skipped, "channel type %d natively implements the Responses protocol and must stay eligible", channelType)
+	}
+}
+
+// Extended Responses-capable types are in the SupportsResponses default but not
+// in the compact default, exactly like Azure. Compact mode must therefore treat
+// them the same way instead of skipping them as protocol-incompatible.
+func TestResponsesPreflightCompactTreatsExtendedResponsesTypesLikeAzure(t *testing.T) {
+	disableResponsesProtocolConversionPolicy(t)
+	settings := dto.ChannelOtherSettings{}
+	azureCapability := settings.ResolveResponsesChannelCapability(constant.ChannelTypeAzure)
+	aliCapability := settings.ResolveResponsesChannelCapability(constant.ChannelTypeAli)
+	require.True(t, azureCapability.SupportsResponses)
+	require.True(t, aliCapability.SupportsResponses)
+	require.False(t, azureCapability.SupportsResponsesCompact)
+	require.False(t, aliCapability.SupportsResponsesCompact)
+
+	ctx, info := newResponsesProtocolGateContext(t, relayconstant.RelayModeResponsesCompact)
+	azureSkipped, err := shouldSkipChannelForResponsesToChatCompatibility(ctx, info, newProtocolGateChannel(5501, constant.ChannelTypeAzure))
+	require.NoError(t, err)
+	aliSkipped, err := shouldSkipChannelForResponsesToChatCompatibility(ctx, info, newProtocolGateChannel(5502, constant.ChannelTypeAli))
+	require.NoError(t, err)
+	require.False(t, azureSkipped, "Azure must stay eligible in compact mode")
+	require.Equal(t, azureSkipped, aliSkipped, "extended Responses types must follow the same compact path as Azure")
+}
+
+func seedProtocolGateChannel(t *testing.T, db *gorm.DB, channel *model.Channel) {
+	t.Helper()
+	require.NoError(t, db.Create(channel).Error)
+	require.NoError(t, db.Create(&model.Ability{
+		Group:     "default",
+		Model:     responsesProtocolGateModel,
+		ChannelId: channel.Id,
+		Enabled:   true,
+		Priority:  channel.Priority,
+		Weight:    *channel.Weight,
+	}).Error)
+}
+
 func seedProtocolGateChannels(t *testing.T, db *gorm.DB, anthropicPriority int64, openaiPriority int64, anthropicBaseURL string) (*model.Channel, *model.Channel) {
 	t.Helper()
 	anthropic := newProtocolGateChannel(5101, constant.ChannelTypeAnthropic)
@@ -157,15 +218,7 @@ func seedProtocolGateChannels(t *testing.T, db *gorm.DB, anthropicPriority int64
 	openaiChannel := newProtocolGateChannel(5102, constant.ChannelTypeOpenAI)
 	openaiChannel.Priority = &openaiPriority
 	for _, channel := range []*model.Channel{anthropic, openaiChannel} {
-		require.NoError(t, db.Create(channel).Error)
-		require.NoError(t, db.Create(&model.Ability{
-			Group:     "default",
-			Model:     responsesProtocolGateModel,
-			ChannelId: channel.Id,
-			Enabled:   true,
-			Priority:  channel.Priority,
-			Weight:    *channel.Weight,
-		}).Error)
+		seedProtocolGateChannel(t, db, channel)
 	}
 	return anthropic, openaiChannel
 }
@@ -234,6 +287,45 @@ func TestGetChannelExhaustsNonNativeResponsesChannelsWithProtocolError(t *testin
 	require.Equal(t, http.StatusServiceUnavailable, err.StatusCode)
 	require.True(t, errors.Is(err, errResponsesProtocolUnsupported))
 	require.Equal(t, []string{"5201"}, ctx.GetStringSlice("use_channel"))
+}
+
+// After the first-hop protocol-incompatible channel is skipped, a channel whose
+// type natively implements Responses must remain selectable at a lower priority.
+func TestGetChannelSelectsExtendedNativeResponsesChannelTypes(t *testing.T) {
+	cases := []struct {
+		name        string
+		channelType int
+	}{
+		{name: "ali", channelType: constant.ChannelTypeAli},
+		{name: "xai", channelType: constant.ChannelTypeXai},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupChannelControllerTestDB(t)
+			disableResponsesProtocolConversionPolicy(t)
+			highPriority := int64(20)
+			lowPriority := int64(10)
+			anthropic := newProtocolGateChannel(5401, constant.ChannelTypeAnthropic)
+			anthropic.Priority = &highPriority
+			native := newProtocolGateChannel(5402, tc.channelType)
+			native.Priority = &lowPriority
+			seedProtocolGateChannel(t, db, anthropic)
+			seedProtocolGateChannel(t, db, native)
+
+			ctx, info := newProtocolGateInitialChannelContext(t, anthropic)
+			channel, err := getChannel(ctx, info, &service.RetryParam{
+				Ctx:        ctx,
+				TokenGroup: "default",
+				ModelName:  responsesProtocolGateModel,
+				Retry:      common.GetPointer(0),
+			})
+
+			require.Nil(t, err)
+			require.NotNil(t, channel)
+			require.Equal(t, native.Id, channel.Id, "the extended Responses-capable channel must be selectable")
+			require.Equal(t, []string{"5401"}, ctx.GetStringSlice("use_channel"))
+		})
+	}
 }
 
 // TestRelayResponsesFailoverSkipsNonNativeChannel pins the whole chain: an

@@ -7,14 +7,14 @@
 
 ## 1. 结论摘要
 
-1. **F1 闸门误伤原生支持 Responses 的渠道类型（潜伏回归，本批引入）**：
+1. **F1 闸门误伤原生支持 Responses 的渠道类型（潜伏回归，本批引入，已修）**：
    `defaultSupportsResponsesCapability` 只认 OpenAI/Azure/Codex，但 ali(17)、
    perplexity(27)、cloudflare(39)、deepseek(43)、volcengine(45)、xai(48) 的
    adaptor 都实现了 Responses 链路（转换透传 + 专用 URL + 响应处理）。F1 闸门
    在无 `supports_responses` 覆盖时会把这六类渠道从 `/v1/responses` 候选中
    剔除。生产当前只有 type 1/14 渠道（实测 55/13），因此**现网无影响**，但
    新增这些类型渠道后会立即失效。探针实测：上述六类 `skipped=true`，type 1
-   `skipped=false`。
+   `skipped=false`。已通过扩展能力默认表修复，见 §2。
 2. **F2 仍未修**：type14 渠道的 embeddings/rerank/图像/音频/Gemini 原生端点
    在 claude adaptor 上仍是 `not implemented` 或（rerank 已由 F3 改为显式
    错误）。生产 13 个 type14 渠道中至少 3 个承载了 embedding/rerank/TTS/
@@ -31,7 +31,7 @@
 
 闸门位置：`controller/relay.go:1470`，判定
 `channelOtherSettings.ResolveResponsesChannelCapability(channel.Type).SupportsResponses`。
-默认值：`dto/channel_settings.go:631-638` 仅
+修复前的默认值：`dto/channel_settings.go:631` 仅
 `ChannelTypeOpenAI/ChannelTypeAzure/ChannelTypeCodex` 为 true；registry 覆盖
 只在渠道显式配置 `supports_responses` 时生效，代码中没有自动观察写入路径。
 
@@ -71,12 +71,29 @@ SELECT type, count(*) FROM channels GROUP BY type;
 （此前可正常服务）。现有测试未覆盖「原生支持 Responses 的非 OpenAI 类型不被
 跳过」，因此 controller 全量测试未能暴露该回归。
 
-修复方向（待决定）：
+修复（已实施，与本文档同一提交）：
 
-- 最小修复：把上述六个类型加入 `defaultSupportsResponsesCapability`，并补一条
-  表驱动回归用例（这些类型 skipped=false、type14 skipped=true）。
-- 结构性修复：在 adaptor 层暴露 `SupportsResponsesProtocol()`，由能力快照
-  汇总，避免 dto 表与 adaptor 能力再次漂移。
+- `defaultSupportsResponsesCapability` 扩入上述六个类型
+  （`dto/channel_settings.go:631`），注释写明依据是 adaptor 的转换/URL/响应
+  三段实现；registry 覆盖语义不变（`supports_responses` 显式配置仍优先），
+  未改 `defaultSupportsChatCapability` 与 `defaultSupportsResponsesCompactCapability`。
+- compact 同构关系：扩表后这六类与 Azure 完全同构——都在 SupportsResponses
+  默认表内、都不在 compact 默认表内（`defaultSupportsResponsesCompactCapability`
+  只认 OpenAI），因此 `/v1/responses/compact` 上继承既有的合成/跳过逻辑，
+  不是新行为。
+- 回归用例（`controller/relay_protocol_capability_preflight_test.go`）：
+  1. `TestResponsesPreflightKeepsNativeResponsesChannelTypesEligible`：六类
+     能力快照 SupportsResponses 为 true，且 `/v1/responses` 预检不跳过。
+  2. `TestGetChannelSelectsExtendedNativeResponsesChannelTypes`：ali 与 xai
+     各一条 getChannel 级用例（type14 高优先级首跳被跳过，native 类型被选中）。
+  3. `TestResponsesPreflightCompactTreatsExtendedResponsesTypesLikeAzure`：
+     Azure 与 ali 的 SupportsResponses/compact 能力一致，compact 模式预检
+     结果相同（都不被跳过）。
+- 反向验证：临时回退扩表后上述三组用例全部变红（含 ali/xai 两个子用例），
+  恢复后全绿，证明用例对改动敏感。
+- 既有 type14 跳过用例、全量回归保持不变（见第 6 节验证命令）。
+- 备选的结构性修复（adaptor 层暴露 `SupportsResponsesProtocol()`，由能力
+  快照汇总）未实施，留待后续避免 dto 表与 adaptor 能力再次漂移。
 
 ## 3. F2 残留：type14 的其它原生端点
 
@@ -108,7 +125,20 @@ F3 修复。
 - F5：Vertex 按上游模型名前缀选择子协议，`ModelMapping` 映射成 `claude*`
   即切换协议。未修，生产无 Vertex 渠道。
 
-## 6. 未覆盖边界
+## 6. 验证（修复提交）
+
+```bash
+go build ./...                                   # exit 0
+go test ./controller ./relay ./relay/common ./model ./service ./dto \
+  ./relay/channel/claude ./relay/channel/xai ./relay/channel/mistral -count=1
+# ok controller 50.9s / relay 29.6s / relay/common 0.3s / model 35.1s /
+# service 57.7s / dto 0.2s / claude 0.2s / xai 0.2s / mistral 0.2s，退出码 0
+```
+
+新增用例单独运行全绿；反向验证（临时回退扩表）三组用例全红，恢复后全绿。
+既有 type14 跳过、grok/glm 形态、handler 全链路与 compact 用例均保持通过。
+
+## 7. 未覆盖边界
 
 - 未对类型 17/27/39/43/45/48 的 Responses 链路做端到端 httptest 验证；
   「原生支持」结论来自 adaptor 的转换/URL/响应三段静态证据。
