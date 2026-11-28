@@ -472,6 +472,25 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			common.SetContextKey(c, relayAttemptChannelIdKey, channel.Id)
 			processChannelError(c, relayInfo, channelError, newAPIError)
 
+			// The channel protocol cannot serve this endpoint at all; the
+			// conversion failed locally and the upstream was never called. Let
+			// the request move to the next priority layer without spending the
+			// retry budget, mirroring the preflight skip path. A pinned channel
+			// fails explicitly instead of being silently replaced.
+			if relay.IsEndpointProtocolUnsupported(newAPIError) {
+				if _, specified := c.Get("specific_channel_id"); specified {
+					break
+				}
+				if c.Request != nil && c.Request.Context().Err() != nil {
+					break
+				}
+				common.SetContextKey(c, constant.ContextKeyEndpointProtocolUnsupportedSkips,
+					common.GetContextKeyInt(c, constant.ContextKeyEndpointProtocolUnsupportedSkips)+1)
+				// The exhausted for-post increment must not consume a retry slot.
+				retryParam.SetRetry(retryParam.GetRetry() - 1)
+				continue
+			}
+
 			if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
 				break
 			}
@@ -1052,7 +1071,11 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	}
 	installChannelCandidatePreflight(c, info, retryParam)
 	originalRetry := retryParam.GetRetry()
-	skippedProtocolIncompatibleChannels := 0
+	endpointProtocolSkips := 0
+	if c != nil {
+		endpointProtocolSkips = common.GetContextKeyInt(c, constant.ContextKeyEndpointProtocolUnsupportedSkips)
+	}
+	skippedProtocolIncompatibleChannels := endpointProtocolSkips
 	protocolIncompatiblePriorityAdvances := 0
 	skippedProtocolIncompatibleInThisCall := false
 	concurrencySkips := 0
@@ -1173,7 +1196,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 				protocolIncompatiblePriorityAdvances++
 				continue
 			}
-			if (skippedProtocolIncompatibleInThisCall || hasResponsesRoutingPreflightSkip(c)) && info.LastError != nil && isProtocolIncompatibleSkip(info.LastError) {
+			if (skippedProtocolIncompatibleInThisCall || hasResponsesRoutingPreflightSkip(c) || endpointProtocolSkips > 0) && info.LastError != nil && isProtocolIncompatibleSkip(info.LastError) {
 				restoreRetryAfterProtocolIncompatibleSkip()
 				return nil, info.LastError
 			}
@@ -1435,7 +1458,8 @@ func isProtocolIncompatibleSkip(err *types.NewAPIError) bool {
 			errors.Is(err, errResponsesCustomToolsUnsupported) ||
 			errors.Is(err, errResponsesNamespaceToolsUnsupported) ||
 			errors.Is(err, errResponsesToolSearchUnsupported) ||
-			errors.Is(err, errResponsesProtocolUnsupported))
+			errors.Is(err, errResponsesProtocolUnsupported) ||
+			relay.IsEndpointProtocolUnsupported(err))
 }
 
 func shouldSkipChannelForResponsesToChatCompatibility(c *gin.Context, info *relaycommon.RelayInfo, channel *model.Channel) (bool, error) {

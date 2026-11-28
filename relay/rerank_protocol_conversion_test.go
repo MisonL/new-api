@@ -113,8 +113,13 @@ func TestRerankHelperFailsConversionForUnsupportedChannelProtocols(t *testing.T)
 			err := RerankHelper(ctx, info)
 
 			require.NotNil(t, err)
-			require.Equal(t, types.ErrorCodeConvertRequestFailed, err.GetErrorCode())
-			require.True(t, types.IsSkipRetryError(err))
+			// A protocol-level conversion failure is mapped to the shared
+			// mapping error so the relay loop can fail over without spending
+			// the retry budget; it must not carry SkipRetry, which would stop
+			// the failover instead.
+			require.Equal(t, types.ErrorCodeChannelModelMappedError, err.GetErrorCode())
+			require.Equal(t, http.StatusServiceUnavailable, err.StatusCode)
+			require.False(t, types.IsSkipRetryError(err))
 			require.True(t, errors.Is(err, service.ErrProtocolConversionUnsupported))
 		})
 	}

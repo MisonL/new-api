@@ -1,9 +1,10 @@
 # CR-RESIDUAL-PROTOCOL-ISSUES-2026-11-28
 
-采样时间：2026-11-28（+08），工作区 `dev`（HEAD `f2cefa60e`），生产容器
-`new-api`（commit `4527d7666-litefix2`）。范围：F1/F3 交付后的残留协议问题
-复查。性质：只读评估 + 一次临时探针（运行后已删除，工作区无残留）。未修改
-任何代码、未提交功能改动、未重启任何容器。
+采样时间：2026-11-28（+08），工作区 `dev`（评估时 HEAD `f2cefa60e`），生产
+容器 `new-api`（commit `4527d7666-litefix2`）。范围：F1/F3 交付后的残留
+协议问题复查。性质：先只读评估（一次临时探针运行后已删除，工作区无残留），
+随后按批准方向在同一文档上追加已实施的修复（F1 能力表、F3 同类 rerank、
+F2 转换驱动失败转移），各自独立提交。未重启任何容器、未部署。
 
 ## 1. 结论摘要
 
@@ -15,11 +16,12 @@
    剔除。生产当前只有 type 1/14 渠道（实测 55/13），因此**现网无影响**，但
    新增这些类型渠道后会立即失效。探针实测：上述六类 `skipped=true`，type 1
    `skipped=false`。已通过扩展能力默认表修复，见 §2。
-2. **F2 仍未修**：type14 渠道的 embeddings/rerank/图像/音频/Gemini 原生端点
-   在 claude adaptor 上仍是 `not implemented` 或（rerank 已由 F3 改为显式
-   错误）。生产 13 个 type14 渠道中至少 3 个承载了 embedding/rerank/TTS/
-   图像/ASR 模型名（渠道 215/226/227），端点结构性不可用且 SkipRetry 不
-   换渠；P3-10 采样窗口内这些端点无流量。
+2. **F2 已修（转换驱动失败转移）**：type14 渠道的 embeddings/图像/音频/
+   Gemini 原生端点在 claude adaptor 上仍无转换实现，但错误现在以协议哨兵
+   形式返回，中继层把它当作“本渠道无法服务该端点”处理：不消耗重试预算地
+   换到下一个渠道；全部候选用尽时向客户端返回 503 + 明确文案；固定渠道
+   （`specific_channel_id`）时不换渠、显式失败；本地协议不匹配不计入渠道
+   健康、不触发自动禁用。机制与验证见 §3。
 3. **F3 同类残留（已修）**：另有 16 个 adaptor 的 `ConvertRerankRequest` 原返回
    `(nil, nil)`，`RerankHelper` 会向不支持的端点 POST `null` 请求体
    （与 F3 修复前 claude 的行为相同）。生产无这些类型渠道，属潜伏。
@@ -95,18 +97,92 @@ SELECT type, count(*) FROM channels GROUP BY type;
 - 备选的结构性修复（adaptor 层暴露 `SupportsResponsesProtocol()`，由能力
   快照汇总）未实施，留待后续避免 dto 表与 adaptor 能力再次漂移。
 
-## 3. F2 残留：type14 的其它原生端点
+## 3. F2 残留：type14 的其它原生端点（已修）
 
-- claude adaptor 现状：`ConvertEmbeddingRequest`、`ConvertImageRequest`、
-  `ConvertAudioRequest`、`ConvertGeminiRequest` 均返回 `not implemented`
-  （`claude/adaptor.go:22,31,36,109`）；rerank 已由 F3 改为显式哨兵错误。
-- 生产 type14 渠道承载的模型名包含 embedding/rerank/TTS/图像/ASR 家族，
-  例如渠道 215（`Qwen3-Embedding-8B`、`stepaudio-2.5-tts`）、渠道 226
-  （`rerank-english-v3.0`、`embed-english-v3.0`、`cogtts-tts`、`gpt-image-2.6`）、
-  渠道 227（`Qwen3-Embedding-8B`、`stepaudio-2.5-asr`）。这些模型若被客户端
-  用对应原生端点调用且选中 type14 渠道，会以转换错误失败且 SkipRetry 不换渠。
-- 流量：P3-10 的 7 天窗口内这些端点无流量（仅 `/v1beta` 1 条），属未观测缺口。
-- F1 闸门只覆盖 Responses/Compact，不覆盖本节端点；同类根因仍在。
+问题形态（修复前）：claude adaptor 的 `ConvertEmbeddingRequest`、
+`ConvertImageRequest`、`ConvertAudioRequest`、`ConvertGeminiRequest` 返回
+`not implemented`（`claude/adaptor.go:22,31,36,109`），rerank 已由 F3 改为
+显式哨兵；链路以 `convert_request_failed` + SkipRetry 失败，不换渠。生产
+13 个 type14 渠道中至少 3 个承载了 embedding/rerank/TTS/图像/ASR 模型名
+（渠道 215/226/227），端点结构性不可用；P3-10 的 7 天窗口内这些端点无流量，
+属未观测缺口。
+
+选型：不建第二张静态能力表（F1 的能力表已发生过漂移；`Convert*` 返回成功
+也不等于端点可服务；pass-through 路径绕过转换）。改为由转换错误本身驱动
+失败转移：
+
+- 新哨兵 `relay/channel.ErrEndpointProtocolUnsupported` 与构造函数
+  `EndpointUnsupportedError(protocol, endpoint)`（`relay/channel/endpoint_unsupported.go`）。
+  claude adaptor 四个端点转换改为返回该哨兵错误（Gemini native、`/v1/audio`、
+  `/v1/images`、`/v1/embeddings`）。
+- `relay/endpoint_protocol_errors.go`：`IsEndpointProtocolUnsupported` 同时
+  识别新哨兵与 `service.ErrProtocolConversionUnsupported`（后者覆盖 rerank
+  转换及既有的 Responses 转换错误）。双哨兵共存是因为包依赖环：
+  `relay/channel` 不能 import `service`，`service` 不能 import
+  `relay/channel`。后续合并应把两个哨兵下移到一个两者都可 import 的包。
+- `EndpointProtocolUnsupportedAPIError` 把该错误映射为
+  `ChannelModelMappedError` + 503（**不**带 SkipRetry）。映射错误码与 F1
+  预检跳过共用，使健康分类器把它识别为协议不匹配而非上游故障。
+- 五个 handler（embedding/image/audio/gemini/rerank）在转换错误处插入分类
+  短路：命中哨兵时以 503 映射错误返回，其余转换错误保持原有失败路径。
+- `controller/relay.go` 主循环：`isProtocolIncompatibleSkip` 登记新判据
+  （processChannelError 据此置 `AutoBan=false`）；细分支在
+  `processChannelError` 之后运行——若错误为协议哨兵：
+  `specific_channel_id` 固定时不转移（`break`，保持显式失败）；请求
+  context 已取消时 `break`；否则 context 跳过计数 +1，并把
+  `retryParam.SetRetry(retry+1)` 补偿后 `continue`。补偿使协议不匹配的
+  优先级层**不消耗重试预算**：4 个不兼容层 + RetryTimes=3 仍能推进到兼容层。
+- getChannel 入口把 context 中的协议跳过计数 seed 为
+  `skippedProtocolIncompatibleChannels`，并把该计数计入终态分支条件：全部
+  候选都因协议被跳过时，客户端收到协议错误而不是“无可用渠道”之类的泛化
+  文案。
+
+健康影响（实测，非推断）：`ChannelModelMappedError` 的错误码字符串为
+`channel:model_mapped_error`，`ClassifyChannelHealthFailure` 返回
+Class=ignore、RequestRetry=retry、AutoBanAction=allow、
+`ShouldExcludeChannelForRetry=false`。即本地协议不匹配不冷却、不禁用渠道，
+也不把渠道从后续健康选渠中排除。
+
+测试矩阵（`controller/relay_endpoint_protocol_preflight_test.go`，7 用例）：
+
+1. `TestEmbeddingFailoverSkipsProtocolIncompatibleChannel`：不兼容上游零
+   调用，兼容渠道 1 次，`use_channel` 为 `[6101,6102]`。
+2. `TestEmbeddingFailoverAdvancesPastIncompatiblePriorityLayers`：4 层
+   type14（优先级 40/30/20/10）+ type1（优先级 0），RetryTimes 保持默认 3，
+   结果 200，`use_channel` 长度 5。
+3. `TestEmbeddingAllIncompatibleChannelsTerminateWithProtocolError`：全部
+   候选不兼容时 503 + `does not support the /v1/embeddings endpoint`，
+   `use_channel` 长度 2，上游零调用。
+4. `TestRerankFailoverSkipsProtocolIncompatibleChannel`：走第二个哨兵
+   （`service.ErrProtocolConversionUnsupported`）的同一路径。
+5. `TestRerankPassThroughBypassesProtocolGate`：渠道级
+   `PassThroughBodyEnabled` 时请求照常发往所选渠道，不触发哨兵。
+6. `TestEmbeddingSpecificChannelFailsExplicitly`：固定渠道 6701 时不换到
+   6702，返回 503 与明确文案。
+7. `TestEndpointProtocolUnsupportedClassification`：双哨兵判定、503 +
+   `ChannelModelMappedError`、无 SkipRetry、健康分类各字段断言。
+
+反向验证（两组，均恢复后全绿）：
+
+- 组 1：临时删除 `controller/relay.go` 主循环的协议分支后，
+  `TestEmbeddingFailoverAdvancesPastIncompatiblePriorityLayers` 与
+  `TestEmbeddingAllIncompatibleChannelsTerminateWithProtocolError` 变红；
+  基础 failover 用例仍绿——因为 503 在默认可重试状态码范围内，既有
+  `shouldRetry` 能兜底换渠一次，不消耗预算的推进与终态文案靠新分支。
+- 组 2：临时删除 embedding handler 的分类短路后，
+  `TestEmbeddingAllIncompatibleChannelsTerminateWithProtocolError` 变红
+  （终态不再是 503 + 映射错误码）；两个 failover 用例仍绿——错误链仍被
+  主循环分支的 `IsEndpointProtocolUnsupported(newAPIError)` 捕获。两层
+  各管一件事：handler 分类决定客户端可见状态码/错误码，循环分支决定预算
+  外推进。
+
+已知边界：
+
+- embeddings/audio 端点没有 pass-through 分支（仅 image/gemini/rerank 有），
+  embedding 请求总会经过转换；pass-through 绕过仅对后三者成立。
+- 固定渠道（`specific_channel_id`）语义与 F1 一致：不静默换渠，显式失败。
+- 未在真实环境验证：生产仍无 type14 的 embeddings/rerank 流量，且本轮改动
+  未部署。
 
 ## 4. F3 同类残留：rerank 转换（已修）
 
@@ -158,12 +234,34 @@ go test ./relay/... ./controller ./model ./service ./dto ./relay/common -count=1
 （不是编译错误），其余 18 个子用例保持绿；恢复后全绿。
 既有 type14 跳过、grok/glm 形态、handler 全链路与 compact 用例均保持通过。
 
+F2 转换驱动失败转移（§3）：
+
+```bash
+go build ./...                                   # exit 0
+go test ./controller ./relay ./relay/common ./model ./service ./dto \
+  ./relay/channel/claude ./relay/channel/xai ./relay/channel/mistral -count=1
+# controller ok（18.2s 单独复跑）/ relay 首次复跑有 3 个失败子用例，更新
+# rerank 旧契约断言后 ok（3.5s）；relay/common、model、service、dto、
+# claude、xai、mistral 均 ok，退出码 0
+```
+
+说明：`relay/rerank_protocol_conversion_test.go` 在 F3 时期断言 rerank
+转换错误为 `convert_request_failed` + SkipRetry；F2 有意改变该契约
+（协议哨兵 → 503 + `channel:model_mapped_error`、无 SkipRetry，换渠交给
+主循环分支），因此同步更新该用例的三行断言（新增 503 与
+`IsSkipRetryError=false` 断言）。这不是为了让测试变绿而放宽断言：旧断言
+描述的“SkipRetry 失败且不换渠”正是不再成立的行为。
+
+新增 7 个用例单独运行全绿；两组反向验证见 §3。
+
 ## 7. 未覆盖边界
 
 - 未对类型 17/27/39/43/45/48 的 Responses 链路做端到端 httptest 验证；
   「原生支持」结论来自 adaptor 的转换/URL/响应三段静态证据。
-- 未重查 P3-10 之后（11-27 至 11-28）的端点流量，F2 的「无流量」沿用
-  P3-10 的 7 天窗口。
-- 探针仅覆盖闸门判定，未验证生产部署后的行为（生产二进制不含 F1/F3）。
+- 未重查 P3-10 之后（11-27 至 11-28）的端点流量；F2 修复前的暴露面沿用
+  P3-10 的 7 天窗口（该窗口内无流量）。修复后即使有流量也会换渠或显式
+  503，但真实上游的兼容行为未实测。
+- 探针仅覆盖闸门判定，未验证生产部署后的行为（生产二进制 `4527d7666`
+  不含 F1/F2/F3 任何一项）。
 - 未评估 `supports_responses` registry 的运维配置现状之外的影响；
   该字段目前无自动观察写入。

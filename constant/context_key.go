@@ -30,6 +30,7 @@ const (
 	ContextKeyResponsesCompactFallbackReason                ContextKey = "responses_compact_fallback_reason"
 	ContextKeyResponsesCompactChannelSkip                   ContextKey = "responses_compact_channel_skip"
 	ContextKeyResponsesRoutingChannelSkips                  ContextKey = "responses_routing_channel_skips"
+	ContextKeyEndpointProtocolUnsupportedSkips              ContextKey = "endpoint_protocol_unsupported_skips"
 	ContextKeyResponsesRoutingTrace                         ContextKey = "responses_routing_trace"
 	ContextKeyResponsesPreflightCache                       ContextKey = "responses_preflight_cache"
 	// ContextKeyResponsesCandidatePreflightCache stores request-aware channel
