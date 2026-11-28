@@ -20,7 +20,7 @@
    错误）。生产 13 个 type14 渠道中至少 3 个承载了 embedding/rerank/TTS/
    图像/ASR 模型名（渠道 215/226/227），端点结构性不可用且 SkipRetry 不
    换渠；P3-10 采样窗口内这些端点无流量。
-3. **F3 同类残留**：另有 16 个 adaptor 的 `ConvertRerankRequest` 仍返回
+3. **F3 同类残留（已修）**：另有 16 个 adaptor 的 `ConvertRerankRequest` 原返回
    `(nil, nil)`，`RerankHelper` 会向不支持的端点 POST `null` 请求体
    （与 F3 修复前 claude 的行为相同）。生产无这些类型渠道，属潜伏。
 4. **F4 未变**：未知渠道类型仍静默回退 OpenAI 协议
@@ -108,14 +108,20 @@ SELECT type, count(*) FROM channels GROUP BY type;
 - 流量：P3-10 的 7 天窗口内这些端点无流量（仅 `/v1beta` 1 条），属未观测缺口。
 - F1 闸门只覆盖 Responses/Compact，不覆盖本节端点；同类根因仍在。
 
-## 4. F3 同类残留：仍返回 nil,nil 的 rerank 转换
+## 4. F3 同类残留：rerank 转换（已修）
 
-以下 adaptor 的 `ConvertRerankRequest` 仍 `return nil, nil`，`RerankHelper`
-会把 `common.Marshal(nil)` 的 `"null"` 作为请求体发往其上游端点：
+以下 16 个 adaptor 的 `ConvertRerankRequest` 原返回 `(nil, nil)`，
+`RerankHelper` 会把 `common.Marshal(nil)` 的 `"null"` 作为请求体发往其上游端点：
 aws、ollama、baidu、dify、zhipu_4v、deepseek、xunfei、gemini、mokaai、
-vertex、volcengine、minimax、tencent、zhipu、palm、perplexity（16 个）。
-生产无这些类型渠道（仅 1/14），属潜伏；type 1 走 openai 透传，type14 已由
-F3 修复。
+vertex、volcengine、minimax、tencent、zhipu、palm、perplexity。生产无这些类型
+渠道（仅 1/14），属潜伏；type 1 走 openai 透传，type14 已由 F3 修复。
+
+已修（同一提交）：16 处改为返回包裹 `service.ErrProtocolConversionUnsupported`
+的明确错误，链路在本地以 `convert_request_failed` + SkipRetry 失败；pass-through
+（全局或渠道级）路径不经转换，行为不变。表驱动测试由 3 个渠道扩展到 19 个
+（`relay/rerank_protocol_conversion_test.go`）；反向验证把 volcengine 整文件
+回退到旧实现后仅其子用例变红（断言失败而非编译错误），恢复后全绿。全量验证
+见 §6。
 
 ## 5. F4 / F5 现状
 
@@ -127,6 +133,8 @@ F3 修复。
 
 ## 6. 验证（修复提交）
 
+能力表扩表（§2）：
+
 ```bash
 go build ./...                                   # exit 0
 go test ./controller ./relay ./relay/common ./model ./service ./dto \
@@ -136,6 +144,18 @@ go test ./controller ./relay ./relay/common ./model ./service ./dto \
 ```
 
 新增用例单独运行全绿；反向验证（临时回退扩表）三组用例全红，恢复后全绿。
+
+rerank 转换（§4）：
+
+```bash
+go build ./...                                   # exit 0
+go test ./relay/... ./controller ./model ./service ./dto ./relay/common -count=1
+# exit 0；relay 25.0s（单独复跑）/ controller 30.7s / model 26.5s /
+# service 35.6s / dto 0.2s；19 个 rerank 表驱动子用例全绿
+```
+
+反向验证：把 volcengine 整文件回退到旧实现后，仅其子用例以断言失败变红
+（不是编译错误），其余 18 个子用例保持绿；恢复后全绿。
 既有 type14 跳过、grok/glm 形态、handler 全链路与 compact 用例均保持通过。
 
 ## 7. 未覆盖边界

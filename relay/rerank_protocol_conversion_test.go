@@ -10,9 +10,25 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/aws"
+	"github.com/QuantumNous/new-api/relay/channel/baidu"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
+	"github.com/QuantumNous/new-api/relay/channel/deepseek"
+	"github.com/QuantumNous/new-api/relay/channel/dify"
+	"github.com/QuantumNous/new-api/relay/channel/gemini"
+	"github.com/QuantumNous/new-api/relay/channel/minimax"
 	"github.com/QuantumNous/new-api/relay/channel/mistral"
+	"github.com/QuantumNous/new-api/relay/channel/mokaai"
+	"github.com/QuantumNous/new-api/relay/channel/ollama"
+	"github.com/QuantumNous/new-api/relay/channel/palm"
+	"github.com/QuantumNous/new-api/relay/channel/perplexity"
+	"github.com/QuantumNous/new-api/relay/channel/tencent"
+	"github.com/QuantumNous/new-api/relay/channel/vertex"
+	"github.com/QuantumNous/new-api/relay/channel/volcengine"
 	"github.com/QuantumNous/new-api/relay/channel/xai"
+	"github.com/QuantumNous/new-api/relay/channel/xunfei"
+	"github.com/QuantumNous/new-api/relay/channel/zhipu"
+	"github.com/QuantumNous/new-api/relay/channel/zhipu_4v"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
@@ -21,9 +37,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Rerank is not part of the Claude Messages, xAI chat completions or Mistral
-// chat completions protocols. These channels must fail the conversion locally
-// instead of serialising a null request body and posting it upstream.
+// These channel protocols have no rerank support. They must fail the
+// conversion locally instead of serialising a null request body and posting it
+// upstream.
 func TestRerankConversionRejectsUnsupportedChannelProtocols(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cases := []struct {
@@ -33,6 +49,22 @@ func TestRerankConversionRejectsUnsupportedChannelProtocols(t *testing.T) {
 		{name: "claude", adaptor: &claude.Adaptor{}},
 		{name: "xai", adaptor: &xai.Adaptor{}},
 		{name: "mistral", adaptor: &mistral.Adaptor{}},
+		{name: "aws", adaptor: &aws.Adaptor{}},
+		{name: "ollama", adaptor: &ollama.Adaptor{}},
+		{name: "baidu", adaptor: &baidu.Adaptor{}},
+		{name: "dify", adaptor: &dify.Adaptor{}},
+		{name: "zhipu_4v", adaptor: &zhipu_4v.Adaptor{}},
+		{name: "deepseek", adaptor: &deepseek.Adaptor{}},
+		{name: "xunfei", adaptor: &xunfei.Adaptor{}},
+		{name: "gemini", adaptor: &gemini.Adaptor{}},
+		{name: "mokaai", adaptor: &mokaai.Adaptor{}},
+		{name: "vertex", adaptor: &vertex.Adaptor{}},
+		{name: "volcengine", adaptor: &volcengine.Adaptor{}},
+		{name: "minimax", adaptor: &minimax.Adaptor{}},
+		{name: "tencent", adaptor: &tencent.Adaptor{}},
+		{name: "zhipu", adaptor: &zhipu.Adaptor{}},
+		{name: "palm", adaptor: &palm.Adaptor{}},
+		{name: "perplexity", adaptor: &perplexity.Adaptor{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
