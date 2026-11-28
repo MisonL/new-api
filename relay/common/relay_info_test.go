@@ -280,6 +280,25 @@ func TestInitChannelMetaDoesNotEnableStreamOptionsForOllama(t *testing.T) {
 	require.False(t, info.SupportStreamOptions)
 }
 
+func TestInitChannelMetaLeavesNoAPITypeForUnknownChannelType(t *testing.T) {
+	prevMode := gin.Mode()
+	t.Cleanup(func() {
+		gin.SetMode(prevMode)
+	})
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	rootcommon.SetContextKey(ctx, constant.ContextKeyChannelType, 99)
+
+	info := &RelayInfo{}
+	info.InitChannelMeta(ctx)
+
+	require.NotNil(t, info.ChannelMeta)
+	require.Equal(t, 99, info.ChannelType)
+	require.Equal(t, -1, info.ApiType, "an unknown channel type must not inherit the OpenAI protocol")
+}
+
 func TestInitChannelMetaSynchronizesChannelOtherSettings(t *testing.T) {
 	prevMode := gin.Mode()
 	t.Cleanup(func() {

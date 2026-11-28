@@ -4,7 +4,8 @@
 容器 `new-api`（commit `4527d7666-litefix2`）。范围：F1/F3 交付后的残留
 协议问题复查。性质：先只读评估（一次临时探针运行后已删除，工作区无残留），
 随后按批准方向在同一文档上追加已实施的修复（F1 能力表、F3 同类 rerank、
-F2 转换驱动失败转移），各自独立提交。未重启任何容器、未部署。
+F2 转换驱动失败转移、F4 未知类型 fail-closed），各自独立提交。未重启任何
+容器、未部署。
 
 ## 1. 结论摘要
 
@@ -25,8 +26,13 @@ F2 转换驱动失败转移），各自独立提交。未重启任何容器、�
 3. **F3 同类残留（已修）**：另有 16 个 adaptor 的 `ConvertRerankRequest` 原返回
    `(nil, nil)`，`RerankHelper` 会向不支持的端点 POST `null` 请求体
    （与 F3 修复前 claude 的行为相同）。生产无这些类型渠道，属潜伏。
-4. **F4 未变**：未知渠道类型仍静默回退 OpenAI 协议
-   （`common/api_type.go:82`，调用方忽略 bool：`relay/common/relay_info.go:461`）。
+4. **F4 已修（未知类型 fail-closed）**：`ChannelType2APIType` 对未登记类型
+   原先返回 `(APITypeOpenAI, false)`，唯一会忽略 bool 的中继路径
+   （`relay/common/relay_info.go:461`）把它当作 OpenAI 协议使用。现在 11 个
+   OpenAI 兼容类型被显式登记，未登记值返回 `-1`（不是任何合法 APIType），
+   既有 handler 的 nil-adaptor 防护把请求钉死为 `invalid_api_type` 显式
+   错误，不会再以 OpenAI 协议请求上游。任务/Midjourney 类型保持无中继
+   协议。见 §5。
 5. **F5 未变**：Vertex 渠道的模型映射仍可切换上游子协议；生产无 Vertex 渠道。
 
 ## 2. F1 闸门误伤：证据
@@ -199,13 +205,62 @@ vertex、volcengine、minimax、tencent、zhipu、palm、perplexity。生产无�
 回退到旧实现后仅其子用例变红（断言失败而非编译错误），恢复后全绿。全量验证
 见 §6。
 
-## 5. F4 / F5 现状
+## 5. F4 现状（已修）/ F5 现状
 
-- F4：`common/api_type.go:82` 对未登记类型返回 `APITypeOpenAI,false`；
-  `relay/common/relay_info.go:461` 忽略 bool。新增渠道类型若漏配 adaptor，
-  会以 OpenAI 协议请求上游。未修，生产未出现其他类型。
-- F5：Vertex 按上游模型名前缀选择子协议，`ModelMapping` 映射成 `claude*`
-  即切换协议。未修，生产无 Vertex 渠道。
+F4 修复前：`common/api_type.go` 对未登记类型返回 `(APITypeOpenAI,false)`；
+`relay/common/relay_info.go:461` 忽略 bool，未知类型渠道会以 OpenAI 协议
+请求上游。`controller/channel.go:720` 在创建/编辑时校验
+`constant.IsValidChannelType`，所以未知类型只能来自直写数据库或历史脏行，
+属潜伏缺陷。
+
+修复方式（显式登记 + 只对真正未知值 fail-closed）：
+
+- `common/api_type.go` 显式登记 11 个此前依赖静默兜底的 OpenAI 兼容类型：
+  Azure(3)、OpenAIMax(6)、OhMyGPT(7)、Custom(8)、AILS(9)、AIProxy(10)、
+  API2GPT(12)、AIGC2D(13)、360(19)、FastGPT(22)、LingYiWanWu(31)。
+  登记总数 47（36 个既有映射 + 11 个兼容类型）。
+- 未登记值的返回值从 `APITypeOpenAI` 改为 `-1`。`-1` 不是任何合法
+  APIType，`relay.GetAdaptor(-1)` 返回 nil，所以每个 handler 既有的
+  nil-adaptor 防护（compatible/claude/gemini/embedding/rerank/audio/
+  image/responses/websocket）都会以 `invalid_api_type` + SkipRetry 显式
+  失败。不改 handler 签名、不改 `InitChannelMeta` 签名（其无错误返回值，
+  12 处调用方）。
+- 7 个任务/Midjourney 平台类型（Midjourney 2、MidjourneyPlus 5、
+  SunoAPI 36、Kling 50、Vidu 52、DoubaoVideo 54、Sora 55）保持无中继
+  协议：它们经 `GetTaskAdaptor` 或 Midjourney 代理分发，不应被当作
+  OpenAI 聊天渠道。Unknown(0) 同样不登记。二者在测试表中列为「显式不
+  登记」，任何人新增渠道常量而漏配时全量表断言会失败。
+- 附带影响：`controller/model.go` 的按类型模型清单与 `channelOwnerName`
+  依赖 bool，登记后这 11 个类型会走到 OpenAI adaptor（与它们的实际中继
+  协议一致）；任务类型因仍返回 false 不受影响。`service/channel_health.go`
+  的路由标签对未知类型落 default（openai 标签），仅用于健康分桶，不参与
+  协议选择。
+
+测试（`common/api_type_test.go`、`relay/relay_adaptor_test.go`、
+`relay/common/relay_info_test.go`、`controller/relay_unknown_channel_type_test.go`）：
+
+1. `TestChannelType2APITypeCoversEveryRegisteredChannelType`：以
+   `constant.ChannelTypeNames`（断言 55 项）为全量清单，逐一要求进入
+   47 项映射表或 8 项显式不登记表；新增常量漏配即红。
+2. `TestChannelType2APITypeUnknownValuesNeverFallBackToOpenAI`：-1、28-30、
+   32、Dummy、99、1000 全部返回 `(-1,false)`。
+3. `TestGetAdaptorRejectsChannelTypesWithoutRelayProtocol`：
+   `GetAdaptor(-1) == nil`，并覆盖 Unknown/Sora/Midjourney。
+4. `TestInitChannelMetaLeavesNoAPITypeForUnknownChannelType`：类型 99 的
+   RelayInfo `ApiType == -1`。
+5. `TestRelayUnknownChannelTypeFailsClosed`：类型 999 的渠道走完整
+   embeddings 中继，返回 500 + `invalid api type` +
+   `invalid_api_type`，`use_channel` 仅 `[6801]`，无上游可达。
+
+反向验证：临时把兜底恢复为 `APITypeOpenAI` 后，上述 5 个用例（分布在
+4 个包）全部变红；恢复后全绿。
+
+未覆盖边界：控制器级用例没有真实上游（歧义值是类型 999，本来就没有
+端点），「未触达上游」由 `invalid api_type` 先于任何 HTTP 调用返回证明；
+未在 MySQL/PG 上单独复跑（本任务不涉及数据库方言）。
+
+F5 未变：Vertex 渠道按上游模型名前缀选择子协议（`ModelMapping` 映射成
+`claude*` 即切换协议）；生产无 Vertex 渠道，本轮未处理。
 
 ## 6. 验证（修复提交）
 
@@ -254,6 +309,19 @@ go test ./controller ./relay ./relay/common ./model ./service ./dto \
 
 新增 7 个用例单独运行全绿；两组反向验证见 §3。
 
+F4 未知类型 fail-closed（§5）：
+
+```bash
+go build ./...                                   # exit 0
+go test ./controller ./relay ./relay/common ./model ./service ./dto ./common \
+  ./relay/channel/claude ./relay/channel/xai ./relay/channel/mistral -count=1
+# exit 0；controller 18.8s / relay 4.3s / relay/common 0.1s / model 16.1s /
+# service 20.2s / dto 0.1s / common 0.5s / claude 0.1s / xai 0.1s / mistral 0.1s
+```
+
+反向验证：临时把兜底恢复为 `APITypeOpenAI` 后，上述 5 个用例（分布在
+4 个包）全部以断言失败变红；恢复后全绿。
+
 ## 7. 未覆盖边界
 
 - 未对类型 17/27/39/43/45/48 的 Responses 链路做端到端 httptest 验证；
@@ -262,6 +330,6 @@ go test ./controller ./relay ./relay/common ./model ./service ./dto \
   P3-10 的 7 天窗口（该窗口内无流量）。修复后即使有流量也会换渠或显式
   503，但真实上游的兼容行为未实测。
 - 探针仅覆盖闸门判定，未验证生产部署后的行为（生产二进制 `4527d7666`
-  不含 F1/F2/F3 任何一项）。
+  不含 F1/F2/F3/F4 任何一项）。
 - 未评估 `supports_responses` registry 的运维配置现状之外的影响；
   该字段目前无自动观察写入。
