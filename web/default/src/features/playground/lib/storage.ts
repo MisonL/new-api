@@ -176,9 +176,13 @@ export function saveMessages(messages: Message[]): void {
  */
 export function clearPlaygroundData(): void {
   try {
-    localStorage.removeItem(STORAGE_KEYS.CONFIG)
-    localStorage.removeItem(STORAGE_KEYS.PARAMETER_ENABLED)
-    localStorage.removeItem(STORAGE_KEYS.MESSAGES)
+    // 测试/受限环境可能只有 window.localStorage 而没有裸 localStorage 全局；
+    // 裸引用会抛 ReferenceError 并在控制台留下误导性错误。
+    const storage =
+      typeof localStorage !== 'undefined' ? localStorage : window.localStorage
+    storage.removeItem(STORAGE_KEYS.CONFIG)
+    storage.removeItem(STORAGE_KEYS.PARAMETER_ENABLED)
+    storage.removeItem(STORAGE_KEYS.MESSAGES)
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to clear playground data:', error)
