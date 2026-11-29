@@ -112,6 +112,34 @@ function collectMessageTableValues(text, fileRel, out) {
   }
 }
 
+// 块注释可能跨行；逐行匹配既会漏掉其后的真实调用，也会误收注释内容。
+// 先把块注释替换成空白（保留换行），再清理整行注释，最后对整段文本匹配，
+// 让 t( 与键字面量之间允许换行。行尾 // 注释沿用旧口径，不做处理。
+function stripBlockComments(text) {
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    const start = text.indexOf('/*', index);
+    if (start === -1) {
+      out += text.slice(index);
+      break;
+    }
+    out += text.slice(index, start);
+    const end = text.indexOf('*/', start + 2);
+    const stop = end === -1 ? text.length : end + 2;
+    out += text.slice(start, stop).replace(/[^\n]/g, ' ');
+    index = stop;
+  }
+  return out;
+}
+
+function commentStrippedText(text) {
+  return stripBlockComments(text)
+    .split('\n')
+    .map((line) => (isCommentLine(line) ? '' : line))
+    .join('\n');
+}
+
 // files: [{ rel, text }]。返回三类使用点（Map: key -> Set<file>）。
 export function collectUsages(files) {
   const literalT = new Map();
@@ -120,24 +148,22 @@ export function collectUsages(files) {
 
   for (const { rel, text } of files) {
     const shadowed = hasLocalTShadow(text);
-    for (const line of text.split('\n')) {
-      if (isCommentLine(line)) continue;
-      for (const m of line.matchAll(I18NEXT_T)) {
+    const scanText = commentStrippedText(text);
+    for (const m of scanText.matchAll(I18NEXT_T)) {
+      const [raw, fromTemplate] = stringMatch(m);
+      addKey(literalT, raw, rel, fromTemplate);
+    }
+    if (!shadowed) {
+      for (const m of scanText.matchAll(BARE_T)) {
         const [raw, fromTemplate] = stringMatch(m);
         addKey(literalT, raw, rel, fromTemplate);
       }
-      if (!shadowed) {
-        for (const m of line.matchAll(BARE_T)) {
-          const [raw, fromTemplate] = stringMatch(m);
-          addKey(literalT, raw, rel, fromTemplate);
-        }
-      }
-      for (const m of line.matchAll(LABEL_KEY)) {
-        const [raw, fromTemplate] = stringMatch(m);
-        addKey(labelKeys, raw, rel, fromTemplate);
-      }
     }
-    collectMessageTableValues(text, rel, messageValues);
+    for (const m of scanText.matchAll(LABEL_KEY)) {
+      const [raw, fromTemplate] = stringMatch(m);
+      addKey(labelKeys, raw, rel, fromTemplate);
+    }
+    collectMessageTableValues(scanText, rel, messageValues);
   }
 
   return { literalT, labelKeys, messageValues };

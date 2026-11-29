@@ -175,3 +175,48 @@ test("识破工具函数本身", () => {
   assert.equal(hasLocalTShadow("const { t } = useTranslation()"), false);
   assert.equal(hasLocalTShadow("const t = tiers[0]"), false);
 });
+
+test("跨行书写的 t()、labelKey 也被收集", () => {
+  const files = [
+    {
+      rel: "fixture.tsx",
+      text: [
+        "const a = t(",
+        "  'Multiline key',",
+        ")",
+        "const columns = [",
+        "  {",
+        "    labelKey:",
+        "      'Multiline label',",
+        "  },",
+        "]",
+        "const b = i18next.t(",
+        "  'Multiline explicit key',",
+        ")",
+      ].join("\n"),
+    },
+  ];
+  assert.deepEqual(usageKeys(files), [
+    "Multiline explicit key",
+    "Multiline key",
+    "Multiline label",
+  ]);
+});
+
+test("跨行块注释里的调用与表值不计引用", () => {
+  const files = [
+    {
+      rel: "fixture.tsx",
+      text: [
+        "/*",
+        "t('Commented call')",
+        "const COLUMN_MESSAGES = {",
+        "  HIDDEN: 'Commented table value',",
+        "}",
+        "*/",
+        "const real = t('Real key after block comment')",
+      ].join("\n"),
+    },
+  ];
+  assert.deepEqual(usageKeys(files), ["Real key after block comment"]);
+});
