@@ -3682,7 +3682,7 @@ func appendToolHistoryAuditForLog(relayInfo *relaycommon.RelayInfo, other map[st
 		return
 	}
 	audit := relaycommon.AnalyzeOpenAIToolHistory(relayInfo.OutboundRequestBodyForAudit)
-	if !audit.HasMessages && !audit.Malformed {
+	if !audit.HasMessages && !audit.Malformed && audit.Skipped == "" {
 		return
 	}
 	other["tool_history_audit"] = audit

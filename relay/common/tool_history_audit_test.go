@@ -217,3 +217,49 @@ func TestAnalyzeOpenAIToolHistoryKeepsShortValues(t *testing.T) {
 	require.Equal(t, []string{"call_A"}, audit.AssistantCallIDs)
 	require.Equal(t, []string{"call_A"}, audit.ToolReplyIDs)
 }
+
+// 体积超限的请求体不做分析：审计是诊断信息，不值得为它把内存按请求体
+// 大小线性放大（gjson 展开数组与逐条字符串拷贝的常数倍放大）。
+func TestAnalyzeOpenAIToolHistorySkipsOversizedBody(t *testing.T) {
+	filler := strings.Repeat("x", toolHistoryAuditBodyLimit)
+	body := []byte(`{"messages":[{"role":"user","content":"` + filler + `"}]}`)
+	require.Greater(t, len(body), toolHistoryAuditBodyLimit)
+
+	audit := AnalyzeOpenAIToolHistory(body)
+	require.Equal(t, "body_too_large", audit.Skipped)
+	require.False(t, audit.HasMessages)
+	require.Empty(t, audit.RoleSequence)
+}
+
+// 消息条数超限时只记录总数与跳过原因，不逐条展开。
+func TestAnalyzeOpenAIToolHistorySkipsTooManyMessages(t *testing.T) {
+	count := toolHistoryAuditMessageLimit + 1
+	messages := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		messages = append(messages, `{"role":"user","content":"hi"}`)
+	}
+	body := []byte(`{"messages":[` + strings.Join(messages, ",") + `]}`)
+
+	audit := AnalyzeOpenAIToolHistory(body)
+	require.Equal(t, "too_many_messages", audit.Skipped)
+	require.True(t, audit.HasMessages)
+	require.Equal(t, count, audit.MessageCount)
+	require.Empty(t, audit.RoleSequence)
+	require.Empty(t, audit.AssistantCallIDs)
+}
+
+// 恰好等于条数上限的消息仍完整分析。
+func TestAnalyzeOpenAIToolHistoryAnalyzesAtMessageLimit(t *testing.T) {
+	count := toolHistoryAuditMessageLimit
+	messages := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		messages = append(messages, `{"role":"user","content":"hi"}`)
+	}
+	body := []byte(`{"messages":[` + strings.Join(messages, ",") + `]}`)
+
+	audit := AnalyzeOpenAIToolHistory(body)
+	require.Empty(t, audit.Skipped)
+	require.Equal(t, count, audit.MessageCount)
+	require.True(t, audit.RoleSequenceTruncated)
+	require.Len(t, audit.RoleSequence, toolHistoryAuditListCap)
+}

@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/dto"
@@ -186,4 +187,29 @@ func TestAppendToolHistoryAuditForLogMalformed(t *testing.T) {
 	other2 := map[string]interface{}{}
 	appendToolHistoryAuditForLog(&relaycommon.RelayInfo{}, other2)
 	require.NotContains(t, other2, "tool_history_audit")
+}
+
+// 跳过的审计（请求体过大）也要落日志：运维需要区分"没有消息数组"与
+// "有消息但审计被跳过"。
+func TestAppendToolHistoryAuditForLogIncludesSkippedAudit(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		OutboundRequestBodyForAudit: []byte(`{"messages":[{"role":"user","content":"` +
+			strings.Repeat("x", 4<<20) + `"}]}`),
+	}
+	other := map[string]interface{}{}
+	appendToolHistoryAuditForLog(info, other)
+
+	audit, ok := other["tool_history_audit"].(relaycommon.ToolHistoryAudit)
+	require.True(t, ok)
+	require.Equal(t, "body_too_large", audit.Skipped)
+}
+
+// 没有 messages 数组的请求体不产生审计字段。
+func TestAppendToolHistoryAuditForLogSkipsNonMessagesBody(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		OutboundRequestBodyForAudit: []byte(`{"input":"hi"}`),
+	}
+	other := map[string]interface{}{}
+	appendToolHistoryAuditForLog(info, other)
+	require.NotContains(t, other, "tool_history_audit")
 }

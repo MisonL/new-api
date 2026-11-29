@@ -161,6 +161,19 @@ vulnerabilities found"；前端 `bun audit --production` 0；cargo audit 2 条
   引号遇换行退出、模板串保留，转义字符跳过），新增两个回归用例（字符串含
   `/*` 无 `*/`、撇号/转义后仍收集），`i18n:coverage` 覆盖键 4273 → 4279，
   真实文件收集结果与旧扫描器一致。
+- **工具历史审计的解析内存放大（第二轮审查发现，已修）**：`1ea588865` 的
+  128 字节单值上限只限制持久化体积，不限制分析成本——按消息数分配的
+  7 个等长切片与逐条 role/id 字符串拷贝会随请求体线性放大（实测 5MB /
+  20 万条消息约 100MB 分配）。已加解析前双上限：请求体 > 4MiB 或消息数
+  > 2048 时只落 `message_count` 与 `skipped` 原因（`body_too_large` /
+  `too_many_messages`），不做明细遍历；日志侧跳过审计也会被记录。新增
+  4 个用例（两处跳过、恰在条数上限、日志包含跳过审计），反向验证断开
+  体积守卫后用例因断言失败变红。
+- **classic katex 的跨范围 override（部分关闭）**：`rehype-katex`/
+  `micromark-extension-math` 声明 `^0.16.0`、`mermaid` 声明 `^0.18.0`、
+  `@lobehub/streamdown` 声明 `^0.18.1`；回退到 0.18.11 后与 mermaid/
+  streamdown 相符，仍越过 rehype-katex/micromark 的 ^0.16 声明，属既有
+  基线（default 同样如此），运行时探针转换正常，暂不改 scoped override。
 - **日志 CR/LF 注入（推翻）**：`logger/logger.go` 的 `logHelper` 已对每条
   日志调用 `common.SanitizeLogLine`（`common/log_sanitize.go:15`），把
   CR/LF 替换为字面量；子代理"写入点未转义"的结论不成立，无需改动。

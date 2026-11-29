@@ -30,6 +30,11 @@ type ToolHistoryAudit struct {
 
 	MessageCount int `json:"message_count"`
 
+	// Skipped names why the detailed walk did not run (body_too_large,
+	// too_many_messages). The audit is diagnostic only; on pathological bodies
+	// it degrades to counts instead of multiplying memory by the message count.
+	Skipped string `json:"skipped,omitempty"`
+
 	// Capped list fields record how many entries the full body carried, so a
 	// reader can tell "no more problems" from "problems beyond the cap".
 	RoleSequence              []string `json:"role_sequence,omitempty"`
@@ -46,6 +51,17 @@ type ToolHistoryAudit struct {
 }
 
 const toolHistoryAuditListCap = 50
+
+// The audit walks a request body the request path already buffers, but its
+// own working set (the materialized gjson array plus per-message role/id
+// string copies) grows with the body size and message count, so an
+// authenticated caller can multiply a small request into tens of MiB per
+// upstream 4xx. Bodies above these limits keep only counts: the snapshot
+// exists to explain failures, not to be a second copy of the payload.
+const (
+	toolHistoryAuditBodyLimit    = 4 << 20
+	toolHistoryAuditMessageLimit = 2048
+)
 
 // toolHistoryAuditValueCap bounds each recorded role/id. Roles and ids are
 // copied from the request body verbatim, so without a per-value cap an
@@ -83,6 +99,10 @@ func appendAuditCapped(list []string, cap int, value string, truncated *bool) []
 // and it is safe to call on any body: absent messages yields a zero audit.
 func AnalyzeOpenAIToolHistory(body []byte) ToolHistoryAudit {
 	audit := ToolHistoryAudit{}
+	if len(body) > toolHistoryAuditBodyLimit {
+		audit.Skipped = "body_too_large"
+		return audit
+	}
 	messages := gjson.GetBytes(body, "messages")
 	if !messages.Exists() {
 		return audit
@@ -92,6 +112,13 @@ func AnalyzeOpenAIToolHistory(body []byte) ToolHistoryAudit {
 		return audit
 	}
 	audit.HasMessages = true
+	// Count first; materializing the array is exactly the allocation the
+	// message cap exists to avoid.
+	if count := messages.Get("#").Int(); count > toolHistoryAuditMessageLimit {
+		audit.MessageCount = int(count)
+		audit.Skipped = "too_many_messages"
+		return audit
+	}
 	items := messages.Array()
 	audit.MessageCount = len(items)
 
