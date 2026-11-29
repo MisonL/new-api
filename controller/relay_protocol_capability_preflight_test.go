@@ -13,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
@@ -161,6 +163,10 @@ func TestResponsesPreflightKeepsNativeResponsesChannelTypesEligible(t *testing.T
 		constant.ChannelTypeDeepSeek,
 		constant.ChannelTypeVolcEngine,
 		constant.ChannelTypeXai,
+		constant.ChannelTypeOpenRouter,
+		constant.ChannelTypeXinference,
+		constant.ChannelTypeAgnes,
+		constant.ChannelTypeCustom,
 	}
 	settings := dto.ChannelOtherSettings{}
 	for _, channelType := range extendedTypes {
@@ -171,6 +177,32 @@ func TestResponsesPreflightKeepsNativeResponsesChannelTypesEligible(t *testing.T
 		require.NoError(t, err)
 		require.False(t, skipped, "channel type %d natively implements the Responses protocol and must stay eligible", channelType)
 	}
+}
+
+// TestResponsesCapabilityDefaultCoversEveryOpenAIAdaptorChannelType pins the
+// invariant behind the capability default: any channel type served by the
+// OpenAI adaptor speaks the Responses protocol through that adaptor, so the
+// preflight gate must not treat it as protocol-incompatible. A future channel
+// type registered to the OpenAI adaptor without a capability entry fails here
+// instead of silently regressing at runtime.
+func TestResponsesCapabilityDefaultCoversEveryOpenAIAdaptorChannelType(t *testing.T) {
+	settings := dto.ChannelOtherSettings{}
+	checked := 0
+	for channelType := range constant.ChannelTypeNames {
+		apiType, ok := common.ChannelType2APIType(channelType)
+		if !ok {
+			continue
+		}
+		adaptor := relay.GetAdaptor(apiType)
+		if _, isOpenAI := adaptor.(*openai.Adaptor); !isOpenAI {
+			continue
+		}
+		checked++
+		require.True(t, settings.ResolveResponsesChannelCapability(channelType).SupportsResponses,
+			"channel type %d (%s) is served by the OpenAI adaptor and must be Responses-capable by default",
+			channelType, constant.GetChannelTypeName(channelType))
+	}
+	require.GreaterOrEqual(t, checked, 15, "the OpenAI adaptor covers the base types plus the compatible relays")
 }
 
 // Extended Responses-capable types are in the SupportsResponses default but not

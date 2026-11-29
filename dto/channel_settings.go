@@ -643,6 +643,25 @@ func defaultSupportsResponsesCapability(channelType int) bool {
 		constant.ChannelTypeVolcEngine,
 		constant.ChannelTypeXai:
 		return true
+	// Channel types routed to the OpenAI adaptor implement the Responses
+	// protocol through that same adaptor: request conversion, an upstream
+	// /responses path, and the Responses response handlers. They used to ride
+	// the silent OpenAI fallback before the preflight gate existed; leaving
+	// them out would reject a channel that can serve the request.
+	case constant.ChannelTypeOpenRouter,
+		constant.ChannelTypeXinference,
+		constant.ChannelTypeAgnes,
+		constant.ChannelTypeOpenAIMax,
+		constant.ChannelTypeOhMyGPT,
+		constant.ChannelTypeCustom,
+		constant.ChannelTypeAILS,
+		constant.ChannelTypeAIProxy,
+		constant.ChannelTypeAPI2GPT,
+		constant.ChannelTypeAIGC2D,
+		constant.ChannelType360,
+		constant.ChannelTypeFastGPT,
+		constant.ChannelTypeLingYiWanWu:
+		return true
 	default:
 		return false
 	}
