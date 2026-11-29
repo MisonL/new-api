@@ -33,6 +33,7 @@ export function clearPlaygroundStorage(storage = globalThis.localStorage) {
   try {
     storage.removeItem(STORAGE_KEYS.CONFIG);
     storage.removeItem(STORAGE_KEYS.MESSAGES);
+    storage.removeItem(STORAGE_KEYS.PARAMETER_ENABLED);
   } catch {
     // 受限浏览器里 removeItem 可能抛错；清不掉也不能阻断登出跳转。
   }

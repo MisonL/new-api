@@ -128,4 +128,7 @@ export const ERROR_MESSAGES = {
 export const STORAGE_KEYS = {
   CONFIG: 'playground_config',
   MESSAGES: 'playground_messages',
+  // default 前端在同一 origin 下写入的参数开关；classic 登出/会话失效时
+  // 必须一并清除，否则下一个登录的账号会继承上一个账号的参数设置。
+  PARAMETER_ENABLED: 'playground_parameter_enabled',
 };

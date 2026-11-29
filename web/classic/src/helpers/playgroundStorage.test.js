@@ -45,6 +45,18 @@ describe('classic playground storage cleanup', () => {
     expect(storage.getItem('user')).toBe('{"id":1}');
   });
 
+  // default 前端在同一 origin 下写入参数开关；classic 登出也必须清掉，
+  // 否则下一个登录的账号会继承上一个账号的参数设置。
+  test('removes the parameter switch written by the default frontend', () => {
+    const storage = createStorage({
+      playground_parameter_enabled: '{"temperature":false}',
+    });
+
+    clearPlaygroundStorage(storage);
+
+    expect(storage.getItem('playground_parameter_enabled')).toBeNull();
+  });
+
   test('is a no-op when storage is unavailable', () => {
     expect(() => clearPlaygroundStorage(null)).not.toThrow();
   });
