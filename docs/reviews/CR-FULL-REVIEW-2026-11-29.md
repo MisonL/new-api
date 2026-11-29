@@ -259,7 +259,7 @@ Codex 源码 worker 发现工作树有主审未提交的修复，改用 `git sho
 
 ### 9.1 本轮修复
 
-- **`WaitPendingRefunds` 超时后复用 `sync.WaitGroup` 会 panic（P1，已修）**：
+- **`WaitPendingRefunds` 超时后复用 `sync.WaitGroup` 会 panic（P1，`fcf9ce5d8`）**：
   超时等待会在 WaitGroup 上留下挂起的 waiter，下一轮 `Add` 使计数归零时
   唤醒它即 panic `sync: WaitGroup is reused before previous Wait has
   returned`（标准库 /tmp 最小复现 3/3）。任何"超时后再等待"的调用方都可能
@@ -267,15 +267,15 @@ Codex 源码 worker 发现工作树有主审未提交的修复，改用 `git sho
   未改，记录备查）。改为计数 + 空闲通道：超时只放弃 select，不留注册状态；
   新增复用用例（200 轮 Add/Done + 超时后再次等待），反向验证退回 WaitGroup
   实现后用例变红。
-- **单消息 `tool_calls` 绕过条数上限（P1，已修）**：一条 assistant 消息可
+- **单消息 `tool_calls` 绕过条数上限（P1，`76aa056e7`）**：一条 assistant 消息可
   携带海量 `tool_calls`，4MiB 请求体实测分配约 168MB（40 倍）。新增
   `tool_calls` 计数上限 1024，超限落 `skipped=too_many_tool_calls` 不物化；
   新增两条用例（超限跳过、恰在上限仍分析），反向验证去掉守卫后变红。
 - **`truncateAuditValue` 合法 U+FFFD 被误丢、非法字节拼接两段内容（P2，
-  已修）**：改用 `utf8.DecodeRuneInString` 判定，size 1 才视为非法字节并
+  `76aa056e7`）**：改用 `utf8.DecodeRuneInString` 判定，size 1 才视为非法字节并
   以 `?` 占位（不再拼接）；合法 U+FFFD 原样保留；用例覆盖 `a\xffb`→`a?b`
   与含 U+FFFD 的长值。
-- **文档口径（P2，已修）**：§7/§8 的镜像 commit、采样时刻与
+- **文档口径（P2，`fcf9ce5d8`）**：§7/§8 的镜像 commit、采样时刻与
   `body_too_large` 分支 `message_count` 为 0 的表述按实况修正。
 
 ### 9.2 结论与边界
