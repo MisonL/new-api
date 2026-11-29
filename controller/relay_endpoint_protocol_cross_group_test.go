@@ -69,6 +69,8 @@ func TestEmbeddingFailoverSurvivesCrossGroupRetryReset(t *testing.T) {
 	Relay(ctx, types.RelayFormatEmbedding)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
+	// 钉选定渠顺序：先选高优先级 6901 并因协议不兼容跳过，再转移 6902。
+	require.Equal(t, []string{"6901", "6902"}, ctx.GetStringSlice("use_channel"))
 	require.Zero(t, anthropicCalls.Load())
 	require.Equal(t, int32(1), openaiCalls.Load())
 }
