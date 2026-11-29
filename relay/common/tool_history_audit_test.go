@@ -3,6 +3,7 @@ package common
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	rootcommon "github.com/QuantumNous/new-api/common"
 
@@ -177,4 +178,42 @@ func marshalForAuditTest(t *testing.T, audit ToolHistoryAudit) string {
 	data, err := rootcommon.Marshal(audit)
 	require.NoError(t, err)
 	return string(data)
+}
+
+// Ids and roles come from the request body verbatim; the audit must clip each
+// recorded value so an oversized id cannot be persisted into logs.other near
+// the request-body limit on every upstream 4xx.
+func TestAnalyzeOpenAIToolHistoryTruncatesRecordedValues(t *testing.T) {
+	longID := strings.Repeat("a", 4096)
+	wideID := strings.Repeat("宽", 200) // 3 bytes per rune: the cap lands mid-rune
+	body := []byte(`{"messages":[` +
+		`{"role":"assistant","content":"","tool_calls":[` +
+		`{"id":"` + longID + `","type":"function","function":{"name":"lookup","arguments":"{}"}},` +
+		`{"id":"` + wideID + `","type":"function","function":{"name":"lookup","arguments":"{}"}}]},` +
+		`{"role":"tool","tool_call_id":"` + longID + `","content":"ok"},` +
+		`{"role":"tool","tool_call_id":"` + wideID + `","content":"ok"}]}`)
+
+	audit := AnalyzeOpenAIToolHistory(body)
+	require.Len(t, audit.AssistantCallIDs, 2)
+	for _, id := range audit.AssistantCallIDs {
+		require.LessOrEqual(t, len(id), toolHistoryAuditValueCap+len("..."))
+		require.True(t, strings.HasSuffix(id, "..."))
+		require.True(t, utf8.ValidString(id), "truncation must not split a UTF-8 rune")
+	}
+	require.Len(t, audit.ToolReplyIDs, 2)
+	require.True(t, utf8.ValidString(audit.ToolReplyIDs[1]))
+
+	payload, err := rootcommon.Marshal(audit)
+	require.NoError(t, err)
+	require.Less(t, len(payload), 4096, "the audit payload must stay far below the request body it describes")
+}
+
+// Short ids are recorded unchanged.
+func TestAnalyzeOpenAIToolHistoryKeepsShortValues(t *testing.T) {
+	body := []byte(`{"messages":[` +
+		`{"role":"assistant","content":"","tool_calls":[{"id":"call_A","type":"function","function":{"name":"lookup","arguments":"{}"}}]},` +
+		`{"role":"tool","tool_call_id":"call_A","content":"ok"}]}`)
+	audit := AnalyzeOpenAIToolHistory(body)
+	require.Equal(t, []string{"call_A"}, audit.AssistantCallIDs)
+	require.Equal(t, []string{"call_A"}, audit.ToolReplyIDs)
 }

@@ -2,6 +2,7 @@ package common
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tidwall/gjson"
 )
@@ -46,6 +47,25 @@ type ToolHistoryAudit struct {
 
 const toolHistoryAuditListCap = 50
 
+// toolHistoryAuditValueCap bounds each recorded role/id. Roles and ids are
+// copied from the request body verbatim, so without a per-value cap an
+// authenticated caller could persist close to the request-body limit into
+// logs.other on every upstream 4xx, multiplied by each retry attempt.
+const toolHistoryAuditValueCap = 128
+
+// truncateAuditValue clips a recorded value to the byte cap on a rune
+// boundary so the JSON log field stays valid UTF-8.
+func truncateAuditValue(value string) string {
+	if len(value) <= toolHistoryAuditValueCap {
+		return value
+	}
+	cut := value[:toolHistoryAuditValueCap]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + "..."
+}
+
 // appendAuditCapped appends to a capped list field and flips its truncated
 // flag once entries overflow the cap. It returns the (possibly unchanged)
 // slice plus whether the item was dropped.
@@ -54,7 +74,7 @@ func appendAuditCapped(list []string, cap int, value string, truncated *bool) []
 		*truncated = true
 		return list
 	}
-	return append(list, value)
+	return append(list, truncateAuditValue(value))
 }
 
 // AnalyzeOpenAIToolHistory walks the outbound body once with gjson (the same
