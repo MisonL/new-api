@@ -139,15 +139,28 @@ vulnerabilities found"；前端 `bun audit --production` 0；cargo audit 2 条
   再对整段文本匹配，`t(\n'key'\n)` 与跨行 labelKey 均被收集。实跑
   `i18n:coverage` 覆盖键从 3806 升至 4273（6 种语言全部存在），门禁通过；
   反向验证回退旧实现后新增两用例变红。
-- **依赖 override（已修，`620a57251`）**：default 的 hono 提到 4.13.16 并
-  新增 `@hono/node-server@2.1.6`，`bun audit` 7 条 → 0；classic 的 katex
-  override 从 ^0.18.11 改为 ^0.19.0（与直接依赖一致），实际 0.19.1，audit
-  0。default lint/build、classic lint/build/单测均通过。
+- **依赖 override（已修，`620a57251`；classic katex 部分已回退）**：default
+  的 hono 提到 4.13.16 并新增 `@hono/node-server@2.1.6`，`bun audit` 7 条
+  → 0。classic 的 katex 曾同步提到 ^0.19.0（实际 0.19.1，audit 0，宿主
+  lint/build/单测通过），但镜像构建的前端打包版本一致性检查失败：
+  `web/classic/vite.config.js` 的 `mermaidVendorPlugin` 把 mermaid 预构建
+  产物整目录拷入 `dist/vendor/mermaid`，其中内嵌 katex 为 0.18.x，与
+  0.19.1 不一致（原 ^0.18.11 override 正是为对齐该产物）。已把直接依赖与
+  override 都回退为 ^0.18.11（声明对齐现实，无已知公告）；宿主重跑 classic
+  构建与 `scripts/frontend-bundle-versions.mjs` 检查通过，镜像重建恢复。
 - **三库覆盖补跑**：用开发隔离 PG 新建临时库跑 `go test ./model`
   （`NEW_API_POSTGRES_TEST_DSN`），476s 退出码 0，25 个 PG 门控用例
   实跑 PASS（序列漂移、行锁、并发 DROP INDEX、迁移锁等）；用本地
   `mysql:8.4` 临时容器跑 MySQL 门控用例，4 个用例实跑 PASS。临时库与
   容器已清理。§6 中"MySQL/PG 未覆盖"的边界因此关闭。
+- **i18n 注释剥离的字符串盲区（第二轮审查发现，已修）**：`38a00604e` 的
+  `stripBlockComments` 不区分字符串与注释，`web/default` 的
+  `prompt-input.tsx` 里 `accept.includes('image/*')` 会被当作块注释开头，
+  其后到文件尾整段被清空，6 个 `t()` 键（`Upload files`、`Submit` 等）静默
+  漏检；`i18n:coverage` 仍以退出码 0 通过。已改为字符串感知的剥离（单双
+  引号遇换行退出、模板串保留，转义字符跳过），新增两个回归用例（字符串含
+  `/*` 无 `*/`、撇号/转义后仍收集），`i18n:coverage` 覆盖键 4273 → 4279，
+  真实文件收集结果与旧扫描器一致。
 - **日志 CR/LF 注入（推翻）**：`logger/logger.go` 的 `logHelper` 已对每条
   日志调用 `common.SanitizeLogLine`（`common/log_sanitize.go:15`），把
   CR/LF 替换为字面量；子代理"写入点未转义"的结论不成立，无需改动。

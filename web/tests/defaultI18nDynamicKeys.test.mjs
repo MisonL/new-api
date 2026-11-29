@@ -220,3 +220,41 @@ test("跨行块注释里的调用与表值不计引用", () => {
   ];
   assert.deepEqual(usageKeys(files), ["Real key after block comment"]);
 });
+
+test("字符串字面量里的 /* 不开启块注释，其后调用照常收集", () => {
+  // 字符串里的 /* 之后没有 */（真实场景：accept.includes('image/*')），
+  // 若把字符串当注释开头会一路吞到文件尾。
+  const files = [
+    {
+      rel: "fixture.tsx",
+      text: [
+        "const accept = 'image/*'",
+        "const a = t('Key after string')",
+        "const b = { labelKey: 'Label after string' }",
+      ].join("\n"),
+    },
+  ];
+  assert.deepEqual(usageKeys(files), [
+    "Key after string",
+    "Label after string",
+  ]);
+});
+
+test("引号串里的转义与撇号不会越过本行吞掉后续代码", () => {
+  const files = [
+    {
+      rel: "fixture.tsx",
+      text: [
+        "const path = 'it\\'s /* fine'",
+        "const label = t('Apostrophe case')",
+        "// Don't panic, this comment has an apostrophe",
+        "/* t('Commented after apostrophe') */",
+        "const b = t('After apostrophe comment')",
+      ].join("\n"),
+    },
+  ];
+  assert.deepEqual(usageKeys(files), [
+    "After apostrophe comment",
+    "Apostrophe case",
+  ]);
+});
