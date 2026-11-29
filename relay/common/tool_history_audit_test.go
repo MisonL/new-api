@@ -263,3 +263,17 @@ func TestAnalyzeOpenAIToolHistoryAnalyzesAtMessageLimit(t *testing.T) {
 	require.True(t, audit.RoleSequenceTruncated)
 	require.Len(t, audit.RoleSequence, toolHistoryAuditListCap)
 }
+
+// gjson 不校验 UTF-8，请求体可直接携带非法字节。非法字节之后的合法内容
+// 必须保留：整值退化为 "..." 会丢失全部诊断信息。
+func TestTruncateAuditValueKeepsContentAfterInvalidBytes(t *testing.T) {
+	value := "\xff" + strings.Repeat("a", 200)
+	got := truncateAuditValue(value)
+	require.True(t, utf8.ValidString(got))
+	require.True(t, strings.HasPrefix(got, "aaa"))
+	require.True(t, strings.HasSuffix(got, "..."))
+	require.LessOrEqual(t, len(got), toolHistoryAuditValueCap+len("..."))
+
+	// 短值里的非法字节被清理，但不加省略号。
+	require.Equal(t, "ab", truncateAuditValue("a\xffb"))
+}

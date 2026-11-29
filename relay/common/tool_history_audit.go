@@ -70,16 +70,35 @@ const (
 const toolHistoryAuditValueCap = 128
 
 // truncateAuditValue clips a recorded value to the byte cap on a rune
-// boundary so the JSON log field stays valid UTF-8.
+// boundary so the JSON log field stays valid UTF-8. gjson does not validate
+// UTF-8, so an invalid byte must be dropped instead of trimming the whole
+// prefix: otherwise one bad byte blanks the entire recorded value.
 func truncateAuditValue(value string) string {
-	if len(value) <= toolHistoryAuditValueCap {
+	if len(value) <= toolHistoryAuditValueCap && utf8.ValidString(value) {
 		return value
 	}
-	cut := value[:toolHistoryAuditValueCap]
-	for len(cut) > 0 && !utf8.ValidString(cut) {
-		cut = cut[:len(cut)-1]
+	var b strings.Builder
+	b.Grow(toolHistoryAuditValueCap + len("..."))
+	remaining := toolHistoryAuditValueCap
+	truncated := false
+	for _, r := range value {
+		if r == utf8.RuneError {
+			// Invalid bytes decode to RuneError in range; drop them (a real
+			// U+FFFD in an id is not worth preserving at the cost of blanks).
+			continue
+		}
+		size := utf8.RuneLen(r)
+		if size > remaining {
+			truncated = true
+			break
+		}
+		b.WriteRune(r)
+		remaining -= size
 	}
-	return cut + "..."
+	if truncated {
+		return b.String() + "..."
+	}
+	return b.String()
 }
 
 // appendAuditCapped appends to a capped list field and flips its truncated
