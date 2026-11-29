@@ -233,3 +233,13 @@ rateLimit 键，可接受）；容器内监听 0.0.0.0:3000 仅容器网络可�
 边界：未停服验证 Redis 不可用降级路径；未用真实登录会话验证
 `middleware.UserAuth` 的会话态分支（代码 `middleware/auth.go:215-224`
 核对一致）。
+
+Codex worker 独立复核（同对象）结论一致：P0/P1 未发现；证据为 docker
+ps/inspect、docker logs、`/new-api --build-info`、`curl --path-as-is`、
+psql 只读目录查询与 Redis PING；F1/F2/F4 以现有测试复核通过（
+`TestChannelType2APIType*`、`TestResponsesPreflight*`、
+`TestEndpointProtocolUnsupportedClassification` 等）。其 P2 提示：镜像
+build-info 带 `-dirty`（来源是工作区脏状态，需发布前确认），本次已核实
+`-dirty` 仅由他人未跟踪测试文件 `setting/sensitive_test.go` 造成。未覆盖
+维度：真实 `/v1` 中继、Redis 故障注入降级、default 主题实际加载、生产
+环境验收。
