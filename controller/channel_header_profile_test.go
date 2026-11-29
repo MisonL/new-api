@@ -63,7 +63,9 @@ func setupChannelControllerTestDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() {
 		// 退款在 gopool 上异步执行且使用进程级 model.DB/LOG_DB；必须等它
 		// 排空后再还原句柄，否则迟到的退款会把错误日志写进下一个测试的库。
-		require.True(t, service.WaitPendingRefunds(10*time.Second), "已调度的退款未在测试结束前完成")
+		// 还原放在 t.Errorf 而非 require 之后：等待失败时全局状态仍必须
+		// 复位，否则失败会扩散成整包串场。
+		drained := service.WaitPendingRefunds(10 * time.Second)
 
 		common.UsingSQLite = previousUsingSQLite
 		common.UsingMySQL = previousUsingMySQL
@@ -76,6 +78,9 @@ func setupChannelControllerTestDB(t *testing.T) *gorm.DB {
 		sqlDB, err := db.DB()
 		if err == nil {
 			_ = sqlDB.Close()
+		}
+		if !drained {
+			t.Errorf("已调度的退款未在测试结束前完成")
 		}
 	})
 

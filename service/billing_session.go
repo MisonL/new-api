@@ -125,22 +125,56 @@ func (s *BillingSession) Settle(actualQuota int) error {
 // pendingRefunds 追踪已调度到 gopool、尚未执行完的退款。退款闭包使用
 // 进程级数据库句柄；测试在还原或关闭句柄前必须等它排空，否则迟到的退款
 // 会落到下一个测试的库上并留下串场的错误日志行。
-var pendingRefunds sync.WaitGroup
+// 计数与"空闲通道"而不是 sync.WaitGroup：WaitGroup 的超时等待会在超时后
+// 留下挂起的 waiter，下一次 Add 使计数归零时触发 "WaitGroup is reused
+// before previous Wait has returned" panic；这里超时只放弃 select，不留
+// 任何注册状态。
+var (
+	pendingRefundMu    sync.Mutex
+	pendingRefundCount int
+	pendingRefundIdle  = closedChan()
+)
+
+func closedChan() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}
+
+func beginPendingRefund() {
+	pendingRefundMu.Lock()
+	if pendingRefundCount == 0 {
+		pendingRefundIdle = make(chan struct{})
+	}
+	pendingRefundCount++
+	pendingRefundMu.Unlock()
+}
+
+func endPendingRefund() {
+	pendingRefundMu.Lock()
+	pendingRefundCount--
+	if pendingRefundCount == 0 {
+		close(pendingRefundIdle)
+	}
+	pendingRefundMu.Unlock()
+}
 
 // WaitPendingRefunds 等待已调度的退款全部执行完，最多等 timeout；
 // 返回是否已排空。只在测试或进程收尾阶段调用。
 func WaitPendingRefunds(timeout time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		pendingRefunds.Wait()
-		close(done)
-	}()
+	pendingRefundMu.Lock()
+	if pendingRefundCount == 0 {
+		pendingRefundMu.Unlock()
+		return true
+	}
+	idle := pendingRefundIdle
+	pendingRefundMu.Unlock()
 	if timeout <= 0 {
-		<-done
+		<-idle
 		return true
 	}
 	select {
-	case <-done:
+	case <-idle:
 		return true
 	case <-time.After(timeout):
 		return false
@@ -199,9 +233,9 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	attemptKey := s.billingAttemptKey()
 	funding := s.funding
 
-	pendingRefunds.Add(1)
+	beginPendingRefund()
 	gopool.Go(func() {
-		defer pendingRefunds.Done()
+		defer endPendingRefund()
 		// 1) 退还初始预扣
 		if err := funding.Refund(); err != nil {
 			common.SysLog("error refunding billing source: " + err.Error())

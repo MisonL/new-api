@@ -57,3 +57,22 @@ func TestWaitPendingRefundsBlocksUntilScheduledRefundFinishes(t *testing.T) {
 	close(funding.released)
 	require.True(t, WaitPendingRefunds(2*time.Second), "退款完成后等待必须返回 true")
 }
+
+// 超时等待不能留下挂起的 waiter：同步原语必须允许"超时后继续调度下一轮
+// 并再次等待"。sync.WaitGroup 在超时后会因为复用而 panic。
+func TestWaitPendingRefundsIsReusableAfterTimeout(t *testing.T) {
+	release := make(chan struct{})
+	beginPendingRefund()
+	go func() {
+		<-release
+		endPendingRefund()
+	}()
+	require.False(t, WaitPendingRefunds(20*time.Millisecond), "退款未完成时等待必须超时返回 false")
+	close(release)
+
+	for i := 0; i < 200; i++ {
+		beginPendingRefund()
+		endPendingRefund()
+		require.True(t, WaitPendingRefunds(2*time.Second), "第 %d 轮等待必须返回 true", i)
+	}
+}

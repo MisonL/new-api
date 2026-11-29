@@ -166,9 +166,11 @@ vulnerabilities found"；前端 `bun audit --production` 0；cargo audit 2 条
 - **工具历史审计的解析内存放大（第二轮审查发现，已修）**：`1ea588865` 的
   128 字节单值上限只限制持久化体积，不限制分析成本——按消息数分配的
   7 个等长切片与逐条 role/id 字符串拷贝会随请求体线性放大（实测 5MB /
-  20 万条消息约 100MB 分配）。已加解析前双上限：请求体 > 4MiB 或消息数
-  > 2048 时只落 `message_count` 与 `skipped` 原因（`body_too_large` /
-  `too_many_messages`），不做明细遍历；日志侧跳过审计也会被记录。新增
+  20 万条消息约 100MB 分配）。已加解析前上限：请求体 > 4MiB 时只落
+  `skipped=body_too_large`（`message_count` 为 0，未解析），消息数 > 2048
+  时落 `message_count` 与 `skipped=too_many_messages`；第三轮再补单消息
+  `tool_calls` > 1024 时落 `skipped=too_many_tool_calls`。日志侧跳过审计
+  也会被记录。新增
   4 个用例（两处跳过、恰在条数上限、日志包含跳过审计），反向验证断开
   体积守卫后用例因断言失败变红。
 - **classic katex 的跨范围 override（部分关闭）**：`rehype-katex`/
@@ -207,16 +209,19 @@ vulnerabilities found"；前端 `bun audit --production` 0；cargo audit 2 条
 
 ## 8. 第二轮运行环境审查（2026-11-29 晚）
 
-对象：`new-api-dev-isolated` compose project（new-api / postgres / redis），
-容器镜像 commit `2fa134bd3`（14:38Z 重建）。方法：Claude 子代理只读审查
+对象：`new-api-dev-isolated` compose project（new-api / postgres / redis）。
+本轮审查时容器镜像为 `2fa134bd3`（2026-11-29T13:38Z 重建）；14:53Z 与
+15:12Z 又各重建一次，第三轮审查时已是 `de4826e37`（15:12Z，StartedAt
+15:16:53Z），见 §9。方法：Claude 子代理只读审查
 （docker inspect/logs/exec 只读、curl GET、psql/redis-cli 只读），另派
 Orca Codex worker 独立复核。全程未发 `/v1/*` 中继、未写接口、未触碰生产
 容器；审查探针 `psql -U postgres` 在 PG 留下一条 `FATAL: role "postgres"
 does not exist`，为审查副作用，非环境缺陷。
 
-结论：P0 与 P1 均为零。已验证：build-info 与 HEAD 一致（`-dirty` 仅来自
-他人未跟踪测试文件）、healthy 零重启、启动日志无 panic/fatal、迁移按序
-完成（main 11.4s、main-log-cleanup 3ms）、PG 15.17 表与索引抽样正常、
+结论：P0 与 P1 均为零。已验证（采样时刻 2026-11-29T14:4xZ，容器
+`2fa134bd3`）：build-info 与当时 HEAD 一致（`-dirty` 仅来自他人未跟踪
+测试文件）、healthy 零重启、启动日志无 panic/fatal、迁移按序完成
+（main 11.4s、main-log-cleanup 3ms）、PG 15.17 表与索引抽样正常、
 Redis PING/键前缀正常、`/api/status` 无密钥泄漏、未登录/伪造 Cookie/仅带
 `New-Api-User` 三种请求均 401、SPA fallback 与 `/api/*` 404 语义正确、
 compose 显式目录变量与 project 标签齐全、端口仅绑 127.0.0.1、secret 均
@@ -243,3 +248,49 @@ build-info 带 `-dirty`（来源是工作区脏状态，需发布前确认），
 `-dirty` 仅由他人未跟踪测试文件 `setting/sensitive_test.go` 造成。未覆盖
 维度：真实 `/v1` 中继、Redis 故障注入降级、default 主题实际加载、生产
 环境验收。
+
+## 9. 第三轮全维度审查（2026-11-30 凌晨）
+
+对象：源码 HEAD `de4826e37`（重点 `b9fea4f0e..de4826e37` 八个提交）与
+同版本容器（15:12Z 重建，StartedAt 15:16:53Z）。五路：Claude 三路（源码
+增量、运行环境、构建测试矩阵）+ Orca Codex 两 worker（源码、运行态）。
+Codex 源码 worker 发现工作树有主审未提交的修复，改用 `git show` 快照审查
+冻结对象，口径正确。
+
+### 9.1 本轮修复
+
+- **`WaitPendingRefunds` 超时后复用 `sync.WaitGroup` 会 panic（P1，已修）**：
+  超时等待会在 WaitGroup 上留下挂起的 waiter，下一轮 `Add` 使计数归零时
+  唤醒它即 panic `sync: WaitGroup is reused before previous Wait has
+  returned`（标准库 /tmp 最小复现 3/3）。任何"超时后再等待"的调用方都可能
+  打断整个测试二进制；`pkg/perf_metrics.WaitPending` 有同一模式（既有，
+  未改，记录备查）。改为计数 + 空闲通道：超时只放弃 select，不留注册状态；
+  新增复用用例（200 轮 Add/Done + 超时后再次等待），反向验证退回 WaitGroup
+  实现后用例变红。
+- **单消息 `tool_calls` 绕过条数上限（P1，已修）**：一条 assistant 消息可
+  携带海量 `tool_calls`，4MiB 请求体实测分配约 168MB（40 倍）。新增
+  `tool_calls` 计数上限 1024，超限落 `skipped=too_many_tool_calls` 不物化；
+  新增两条用例（超限跳过、恰在上限仍分析），反向验证去掉守卫后变红。
+- **`truncateAuditValue` 合法 U+FFFD 被误丢、非法字节拼接两段内容（P2，
+  已修）**：改用 `utf8.DecodeRuneInString` 判定，size 1 才视为非法字节并
+  以 `?` 占位（不再拼接）；合法 U+FFFD 原样保留；用例覆盖 `a\xffb`→`a?b`
+  与含 U+FFFD 的长值。
+- **文档口径（P2，已修）**：§7/§8 的镜像 commit、采样时刻与
+  `body_too_large` 分支 `message_count` 为 0 的表述按实况修正。
+
+### 9.2 结论与边界
+
+- 运行环境（Claude + Codex）：P0/P1 为零；build-info 与 HEAD 一致、
+  healthy 零重启、迁移按序、401/404/SPA 语义正确、资源平稳（RSS 随 GC
+  波动、线程恒 8）。P2 新增观察：logs 表 622MB 无清理配置、PG 数据目录在
+  `/Volumes` bind mount 上 I/O 偏慢（该环境不宜做性能基准）、容器 root
+  运行、应用日志无大小轮转；Codex 提示生产容器绑定 `0.0.0.0:13000`
+  （外部可达性未验证，属既有部署事实）。
+- 构建测试矩阵：9 条命令全部退出码 0（go build/vet/test、mod tidy -diff、
+  default lint 0 error/22 warning、i18n 4279 键、typecheck、classic lint、
+  node 测试 180/180、playgroundStorage 3 项）。
+- i18n 状态机：928 个源文件新旧扫描器对比 lost=0、gained=6（均为真实键）；
+  报告的反向风险（JSX 撇号 + 同行字符串 `'image/*'`）已在既有用例覆盖判定
+  为无实际损失，保留为已知边界。
+- 未覆盖：真实 `/v1` 中继、Redis 故障注入降级、default 主题实际加载、
+  MySQL/PG 门控方言测试（本次未启用）、生产验收。生产仍为 `4527d7666`。
