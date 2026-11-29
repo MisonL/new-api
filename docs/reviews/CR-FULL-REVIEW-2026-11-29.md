@@ -132,3 +132,25 @@ vulnerabilities found"；前端 `bun audit --production` 0；cargo audit 2 条
   协议行为由 httptest 用例覆盖。
 - 未做浏览器交互验证；`web/default` 页面渲染未验证（3001 加载 classic）。
 - 生产部署后行为未验证：生产二进制 `4527d7666` 不含本仓库任何本轮修复。
+
+## 7. 后续优化（同日追加）
+
+- **i18n 门禁跨行漏检（已修，`38a00604e`）**：扫描器改为先剥离块注释、
+  再对整段文本匹配，`t(\n'key'\n)` 与跨行 labelKey 均被收集。实跑
+  `i18n:coverage` 覆盖键从 3806 升至 4273（6 种语言全部存在），门禁通过；
+  反向验证回退旧实现后新增两用例变红。
+- **依赖 override（已修，`620a57251`）**：default 的 hono 提到 4.13.16 并
+  新增 `@hono/node-server@2.1.6`，`bun audit` 7 条 → 0；classic 的 katex
+  override 从 ^0.18.11 改为 ^0.19.0（与直接依赖一致），实际 0.19.1，audit
+  0。default lint/build、classic lint/build/单测均通过。
+- **三库覆盖补跑**：用开发隔离 PG 新建临时库跑 `go test ./model`
+  （`NEW_API_POSTGRES_TEST_DSN`），476s 退出码 0，25 个 PG 门控用例
+  实跑 PASS（序列漂移、行锁、并发 DROP INDEX、迁移锁等）；用本地
+  `mysql:8.4` 临时容器跑 MySQL 门控用例，4 个用例实跑 PASS。临时库与
+  容器已清理。§6 中"MySQL/PG 未覆盖"的边界因此关闭。
+- **日志 CR/LF 注入（推翻）**：`logger/logger.go` 的 `logHelper` 已对每条
+  日志调用 `common.SanitizeLogLine`（`common/log_sanitize.go:15`），把
+  CR/LF 替换为字面量；子代理"写入点未转义"的结论不成立，无需改动。
+- 仍保留：桌面端 CSP 收紧（需运行时验证，改动风险大于收益）、F2 错误
+  文案保留协议细节（可诊断性优先）、default 的 22 条 react-hooks eslint
+  warning（非错误，修复涉及组件重构，单独任务）。
