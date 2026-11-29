@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -60,6 +61,10 @@ func setupChannelControllerTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.User{}, &model.QuotaRefundRecord{}))
 
 	t.Cleanup(func() {
+		// 退款在 gopool 上异步执行且使用进程级 model.DB/LOG_DB；必须等它
+		// 排空后再还原句柄，否则迟到的退款会把错误日志写进下一个测试的库。
+		require.True(t, service.WaitPendingRefunds(10*time.Second), "已调度的退款未在测试结束前完成")
+
 		common.UsingSQLite = previousUsingSQLite
 		common.UsingMySQL = previousUsingMySQL
 		common.UsingPostgreSQL = previousUsingPostgreSQL

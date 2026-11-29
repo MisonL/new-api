@@ -61,7 +61,9 @@ cloudflare、jina、moonshot、siliconflow、openai 透传）属误报。
 进生产二进制，部署后即生效。
 
 已修：`relay/common/tool_history_audit.go` 新增单条 128 字节上限
-（UTF-8 rune 边界截断，附 "..."），50 条上限不变，最坏约 19KB。新增用例
+（UTF-8 rune 边界截断，附 "..."），50 条上限不变，最坏约 120KB（`<`
+等字符经 Go JSON 默认 HTML 转义膨胀 6 倍，单值实测 788 字节 × 150
+条；此前记为"约 19KB"未计转义）。新增用例
 覆盖超长 id、多字节字符截断、短值不变与整体 JSON 大小；反向验证去掉截断
 后用例变红。
 
@@ -174,6 +176,28 @@ vulnerabilities found"；前端 `bun audit --production` 0；cargo audit 2 条
   `@lobehub/streamdown` 声明 `^0.18.1`；回退到 0.18.11 后与 mermaid/
   streamdown 相符，仍越过 rehype-katex/micromark 的 ^0.16 声明，属既有
   基线（default 同样如此），运行时探针转换正常，暂不改 scoped override。
+- **第二轮审查的其余确认项**：
+  - `truncateAuditValue` 非法 UTF-8 退化（已修）：gjson 不校验 UTF-8，
+    请求体带 `\xff` 等非法字节时旧循环会把整个值退化为 `"..."`；改为
+    丢弃非法字节、保留其后合法内容，新增用例（非法首字节后 200 个 a、
+    短值清理不加省略号）。
+  - 跨组重试用例补 `use_channel=[6901,6902]` 断言：原用例只断言 200 与
+    调用计数，渠道选择顺序反转时仍会通过；反向验证把 6901 优先级从 20
+    降到 5 后断言以 `["6902"]` 失败，恢复后绿。
+  - 推翻：子代理称"`b9fea4f0e` 文档记录了尚未落地的 i18n/katex 修复"。
+    复核 `git show b9fea4f0e:docs/...`：该时点文档记录的是当时已落地的
+    `38a00604e` 与 `620a57251`，子代理把当前工作树内容误当 b9 时点内容。
+  - 测试隔离：异步退款串场（已修）：`BillingSession.Refund` 在 `gopool`
+    上异步退还预扣，测试结束还原/关闭 `model.DB` 后迟到的退款会写到下一个
+    测试的库并留下错误日志行。整包 `go test ./controller` 复跑 3 次中 2 次
+    失败，失败用例在 `TestRelayTerminalErrorAttemptLogsKeepOriginalUpstreamText`
+    （多出两条预扣退款失败行）与 `TestRelaySuccessLogHasNoToolHistoryAudit`
+    （成功路径出现错误行）之间漂移（`116004fd4` 引入的既有问题）。已加
+    `service.WaitPendingRefunds`（调度前 Add、闭包结束 Done），并在
+    `setupChannelControllerTestDB` 清理时先等退款排空（上限 10s）再还原
+    句柄；新增等待接口用例（未完成超时 false、放行后 true）。修复后
+    controller 整包连跑 3 次全绿（此前 3 次 2 败），service 包 41.6s 通过；
+    异步退款的生产行为不变。
 - **日志 CR/LF 注入（推翻）**：`logger/logger.go` 的 `logHelper` 已对每条
   日志调用 `common.SanitizeLogLine`（`common/log_sanitize.go:15`），把
   CR/LF 替换为字面量；子代理"写入点未转义"的结论不成立，无需改动。

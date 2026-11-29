@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -121,6 +122,31 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	return tokenErr
 }
 
+// pendingRefunds 追踪已调度到 gopool、尚未执行完的退款。退款闭包使用
+// 进程级数据库句柄；测试在还原或关闭句柄前必须等它排空，否则迟到的退款
+// 会落到下一个测试的库上并留下串场的错误日志行。
+var pendingRefunds sync.WaitGroup
+
+// WaitPendingRefunds 等待已调度的退款全部执行完，最多等 timeout；
+// 返回是否已排空。只在测试或进程收尾阶段调用。
+func WaitPendingRefunds(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		pendingRefunds.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		<-done
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
 // Refund 退还所有预扣费，幂等安全，异步执行。
 func (s *BillingSession) Refund(c *gin.Context) {
 	s.mu.Lock()
@@ -173,7 +199,9 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	attemptKey := s.billingAttemptKey()
 	funding := s.funding
 
+	pendingRefunds.Add(1)
 	gopool.Go(func() {
+		defer pendingRefunds.Done()
 		// 1) 退还初始预扣
 		if err := funding.Refund(); err != nil {
 			common.SysLog("error refunding billing source: " + err.Error())
