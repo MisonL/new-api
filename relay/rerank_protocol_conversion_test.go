@@ -12,16 +12,22 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/aws"
 	"github.com/QuantumNous/new-api/relay/channel/baidu"
+	"github.com/QuantumNous/new-api/relay/channel/baidu_v2"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
+	"github.com/QuantumNous/new-api/relay/channel/codex"
+	"github.com/QuantumNous/new-api/relay/channel/coze"
 	"github.com/QuantumNous/new-api/relay/channel/deepseek"
 	"github.com/QuantumNous/new-api/relay/channel/dify"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
+	"github.com/QuantumNous/new-api/relay/channel/jimeng"
 	"github.com/QuantumNous/new-api/relay/channel/minimax"
 	"github.com/QuantumNous/new-api/relay/channel/mistral"
 	"github.com/QuantumNous/new-api/relay/channel/mokaai"
 	"github.com/QuantumNous/new-api/relay/channel/ollama"
 	"github.com/QuantumNous/new-api/relay/channel/palm"
 	"github.com/QuantumNous/new-api/relay/channel/perplexity"
+	"github.com/QuantumNous/new-api/relay/channel/replicate"
+	"github.com/QuantumNous/new-api/relay/channel/submodel"
 	"github.com/QuantumNous/new-api/relay/channel/tencent"
 	"github.com/QuantumNous/new-api/relay/channel/vertex"
 	"github.com/QuantumNous/new-api/relay/channel/volcengine"
@@ -65,6 +71,12 @@ func TestRerankConversionRejectsUnsupportedChannelProtocols(t *testing.T) {
 		{name: "zhipu", adaptor: &zhipu.Adaptor{}},
 		{name: "palm", adaptor: &palm.Adaptor{}},
 		{name: "perplexity", adaptor: &perplexity.Adaptor{}},
+		{name: "codex", adaptor: &codex.Adaptor{}},
+		{name: "coze", adaptor: &coze.Adaptor{}},
+		{name: "jimeng", adaptor: &jimeng.Adaptor{}},
+		{name: "replicate", adaptor: &replicate.Adaptor{}},
+		{name: "baidu_v2", adaptor: &baidu_v2.Adaptor{}},
+		{name: "submodel", adaptor: &submodel.Adaptor{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

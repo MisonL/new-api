@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -59,7 +60,7 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *common.Rel
 
 // ConvertRerankRequest implements channel.Adaptor.
 func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dto.RerankRequest) (any, error) {
-	return nil, errors.New("not implemented")
+	return nil, fmt.Errorf("%w: OpenAI rerank requests cannot be served by the Coze channel protocol", service.ErrProtocolConversionUnsupported)
 }
 
 // DoRequest implements channel.Adaptor.
