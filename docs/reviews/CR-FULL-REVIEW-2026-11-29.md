@@ -204,3 +204,32 @@ vulnerabilities found"；前端 `bun audit --production` 0；cargo audit 2 条
 - 仍保留：桌面端 CSP 收紧（需运行时验证，改动风险大于收益）、F2 错误
   文案保留协议细节（可诊断性优先）、default 的 22 条 react-hooks eslint
   warning（非错误，修复涉及组件重构，单独任务）。
+
+## 8. 第二轮运行环境审查（2026-11-29 晚）
+
+对象：`new-api-dev-isolated` compose project（new-api / postgres / redis），
+容器镜像 commit `2fa134bd3`（14:38Z 重建）。方法：Claude 子代理只读审查
+（docker inspect/logs/exec 只读、curl GET、psql/redis-cli 只读），另派
+Orca Codex worker 独立复核。全程未发 `/v1/*` 中继、未写接口、未触碰生产
+容器；审查探针 `psql -U postgres` 在 PG 留下一条 `FATAL: role "postgres"
+does not exist`，为审查副作用，非环境缺陷。
+
+结论：P0 与 P1 均为零。已验证：build-info 与 HEAD 一致（`-dirty` 仅来自
+他人未跟踪测试文件）、healthy 零重启、启动日志无 panic/fatal、迁移按序
+完成（main 11.4s、main-log-cleanup 3ms）、PG 15.17 表与索引抽样正常、
+Redis PING/键前缀正常、`/api/status` 无密钥泄漏、未登录/伪造 Cookie/仅带
+`New-Api-User` 三种请求均 401、SPA fallback 与 `/api/*` 404 语义正确、
+compose 显式目录变量与 project 标签齐全、端口仅绑 127.0.0.1、secret 均
+已设置且互不相同、`theme=classic`（3001 不能用于 default 前端验证）。
+
+P2 加固建议（未改动，记录备查）：隔离 PG 以超级用户 `root` 连接（同实例
+还有临时测试库）；Redis 无 `maxmemory` 且 `noeviction`；隔离库驻留 9 张
+生产数据副本备份表（`channels_backup_prodcopy_*` 等，680MB，logs 622MB）；
+`/data` 挂载目录残留旧版本日志与 pprof；bind 目录属主依赖 Docker Desktop
+虚拟化（迁 Linux 需 user 映射）；`TRUSTED_PROXIES=auto` 信任容器网段
+（仅自有容器，风险低）；应用日志文件 644 可收紧；Redis 无持久卷（仅
+rateLimit 键，可接受）；容器内监听 0.0.0.0:3000 仅容器网络可达。
+
+边界：未停服验证 Redis 不可用降级路径；未用真实登录会话验证
+`middleware.UserAuth` 的会话态分支（代码 `middleware/auth.go:215-224`
+核对一致）。
