@@ -1,0 +1,134 @@
+# CR-FULL-REVIEW-2026-11-29
+
+采样时间：2026-11-29（+08）。对象：`dev` 分支 HEAD `554027262`（审查开始时），
+完全隔离开发环境 `new-api-dev-isolated`（镜像 commit `554027262-dirty`，
+2026-11-29T02:26Z 重建）。方法：四个 Claude 子代理并行审查（源码缺陷、运行
+环境、构建测试矩阵、安全依赖）加两个 Orca Codex worker 独立交叉审查（源码、
+环境与接口）。所有 P0/P1 结论由主审独立复核后才采信；未复现的断言按推翻处理。
+全程只读，生产容器 `new-api`（`4527d7666-litefix2`）未被触碰，未做任何
+会产生真实上游费用的中继请求，未读改 `setting/sensitive_test.go`。
+
+## 1. 结论摘要
+
+- 构建与测试矩阵全绿：`go build ./...`、`go vet ./...`、`go test ./... -count=1`、
+  `web/default` 的 lint/build/typecheck、`web/classic` 的 lint/build 与
+  `test:node`（176 过）、`go mod tidy -diff`（无 diff），10 条命令退出码 0。
+- 运行环境无功能性异常：版本一致（`-dirty` 仅来自他人未跟踪测试文件）、三容器
+  健康零重启、迁移成功、日志无 panic/fatal、鉴权拒绝符合 AGENTS.md 第 5 节。
+- 安全面 P0 为零：govulncheck（按生产工具链 go1.27.4）符号级可达漏洞 0；
+  前端生产依赖 `bun audit --production` 0；最近提交无硬编码凭据；Actions 全部
+  SHA 钉版。
+- 修复 4 项确认缺陷（§2），另保留 1 条回归用例钉住一条被推翻的 P1 断言（§3）。
+
+## 2. 已修缺陷
+
+### 2.1 Responses 能力默认表仍漏 openai adaptor 渠道类型（潜伏回归，本批修复）
+
+`defaultSupportsResponsesCapability`（`dto/channel_settings.go`）只含
+OpenAI/Azure/Codex 与 F1 补齐的六类原生实现，遗漏了经 OpenAI adaptor 中继的
+13 个类型：OpenRouter(20)、Xinference(47)、Agnes(58)、OpenAIMax(6)、
+OhMyGPT(7)、Custom(8)、AILS(9)、AIProxy(10)、API2GPT(12)、AIGC2D(13)、
+360(19)、FastGPT(22)、LingYiWanWu(31)。这些类型复用 openai adaptor 的
+Responses 转换/URL/响应处理，F1 闸门上线后会被当作协议不兼容而跳过（仅剩
+503），与 2b1a8dd61 修复的六类是同一漂移。生产只有 type1/14，无现网影响。
+
+已修：能力表补入上述 13 类；新增
+`TestResponsesCapabilityDefaultCoversEveryOpenAIAdaptorChannelType`，遍历
+55 个渠道常量、解析 `ChannelType2APIType`→`GetAdaptor`，凡使用 OpenAI
+adaptor 的类型都必须默认 Responses-capable——以后新增渠道类型漏配能力表会
+直接变红。反向验证：临时删除补表块后两个用例变红，恢复后全绿。
+
+### 2.2 rerank 哨兵缺口 6 个 adaptor（F3 同类残留）
+
+codex、coze、jimeng、replicate、baidu_v2、submodel 的
+`ConvertRerankRequest` 返回裸错误，`relay/rerank_handler.go` 因此落到
+`convert_request_failed` + SkipRetry，高优先级的不支持渠道会阻断向低优先级
+兼容渠道换渠。其余 7 个"未带哨兵"的 adaptor（ali、cohere 有真实转换；
+cloudflare、jina、moonshot、siliconflow、openai 透传）属误报。
+
+已修：6 处改返回 `fmt.Errorf("%w: ...", service.ErrProtocolConversionUnsupported)`
+（与 F3 写法一致）；表驱动测试由 19 个渠道扩到 25 个。反向验证：把 coze
+改回"断开 errors.Is 链但保留导入"的实现后其子用例以断言失败变红（第一次
+反向验证因删除导入变成编译失败，已重做），恢复后全绿。
+
+### 2.3 工具历史审计无单条长度上限（存储放大，条件可达）
+
+`e5bc1baf6` 的审计把请求体里的 role 与 tool_call id 原样写入
+`logs.other.tool_history_audit`；`appendAuditCapped` 只限条数（50），不限
+单条长度。生产 `ERROR_LOG_ENABLED=true`（`docker exec new-api printenv`
+实读），已认证用户可构造带工具标记、含超长 id 的请求并让上游回 4xx，
+使接近请求体上限（默认 128MB）的内容被持久化，重试成倍放大。该代码尚未
+进生产二进制，部署后即生效。
+
+已修：`relay/common/tool_history_audit.go` 新增单条 128 字节上限
+（UTF-8 rune 边界截断，附 "..."），50 条上限不变，最坏约 19KB。新增用例
+覆盖超长 id、多字节字符截断、短值不变与整体 JSON 大小；反向验证去掉截断
+后用例变红。
+
+### 2.4 classic 登出漏清 default 写入的 `playground_parameter_enabled`
+
+default 前端在 localStorage 写三个 playground 键（含参数开关），
+`clearPlaygroundData` 全清；classic 的 `clearPlaygroundStorage` 只清
+CONFIG/MESSAGES。两个前端同 origin，从 default 切到 classic 登出会留下
+参数开关，下一个登录的账号继承。已修：classic `STORAGE_KEYS` 补
+`PARAMETER_ENABLED` 并在清理函数中移除；新增单测，反向验证去行后变红。
+
+## 3. 复现失败的断言（已推翻）
+
+子代理断言：F2 的 `SetRetry(-1)` 补偿在 auto 分组 + 跨组重试 +
+RetryTimes=0 时会被 `resetNextTry` 吞掉后置自增，retry 残留 -1，
+优先级推进被 clamp 浪费，低优先级兼容渠道不可达（期望 200 实际 503）。
+
+复核：按完全相同的条件构造端到端用例（auto 分组、跨组重试、RetryTimes=0、
+claude P20、openai P10、首跳不经快照），当前代码返回 200 并经 openai 成功
+（`use_channel=[6901,6902]`）。原因是优先级索引按"排除已用渠道后的剩余
+候选"重算，-1 被 clamp 后目标仍是剩余的下一层，推进没有被浪费。该用例已
+保留为正式回归用例 `TestEmbeddingFailoverSurvivesCrossGroupRetryReset`。
+
+## 4. 确认但未修改（附理由）
+
+- **default 的 `auth.reset` 不清 `uid`**（Codex 运行 worker 报告）：属实，
+  但后端 `setupLoginWithResult` 恒返回 `data.id`，前端正常 OAuth 登录都会
+  写入新 uid；只有"后端不回用户载荷"的旧式回调才走 `finalizeLogin` 兜底，
+  而该兜底依赖残留 uid 恰好等于会话用户（`/api/user/self` 强制
+  `New-Api-User`）。在 reset 中清 uid 会破坏唯一可用的同账号兜底场景，
+  不同账号场景两种做法都失败。正确修法是让后端响应始终携带用户，或为兜底
+  提供会话级身份端点，属架构变更，本轮不做。
+- **i18n 动态键门禁逐行扫描**：`web/scripts/i18nDynamicKeys.mjs` 按行匹配，
+  跨行 `t(\n'key'\n)` 会被漏检。属门禁盲区，改扫描器需处理注释与误报，
+  单独任务处理。
+- **F2 错误文案暴露渠道协议类型**（503 文案含 "the native Claude Messages
+  protocol"）：无密钥/内部地址，信息价值低，保留可诊断性。
+- **文本日志不转义 CR/LF**、**桌面端 CSP 偏宽**、**`pull_request_target`
+  写权限**：均为既有面，非本批改动；记录为加固建议。
+- **前端开发链 hono 7 条公告**（`shadcn > @modelcontextprotocol/sdk >
+  @hono/node-server > hono`，override 钉在修复版以下）与 **classic 把
+  katex 直接依赖 override 降到 ^0.18.11**（当前无公告）：依赖策略调整，
+  单独处理。
+
+## 5. 验证
+
+```bash
+go build ./...                                   # exit 0
+go test ./controller ./relay ./relay/common ./dto ./common -count=1   # exit 0
+cd web/classic && bun test src/helpers/playgroundStorage.test.js      # 3 pass
+```
+
+构建/测试矩阵（审查时 HEAD 554027262，由子代理执行）：`go build ./...`
+48m56s、`go vet ./...` 9m11s、`go test ./... -count=1` 7m21s、
+default lint 327s（22 warning、0 error）/build/typecheck 769s、
+classic lint 48s/build 655s、`test:node` 176 pass、`go mod tidy -diff` 无
+diff，全部退出码 0。
+
+安全：govulncheck v1.9.0、`GOTOOLCHAIN=go1.27.4`，符号级 "No
+vulnerabilities found"；前端 `bun audit --production` 0；cargo audit 2 条
+（cookie 私有特性未启用、url `origin()` 未被调用，判定不可达）。
+
+## 6. 未覆盖边界
+
+- MySQL / PostgreSQL 方言门控测试未启用（无对应测试实例；默认路径只覆盖
+  SQLite）。运行环境结论来自本机 Docker VM，不能外推到生产。
+- 未发起任何 `/v1/*` 真实中继请求（隔离库含生产渠道密钥副本），端到端
+  协议行为由 httptest 用例覆盖。
+- 未做浏览器交互验证；`web/default` 页面渲染未验证（3001 加载 classic）。
+- 生产部署后行为未验证：生产二进制 `4527d7666` 不含本仓库任何本轮修复。
