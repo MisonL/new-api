@@ -292,5 +292,12 @@ Codex 源码 worker 发现工作树有主审未提交的修复，改用 `git sho
 - i18n 状态机：928 个源文件新旧扫描器对比 lost=0、gained=6（均为真实键）；
   报告的反向风险（JSX 撇号 + 同行字符串 `'image/*'`）已在既有用例覆盖判定
   为无实际损失，保留为已知边界。
+- Codex 源码 worker 独立交叉复核（冻结 `de4826e37`）确认上述三项缺陷：
+  WaitGroup 复用 panic（约 20 万轮探针复现）、单消息 3 万 `tool_calls`
+  分配约 19.7MB、合法 U+FFFD 被丢弃；并确认 `76aa056e7`/`fcf9ce5d8`
+  已覆盖。i18n 除 928 文件新旧键集对比外，另用 TypeScript AST 对
+  4279 个 <=300 字面量 `t()` 调用比对，漏收/误收均为 0；katex 的
+  package.json、bun.lock、node_modules 与 dist vendor 均为 0.18.11，
+  打包版本脚本退出 0。
 - 未覆盖：真实 `/v1` 中继、Redis 故障注入降级、default 主题实际加载、
   MySQL/PG 门控方言测试（本次未启用）、生产验收。生产仍为 `4527d7666`。
