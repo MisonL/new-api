@@ -54,13 +54,14 @@ const toolHistoryAuditListCap = 50
 
 // The audit walks a request body the request path already buffers, but its
 // own working set (the materialized gjson array plus per-message role/id
-// string copies) grows with the body size and message count, so an
-// authenticated caller can multiply a small request into tens of MiB per
-// upstream 4xx. Bodies above these limits keep only counts: the snapshot
-// exists to explain failures, not to be a second copy of the payload.
+// string copies) grows with the body size, message count and tool-call count,
+// so an authenticated caller can multiply a small request into tens of MiB
+// per upstream 4xx. Bodies above these limits keep only counts and the
+// reason: the snapshot explains failures, it is not a second payload copy.
 const (
-	toolHistoryAuditBodyLimit    = 4 << 20
-	toolHistoryAuditMessageLimit = 2048
+	toolHistoryAuditBodyLimit     = 4 << 20
+	toolHistoryAuditMessageLimit  = 2048
+	toolHistoryAuditToolCallLimit = 1024
 )
 
 // toolHistoryAuditValueCap bounds each recorded role/id. Roles and ids are
@@ -71,8 +72,9 @@ const toolHistoryAuditValueCap = 128
 
 // truncateAuditValue clips a recorded value to the byte cap on a rune
 // boundary so the JSON log field stays valid UTF-8. gjson does not validate
-// UTF-8, so an invalid byte must be dropped instead of trimming the whole
-// prefix: otherwise one bad byte blanks the entire recorded value.
+// UTF-8, so an invalid byte is replaced with "?" instead of trimming the
+// whole value: otherwise one bad byte blanks the entire recorded prefix, and
+// dropping bytes could make two distinct ids look identical.
 func truncateAuditValue(value string) string {
 	if len(value) <= toolHistoryAuditValueCap && utf8.ValidString(value) {
 		return value
@@ -81,19 +83,26 @@ func truncateAuditValue(value string) string {
 	b.Grow(toolHistoryAuditValueCap + len("..."))
 	remaining := toolHistoryAuditValueCap
 	truncated := false
-	for _, r := range value {
-		if r == utf8.RuneError {
-			// Invalid bytes decode to RuneError in range; drop them (a real
-			// U+FFFD in an id is not worth preserving at the cost of blanks).
-			continue
-		}
-		size := utf8.RuneLen(r)
-		if size > remaining {
+	for index := 0; index < len(value); {
+		r, size := utf8.DecodeRuneInString(value[index:])
+		if r == utf8.RuneError && size == 1 {
+			// A legitimate U+FFFD decodes with size 3; size 1 is an invalid
+			// byte. Mark it rather than drop it so two distinct ids cannot
+			// collapse to one value.
+			if remaining < 1 {
+				truncated = true
+				break
+			}
+			b.WriteByte('?')
+			remaining--
+		} else if size > remaining {
 			truncated = true
 			break
+		} else {
+			b.WriteString(value[index : index+size])
+			remaining -= size
 		}
-		b.WriteRune(r)
-		remaining -= size
+		index += size
 	}
 	if truncated {
 		return b.String() + "..."
@@ -180,6 +189,16 @@ func AnalyzeOpenAIToolHistory(body []byte) ToolHistoryAudit {
 			if toolCallsField.Type != gjson.Null && !toolCallsField.IsArray() {
 				malformed = true
 				break
+			}
+			// A single message can carry an unbounded number of calls; the
+			// message-count cap does not bound this walk. Count before
+			// materializing the array.
+			if toolCallsField.IsArray() {
+				if callCount := toolCallsField.Get("#").Int(); callCount > toolHistoryAuditToolCallLimit {
+					audit.MessageCount = len(items)
+					audit.Skipped = "too_many_tool_calls"
+					return audit
+				}
 			}
 			counts := map[string]int{}
 			ids := make([]string, 0, 4)

@@ -270,10 +270,52 @@ func TestTruncateAuditValueKeepsContentAfterInvalidBytes(t *testing.T) {
 	value := "\xff" + strings.Repeat("a", 200)
 	got := truncateAuditValue(value)
 	require.True(t, utf8.ValidString(got))
-	require.True(t, strings.HasPrefix(got, "aaa"))
+	require.True(t, strings.HasPrefix(got, "?aa"))
 	require.True(t, strings.HasSuffix(got, "..."))
 	require.LessOrEqual(t, len(got), toolHistoryAuditValueCap+len("..."))
 
-	// 短值里的非法字节被清理，但不加省略号。
-	require.Equal(t, "ab", truncateAuditValue("a\xffb"))
+	// 非法字节以 "?" 占位，避免拼接后的值与真实 id 混淆；短值不加省略号。
+	require.Equal(t, "a?b", truncateAuditValue("a\xffb"))
+
+	// 合法的 U+FFFD 不是非法字节，必须原样保留。
+	fffd := strings.Repeat("a", 10) + "\uFFFD" + strings.Repeat("b", 200)
+	got = truncateAuditValue(fffd)
+	require.Contains(t, got, "\uFFFD")
+	require.True(t, utf8.ValidString(got))
+}
+
+// 单条 assistant 消息可以携带海量 tool_calls，绕过消息条数上限。遍历前
+// 必须同样计数：超限只落跳过原因，不逐条物化。
+func TestAnalyzeOpenAIToolHistorySkipsTooManyToolCalls(t *testing.T) {
+	count := toolHistoryAuditToolCallLimit + 1
+	calls := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		calls = append(calls, `{"id":"call_`+itoa(i)+`","type":"function","function":{"name":"f","arguments":"{}"}}`)
+	}
+	body := []byte(`{"messages":[{"role":"assistant","content":"","tool_calls":[` +
+		strings.Join(calls, ",") + `]}]}`)
+
+	audit := AnalyzeOpenAIToolHistory(body)
+	require.Equal(t, "too_many_tool_calls", audit.Skipped)
+	require.True(t, audit.HasMessages)
+	require.Equal(t, 1, audit.MessageCount)
+	require.Empty(t, audit.AssistantCallIDs)
+	require.Empty(t, audit.RoleSequence)
+}
+
+// 恰好等于 tool_calls 上限的消息仍完整分析。
+func TestAnalyzeOpenAIToolHistoryAnalyzesAtToolCallLimit(t *testing.T) {
+	count := toolHistoryAuditToolCallLimit
+	calls := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		calls = append(calls, `{"id":"call_`+itoa(i)+`","type":"function","function":{"name":"f","arguments":"{}"}}`)
+	}
+	body := []byte(`{"messages":[{"role":"assistant","content":"","tool_calls":[` +
+		strings.Join(calls, ",") + `]}]}`)
+
+	audit := AnalyzeOpenAIToolHistory(body)
+	require.Empty(t, audit.Skipped)
+	require.Equal(t, 1, audit.MessageCount)
+	require.True(t, audit.AssistantCallIDsTruncated)
+	require.Len(t, audit.AssistantCallIDs, toolHistoryAuditListCap)
 }
