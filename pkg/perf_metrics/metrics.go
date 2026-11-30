@@ -26,28 +26,58 @@ func Init() {
 // pendingSamples 追踪已调度但尚未执行的性能样本。样本经 gopool 异步执行，
 // 进程关闭时已调度未执行的样本没有任何落盘机会；关闭流程用 WaitPending
 // 等待它们执行完后再 FlushAll。
-var pendingSamples sync.WaitGroup
+// 计数与"空闲通道"而不是 sync.WaitGroup：WaitGroup 的超时等待会在超时后
+// 留下挂起的 waiter，之后再次调度样本并等待会 panic
+// "sync: WaitGroup is reused before previous Wait has returned"；
+// 这里超时只放弃 select，不留任何注册状态。
+var (
+	pendingSamplesMu    sync.Mutex
+	pendingSamplesCount int
+	pendingSamplesIdle  = closedSampleChan()
+)
+
+func closedSampleChan() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}
 
 // BeginPendingSample 标记一个已调度的样本，返回的 release 必须在样本执行
 // 结束时调用（典型用法是 defer）。
 func BeginPendingSample() func() {
-	pendingSamples.Add(1)
-	return pendingSamples.Done
+	pendingSamplesMu.Lock()
+	if pendingSamplesCount == 0 {
+		pendingSamplesIdle = make(chan struct{})
+	}
+	pendingSamplesCount++
+	pendingSamplesMu.Unlock()
+	return endPendingSample
+}
+
+func endPendingSample() {
+	pendingSamplesMu.Lock()
+	pendingSamplesCount--
+	if pendingSamplesCount == 0 {
+		close(pendingSamplesIdle)
+	}
+	pendingSamplesMu.Unlock()
 }
 
 // WaitPending 等待已调度的样本全部执行完，最多等 timeout；返回是否已排空。
 func WaitPending(timeout time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		pendingSamples.Wait()
-		close(done)
-	}()
+	pendingSamplesMu.Lock()
+	if pendingSamplesCount == 0 {
+		pendingSamplesMu.Unlock()
+		return true
+	}
+	idle := pendingSamplesIdle
+	pendingSamplesMu.Unlock()
 	if timeout <= 0 {
-		<-done
+		<-idle
 		return true
 	}
 	select {
-	case <-done:
+	case <-idle:
 		return true
 	case <-time.After(timeout):
 		return false
