@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -25,7 +26,10 @@ import (
 
 func setupWalletGuardTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
+	// -count=N 会重跑同一函数：DSN 必须每轮唯一，否则上一轮共享内存库里
+	// 的用户行（username/aff_code 由 User 钩子生成，主键固定）会让本轮的
+	// Create 撞 UNIQUE，且在连接不关闭时 cache=shared 的数据跨轮存活。
+	dsn := fmt.Sprintf("file:%s_%d?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"), time.Now().UnixNano())
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		Logger: gormlogger.New(log.New(io.Discard, "", 0), gormlogger.Config{
 			LogLevel:                  gormlogger.Warn,
@@ -45,6 +49,9 @@ func setupWalletGuardTestDB(t *testing.T) *gorm.DB {
 		model.DB = previousDB
 		model.LOG_DB = previousLogDB
 		common.RedisEnabled = previousRedis
+		if sqlDB, closeErr := db.DB(); closeErr == nil {
+			_ = sqlDB.Close()
+		}
 	})
 	return db
 }

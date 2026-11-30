@@ -77,6 +77,10 @@ func truncate(t *testing.T) {
 		model.DB.Exec("DELETE FROM channels")
 		model.DB.Exec("DELETE FROM top_ups")
 		model.DB.Exec("DELETE FROM user_subscriptions")
+		// subscription_plans 必须一并清理：多个用例以固定 id 播种计划，
+		// TestMain 的 :memory: 库跨 -count 轮存活，漏删会让下一轮 Create
+		// 直接撞 PRIMARY KEY（1555）。
+		model.DB.Exec("DELETE FROM subscription_plans")
 		model.DB.Exec("DELETE FROM subscription_pre_consume_records")
 		model.DB.Exec("DELETE FROM quota_refund_records")
 	})
