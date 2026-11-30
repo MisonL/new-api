@@ -319,3 +319,46 @@ func TestAnalyzeOpenAIToolHistoryAnalyzesAtToolCallLimit(t *testing.T) {
 	require.True(t, audit.AssistantCallIDsTruncated)
 	require.Len(t, audit.AssistantCallIDs, toolHistoryAuditListCap)
 }
+
+// 单条上限可按消息重复：多条 assistant 各 1024 个调用在 4MiB 内仍可累积
+// 数万次遍历（实测约 20MB 分配）。总调用数必须有独立上限。
+func TestAnalyzeOpenAIToolHistorySkipsTooManyToolCallsInTotal(t *testing.T) {
+	call := `{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}`
+	joined := strings.TrimSuffix(strings.Repeat(call+",", toolHistoryAuditToolCallLimit), ",")
+	var b strings.Builder
+	b.WriteString(`{"messages":[`)
+	messages := toolHistoryAuditTotalToolCallLimit/toolHistoryAuditToolCallLimit + 1
+	for i := 0; i < messages; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`{"role":"assistant","content":"","tool_calls":[` + joined + `]}`)
+	}
+	b.WriteString(`]}`)
+
+	audit := AnalyzeOpenAIToolHistory([]byte(b.String()))
+	require.Equal(t, "too_many_tool_calls", audit.Skipped)
+	require.Equal(t, messages, audit.MessageCount)
+	require.Empty(t, audit.AssistantCallIDs)
+}
+
+// 恰好等于总调用上限仍完整分析。
+func TestAnalyzeOpenAIToolHistoryAnalyzesAtTotalToolCallLimit(t *testing.T) {
+	call := `{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}`
+	joined := strings.TrimSuffix(strings.Repeat(call+",", toolHistoryAuditToolCallLimit), ",")
+	var b strings.Builder
+	b.WriteString(`{"messages":[`)
+	messages := toolHistoryAuditTotalToolCallLimit / toolHistoryAuditToolCallLimit
+	for i := 0; i < messages; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`{"role":"assistant","content":"","tool_calls":[` + joined + `]}`)
+	}
+	b.WriteString(`]}`)
+
+	audit := AnalyzeOpenAIToolHistory([]byte(b.String()))
+	require.Empty(t, audit.Skipped)
+	require.Equal(t, messages, audit.MessageCount)
+	require.True(t, audit.AssistantCallIDsTruncated)
+}

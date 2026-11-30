@@ -31,8 +31,9 @@ type ToolHistoryAudit struct {
 	MessageCount int `json:"message_count"`
 
 	// Skipped names why the detailed walk did not run (body_too_large,
-	// too_many_messages). The audit is diagnostic only; on pathological bodies
-	// it degrades to counts instead of multiplying memory by the message count.
+	// too_many_messages, too_many_tool_calls). The audit is diagnostic only;
+	// on pathological bodies it degrades to counts instead of multiplying
+	// memory by the message or tool-call count.
 	Skipped string `json:"skipped,omitempty"`
 
 	// Capped list fields record how many entries the full body carried, so a
@@ -62,6 +63,10 @@ const (
 	toolHistoryAuditBodyLimit     = 4 << 20
 	toolHistoryAuditMessageLimit  = 2048
 	toolHistoryAuditToolCallLimit = 1024
+	// Per-message and total caps: a single message may carry up to
+	// toolHistoryAuditToolCallLimit calls, but the per-message cap alone can
+	// be repeated across messages, so the walk also stops at the total.
+	toolHistoryAuditTotalToolCallLimit = 4096
 )
 
 // toolHistoryAuditValueCap bounds each recorded role/id. Roles and ids are
@@ -167,6 +172,7 @@ func AnalyzeOpenAIToolHistory(body []byte) ToolHistoryAudit {
 
 	malformed := false
 	parsed := 0
+	totalCalls := 0
 	for i, item := range items {
 		if !item.IsObject() {
 			malformed = true
@@ -198,6 +204,12 @@ func AnalyzeOpenAIToolHistory(body []byte) ToolHistoryAudit {
 					audit.MessageCount = len(items)
 					audit.Skipped = "too_many_tool_calls"
 					return audit
+				} else if totalCalls+int(callCount) > toolHistoryAuditTotalToolCallLimit {
+					audit.MessageCount = len(items)
+					audit.Skipped = "too_many_tool_calls"
+					return audit
+				} else {
+					totalCalls += int(callCount)
 				}
 			}
 			counts := map[string]int{}

@@ -301,3 +301,32 @@ Codex 源码 worker 发现工作树有主审未提交的修复，改用 `git sho
   打包版本脚本退出 0。
 - 未覆盖：真实 `/v1` 中继、Redis 故障注入降级、default 主题实际加载、
   MySQL/PG 门控方言测试（本次未启用）、生产验收。生产仍为 `4527d7666`。
+
+## 10. 第四轮复核（2026-11-30）
+
+对象：最终 HEAD `80350576f` 与同版本容器（01:08Z 构建、09:12 重建）。
+四路：Claude 源码/运行态复核 + Codex 源码/运行态复核；主审另跑
+`relay/common`、`service`、`controller` 两轮（全绿）与 `i18n:coverage`
+（4279 键通过）。
+
+- **P1（Codex 源码复核发现，已修）：`tool_calls` 单条上限可跨消息累加**。
+  4MiB 内构造 55 条 assistant 各 1024 个调用（body 3.95MB）时 `Skipped`
+  为空，实测单次 `AnalyzeOpenAIToolHistory` 分配约 16MB（主审复现；
+  56 条 body 超限后由体积守卫兜底）。已补总调用数上限 4096：超限落
+  `skipped=too_many_tool_calls`，复测同输入 8MB（主体为 body 解析成本）。
+  新增两条用例（超总量跳过、恰在总量仍分析），反向验证去掉总量守卫后
+  用例断言失败变红。
+- **推翻（Claude 源码复核）：gjson `Get("#")` 计数可被畸形数组绕过**。
+  对 18 种畸形形态（裸 token、缺逗号、连续逗号、混合对象等）实测，
+  `Get("#")` 与 `Array()` 长度全部一致——`Array()` 与计数走同一解析，
+  不会物化被跳过的 token；该断言不成立。
+- 运行态（Claude + Codex）：P0/P1/P2 均无新发现。版本 hash 与 HEAD
+  一致、`-dirty` 仅他人未跟踪文件、healthy 零重启无 OOM、迁移 completed、
+  401/404/SPA 语义正确（含 `--path-as-is` 与路径变体探针）、PG 五表与
+  47 个索引抽样正常、Redis 认证后 PONG、RSS 正常回落、端口仅 127.0.0.1、
+  日志轮转配置正确；与上一轮日志逐份对比无新异常。
+- 其余 P2 记录：截断值实际上限为 131 字节（128 + "..."）、非法字节占用
+  截断预算（均为已测试语义）；`pkg/perf_metrics.WaitPending` 的
+  WaitGroup 同模式既有隐患（仅进程收尾调用，未改）。
+- 边界：未覆盖真实 `/v1` 中继、写接口、Redis 故障注入、MySQL/PG 方言
+  门控、长期内存趋势、生产验收。生产仍为 `4527d7666`。
