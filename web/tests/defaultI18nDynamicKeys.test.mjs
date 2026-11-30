@@ -240,6 +240,25 @@ test("字符串字面量里的 /* 不开启块注释，其后调用照常收集"
   ]);
 });
 
+test("JSX 文本的撇号不把后续字符串的 /* 误判为块注释", () => {
+  // 英文撇号（Don't）若被当成单引号串开头，会与后面真实字符串的引号
+  // 错位配对，使字符串里的 /* 被当成注释开头吞到文件尾，丢掉真实调用。
+  const files = [
+    {
+      rel: "fixture.tsx",
+      text: [
+        "const tip = <p>Don't use {'a/*b'} here</p>",
+        "const k = t('Key after jsx apostrophe')",
+        "const c = { labelKey: 'Label after jsx apostrophe' }",
+      ].join("\n"),
+    },
+  ];
+  assert.deepEqual(usageKeys(files), [
+    "Key after jsx apostrophe",
+    "Label after jsx apostrophe",
+  ]);
+});
+
 test("引号串里的转义与撇号不会越过本行吞掉后续代码", () => {
   const files = [
     {

@@ -118,6 +118,11 @@ function collectMessageTableValues(text, fileRel, out) {
 // 剥离必须字符串感知：字符串里的 "/*"（如 accept.includes('image/*')）
 // 不是注释开头，否则会一路吞到下一个 "*/" 甚至文件尾。
 // 单双引号串不能跨行，遇换行即退出引号态，避免 JSX 文本里的撇号扩散。
+// 英文撇号（JSX 文本 Don't、it's）不是引号开头。仅凭 `'` 进入单引号态会与
+// 后续真实字符串的引号错位配对，让字符串里的 "/*" 变成注释开头吞到文件尾。
+// 判定：撇号前一个字符是标识符字符（字母/数字/下划线/$）时按撇号处理。
+const IDENT_CHAR = /[\p{L}\p{N}_$]/u;
+
 function stripBlockComments(text) {
   let out = "";
   let index = 0;
@@ -133,6 +138,11 @@ function stripBlockComments(text) {
       if (ch === quote || (ch === "\n" && quote !== "`")) {
         quote = null;
       }
+      out += ch;
+      index += 1;
+      continue;
+    }
+    if (ch === "'" && out.length > 0 && IDENT_CHAR.test(out[out.length - 1])) {
       out += ch;
       index += 1;
       continue;
