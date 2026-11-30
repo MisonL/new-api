@@ -107,7 +107,18 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    command: ["redis-server", "--requirepass", "${DEV_REDIS_PASSWORD:?set DEV_REDIS_PASSWORD}"]
+    # maxmemory 必须低于上面的容器内存上限：没有它时 Redis 会一路涨到 cgroup
+    # 上限被内核 OOM 杀掉，缓存、限流计数、OAuth handoff 状态瞬间全丢且伴随
+    # 重启窗口。策略显式取 noeviction（默认值也写明）：写满时返回 OOM 错误让
+    # 调用方显式失败，而不是悄悄逐出 handoff/限流键造成静默行为漂移。
+    command:
+      - redis-server
+      - --requirepass
+      - "${DEV_REDIS_PASSWORD:?set DEV_REDIS_PASSWORD}"
+      - --maxmemory
+      - 384mb
+      - --maxmemory-policy
+      - noeviction
     environment:
       REDIS_PASSWORD: ${DEV_REDIS_PASSWORD:?set DEV_REDIS_PASSWORD}
     ports:
