@@ -373,3 +373,50 @@ Codex 源码 worker 发现工作树有主审未提交的修复，改用 `git sho
 
 验证：`common`、`relay`、`controller` 全量通过。该问题为既有潜伏缺陷
 （adaptor 删除时未同步清理映射），不是本轮任何提交引入。
+
+## 13. 优化收尾（2026-11-30 晚）
+
+按"能优化的都优化好"收拢五处可验证的小缺陷，每项均为先复现、再修复、
+后反向验证：
+
+- **`7f45096fa` perf_metrics 等待原语复用 panic（既有缺陷）**：
+  `WaitPending` 在 goroutine 里调 `sync.WaitGroup.Wait`，超时返回后 waiter
+  仍挂着，之后再次调度样本并等待会 panic
+  `sync: WaitGroup is reused before previous Wait has returned`（旧实现
+  `-count=3` 内复现）。改为与 `service/billing_session.go` 一致的计数+
+  空闲通道：超时只放弃 select，不留注册状态。新增
+  `TestWaitPendingIsReusableAfterTimeout`（超时后 200 轮复用），旧实现下
+  该用例以 panic 变红，新实现全绿；`-count=5` 目标用例与整包通过。
+- **`3b3983672` i18n 扫描器 JSX 撇号边界**：`Don't` 的撇号被当成单引号串
+  开头，与同行业余真实字符串的引号错位配对后，字符串里的 `/*` 被当成
+  块注释开头吞到文件尾，丢掉后续 `t()` 调用（夹具
+  `Don't use {'a/*b'}` 复现为 0 键）。改为撇号前一字符是标识符字符
+  （字母/数字/`_`/`$`）时按撇号处理。928 个源文件旧/新扫描器对拍：
+  literalT 4279、labelKey 65、MESSAGES 表值 80 三项 0 差异；
+  `i18n:coverage` 通过；`web/tests` 该文件 14/14 绿。
+- **`4f75db28c` 清理失效 eslint-disable**：lint 自身报告
+  `model-mapping-editor.tsx:47` 与 `checkin-calendar-card.tsx:63`（配对
+  enable 一并删除）未抑制任何问题；删除后 default lint 22 → 20 warning、
+  0 error。剩余 20 条均为 `react-hooks/set-state-in-effect`，修复涉及组件
+  重构，维持既有"单独任务"口径。
+- **`4040957e5` 隔离环境 Redis 内存上限**：redis 原先只有 512m 容器限额、
+  无 maxmemory，涨到 cgroup 上限会被内核 OOM 杀掉，缓存/限流计数/
+  OAuth handoff 状态瞬间全丢。改为 `--maxmemory 384mb`
+  且策略显式 `noeviction`（写满返回 OOM 错误显式失败，不静默逐出状态键）。
+  重建 redis 容器后 `CONFIG GET`：`402653184` / `noeviction`，
+  healthy；应用 `/api/status` 200。
+- **`145417890` flush_all 测试跨轮残留（既有缺陷）**：具名内存库
+  `file:perf_metrics_flush_all?mode=memory&cache=shared` 共享缓存跨
+  `-count` 轮存活且连接未关闭，上一轮落盘行使下一轮"定时路径不得提前落
+  当前桶"断言读到残留，`-count=2` 起必失败（旧实现同样失败，非本轮引入）。
+  改为每轮独立 DSN 并在清理时关闭连接；`-count=5` 目标用例与 `-count=3`
+  整包通过。
+
+收尾验证：`go build ./...` + `go vet`（perf_metrics/service/controller）
+通过；最小测试集 `go test ./controller ./model ./relay/common ./relay/helper
+./service` 五包全 ok（21.8s / 15.6s / 0.1s / 23.4s / 23.5s）；classic
+`test:node` 181/181；隔离镜像按 HEAD 重建
+（`145417890fae63...-dirty`，dirty 仅来自他人未跟踪的
+`setting/sensitive_test.go`），应用容器重建后 `--build-info` 一致、
+迁移 1.59s 完成、零重启、healthy、`/api/status` 200。生产容器未触碰，
+dev 领先 origin/dev 355 且未推送。
