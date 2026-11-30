@@ -330,3 +330,26 @@ Codex 源码 worker 发现工作树有主审未提交的修复，改用 `git sho
   WaitGroup 同模式既有隐患（仅进程收尾调用，未改）。
 - 边界：未覆盖真实 `/v1` 中继、写接口、Redis 故障注入、MySQL/PG 方言
   门控、长期内存趋势、生产验收。生产仍为 `4527d7666`。
+
+## 11. 第五轮审查（2026-11-30 中午）
+
+触发：升级开发服务（远端无新提交、本地不落后 348）后按要求做全维度全场景审查。
+方法：Codex 运行态 worker、Codex 源码 worker（首次会话工具失效空转，已停并
+重派；重派后完成）、Claude 构建测试矩阵；主审补跑运行态未覆盖项。对象冻结
+`763b0fe3b`。
+
+- 结论：P0/P1/P2 均未发现。源码 worker 实跑 `go test ./relay/common ./service
+  ./controller`、`-race` 目标用例与 i18n 测试全部通过，核对审计各上限
+  （4MiB/2048/1024/4096/非法字节/U+FFFD）与 pendingRefund 计数+idle 通道。
+- 构建矩阵 9 项全绿：`go build ./...`（91 包）、`go vet ./...` 零告警、
+  `go test ./...` 91 包 0 FAIL（controller 57.8s 一次通过）、`mod tidy -diff`
+  无差异、default lint 0 error/22 warning、i18n 4279 键、typecheck 通过、
+  classic 180/180、`-race` 退款用例 4 次 PASS。全仓测试耗时 32 分钟系机器负载
+  （load 峰值 270、多会话并行），非代码问题。
+- 运行态：healthy 零重启、迁移完成、`/api/status` 200、`/api/healthz` ok、
+  401/404/SPA 正确；主审补跑 PG 计数（channels 22/users 10/tokens 17/
+  options 48/logs 413273）与 Redis 认证 PING（PONG、dbsize 2），无数据损坏
+  迹象。重建时 Docker Desktop 对旧容器报 "did not receive an exit event"，
+  旧容器 SIGKILL 退出、临时容器卡在 Created，主审删除临时容器并重新 start，
+  现无残留容器，属本机 Docker 运行时事件，非应用缺陷。
+- 未覆盖：真实 `/v1` 中继、写接口、MySQL/PG 方言门控、真实多库、生产验收。
