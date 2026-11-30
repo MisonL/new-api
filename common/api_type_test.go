@@ -34,7 +34,6 @@ func TestChannelType2APITypeCoversEveryRegisteredChannelType(t *testing.T) {
 		constant.ChannelTypeZhipu:          constant.APITypeZhipu,
 		constant.ChannelTypeAli:            constant.APITypeAli,
 		constant.ChannelTypeXunfei:         constant.APITypeXunfei,
-		constant.ChannelTypeAIProxyLibrary: constant.APITypeAIProxyLibrary,
 		constant.ChannelTypeTencent:        constant.APITypeTencent,
 		constant.ChannelTypeGemini:         constant.APITypeGemini,
 		constant.ChannelTypeZhipu_v4:       constant.APITypeZhipuV4,
@@ -69,9 +68,12 @@ func TestChannelType2APITypeCoversEveryRegisteredChannelType(t *testing.T) {
 	}
 	// Task and Midjourney platforms are valid channel types with no chat relay
 	// protocol: they are dispatched through GetTaskAdaptor or the Midjourney
-	// proxy. They must report ok=false rather than being treated as OpenAI.
+	// proxy. AIProxyLibrary likewise has no adaptor any more (the aiproxy
+	// package was removed; even controller/model.go skips it explicitly).
+	// All must report ok=false rather than being treated as OpenAI.
 	unregistered := map[int]bool{
 		constant.ChannelTypeUnknown:        true,
+		constant.ChannelTypeAIProxyLibrary: true,
 		constant.ChannelTypeMidjourney:     true,
 		constant.ChannelTypeMidjourneyPlus: true,
 		constant.ChannelTypeSunoAPI:        true,
@@ -82,7 +84,7 @@ func TestChannelType2APITypeCoversEveryRegisteredChannelType(t *testing.T) {
 	}
 
 	require.Len(t, constant.ChannelTypeNames, 55, "update this table when a channel type is added")
-	require.Len(t, expected, 47)
+	require.Len(t, expected, 46)
 
 	for channelType := range constant.ChannelTypeNames {
 		want, mapped := expected[channelType]

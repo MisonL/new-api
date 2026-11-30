@@ -33,3 +33,18 @@ func TestGetAdaptorRejectsChannelTypesWithoutRelayProtocol(t *testing.T) {
 		require.Nil(t, GetAdaptor(apiType), "channel type %d must not obtain an adaptor", channelType)
 	}
 }
+
+// TestEveryMappedAPITypeHasAdaptor：凡声明了中继协议的渠道类型，其 APIType
+// 必须有 adaptor。映射存在而 adaptor case 被删除（如 AIProxyLibrary）会让该
+// 渠道类型变成死类型，所有中继请求都以 invalid api type 失败。
+func TestEveryMappedAPITypeHasAdaptor(t *testing.T) {
+	for channelType := range constant.ChannelTypeNames {
+		apiType, ok := common.ChannelType2APIType(channelType)
+		if !ok {
+			continue
+		}
+		require.NotNil(t, GetAdaptor(apiType),
+			"channel type %d (%s) maps to api type %d without an adaptor",
+			channelType, constant.GetChannelTypeName(channelType), apiType)
+	}
+}

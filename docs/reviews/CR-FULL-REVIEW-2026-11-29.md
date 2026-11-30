@@ -353,3 +353,23 @@ Codex 源码 worker 发现工作树有主审未提交的修复，改用 `git sho
   旧容器 SIGKILL 退出、临时容器卡在 Created，主审删除临时容器并重新 start，
   现无残留容器，属本机 Docker 运行时事件，非应用缺陷。
 - 未覆盖：真实 `/v1` 中继、写接口、MySQL/PG 方言门控、真实多库、生产验收。
+
+## 12. 第五轮补充发现（2026-11-30）
+
+原第一轮源码 worker 在停止后补交报告，提出 P1：`ChannelTypeAIProxyLibrary
+(21)` 映射到 `APITypeAIProxyLibrary (7)` 并返回 ok=true，但
+`relay/relay_adaptor.go` 的 `GetAdaptor` 已无该分支（aiproxy 包早已删除），
+任何 type=21 渠道的文本中继都会以 `invalid api type: 7` + SkipRetry 失败；
+`controller/model.go` 本身已显式跳过该类型。
+
+主审复核成立（映射与 adaptor 分支的代码事实 + `relay_info.go:461` 忽略 ok
+直接把 7 交给 handler）。修复采用 F4 的 fail-closed 口径：从
+`ChannelType2APIType` 删除该映射，type 21 与其他无中继协议的类型一样返回
+(-1, false)。覆盖测试由"47 个映射"改为"46 个映射 + 9 个显式不登记"；
+另加结构守卫 `TestEveryMappedAPITypeHasAdaptor`：凡映射成功的 APIType 必须
+有 adaptor，防同类"映射在、adaptor 没了"的缺口再现。两处均反向验证：
+恢复旧映射后两条用例分别以"has no chat relay protocol"与"maps to api type
+7 without an adaptor"失败。
+
+验证：`common`、`relay`、`controller` 全量通过。该问题为既有潜伏缺陷
+（adaptor 删除时未同步清理映射），不是本轮任何提交引入。
