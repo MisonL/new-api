@@ -1,6 +1,7 @@
 package perfmetrics
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +19,11 @@ func TestFlushAllPersistsCurrentBucket(t *testing.T) {
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousSQLite := common.UsingSQLite
 	common.UsingSQLite = true
-	db, err := gorm.Open(sqlite.Open("file:perf_metrics_flush_all?mode=memory&cache=shared"), &gorm.Config{})
+	// 每个用例实例用独立 DSN 并在清理时关闭连接：共享缓存的具名内存库
+	// 会跨 -count 轮次存活，上一轮落盘的行会让本轮"定时路径不提前落盘"
+	// 的断言读到残留数据。
+	dsn := fmt.Sprintf("file:perf_metrics_flush_all_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	model.DB = db
 	model.LOG_DB = db
@@ -26,6 +31,9 @@ func TestFlushAllPersistsCurrentBucket(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
 	hotBuckets = &sync.Map{}
 	t.Cleanup(func() {
+		if sqlDB, closeErr := db.DB(); closeErr == nil {
+			_ = sqlDB.Close()
+		}
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.UsingSQLite = previousSQLite
 		hotBuckets = &sync.Map{}
