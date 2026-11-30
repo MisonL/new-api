@@ -44,7 +44,6 @@ export function ModelMappingEditor({
       return
     }
     lastEmittedRef.current = null
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setJsonValue(value)
     setRows((current) => parseModelMappingRows(value) ?? current)
   }, [value])
