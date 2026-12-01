@@ -532,3 +532,36 @@ dev 领先 origin/dev 355 且未推送。
 - 新增管理员 `agent-test-admin`（id 79，root）与令牌 `agent-test-token`
   （id 146，无限额度），供后续复测；生产启用 15 渠道已入 dev；
   旧 22 渠道 status=2；补齐 4 个模型倍率。生产容器未触碰。
+
+## 16. 优化收尾：Agent 实测暴露的剩余问题（2026-12-01）
+
+按"全部优化好"清理第 15 节遗留的两类问题：
+
+- **`7613acdfe` tiered_expr 对 opaque 回放的全量拒绝过宽**：原守卫对任何
+  带 `encrypted_content` 的 Responses 回放都拒绝表达式计费，使所有配置
+  `tiered_expr` 的模型在 Codex 等 Agent 的工具轮中不可用。实际上只有
+  `param(path)` 读请求体；`p/c/cr` 等 token 变量与 `header()` 在回放下
+  都可得，结算复用预扣时冻结的 `RequestInput`。新增
+  `billingexpr.UsesRequestParam`（AST 检测 `param()` 调用），守卫改为仅当
+  表达式调用 `param()` 时拒绝；opaque 回放不再读取请求体。错误文案同步
+  为 "tiered expression billing using param() is unsupported..."。
+  `UsesRequestParam` 五例、守卫四例（含"非 param 表达式放行回放"）；
+  `pkg/billingexpr`/`relay/helper`/`service` 三包回归全绿。
+- **4 个渠道的完整设置恢复**：第 15 节中因新版 Header Profile 校验回落
+  最小载荷的 dev 渠道 235/238/239/247（对应 prod 114/171/180/225），
+  已用 SQL 恢复生产完整 `settings`，并按校验规则补无条件
+  `param_override.pass_headers`（9 个头，含 session/thread/x-codex-*），
+  未触碰 key。
+- **Codex 多轮端到端通过**：修复后 Codex 0.172.0 用 `gpt-5.6-sol`
+  （tiered_expr）钉到 #238（shenwenai.com-136，仅 pass_headers、
+  无 prune_objects/strip_codex_encrypted_context）跑完整工具闭环，
+  写出 `FULL_OK` 并回复 DONE，零 400/503。
+- **渠道级约束（配置，不是缺陷）**：并非所有生产渠道都支持 opaque
+  回放——#235/#239 的 `param_override.prune_objects` 会改写请求体，
+  #247 的 `strip_codex_encrypted_context=true` 会剥离加密推理；
+  这些设置与生产一致，选择 #238 这类纯 pass_headers 渠道即可。
+  路由侧的"动态头缺失"判定也符合设计：回放轮若不带 Codex 头必须
+  报 `x-codex-*`，不能伪造客户端身份。
+
+验证：`go build ./...`、vet、三包回归通过；镜像按 HEAD 重建
+（`7613acdfe-dirty`），容器 healthy、零重启、`/api/status` 200。
