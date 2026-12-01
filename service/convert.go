@@ -1664,7 +1664,13 @@ func GeminiToOpenAIRequest(geminiRequest *dto.GeminiChatRequest, info *relaycomm
 
 	// gemini system instructions
 	if geminiRequest.SystemInstructions != nil {
-		if geminiRequest.SystemInstructions.Role != "" && geminiRequest.SystemInstructions.Role != "system" {
+		// Gemini API 接受 systemInstruction 的 role 为空或 "user"（Google 官方
+		// SDK 发送 "user"，语义上该字段就是系统指令）；只有 "model" 角色与此
+		// 语义矛盾。此前仅放行空/"system"，role="user" 会让 gemini-cli 的每个
+		// 请求都 500 convert_request_failed。
+		switch geminiRequest.SystemInstructions.Role {
+		case "", "system", "user":
+		default:
 			return nil, fmt.Errorf("Gemini systemInstruction role %q is not supported", geminiRequest.SystemInstructions.Role)
 		}
 		systemParts := make([]dto.MediaContent, 0, len(geminiRequest.SystemInstructions.Parts))

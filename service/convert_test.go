@@ -497,3 +497,24 @@ func TestResponseOpenAI2GeminiRejectsMalformedToolArguments(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "arguments must be a JSON object")
 }
+
+// gemini-cli（Google 官方 SDK）发送的 systemInstruction 带 role "user"；
+// Google Gemini API 接受该形态。网关转换器此前只放行空或 "system"，
+// role="user" 直接 500 convert_request_failed，导致 gemini-cli 整条链不可用。
+func TestGeminiToOpenAIRequestAcceptsSystemInstructionRoleUser(t *testing.T) {
+	request := &dto.GeminiChatRequest{
+		SystemInstructions: &dto.GeminiChatContent{
+			Role:  "user",
+			Parts: []dto.GeminiPart{{Text: "You are a test agent."}},
+		},
+		Contents: []dto.GeminiChatContent{
+			{Role: "user", Parts: []dto.GeminiPart{{Text: "hi"}}},
+		},
+	}
+	result, err := GeminiToOpenAIRequest(request, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-5.6-luna"}})
+	require.NoError(t, err, "systemInstruction role user must be accepted like the Gemini API does")
+	require.Len(t, result.Messages, 2)
+	require.Equal(t, "system", result.Messages[0].Role)
+	require.Equal(t, "You are a test agent.", result.Messages[0].StringContent())
+	require.Equal(t, "user", result.Messages[1].Role)
+}
