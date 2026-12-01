@@ -451,3 +451,14 @@ dev 领先 origin/dev 355 且未推送。
 终局验证：`go test ./... -count=2` 退出码 0，69 个包全部 ok、零 FAIL
 （`/tmp/full_count2_final2.log`）。该批改动全部为测试文件，不改变运行时
 行为。
+
+补充（同日）：`-shuffle` 又暴露两处 model 包的顺序依赖——
+`CacheQuotaData` 是进程级全局缓存，`RecordConsumeLog` 等日志路径会把桶
+写进去，`TestSaveQuotaDataCacheKeepsFailedEntries` 与
+`...RetriesFailedBatchOnce` 的"待重试计数"断言因此随测试顺序漂移
+（期望 2/1，实际 3/2）。四个相关用例在播种前显式
+`resetQuotaDataFlushState()`（`b75f31919`），断言不再依赖顺序。
+
+追加验证：受影响五包（service/model/router/middleware/pkg/perf_metrics）
+`-shuffle=11` 与 `-shuffle=22` 各一轮全部 ok；model 包另以
+`-shuffle=1/42/20261201/7 × -count=2` 四个种子两轮全绿。
