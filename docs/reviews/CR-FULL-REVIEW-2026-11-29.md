@@ -644,3 +644,40 @@ dev 领先 origin/dev 355 且未推送。
 验证：`go build ./...`、vet、controller/model/relay/common/relay/helper/service
 最小回归全绿；镜像按 `f58759655` 重建，容器 healthy、`/api/status` 200；
 重建后 Claude Code 带 system 角色的首个请求直接 200（不再 400）。
+
+## 18. Agent 实测第三轮（2026-12-02）
+
+按用户要求再次重跑"拷贝生产启用渠道 + 主流 Agent 实测"。
+
+### 18.1 渠道同步
+
+- 生产启用集与 12-01 晚相同（11 个渠道，priority 未变）。按名称重新同步：
+  11 个开发副本整列覆盖（key 长度与生产逐一一致），Codex Profile 渠道
+  （235/238/245/248/250）补无条件 pass_headers。
+- 同步脚本按"不在生产启用集"处理，禁用了 Gemini 验证渠道 243；随后按
+  仅 `gemini-*` 模型开放路由权重的方式重新启用（非 gemini 权重 0），
+  与 17.2 节的脚手架一致。
+- 全部启用渠道的 ability 按自身 priority 重建
+  `route_priority/route_weight_bps`，并用 `POST /api/channel/fix`
+  立即刷新内存缓存。
+
+### 18.2 工具实测（全部通过）
+
+- Claude Code 2.1.333：`/v1/messages` 流式，Bash+Write+Read 多轮工具闭环，
+  `count_tokens` 200；带 `messages[].role=system` 的首个请求直接成功，
+  无任何转换错误（`f58759655` 修复持续有效）。
+- Codex 0.172.0：`/v1/responses` gpt-5.6-sol（#238）完整工具闭环，零错误。
+- opencode 1.19.6 / qwen-code 0.29.1 / aider 0.86.2：OpenAI chat 编辑闭环
+  全部通过（deepseek-v4.1-flash，#253）。
+- gemini-cli 0.71.1：原生 `generateContent` 流式工具闭环通过
+  （gemini-3.7-flash，#243）。上游模型仍偶发工具参数不全
+  （write_file 缺 file_path、update_topic 缺 strategic_intent）后自动重试
+  成功；抓包与代码核对确认转换器完整透传 functionDeclarations.parameters，
+  属上游模型行为，非网关缺陷。
+- 冒烟：OpenAI/Anthropic/Gemini 三协议各 200；`/v1/models` 137 个模型；
+  本轮 type=5 错误日志为 0，中继响应全部 200。
+
+### 18.3 结论
+
+本轮未发现新的网关缺陷，12-01 的两项修复（Claude system 角色、Gemini
+两个转换缺陷）均持续有效；剩余问题均为上游侧可用性/额度（见 17.5）。
