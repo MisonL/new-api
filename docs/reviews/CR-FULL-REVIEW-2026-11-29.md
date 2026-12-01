@@ -420,3 +420,34 @@ Codex 源码 worker 发现工作树有主审未提交的修复，改用 `git sho
 `setting/sensitive_test.go`），应用容器重建后 `--build-info` 一致、
 迁移 1.59s 完成、零重启、healthy、`/api/status` 200。生产容器未触碰，
 dev 领先 origin/dev 355 且未推送。
+
+## 14. 跨轮测试泄漏清扫（2026-12-01）
+
+以 `go test ./... -count=2`（完整输出落盘，避免 tail 截断）对
+`1986fc589` 做跨轮验证，依次暴露五处既有测试隔离缺陷。每处均先以
+`-count=2` 隔离复现断言失败，修复后再跑目标用例 `-count=5` 与整包多轮：
+
+- **`b05813292` service 两处**：`setupWalletGuardTestDB` 用 `t.Name()`
+  派生具名共享内存库且从不关连接，第二轮 AutoMigrate 后固定用户名/
+  `aff_code` 的用户行仍在，Create 撞 `users.aff_code` UNIQUE（三个
+  wallet 用例必失败）；`TestMain` 的 `:memory:` 单库跨轮存活而
+  `truncate` 清理清单漏了 `subscription_plans`，两个以固定 id 播种计划
+  的用例第二轮撞 PRIMARY KEY (1555)。分别改为每轮纳秒唯一 DSN + 关连接、
+  补 `DELETE FROM subscription_plans`。service 整包 `-count=3` 通过。
+- **`c549b0f2c` model**：`list_users_filter_test` 固定 DSN 且不关连接，
+  固定主键的播种用户第二轮撞 `users.id` UNIQUE。改为每轮唯一 DSN +
+  关连接；model 整包 `-count=3` 通过。其余 `t.Name()` 派生 DSN 的 model
+  用例只建表/查询、不插固定主键行，整包多轮实证无残留。
+- **`cbbc7e3d9` middleware/router 限流单例**：内存限流器是进程级单例。
+  `TestMemoryModelRateLimitCountsOnlySuccesses`（成功配额 2、窗口 1 分钟）
+  第二轮起首个请求即 429；`TestChannelNpmVersionOptionRoutesUseAdminAuth
+  AndCriticalRateLimit`（关键限流 1 次/1 小时、键为 `CT`+ClientIP）第二轮
+  首个请求 429。middleware 用例按同包既有做法换入新的
+  `InMemoryRateLimiter` 实例；router 用例无法触及 middleware 私有单例，
+  改为每次调用递增的包级原子计数器生成不同 ClientIP 第三段。注意：
+  macOS 上 `time.Now().UnixNano()%250` 实测恒为 1（低比特被时钟粒度
+  固定），时间不能当熵源，第一版修复因此仍失败，已改为原子计数。
+
+终局验证：`go test ./... -count=2` 退出码 0，69 个包全部 ok、零 FAIL
+（`/tmp/full_count2_final2.log`）。该批改动全部为测试文件，不改变运行时
+行为。
