@@ -390,6 +390,44 @@ func TestGeminiToOpenAIRequestRejectsMalformedTools(t *testing.T) {
 	require.Contains(t, err.Error(), "functionDeclarations")
 }
 
+func TestClaudeToOpenAIRequestAcceptsSystemRoleInsideMessages(t *testing.T) {
+	environmentText := "# Environment\nYou have been invoked in the following environment"
+	request := dto.ClaudeRequest{
+		Model: "gpt-5.6-luna",
+		System: []dto.ClaudeMediaMessage{{
+			Type: "text", Text: common.GetPointer("top-level system"),
+		}},
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "hello"},
+			{Role: "system", Content: []dto.ClaudeMediaMessage{{
+				Type: "text", Text: common.GetPointer(environmentText),
+			}}},
+		},
+	}
+
+	converted, err := ClaudeToOpenAIRequest(request, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-5.6-luna"}})
+	require.NoError(t, err)
+	require.Len(t, converted.Messages, 3)
+	require.Equal(t, "system", converted.Messages[0].Role)
+	require.Equal(t, "user", converted.Messages[1].Role)
+	require.Equal(t, "system", converted.Messages[2].Role)
+	require.Equal(t, environmentText, converted.Messages[2].StringContent())
+}
+
+func TestClaudeToOpenAIRequestRejectsUnknownRoleInsideMessages(t *testing.T) {
+	request := dto.ClaudeRequest{
+		Model: "gpt-5.6-luna",
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "hello"},
+			{Role: "tool", Content: "result"},
+		},
+	}
+
+	_, err := ClaudeToOpenAIRequest(request, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-5.6-luna"}})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `role "tool" is not supported`)
+}
+
 func TestClaudeToOpenAIRequestNormalizesNilToolInputToObject(t *testing.T) {
 	request := dto.ClaudeRequest{
 		Model: "gpt-5.6-luna",

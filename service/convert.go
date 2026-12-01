@@ -200,6 +200,30 @@ func ClaudeToOpenAIRequest(claudeRequest dto.ClaudeRequest, info *relaycommon.Re
 		}
 	}
 	for messageIndex, claudeMessage := range claudeRequest.Messages {
+		if claudeMessage.Role == "system" {
+			// Anthropic-compatible clients such as Claude Code embed system
+			// reminders inside the messages array. OpenAI Chat Completions
+			// accepts system messages in place, so keep their content and order.
+			systemMessage := dto.Message{Role: "system"}
+			if claudeMessage.IsStringContent() {
+				systemMessage.SetStringContent(claudeMessage.GetStringContent())
+			} else {
+				contents, err := claudeMessage.ParseContent()
+				if err != nil {
+					return nil, err
+				}
+				var systemBuilder strings.Builder
+				for contentIndex, mediaMsg := range contents {
+					if mediaMsg.Type != "" && mediaMsg.Type != "text" && mediaMsg.Type != "input_text" {
+						return nil, fmt.Errorf("Claude messages[%d].content[%d] type %q cannot be represented in an OpenAI Chat Completions system message", messageIndex, contentIndex, mediaMsg.Type)
+					}
+					systemBuilder.WriteString(mediaMsg.GetText())
+				}
+				systemMessage.SetStringContent(systemBuilder.String())
+			}
+			openAIMessages = append(openAIMessages, systemMessage)
+			continue
+		}
 		if claudeMessage.Role != "user" && claudeMessage.Role != "assistant" {
 			return nil, fmt.Errorf("Claude messages[%d] role %q is not supported", messageIndex, claudeMessage.Role)
 		}
