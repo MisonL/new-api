@@ -17,6 +17,13 @@ import (
 func TestMemoryModelRateLimitCountsOnlySuccesses(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	// inMemoryRateLimiter 是进程级单例：-count 复跑时上一轮记录的成功
+	// 次数仍在窗口内，第二轮首个请求会直接 429。换入新实例从零计数
+	// （同包其它限流用例的既有做法）。
+	previousLimiter := inMemoryRateLimiter
+	inMemoryRateLimiter = &common.InMemoryRateLimiter{}
+	t.Cleanup(func() { inMemoryRateLimiter = previousLimiter })
+
 	originalEnabled := setting.ModelRequestRateLimitEnabled
 	originalDuration := setting.ModelRequestRateLimitDurationMinutes
 	originalCount := setting.ModelRequestRateLimitCount

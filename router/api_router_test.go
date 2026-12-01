@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,9 +39,21 @@ type channelHealthRuntimeRouteResponse struct {
 	Data    dto.ChannelHealthRuntimeStatus `json:"data"`
 }
 
+// npmVersionRouteRunSeq 让每次用例调用（含 -count 复跑）拿到不同的 ClientIP
+// 第三段，避免进程级限流单例里的上一轮计数把本轮首个请求打成 429。
+var npmVersionRouteRunSeq atomic.Int64
+
 func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testing.T) {
 	engine, user, commonUser := setupNpmVersionAPIRouterTest(t)
 	cookies := loginNpmVersionAPIRouterTestUser(t, engine, user.Id)
+
+	// 关键限流器是进程级内存单例、窗口 1 小时：-count 复跑时同一 ClientIP
+	// 的计数仍在，第二轮首个请求会直接 429。每轮换一个第三段地址，从零
+	// 计数；macOS 上 UnixNano 低比特被时钟粒度固定，不能用时间做熵。
+	ipThird := int(npmVersionRouteRunSeq.Add(1)%250) + 1
+	clientAddr := func(host, port int) string {
+		return fmt.Sprintf("198.18.%d.%d:%d", ipThird, host, port)
+	}
 
 	firstGet := performNpmVersionAPIRouterRequest(
 		engine,
@@ -48,7 +61,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options?package=@openai/codex",
 		user.Id,
 		cookies,
-		"198.51.100.201:1000",
+		clientAddr(201, 1000),
 	)
 	require.Equal(t, http.StatusOK, firstGet.Code)
 	getBody := decodeNpmVersionRouteResponse(t, firstGet)
@@ -63,7 +76,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options?package=@openai/codex",
 		user.Id,
 		cookies,
-		"198.51.100.201:1001",
+		clientAddr(201, 1001),
 	)
 	require.Equal(t, http.StatusTooManyRequests, secondGet.Code)
 
@@ -73,7 +86,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/refresh?package=@scope/unknown",
 		user.Id,
 		cookies,
-		"198.51.100.202:1000",
+		clientAddr(202, 1000),
 	)
 	require.Equal(t, http.StatusOK, firstPost.Code)
 	postBody := decodeNpmVersionRouteResponse(t, firstPost)
@@ -87,7 +100,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/diagnostics",
 		0,
 		nil,
-		"198.51.100.204:1000",
+		clientAddr(204, 1000),
 	)
 	require.Equal(t, http.StatusUnauthorized, unauthenticatedDiagnostics.Code)
 
@@ -98,7 +111,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/diagnostics",
 		commonUser.Id,
 		commonCookies,
-		"198.51.100.205:1000",
+		clientAddr(205, 1000),
 	)
 	require.Equal(t, http.StatusOK, commonDiagnostics.Code)
 	commonDiagnosticsBody := decodeNpmVersionRouteResponse(t, commonDiagnostics)
@@ -110,7 +123,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/diagnostics",
 		user.Id,
 		cookies,
-		"198.51.100.203:1000",
+		clientAddr(203, 1000),
 	)
 	require.Equal(t, http.StatusOK, firstDiagnostics.Code)
 	require.Contains(t, firstDiagnostics.Body.String(), `"packages"`)
@@ -121,7 +134,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/diagnostics",
 		user.Id,
 		cookies,
-		"198.51.100.203:1001",
+		clientAddr(203, 1001),
 	)
 	require.Equal(t, http.StatusTooManyRequests, secondDiagnostics.Code)
 
@@ -131,7 +144,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/refresh?package=@scope/unknown",
 		user.Id,
 		cookies,
-		"198.51.100.202:1001",
+		clientAddr(202, 1001),
 	)
 	require.Equal(t, http.StatusTooManyRequests, secondPost.Code)
 }
