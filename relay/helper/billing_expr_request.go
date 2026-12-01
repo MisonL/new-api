@@ -12,18 +12,23 @@ import (
 )
 
 // ErrOpaqueResponsesTieredBillingUnsupported is returned before evaluating a
-// tiered billing expression for an opaque encrypted Responses replay. The
-// request body is intentionally kept on disk and cannot be decoded or
-// re-marshaled safely, so expressions that inspect body parameters must not
-// run against an incomplete input snapshot.
-var ErrOpaqueResponsesTieredBillingUnsupported = errors.New("tiered expression billing is unsupported for opaque encrypted Responses replay")
+// billed expression that calls param(path) for an opaque encrypted Responses
+// replay. param() reads the request body, which such a replay intentionally
+// keeps on disk without decoding; expressions restricted to token variables
+// and header() do not touch the body and are billed normally.
+var ErrOpaqueResponsesTieredBillingUnsupported = errors.New("tiered expression billing using param() is unsupported for opaque encrypted Responses replay")
 
-func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.RelayInfo) (billingexpr.RequestInput, error) {
-	if info != nil && relaycommon.IsOpaqueResponsesReplayRequest(info.Request) {
-		return billingexpr.RequestInput{}, ErrOpaqueResponsesTieredBillingUnsupported
-	}
-	if metadata, ok := common.GetResponsesRequestMetadata(c); ok && metadata.HasOpaqueEncryptedContent {
-		return billingexpr.RequestInput{}, ErrOpaqueResponsesTieredBillingUnsupported
+// ResolveIncomingBillingExprRequestInput builds the evaluation input for exprStr.
+// Only an expression that calls param() is refused for an opaque replay;
+// otherwise headers and (when available) the body are attached.
+func ResolveIncomingBillingExprRequestInput(exprStr string, c *gin.Context, info *relaycommon.RelayInfo) (billingexpr.RequestInput, error) {
+	if billingexpr.UsesRequestParam(exprStr) {
+		if info != nil && relaycommon.IsOpaqueResponsesReplayRequest(info.Request) {
+			return billingexpr.RequestInput{}, ErrOpaqueResponsesTieredBillingUnsupported
+		}
+		if metadata, ok := common.GetResponsesRequestMetadata(c); ok && metadata.HasOpaqueEncryptedContent {
+			return billingexpr.RequestInput{}, ErrOpaqueResponsesTieredBillingUnsupported
+		}
 	}
 	if info != nil && info.BillingRequestInput != nil {
 		input := cloneRequestInput(*info.BillingRequestInput)
@@ -51,6 +56,11 @@ func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.Re
 		}
 	}
 
+	// An opaque replay has no decodable body; reading it here would pair a
+	// partial body with an expression that claims not to need one.
+	if info != nil && relaycommon.IsOpaqueResponsesReplayRequest(info.Request) {
+		return input, nil
+	}
 	bodyBytes, err := readIncomingBillingExprBody(c)
 	if err != nil {
 		return billingexpr.RequestInput{}, err

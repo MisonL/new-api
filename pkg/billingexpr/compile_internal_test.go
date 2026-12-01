@@ -47,3 +47,21 @@ func TestCompileFromCacheEvictsPartialBatchWhenFull(t *testing.T) {
 		t.Fatal("cache eviction removed all previously compiled expressions")
 	}
 }
+
+func TestUsesRequestParamDetectsParamCalls(t *testing.T) {
+	cases := []struct {
+		expr string
+		want bool
+	}{
+		{`tier("base", p * 4 + c * 20)`, false},
+		{`tier("base", p * 4 + c * 20 + cr * 0.4)`, false},
+		{`(header("x-fast") has "yes" ? 2 : 1) * tier("base", p * 4)`, false},
+		{`tier("base", p * (param("service_tier") == "fast" ? 2 : 1))`, true},
+		{`tier("base", has(param("model"), "pro") ? p * 4 : p * 8)`, true},
+	}
+	for _, tc := range cases {
+		if got := UsesRequestParam(tc.expr); got != tc.want {
+			t.Errorf("UsesRequestParam(%q) = %v, want %v", tc.expr, got, tc.want)
+		}
+	}
+}

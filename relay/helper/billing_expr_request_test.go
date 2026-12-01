@@ -32,7 +32,7 @@ func TestResolveIncomingBillingExprRequestInput(t *testing.T) {
 		RequestHeaders: map[string]string{"Content-Type": "application/json"},
 	}
 
-	input, err := ResolveIncomingBillingExprRequestInput(ctx, info)
+	input, err := ResolveIncomingBillingExprRequestInput(`tier("base", p * 4 + c * 20)`, ctx, info)
 	require.NoError(t, err)
 	require.Equal(t, body, input.Body)
 	require.Equal(t, "application/json", input.Headers["content-type"])
@@ -64,7 +64,7 @@ func TestBuildBillingExprRequestInputFromRequest(t *testing.T) {
 }
 
 func TestResolveIncomingBillingExprRequestInputMergesHeadersCaseInsensitively(t *testing.T) {
-	input, err := ResolveIncomingBillingExprRequestInput(nil, &relaycommon.RelayInfo{
+	input, err := ResolveIncomingBillingExprRequestInput(`tier("base", p * 4)`, nil, &relaycommon.RelayInfo{
 		RequestHeaders: map[string]string{"X-Test": "base"},
 		BillingRequestInput: &billingexpr.RequestInput{
 			Headers: map[string]string{"x-test": "override"},
@@ -80,11 +80,28 @@ func TestResolveIncomingBillingExprRequestInputRejectsOpaqueResponsesReplay(t *t
 		HasOpaqueEncryptedContent: true,
 	}
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	input, err := ResolveIncomingBillingExprRequestInput(ctx, &relaycommon.RelayInfo{
-		Request: dto.NewOpaqueOpenAIResponsesRequest(metadata),
-	})
+	input, err := ResolveIncomingBillingExprRequestInput(
+		`tier("base", p * (param("service_tier") == "fast" ? 2 : 1))`, ctx, &relaycommon.RelayInfo{
+			Request: dto.NewOpaqueOpenAIResponsesRequest(metadata),
+		})
 	require.ErrorIs(t, err, ErrOpaqueResponsesTieredBillingUnsupported)
 	require.Empty(t, input.Body)
+}
+
+// Codex 等 Agent 的多轮 Responses 会把上一轮的加密推理原样回传（opaque
+// replay）。仅用 token 变量与头部的表达式不读请求体，必须照常计费，
+// 不能因为回放形态把整类模型打成不可用。
+func TestResolveIncomingBillingExprRequestInputAllowsNonParamExprForOpaqueReplay(t *testing.T) {
+	metadata := common.ResponsesRequestMetadata{Model: "gpt-5", HasOpaqueEncryptedContent: true}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	input, err := ResolveIncomingBillingExprRequestInput(
+		`tier("base", p * 4 + c * 20 + cr * 0.4)`, ctx, &relaycommon.RelayInfo{
+			Request:        dto.NewOpaqueOpenAIResponsesRequest(metadata),
+			RequestHeaders: map[string]string{"X-Test": "1"},
+		})
+	require.NoError(t, err)
+	require.Empty(t, input.Body)
+	require.Equal(t, "1", input.Headers["x-test"])
 }
 
 func TestBuildBillingExprRequestInputFromRequestRejectsOpaqueResponsesReplay(t *testing.T) {
