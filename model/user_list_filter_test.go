@@ -1,7 +1,9 @@
 package model
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
@@ -17,11 +19,19 @@ import (
 // 才能一致。
 func TestListUsersAppliesStatusRoleGroupFilters(t *testing.T) {
 	previousDB := DB
-	db, err := gorm.Open(sqlite.Open("file:list_users_filter_test?mode=memory&cache=shared"), &gorm.Config{})
+	// -count=N 会重跑同一函数：固定 DSN 的共享内存库跨轮存活，固定主键
+	// 的播种行会让第二轮 Create 撞 users.id UNIQUE；每轮唯一 DSN 并关连接。
+	dsn := fmt.Sprintf("file:list_users_filter_test_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&User{}))
 	DB = db
-	t.Cleanup(func() { DB = previousDB })
+	t.Cleanup(func() {
+		DB = previousDB
+		if sqlDB, closeErr := db.DB(); closeErr == nil {
+			_ = sqlDB.Close()
+		}
+	})
 	KeyColumn()
 
 	rows := []*User{
