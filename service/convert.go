@@ -1563,8 +1563,12 @@ func GeminiToOpenAIRequest(geminiRequest *dto.GeminiChatRequest, info *relaycomm
 					return nil, fmt.Errorf("Gemini contents[%d].parts[%d]: %w", contentIndex, partIndex, err)
 				}
 				mediaContents = append(mediaContents, media)
+			case len(part.ThoughtSignature) > 0 && !part.Thought && part.Text == "" && part.FunctionCall == nil &&
+				part.FunctionResponse == nil && part.InlineData == nil && part.FileData == nil:
+				// 只带签名、没有内容的回传 part：签名在 OpenAI 侧无对应字段，
+				// 丢弃该 part，不能当作"无可表示内容"整单拒绝。
 			case part.ExecutableCode != nil, part.CodeExecutionResult != nil,
-				len(part.ThoughtSignature) > 0, len(part.MediaResolution) > 0, len(part.VideoMetadata) > 0:
+				len(part.MediaResolution) > 0, len(part.VideoMetadata) > 0:
 				return nil, fmt.Errorf("Gemini contents[%d].parts[%d] contains a field that cannot be represented by OpenAI Chat Completions", contentIndex, partIndex)
 			default:
 				return nil, fmt.Errorf("Gemini contents[%d].parts[%d] has no supported content", contentIndex, partIndex)
@@ -1737,9 +1741,9 @@ func validateGeminiRequestPartForOpenAI(part dto.GeminiPart, contentIndex int, p
 	if part.Thought && (part.InlineData != nil || part.FunctionCall != nil || part.FunctionResponse != nil || part.FileData != nil || part.ExecutableCode != nil || part.CodeExecutionResult != nil) {
 		return fmt.Errorf("Gemini contents[%d].parts[%d] thought cannot be combined with non-text content", contentIndex, partIndex)
 	}
-	if len(part.ThoughtSignature) > 0 && common.GetJsonType(part.ThoughtSignature) != "null" {
-		return fmt.Errorf("Gemini contents[%d].parts[%d].thoughtSignature cannot be represented by OpenAI Chat Completions", contentIndex, partIndex)
-	}
+	// thoughtSignature 只绑定 Gemini 侧的思考链，不含内容；gemini-cli 在多轮
+	// 工具流程中会把上一轮响应的 parts 原样回传。OpenAI 没有对应字段，转换时
+	// 丢弃即可（与 Gemini 文档一致：签名不匹配时模型不会失败，只是失去缓存命中）。
 	if len(part.MediaResolution) > 0 && common.GetJsonType(part.MediaResolution) != "null" {
 		return fmt.Errorf("Gemini contents[%d].parts[%d].mediaResolution cannot be represented by OpenAI Chat Completions", contentIndex, partIndex)
 	}

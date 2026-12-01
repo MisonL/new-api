@@ -518,3 +518,44 @@ func TestGeminiToOpenAIRequestAcceptsSystemInstructionRoleUser(t *testing.T) {
 	require.Equal(t, "You are a test agent.", result.Messages[0].StringContent())
 	require.Equal(t, "user", result.Messages[1].Role)
 }
+
+// gemini-cli 在多轮工具流程中会把上一轮响应的 parts 原样回传，其中带
+// thoughtSignature（Gemini 用来绑定思考链的标识性元数据）。OpenAI Chat
+// Completions 没有对应字段，但签名不含内容：转换时应丢弃而不是整单拒绝，
+// 否则 gemini-cli 的任何一次工具调用之后都会 500。
+func TestGeminiToOpenAIRequestDropsThoughtSignatureOnReplay(t *testing.T) {
+	request := &dto.GeminiChatRequest{
+		Contents: []dto.GeminiChatContent{
+			{Role: "user", Parts: []dto.GeminiPart{{Text: "create the file"}}},
+			{
+				Role: "model",
+				Parts: []dto.GeminiPart{
+					{Thought: true, Text: "I should use the write tool.", ThoughtSignature: []byte(`"sig-1"`)},
+					{
+						FunctionCall:     &dto.FunctionCall{ID: "call_w1", FunctionName: "write_file"},
+						ThoughtSignature: []byte(`"sig-2"`),
+					},
+					{ThoughtSignature: []byte(`"sig-3"`)},
+				},
+			},
+			{
+				Role: "user",
+				Parts: []dto.GeminiPart{{FunctionResponse: &dto.GeminiFunctionResponse{
+					ID:       []byte(`"call_w1"`),
+					Name:     "write_file",
+					Response: map[string]interface{}{"ok": true},
+				}}},
+			},
+		},
+	}
+	result, err := GeminiToOpenAIRequest(request, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-5.6-luna"}})
+	require.NoError(t, err, "thoughtSignature is metadata; conversion must not reject the replay")
+	require.Len(t, result.Messages, 3)
+	assistant := result.Messages[1]
+	require.Equal(t, "assistant", assistant.Role)
+	require.Equal(t, "I should use the write tool.", assistant.GetReasoningContent())
+	calls := assistant.ParseToolCalls()
+	require.Len(t, calls, 1)
+	require.Equal(t, "write_file", calls[0].Function.Name)
+	require.Equal(t, "tool", result.Messages[2].Role)
+}
