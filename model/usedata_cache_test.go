@@ -19,6 +19,9 @@ func TestSaveQuotaDataCacheKeepsFailedEntries(t *testing.T) {
 		DB = previous
 		resetQuotaDataFlushState()
 	})
+	// CacheQuotaData 是进程级全局缓存，前序用例经 RecordConsumeLog 等路径
+	// 可能留下桶；先复位再播种，断言才不依赖测试顺序（-shuffle 实测暴露）。
+	resetQuotaDataFlushState()
 
 	LogQuotaData(1, "alice", "gpt-4", 100, 3600, 10)
 	LogQuotaData(2, "bob", "gpt-4", 200, 3600, 20)
@@ -52,6 +55,7 @@ func TestSaveQuotaDataCacheWithContextStopsOnCancelledContext(t *testing.T) {
 		DB = previous
 		resetQuotaDataFlushState()
 	})
+	resetQuotaDataFlushState()
 
 	LogQuotaData(1, "carol", "gpt-4", 300, 3600, 30)
 

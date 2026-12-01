@@ -56,6 +56,9 @@ func TestSaveQuotaDataCacheRetriesFailedBatchOnce(t *testing.T) {
 		DB = previousDB
 		resetQuotaDataFlushState()
 	})
+	// 全局缓存可能带着前序用例（RecordConsumeLog 等路径）的桶，先复位再
+	// 播种，计数断言才不依赖测试顺序（-shuffle 实测暴露）。
+	resetQuotaDataFlushState()
 	require.NoError(t, migrateQuotaDataUniqueIndex())
 
 	LogQuotaData(8, "u8", "m8", 50, 3600, 5)
@@ -99,6 +102,7 @@ func TestSaveQuotaDataCacheSeparatesRetryFromNewIncrements(t *testing.T) {
 		DB = previousDB
 		resetQuotaDataFlushState()
 	})
+	resetQuotaDataFlushState()
 	require.NoError(t, migrateQuotaDataUniqueIndex())
 
 	LogQuotaData(7, "u7", "m7", 10, 3600, 1)
