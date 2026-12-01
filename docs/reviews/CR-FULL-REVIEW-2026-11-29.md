@@ -462,3 +462,73 @@ dev 领先 origin/dev 355 且未推送。
 追加验证：受影响五包（service/model/router/middleware/pkg/perf_metrics）
 `-shuffle=11` 与 `-shuffle=22` 各一轮全部 ok；model 包另以
 `-shuffle=1/42/20261201/7 × -count=2` 四个种子两轮全绿。
+
+## 15. 主流 Agent 工具在开发环境的实测（2026-12-01）
+
+按用户要求把生产当前启用的渠道拷入完全隔离开发环境，用真实 Agent CLI
+端到端实测（对开发环境发 /v1 请求得到用户明确授权）。
+
+### 15.1 渠道拷贝
+
+- 生产 68 个渠道中 15 个启用（10 个 OpenAI 类型 + 5 个 Anthropic 类型），
+  密钥明文存储（`sk-` + 48 字符）。经开发实例的 admin API
+  `POST /api/channel/` 逐条创建（V2 严格写下 priority/weight 会被拒，
+  V2 route scope 由创建自动播种；直接写库需要重启且不动 abilities）。
+- 15/15 创建成功。其中 4 个（prod 114/171/180/225）的完整 settings 带
+  Codex Profile 头策略，被新版校验拒绝（要求 param_override 配置无条件
+  pass_headers 且至少透传 x-codex-*），回落最小载荷创建；其余 11 个
+  完整载荷成功。原开发库 22 个旧渠道（过期快照）已置为 status=2 并重启，
+  保证路由只落在生产启用集上。
+- 开发库原缺 deepseek-v4.1-flash / grok-4.6 / step-5-preview 的倍率，
+  按生产值补齐；`opencode-zen/claude-fable-5` 生产也未定价，按
+  claude-fable-5 的 5/5 补齐以便测 Anthropic 路径。
+
+### 15.2 工具实测结果
+
+- **Claude Code 2.1.333**：经 `/v1/messages`（Bearer）流式/非流式、6 轮
+  Write/Read/Bash 工具闭环、`/v1/messages/count_tokens` 全部通过
+  （模型 deepseek-v4.1-flash，Anthropic 格式类型 14 渠道）。
+- **Codex 0.172.0**：经 `/v1/responses`（wire_api=responses）纯文本与
+  工具调用均能完成；非表达式计费模型（codex-auto-review）多轮全绿。
+- **opencode 1.19.6 / qwen-code 0.29.1 / aider 0.86.2**：经
+  `/v1/chat/completions` 文本与编辑闭环通过（aider 用 uv + Python 3.12
+  安装，系统 Python 3.14 因无 distutils 装不上）。
+- **gemini-cli**：经 `/v1beta/models/{model}:generateContent` 调用，
+  修复前 500，修复后单轮与工具闭环均通过（见 15.3）。
+- 跨协议补充：chat 工具调用（非流式与 SSE 增量）、两轮 tool role 回传、
+  Anthropic 流式事件、count_tokens、`/v1/models` 均实测通过；消费日志
+  （logs type=2）对 gpt-5.6-sol 的定额与 tiered 表达式重算一致
+  （18824p×4 + 22c×20 = 32126，与落库 quota 相等）。
+
+### 15.3 gemini-cli 暴露并修复的两个网关缺陷
+
+- **`efc39f829` systemInstruction role**：Google 官方 SDK 的
+  systemInstruction 带 `role:"user"`，Gemini API 接受；转换器只放行空/
+  "system"，每个请求 500 `convert_request_failed`。现在接受
+  ""/`system`/`user`，仍拒 `model`。裸 curl 可复现（带 role 500、省略正常），
+  用例 `TestGeminiToOpenAIRequestAcceptsSystemInstructionRoleUser`。
+- **`03360749f` thoughtSignature 回传**：gemini-cli 工具轮会把上一轮
+  parts 原样回传，带 `thoughtSignature`（Gemini 思考链标识，不含内容）；
+  转换器直接 500。现在转换到 OpenAI 时丢弃签名、纯签名空 part 跳过，
+  仍拒 mediaResolution/videoMetadata。修复前工具轮必挂（首轮写出文件、
+  第二轮 500），修复后 `--yolo` 工具闭环完成。用例
+  `TestGeminiToOpenAIRequestDropsThoughtSignatureOnReplay`。
+
+### 15.4 非网关问题与设计性行为
+
+- **Codex 多轮 + tiered_expr 计费**：带 encrypted_content 的 Responses
+  replay 在 `billing_expr_request.go` 被 fail-closed 拒绝（
+  `tiered expression billing is unsupported for opaque encrypted Responses
+  replay`，预先派发、不落 logs 行）。这是有意设计（表达式需要可读请求体，
+  opaque replay 无法安全评估）；gpt-5.6-sol 配置了 tiered_expr，所以 Codex
+  首轮工具执行后再带签名回传即被 400。非表达式模型不受影响。
+- **上游侧**（非网关缺陷）：magpie-local（prod 211）的 OpenCode Zen 全部
+  模型 401 "Missing API key"（本地服务缺上游凭证），故真实 Claude 模型
+  当前不可用；grok-4.6 上游余额仅 RMB 0.004；step-5-preview / glm-5.3-flash
+  上游返回 group 无模型。
+
+### 15.5 环境改动清单（仅开发环境）
+
+- 新增管理员 `agent-test-admin`（id 79，root）与令牌 `agent-test-token`
+  （id 146，无限额度），供后续复测；生产启用 15 渠道已入 dev；
+  旧 22 渠道 status=2；补齐 4 个模型倍率。生产容器未触碰。
