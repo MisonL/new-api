@@ -681,3 +681,54 @@ dev 领先 origin/dev 355 且未推送。
 
 本轮未发现新的网关缺陷，12-01 的两项修复（Claude system 角色、Gemini
 两个转换缺陷）均持续有效；剩余问题均为上游侧可用性/额度（见 17.5）。
+
+## 19. 协议间转换场景实测（2026-12-02）
+
+按用户要求补测不同客户端协议 × 上游渠道协议之间的转换。客户端：OpenAI Chat
+`/v1/chat/completions`、Anthropic `/v1/messages`、OpenAI Responses
+`/v1/responses`、Gemini 原生 `/v1beta/models/{model}:generateContent`；
+上游：OpenAI 协议渠道（#253 straitapi、#238 shenwenai）与 Anthropic 协议
+渠道（#249 hcnsec，均使用仅存在于对应渠道的模型，确保路由确定性）。
+
+### 19.1 已通过的转换路径
+
+- **OpenAI Chat → Anthropic 渠道**（Qwen3.8-27B，#249）：
+  文本非流式/流式；工具调用非流式（tool_calls + 参数 JSON 正确）；
+  流式工具增量（delta.tool_calls 拼接出完整参数，finish_reason=tool_calls）；
+  `tool_choice` 指定函数；assistant tool_calls + tool 结果回传后再得文本答案。
+- **Anthropic → OpenAI 渠道**（deepseek-v4.1-flash，#253）：
+  文本非流式/流式（完整 SSE 事件序列 message_start/content_block_*/message_delta/message_stop）；
+  工具调用 `tool_use` 与 `tool_result` 两轮回传；`tool_choice:{type:"tool"}`
+  指定函数；`thinking` 参数映射为上游 reasoning，响应同时含 thinking 与 text 块
+  （流式 block_start 依次为 thinking、text）。
+- **OpenAI Responses → OpenAI Chat 渠道**（#253；Codex 在 #238 已覆盖
+  完整工具闭环）：非流式文本；function_call 输出与参数正确；流式 SSE 事件
+  完整（response.created/in_progress、output_item、output_text.delta、
+  reasoning_text.delta、response.completed）。
+- **Gemini 原生 → OpenAI Chat 渠道**（gemini-3.7-flash，#243）：
+  单轮、流式与工具闭环（gemini-cli 已覆盖，见 §18）。
+- **stop 序列**：OpenAI `stop` → Anthropic `stop_sequences` 与反向均返回
+  200 并按停止原因结束（模型输出有随机性，未做逐字符截断断言）。
+
+### 19.2 设计内的不可转换路径（fail-closed）
+
+- Responses → Anthropic 渠道（#249）：503
+  `responses protocol unsupported by channel type ... (type 14)`，
+  不静默降级。
+- Gemini 原生 → Anthropic 渠道（#248）：503
+  `endpoint protocol unsupported: the native Claude Messages protocol
+  does not support the Gemini native endpoint`。
+- Responses → 未带 x-codex-* 头的 Codex Profile 渠道：503 要求无条件
+  pass_headers 透传真实客户端动态头；Codex CLI 自带这些头可正常使用。
+- OpenAI Chat `n>1` → Anthropic 渠道：显式拒绝（不静默只返回一个 choice），
+  但当前返回 HTTP 500 `convert_request_failed`。这是客户端参数不支持，
+  语义上更接近 400；属既有行为，本轮仅记录，未改动。
+- 当前启用集中没有 Gemini 协议类型的上游渠道，OpenAI/Anthropic/Responses
+  客户端 → Gemini 上游的转换路径本轮无可用渠道，未覆盖。
+
+### 19.3 结论
+
+四类客户端协议到两类上游协议的主要转换路径（文本、流式、工具、工具结果
+回传、tool_choice、thinking、stop）全部实测通过；不可转换组合均为显式
+fail-closed，未发现新的网关缺陷。唯一观察点是 `n>1` 拒绝的 HTTP 状态码
+（500 而非 400），属既有语义，待产品决策。
