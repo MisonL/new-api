@@ -565,3 +565,82 @@ dev 领先 origin/dev 355 且未推送。
 
 验证：`go build ./...`、vet、三包回归通过；镜像按 HEAD 重建
 （`7613acdfe-dirty`），容器 healthy、零重启、`/api/status` 200。
+
+## 17. Agent 实测复测（2026-12-01 晚）
+
+按用户要求重跑"拷贝生产启用渠道到隔离开发环境 + 主流 Agent 实测"。
+
+### 17.1 生产启用集重同步
+
+生产当前启用 11 个渠道（上午为 15 个）：114/121/160/171/205/217/221/222/223/226/227。
+开发环境按渠道名同步：
+
+- 7 个既有副本覆盖全部配置列（key/base_url/models/model_mapping/settings/
+  setting/param_override/other_info/channel_info 等），对应 114→235、121→236、
+  171→238、221→244、223→245、226→248、227→249。
+- 4 个新建（经 admin API 创建以播种 V2 路由，再 SQL 覆盖完整配置）：
+  250 agentrouter.org、251 api.tokenrouter.com-847、252 api.tokenrouter.com-136、
+  253 straitapi.com，对应 prod 160/205/217/222。
+- 8 个已不在生产启用的旧副本置为 status=2：237/239/240/241/242/243/246/247。
+- Codex Profile 渠道（235/238/245/248/250）按当前校验补无条件
+  `param_override.pass_headers`（9 个头，含 session/thread/x-codex-*）。
+- `gpt-6.2-sol` 在开发环境补价格（沿用 gpt-5.6-sol 的 2.5/20），
+  另补 `anthropic/claude-sonnet-4.6`、`anthropic/claude-sonnet-5`
+  价格用于 Anthropic 直通探测。
+
+### 17.2 路由与缓存语义（实测）
+
+- **V2 权重播种**：新渠道加入已存在的 (group, model, priority) scope 时
+  `route_weight_bps` 默认 0，V2 视其为不可路由。本次 SQL 同步后逐渠道
+  按生产 priority（6–16）重建 `route_priority` 并统一权重 10000，
+  恢复"高优先级先选、失败降级"的分层重试；验证：grok-4.6 先试 #245
+  （上游余额不足 403）后降级 #248 成功，gpt-6.2-sol 先试 #250
+  （上游 404）后降级 #238 成功。
+- **内存缓存**：`REDIS_CONN_STRING` 非空时启动逻辑强制
+  `MemoryCacheEnabled=true`（main.go 兼容旧行为），渠道/ability 从内存
+  快照选择，`SyncChannelCache` 默认每 60 秒刷新。SQL 直改渠道状态/权重在
+  刷新前对中继不可见；本地调试可用 `POST /api/channel/fix` 立即重建。
+- Gemini 原生端点对 Anthropic 协议渠道返回
+  `endpoint protocol unsupported`（按设计，未做协议转换）。当前生产启用集
+  中 gemini 模型只在 #248（prod 226，Anthropic 协议），因此不额外提供
+  OpenAI 协议渠道时 gemini-cli 在现网渠道集不可用。为验证转换链路，
+  临时启用包含 gemini 模型的 OpenAI 协议渠道 #243，并仅对 `gemini-*`
+  开放路由权重（非 gemini 权重 0），不影响生产渠道路由。
+
+### 17.3 工具实测
+
+- **Claude Code 2.1.333**：`/v1/messages` 流式、Write/Read/Bash 多轮工具
+  闭环、`/v1/messages/count_tokens` 全部通过（deepseek-v4.1-flash）。
+- **Codex 0.172.0**：`/v1/responses` 用 gpt-5.6-sol（#238）完成工具闭环；
+  gpt-6.2-sol 首选 #250 上游 404 后自动降级 #238 成功。
+- **opencode 1.19.6 / qwen-code 0.29.1 / aider 0.86.2**：OpenAI chat
+  编辑闭环全部通过（deepseek-v4.1-flash）。
+- **gemini-cli 0.71.1**：原生 `generateContent` 流式工具闭环通过
+  （gemini-3.7-flash，经 #243）；上游模型偶发工具参数不全（write_file
+  缺 file_path）后自动重试成功，属上游侧模型行为。
+- **Anthropic 直通**：真实 Claude 模型经 #251/#252（prod 205/217）
+  上游 403 Forbidden，属上游侧限制；Claude Code 改走 OpenAI 协议转换路径。
+
+### 17.4 复测暴露并修复的网关缺陷
+
+- **`f58759655` Claude 消息数组内的 system 角色**：Claude Code 2.1.333
+  在 `messages[]` 里夹带 `role:"system"` 的环境提醒（`/v1/messages?beta=true`），
+  Claude→OpenAI 转换只接受 user/assistant，导致 OpenAI 协议渠道首个请求必
+  400「Claude messages[1] role "system" is not supported」，只能依赖客户端
+  重试。现在按原位置把 system 角色的文本块转换为 OpenAI system 消息，
+  非文本块仍显式拒绝。抓包证据：mynav 请求体 messages[1].role=system，
+  顶层 system 为 2 个 text 块。
+
+### 17.5 上游侧问题（非网关）
+
+- mynav.website（#236）：glm-5.3-flash / deepseek-v4-pro 上游 group
+  "国模" 无该模型（503）。
+- agentrouter.org（#250）：gpt-6.2-sol 上游 404。
+- tokenrouter（#251/#252）：anthropic/claude-* 上游 403 Forbidden。
+- nameyn.shop（#245）：grok 上游余额 RMB 0.004 不足。
+- api.hcnsec.cn（#249）：deepseek-v4.1-flash 请求挂起 90 秒以上。
+- napi.kid1412.qzz.io（#244）：glm-5.3-flash 可用但响应约 108 秒。
+
+验证：`go build ./...`、vet、controller/model/relay/common/relay/helper/service
+最小回归全绿；镜像按 `f58759655` 重建，容器 healthy、`/api/status` 200；
+重建后 Claude Code 带 system 角色的首个请求直接 200（不再 400）。
