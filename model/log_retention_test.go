@@ -140,7 +140,9 @@ func TestDeleteLogsByFilterBatchesDoesNotForcePrimaryKeyOrder(t *testing.T) {
 
 	// ORDER BY id 会迫使数据库用主键扫描来过滤 type/created_at；待删行前缀越大，
 	// 每批扫描成本越高。批次选择必须让过滤索引直接定位匹配行。
-	require.NotContains(t, strings.ToUpper(batchSelects[0]), "ORDER BY")
+	for _, stmt := range batchSelects {
+		require.NotContains(t, strings.ToUpper(stmt), "ORDER BY")
+	}
 }
 
 func TestDeleteLogsByFilterBatchesStopsWhenDeleteMakesNoProgress(t *testing.T) {
