@@ -807,3 +807,51 @@ Messages（type 14）。开发库当前只有 type 1 与 type 14 渠道，生产
 Embeddings、图片、音频、Rerank 属于独立端点族，不在本次对话协议矩阵内。
 其中 Rerank 对其他协议渠道为显式 fail-closed；Gemini 的
 embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端验证。
+
+## 22. 生产克隆升级演练（2026-12-02）
+
+在不触碰生产服务的前提下，把生产数据克隆到隔离环境，用 HEAD 构建的二进制演练升级并复测使用场景。
+
+### 22.1 克隆范围
+
+- 生产库 14GB，其中 `logs` 占 14GB，其余全部功能表合计约 15MB。
+- 克隆方式：`pg_dump -Fc --exclude-table-data=logs`，恢复为隔离库
+  `prod_clone_rehearsal`。得到 68 个渠道、1475 条 ability、4 个用户、
+  10 个令牌、53 项配置、378 个模型、15406 条 quota_data；`logs` 仅表结构。
+- 运行配置：复制生产容器环境变量（含 CRYPTO_SECRET，用于解密渠道密钥），
+  仅替换 `SQL_DSN`、`REDIS_CONN_STRING`（隔离 Redis 的 15 号库）和端口。
+- 二进制：HEAD 本地构建，内嵌两套前端产物，`VERSION=v1.1.0`。
+
+### 22.2 迁移结果
+
+- 主迁移 6.9 秒，日志索引清理 339 毫秒，无错误、无 panic。
+- 生成 `uk_model_name`、`uk_vendor_name`、`uk_qdt_bucket`，删除旧复合索引；
+  迁移标记 `migration.channel_pin_order.20260829`、
+  `migration.automatic_retry_status_codes.20261101` 等正常写入。
+- 关键表行数升级前后一致（渠道 68、ability 1475、用户 4、模型 378、
+  quota_data 15406）。
+
+### 22.3 使用场景复测
+
+- 管理接口：登录、`/api/user/self`、渠道列表、日志列表、定价、
+  路由 scope 配置全部 200。
+- 协议链路：Chat 非流式与流式、工具调用；Anthropic Messages 非流式、
+  流式与 `tool_use`；Responses；均返回正确内容与终止事件。
+- 令牌生命周期：创建、发起请求、删除全部成功。
+- Embeddings 与 Gemini 原生端点返回 503：对应模型在生产只映射到
+  Anthropic 协议渠道，属于渠道拓扑限制的显式 fail-closed，与旧版本
+  `not implemented` 500 相比语义更准确。
+- 前端：新版 `/sign-in`、`/dashboard/overview`、`/channels`（20 行数据）；
+  旧版 `/console`、`/console/channel`（20 行数据）；两套主题切换由
+  `theme.frontend` 控制，均能登录并加载克隆的生产数据。
+- 复测产生的消费日志正常写入（type=2 8 条，type=5 2 条，均为上述
+  端点不支持场景）。
+
+### 22.4 未覆盖与收尾
+
+- `logs` 数据未克隆，302 万行表上删除 21 个旧索引的实际耗时未实测；
+  索引删除是元数据操作，仍建议在维护窗口内执行。
+- 演练使用的临时管理员密码、生产密钥副本、dump 与临时环境文件已全部删除；
+  克隆库已删除，隔离服务已停止，端口 3010 已释放；生产服务未做任何改动。
+- 镜像构建仍应使用 `scripts/build-docker-local.sh`，本轮演练的是同源二进制，
+  未重复构建 Docker 镜像。
