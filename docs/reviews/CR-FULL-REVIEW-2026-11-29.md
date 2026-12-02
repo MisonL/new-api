@@ -732,3 +732,37 @@ dev 领先 origin/dev 355 且未推送。
 回传、tool_choice、thinking、stop）全部实测通过；不可转换组合均为显式
 fail-closed，未发现新的网关缺陷。唯一观察点是 `n>1` 拒绝的 HTTP 状态码
 （500 而非 400），属既有语义，待产品决策。
+
+## 20. Agent 覆盖补测：本机其余 CLI（2026-12-02）
+
+针对「所有 AI agent 都测过了吗」，盘点本机已安装的 CLI 并补测。结论：可无头
+配置到自定义端点的 Agent CLI 已全部实测通过；受阻项均有明确原因。
+
+### 20.1 新增通过的 Agent
+
+| Agent | 版本 | 接入方式 | 结果 |
+| --- | --- | --- | --- |
+| Kimi Code CLI | 2.8.1 | `KIMI_BASE_URL` + `KIMI_API_KEY`，`-p` 模式 | 写文件并回读，EXIT=0 |
+| Grok CLI | 1.0.92 | `GROK_CONFIG` 临时 TOML，`[endpoints] models_base_url` + `[model.*] api_backend="responses"` | 写文件并回读，EXIT=0 |
+| omp (oh-my-pi) | 19.3.0 | `PI_BASE_URL`/`OPENAI_BASE_URL` + `-p --auto-approve` | 写文件并回读，EXIT=0 |
+| dsh (DeepSeek Harness) | 0.2.2 | 隔离 `DSH_HOME`，`cordis.patch.yml` 声明 `llm-pi-ai` 自定义路由（`api: openai-completions`） | 写文件并回读，EXIT=0 |
+
+四个 Agent 的请求均落在开发网关日志（消费记录，model `deepseek-v4.1-flash`，
+channel 253）。测试提示词统一为「用 shell 命令创建文件后只回复文件内容」，
+用于验证流式响应、工具调用与工具结果回传的完整闭环。
+
+### 20.2 受阻项与原因
+
+- Kode 1.0.81：`-p` 触发交互式 Onboarding，无头环境无法完成，超时退出。
+- Devin 3000.15.14：未登录（凭据存于云账号），无法发起请求。
+- kimi-cli 1.52：已被 Kimi Code 取代的旧入口。
+- `native`：UI 框架构建工具，不是 Agent；`dst`/`dsh-tui` 是 DeepSeek Harness
+  启动器，其能力已由 dsh headless 覆盖。
+- Cursor/Cline/Windsurf/Continue 等 GUI/IDE 型 Agent 不在本机 CLI 范围，
+  未通过无头方式测试。
+
+### 20.3 结论
+
+连同 §18 的六个 Agent，本轮共 10 个 Agent CLI 端到端通过：Claude Code、
+Codex、opencode、qwen-code、aider、gemini-cli、Kimi Code、Grok、omp、dsh。
+补测过程未发现新的网关缺陷。含临时密钥的测试配置已清理。
