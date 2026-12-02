@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -82,6 +83,64 @@ func TestDeleteLogsByFilterBatchesAllowsUnlimitedBatches(t *testing.T) {
 	count, err := CountLogsByFilter(LogFilter{LogType: LogTypeConsume})
 	require.NoError(t, err)
 	require.Zero(t, count)
+}
+
+func TestDeleteLogsByFilterBatchesSkipsNonMatchingRange(t *testing.T) {
+	truncateTables(t)
+
+	require.NoError(t, LOG_DB.Create(&Log{Type: LogTypeError, CreatedAt: 100}).Error)
+	require.NoError(t, LOG_DB.Transaction(func(tx *gorm.DB) error {
+		for i := 0; i < 3000; i++ {
+			if err := tx.Create(&Log{Type: LogTypeConsume, CreatedAt: 300}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	deleted, err := DeleteLogsByFilterBatches(context.Background(), LogFilter{
+		LogType:      LogTypeError,
+		LogTypeSet:   true,
+		EndTimestamp: 200,
+	}, 1, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, deleted)
+
+	count, err := CountLogsByFilter(LogFilter{LogType: LogTypeError})
+	require.NoError(t, err)
+	require.Zero(t, count)
+}
+
+func TestDeleteLogsByFilterBatchesDoesNotForcePrimaryKeyOrder(t *testing.T) {
+	truncateTables(t)
+
+	require.NoError(t, LOG_DB.Create(&Log{Type: LogTypeError, CreatedAt: 100}).Error)
+
+	var batchSelects []string
+	callbackName := "test:capture_log_delete_select"
+	require.NoError(t, LOG_DB.Callback().Query().After("gorm:query").Register(
+		callbackName,
+		func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Log" {
+				batchSelects = append(batchSelects, tx.Statement.SQL.String())
+			}
+		},
+	))
+	t.Cleanup(func() {
+		require.NoError(t, LOG_DB.Callback().Query().Remove(callbackName))
+	})
+
+	_, err := DeleteLogsByFilterBatches(context.Background(), LogFilter{
+		LogType:      LogTypeError,
+		LogTypeSet:   true,
+		EndTimestamp: 200,
+	}, 10, 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, batchSelects)
+
+	// ORDER BY id 会迫使数据库用主键扫描来过滤 type/created_at；待删行前缀越大，
+	// 每批扫描成本越高。批次选择必须让过滤索引直接定位匹配行。
+	require.NotContains(t, strings.ToUpper(batchSelects[0]), "ORDER BY")
 }
 
 func TestDeleteLogsByFilterBatchesStopsWhenDeleteMakesNoProgress(t *testing.T) {

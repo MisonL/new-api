@@ -1313,7 +1313,10 @@ func DeleteLogsByFilterBatches(ctx context.Context, filter LogFilter, batchSize 
 		}
 
 		var ids []int
-		if err := tx.Select("logs.id").Order("logs.id asc").Limit(batchSize).Pluck("logs.id", &ids).Error; err != nil {
+		// 不按 id 排序：ORDER BY id 会迫使数据库走主键扫描再逐行过滤
+		// type/created_at，已删除前缀越大每批越慢；不排序时数据库可直接
+		// 用过滤索引定位一批匹配行，每批成本与剩余匹配数成正比。
+		if err := tx.Select("logs.id").Limit(batchSize).Pluck("logs.id", &ids).Error; err != nil {
 			return total, err
 		}
 		if len(ids) == 0 {
