@@ -766,3 +766,44 @@ channel 253）。测试提示词统一为「用 shell 命令创建文件后只�
 连同 §18 的六个 Agent，本轮共 10 个 Agent CLI 端到端通过：Claude Code、
 Codex、opencode、qwen-code、aider、gemini-cli、Kimi Code、Grok、omp、dsh。
 补测过程未发现新的网关缺陷。含临时密钥的测试配置已清理。
+
+## 21. 协议转换覆盖复核（2026-12-02 晚）
+
+针对「不同协议间互转，都测过了吗」复核 §19 的覆盖范围。结论：**所有在本部署中
+有真实上游渠道的客户端×上游协议组合都已端到端覆盖；缺少的是 Gemini 原生与
+Codex 原生两类上游，因为它们在生产与开发环境均没有渠道。**
+
+### 21.1 覆盖矩阵
+
+客户端协议：OpenAI Chat Completions、Anthropic Messages、OpenAI Responses、
+Gemini 原生 generateContent。上游协议：OpenAI 兼容（type 1）、Anthropic
+Messages（type 14）。开发库当前只有 type 1 与 type 14 渠道，生产启用集相同。
+
+| 客户端 \ 上游 | OpenAI 兼容 | Anthropic Messages | Gemini 原生 | Codex 原生 |
+| --- | --- | --- | --- | --- |
+| OpenAI Chat | 已测通过（#253） | 已测通过（#249） | 无渠道，未测 | 无渠道，未测 |
+| Anthropic Messages | 已测通过（#253/#244） | 已测通过（#244） | 无渠道，未测 | 无渠道，未测 |
+| OpenAI Responses | 已测通过（Codex CLI #238、curl #253） | 已测通过（拒绝路径，503） | 无渠道，选路即跳过 | 原生仅支持 Responses；无 type 57 渠道 |
+| Gemini 原生 | 已测通过（#243） | 已测通过（拒绝路径，503） | 无渠道，未测 | 无渠道，未测 |
+
+### 21.2 上游缺口的验证与行为
+
+- Gemini 原生（type 24）与 Codex 原生（type 57）在开发库和生产库都没有渠道，
+  正向转换（Chat/Anthropic → Gemini）无法端到端验证，仅有代码与单元测试。
+- Responses 客户端 → Gemini 原生：适配器显式返回不支持
+  （`ErrProtocolConversionUnsupported`）。实际路由中，Responses 控制器会在
+  **候选预检阶段**跳过不支持 Responses 协议的渠道类型
+  （`shouldSkipChannelForResponsesToChatCompatibility`），因此请求不会落到
+  Gemini 渠道，而是继续选择支持 Responses 的渠道。
+- 验证方法：临时创建 type 24 探针渠道（gemini-3.7-flash，route_priority 9000，
+  权重 10000）。Go 探针确认选择器 DB 路径会选中该渠道；但经网关发起
+  `/v1/responses` 时请求仍由 #243（type 1）应答，证明预检跳发生在转换之前。
+  探针渠道测试后已删除，默认路由恢复正常（Chat → gemini-3.7-flash 200）。
+- Codex 原生（type 57）适配器只支持 Responses 请求；Chat/Anthropic/Gemini
+  端点转换均返回显式不支持错误。无 type 57 渠道，未做端到端验证。
+
+### 21.3 非对话端点
+
+Embeddings、图片、音频、Rerank 属于独立端点族，不在本次对话协议矩阵内。
+其中 Rerank 对其他协议渠道为显式 fail-closed；Gemini 的
+embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端验证。
