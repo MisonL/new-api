@@ -967,3 +967,70 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
 - 三库执行计划只对 PostgreSQL 做了实测；MySQL/SQLite 依据索引定义
   静态判断可用，未连接真实实例验证优化器选择。
 
+
+## 24. 生产升级与升级后热修复（2026-12-03）
+
+### 24.1 升级执行
+
+- 生产 `new-api` 重建为 `new-api-local:prod-04def960b`，随后热修为
+  `new-api-local:prod-ade108ffd`（commit `ade108ffd`，v1.1.0）；回滚镜像
+  `new-api-local:prod-codex-lite-4527d7666-litefix2` 保留。
+- 编排使用 `docker-compose.yml` + `deploy/compose/prod-env-exact.yml`
+  （`environment: !override`，14 个环境变量，与旧容器逐值一致），避免
+  新 compose 文件 79 个变量把限流从 180/60 改成 600/300。
+- 升级迁移删除 21 个遗留索引耗时 1.4 秒；`logs` 表 14GB -> 9.2GB
+  （20 个索引）；容器 healthy，`/api/status` 200。
+
+### 24.2 `/api/log/stat` 超时热修复
+
+- 升级后日志页/看板变慢，`/api/log/stat` 约 30 秒超时。根因是缓存
+  遥测聚合的 keyset 只按 `id` 游标（`ORDER BY id`），每 512 行一批都
+  要重扫并排序整个 24 小时窗口（生产实测 0.56-1.14 秒/批）。
+- `ade108ffd` 改为 `(created_at, id)` 行值游标，走
+  `idx_logs_created_at_id`，生产 EXPLAIN 实测 3.46-3.55ms/批；新增
+  SQLite `EXPLAIN QUERY PLAN` 测试
+  `TestLogTokenStatsTelemetryUsesCreatedAtIDIndexOnSQLite`（要求命中
+  created_at 索引且无 TEMP B-TREE），已反向验证。
+
+### 24.3 Codex `/v1/responses` 503
+
+- 现象：`responses Codex dynamic header passthrough unsupported`（渠道 171
+  等）。根因是配置而非代码：6 个启用的 Codex Profile 渠道
+  （114/171/189/204/218/225）`param_override` 缺少无条件的
+  `operations[].mode=pass_headers`。补齐 Codex 动态请求头列表后，用真实
+  `MissingCodexDynamicRequestHeaders` 校验 `missing=[]`；随后 18 次
+  `/v1/responses` 请求全部 200，无 503。渠道 171 优先级 7 低于 189/204 的
+  16，修复后 2 小时内无流量属选择器正常取舍，其配置已通过校验。
+
+### 24.4 classic 日志页渲染崩溃（Safari/Firefox 报错页）
+
+- 现象：升级后 `http://localhost:13000/console/log` 在 Safari 与 Firefox
+  均显示 ErrorBoundary 的“页面渲染出错，请刷新页面重试”。
+- 复现：用同一镜像在本地 SQLite 实例打开 `/console/log`，Chromium 同样
+  失败，捕获到
+  `ReferenceError: shouldIncludeChannelHealthRoutingColumn is not defined`
+  ——与浏览器无关的确定性代码缺陷，非兼容性问题。
+- 根因：`cac5eea9e` 在 `useUsageLogsData.jsx` 引用了
+  `shouldIncludeChannelHealthRoutingColumn` 但未导入（同文件的
+  `shouldIncludeResponsesRoutingColumn` 有导入）。classic 的构建
+  （vite/rolldown）与 lint（仅 prettier）都不校验未定义标识符：反向
+  验证时还原缺陷源码仍构建成功、无任何警告，只有运行时暴露。
+- 修复 `f42391f2a` 补齐导入。验证：
+  - 修复镜像 `new-api-local:prod-logfix` 的复现实例渲染 3 条种子日志，
+    展开 Responses 路由与渠道健康详情均正常，控制台 0 错误；
+  - 全部 15 个 `/console/*` 路由逐一巡检：无 ErrorBoundary、0 控制台错误；
+  - 生产重新部署后 healthy，`--build-info` commit `f42391f2a`（`-dirty`
+    仅来自他人未跟踪的 `setting/sensitive_test.go`），生产与复现实例的
+    `Log-CMw3mW-s.js` 分块 sha256 完全一致
+    （`a326f71142061bba1c2a8a6388ecf640183fdf3f1a1cf9cdce47e3594bb6c568`）。
+- 边界：自动化未以管理员身份登录生产；端到端结论由“同一镜像 + 相同
+  分块哈希 + 复现实例浏览器实测”支撑，生产侧最终确认以用户刷新页面为准。
+
+### 24.5 遗留
+
+- classic 构建链仍不校验未定义标识符；本次以静态扫描（反向验证过的
+  启发式检查，全仓仅命中此一处）加 15 路由运行时巡检兜底，未引入
+  ESLint 门禁。
+- `/api/log/stat` 的页面端到端时延待用户刷新日志页后观察真实调用。
+- 生产回滚镜像 `prod-ade108ffd`、`prod-codex-lite-4527d7666-litefix2`
+  均保留。
