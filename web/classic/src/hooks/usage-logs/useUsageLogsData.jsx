@@ -58,7 +58,10 @@ import {
   ResponsesRoutingDetails,
   ResponsesRoutingUserSummaryDetails,
 } from '../../components/table/usage-logs/ResponsesRoutingTrace';
-import { getChannelHealthRoutingResult } from '../../helpers/usageLogsChannelHealthRouting';
+import {
+  getChannelHealthRoutingResult,
+  shouldIncludeChannelHealthRoutingColumn,
+} from '../../helpers/usageLogsChannelHealthRouting';
 import { ChannelHealthRoutingDetails } from '../../components/table/usage-logs/ChannelHealthRoutingTrace';
 const { Text } = Typography;
 
