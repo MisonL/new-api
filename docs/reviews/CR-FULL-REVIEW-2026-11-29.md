@@ -1034,3 +1034,82 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
 - `/api/log/stat` 的页面端到端时延待用户刷新日志页后观察真实调用。
 - 生产回滚镜像 `prod-ade108ffd`、`prod-codex-lite-4527d7666-litefix2`
   均保留。
+
+## 25. 看板/保留策略界面与清理策略落地（2026-12-03 下午）
+
+### 25.1 看板“统计Tokens”卡片
+
+- 该卡片不是上游功能：`web/classic/src/hooks/dashboard/useDashboardStats.jsx`
+  的五项 Token 明细由本仓库提交 `cac5eea9e`（2026-09-14）加入，上游只有
+  账户/使用/资源/性能四组。
+- 原实现每项一行（头像 + 标题 + 数值），整卡 5 行，把同排其他卡片拉高。
+  `5b00eb725` 改为两列紧凑网格、去掉重复头像，命中率整行显示，卡片降为
+  3 行；复现实例截图确认与其余卡片高度对齐。
+
+### 25.2 Web 端管理保留策略
+
+- 现状：`web/default` 已有完整保留策略界面；classic 的
+  `SettingsLogRetention.jsx` 自 `8859d52c6` 起就存在（保存、预览、立即
+  清理、结果汇总），但从未被 `OperationSetting.jsx` 引用，等于功能不可达。
+- 处理：先按同一能力在 `SettingsLog.jsx` 内实现了一版，发现既有组件后
+  回滚该提交（`2ad32c773`），改为在 `OperationSetting.jsx` 装配既有组件
+  （`b652a277f`）。
+- 复现实例端到端验证（同一镜像）：保存启用开关与错误日志 30 天/消费
+  365 天后，`options` 表写入 3 个键；预览显示匹配 1、预计变更 1；立即
+  清理后删除 40 天前的错误日志，保留当天错误日志与消费日志。
+
+### 25.3 未定义引用门禁
+
+- classic 的 eslint 配置此前只启用 header 与空行规则，
+  `bun run lint` 只跑 prettier，因此缺 import 能通过构建与 lint。现已在
+  `eslint.config.js` 启用 `no-undef`，`bun run lint` 同时执行 eslint。
+- 该规则在全仓找出 3 处真实未定义引用并修复（`28efab742`）：
+  `MarkdownRenderer` 使用未导入的 `t`；
+  `ParamOverrideEditorModal` 三个子组件使用作用域外的 `tOptions`（改为
+  模块级 `translateOptions(t, ...)`）；
+  playground `useDataLoader` 使用未导入的 `showError`。
+- 现状：classic eslint 0 error（仅 5 条历史 unused-disable 警告），
+  构建通过。
+
+### 25.4 i18n 门禁修复
+
+- 尝试用 `i18next-cli extract` 补词条时，工具把语言文件从
+  `{"translation": …}` 重写为扁平结构并清空大量英文值；`i18next.config.js`
+  已明确禁止该用法。改动已回滚，新词条改为手工补齐。
+- `b1b87d48e` 补 `web/default` 越南语 “Header (Basic Auth)”，
+  `i18n:coverage` 与 `i18n:complete` 现均通过。
+
+### 25.5 生产应用保留策略
+
+- 按演练选定方案写入生产 `options`（17 个键）：启用、24 小时间隔、
+  批大小 1000、每类最多 300 批；消费 365 天、错误 30 天、系统/管理
+  180 天、充值/退款 3650 天、未知 30 天、请求/响应明细各 30 天；运行
+  日志清理启用、保留 30 个文件/14 天/2048MB。
+- 部署镜像 `new-api-local:prod-b652a277f` 后，启动 5 分钟的首轮任务于
+  14:06:30 完成（`database=7 payloads=2 server_files=1`）。清理前后：
+  - 错误日志 515,166 -> 289,839，删除 225,327 行，最早时间由
+    2026-09-04 变为 2026-11-03（30 天边界）；
+  - 消费日志 2,620,878 -> 2,621,069（期间新增流量），未删除，最早仍为
+    2026-09-04；
+  - 系统日志 8 行保留（在 180 天内）。
+- 首轮删除在实时流量下耗时约 12 分钟（慢查询日志显示每批
+  SELECT/DELETE 约 0.2-0.5 秒），远慢于空载演练的 42 秒/200k 行；属于
+  一次性处理，日常增量预计为数千到数万行。若需更快的首轮回填，可临时
+  调大批大小或选低峰执行。
+
+### 25.6 部署与验证
+
+- `new-api` 已运行 `prod-b652a277f`，healthy，`/api/status` 200，
+  `--build-info` 与提交一致（`-dirty` 仅来自他人未跟踪的
+  `setting/sensitive_test.go`）；14 个环境变量保持不变，旧镜像
+  `prod-logfix`、`prod-ade108ffd` 等保留回滚。
+- 生产与复现实例提供的 `assets/index-DF8RoR-T.js` 哈希一致
+  （`295cd603…ec6f`）；复现实例上已逐页验证看板与设置界面。
+- 重启后唯一的 500 是上游 `context canceled`（渠道 #204，客户端取消），
+  与本次改动无关；Codex `/v1/responses` 无动态头报错。
+
+### 25.7 遗留
+
+- 保留任务的多 master 并发场景、MySQL 执行计划仍未实测。
+- classic 的 no-undef 已进 lint，但 CI 是否调用 `bun run lint` 取决于
+  流水线配置，未在本轮核对。
