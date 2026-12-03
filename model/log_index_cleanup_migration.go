@@ -67,12 +67,19 @@ type logIndexCleanupExecutor interface {
 // the migrator (which emits a plain DROP INDEX) or PrepareStmt. The caller
 // verifies PostgreSQL first, and every other dialect keeps the plain path.
 func dropLogIndexConcurrently(db *gorm.DB, name string) error {
-	return dropLogIndexConcurrentlyWithTimeout(db, name, logIndexDropTimeout)
+	return dropLogIndexConcurrentlyWithTimeout(db, name, logIndexDropTimeout())
 }
 
-var logIndexDropTimeout = time.Duration(
-	common.GetEnvOrDefault("LOG_INDEX_DROP_TIMEOUT_SECONDS", 600),
-) * time.Second
+// logIndexDropTimeout is read at call time: main loads .env after package
+// initialization, so a package-level read would ignore the local file and
+// silently keep the default.
+func logIndexDropTimeout() time.Duration {
+	seconds := common.GetEnvOrDefault("LOG_INDEX_DROP_TIMEOUT_SECONDS", 600)
+	if seconds <= 0 {
+		seconds = 600
+	}
+	return time.Duration(seconds) * time.Second
+}
 
 // dropLogIndexConcurrentlyWithTimeout bounds the statement because CONCURRENTLY
 // waits for every older transaction snapshot before it can finish. A long
