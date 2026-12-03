@@ -111,6 +111,48 @@ func TestGenerateTextOtherInfoIncludesRedactedResponsesRequestShape(t *testing.T
 	}
 }
 
+func TestGenerateTextOtherInfoRecordsClientMaxOutputTokens(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+
+	maxOutputTokens := uint(8192)
+	relayInfo := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{},
+		Request: &dto.OpenAIResponsesRequest{
+			Model:           "gpt-6.1-sol",
+			MaxOutputTokens: &maxOutputTokens,
+		},
+	}
+
+	other := GenerateTextOtherInfo(ctx, relayInfo, 1, 1, 1, 0, 0, -1, -1)
+	shape, ok := other["responses_request_shape"].(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, true, shape["has_max_output_tokens"])
+	require.EqualValues(t, 8192, shape["max_output_tokens"])
+}
+
+func TestGenerateTextOtherInfoMarksMissingMaxOutputTokens(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+
+	relayInfo := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{},
+		Request: &dto.OpenAIResponsesRequest{
+			Model: "gpt-6.1-sol",
+		},
+	}
+
+	other := GenerateTextOtherInfo(ctx, relayInfo, 1, 1, 1, 0, 0, -1, -1)
+	shape, ok := other["responses_request_shape"].(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, false, shape["has_max_output_tokens"])
+	require.NotContains(t, shape, "max_output_tokens")
+}
+
 func TestGenerateTextOtherInfoOmitsResponsesShapeForNonResponsesRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()

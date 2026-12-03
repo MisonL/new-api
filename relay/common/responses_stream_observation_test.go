@@ -91,3 +91,27 @@ func TestResponsesStreamObservationIncompleteIsConfirmed(t *testing.T) {
 	require.Equal(t, true, result["completion_confirmed"])
 	require.NotContains(t, result, "completion_unconfirmed")
 }
+
+// The incomplete reason is what distinguishes a client-side output limit from
+// an upstream content filter; logs must keep it for diagnosis.
+func TestResponsesStreamObservationRecordsIncompleteReason(t *testing.T) {
+	observation := NewResponsesStreamObservation()
+	observation.Observe(dto.ResponsesStreamResponse{Type: "response.incomplete", Response: &dto.OpenAIResponsesResponse{
+		Status:            common.RawMessage(`"incomplete"`),
+		IncompleteDetails: &dto.IncompleteDetails{Reason: "max_output_tokens"},
+	}})
+
+	result := observation.ToLogMap(1)
+	require.Equal(t, "max_output_tokens", result["incomplete_reason"])
+}
+
+func TestResponsesStreamObservationRecordsLegacyIncompleteReason(t *testing.T) {
+	observation := NewResponsesStreamObservation()
+	observation.Observe(dto.ResponsesStreamResponse{Type: "response.incomplete", Response: &dto.OpenAIResponsesResponse{
+		Status:            common.RawMessage(`"incomplete"`),
+		IncompleteDetails: &dto.IncompleteDetails{Reasoning: "content_filter"},
+	}})
+
+	result := observation.ToLogMap(1)
+	require.Equal(t, "content_filter", result["incomplete_reason"])
+}

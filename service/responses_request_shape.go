@@ -70,6 +70,7 @@ func appendResponsesRequestShape(ctx *gin.Context, relayInfo *relaycommon.RelayI
 	}
 
 	shape := map[string]interface{}{
+		"has_max_output_tokens":    request.MaxOutputTokens != nil,
 		"input_json_type":          common.GetJsonType(request.Input),
 		"has_previous_response_id": strings.TrimSpace(request.PreviousResponseID) != "",
 		"has_compaction_trigger":   request.HasCompactionTrigger(),
@@ -86,6 +87,9 @@ func appendResponsesRequestShape(ctx *gin.Context, relayInfo *relaycommon.RelayI
 	if request.Stream != nil {
 		shape["stream"] = *request.Stream
 	}
+	if request.MaxOutputTokens != nil {
+		shape["max_output_tokens"] = *request.MaxOutputTokens
+	}
 	appendResponsesReasoningShape(request, shape)
 	appendResponsesInputShape(request, shape)
 	appendResponsesToolsShape(request, shape)
@@ -99,6 +103,7 @@ func appendOpaqueResponsesRequestShape(ctx *gin.Context, request *dto.OpaqueOpen
 	metadata := request.OpaqueResponsesMetadata()
 	shape := map[string]interface{}{
 		"opaque_replay":            true,
+		"has_max_output_tokens":    metadata.MaxOutputTokens != nil,
 		"has_previous_response_id": strings.TrimSpace(metadata.PreviousResponseID) != "",
 		"has_include":              metadata.Shape.HasInclude,
 		"has_tool_choice":          metadata.Shape.HasToolChoice,
@@ -126,6 +131,9 @@ func appendOpaqueResponsesRequestShape(ctx *gin.Context, request *dto.OpaqueOpen
 	}
 	if metadata.Stream != nil {
 		shape["stream"] = *metadata.Stream
+	}
+	if metadata.MaxOutputTokens != nil {
+		shape["max_output_tokens"] = *metadata.MaxOutputTokens
 	}
 	if bodyBytes := opaqueResponsesBodyBytes(ctx, metadata); bodyBytes > 0 {
 		shape["body_bytes"] = bodyBytes

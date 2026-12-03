@@ -33,6 +33,7 @@ type ResponsesStreamObservation struct {
 	ResponseStatus    string
 	Completed         bool
 	Incomplete        bool
+	IncompleteReason  string
 	Failed            bool
 	OutputSeen        bool
 	TextOutputSeen    bool
@@ -59,6 +60,7 @@ type ResponsesStreamObservationSnapshot struct {
 	ResponseStatus    string
 	Completed         bool
 	Incomplete        bool
+	IncompleteReason  string
 	Failed            bool
 	OutputSeen        bool
 	TextOutputSeen    bool
@@ -92,6 +94,7 @@ func (o *ResponsesStreamObservation) Reset() {
 	o.ResponseStatus = ""
 	o.Completed = false
 	o.Incomplete = false
+	o.IncompleteReason = ""
 	o.Failed = false
 	o.OutputSeen = false
 	o.TextOutputSeen = false
@@ -133,6 +136,7 @@ func (o *ResponsesStreamObservation) resetCurrentLocked() {
 	o.ResponseStatus = ""
 	o.Completed = false
 	o.Incomplete = false
+	o.IncompleteReason = ""
 	o.Failed = false
 	o.OutputSeen = false
 	o.TextOutputSeen = false
@@ -214,6 +218,12 @@ func (o *ResponsesStreamObservation) Observe(event dto.ResponsesStreamResponse) 
 		if o.TerminalEventType == "" {
 			o.TerminalEventType = eventType
 		}
+		if event.Response != nil && event.Response.IncompleteDetails != nil {
+			o.IncompleteReason = sanitizeResponsesObservationValue(
+				event.Response.IncompleteDetails.EffectiveReason(),
+				maxResponsesObservationError,
+			)
+		}
 	case "response.error", "error", "response.failed":
 		o.Failed = true
 		if o.TerminalEventType == "" {
@@ -256,6 +266,7 @@ func (o *ResponsesStreamObservation) Snapshot() ResponsesStreamObservationSnapsh
 		ResponseStatus:    o.ResponseStatus,
 		Completed:         o.Completed,
 		Incomplete:        o.Incomplete,
+		IncompleteReason:  o.IncompleteReason,
 		Failed:            o.Failed,
 		OutputSeen:        o.OutputSeen,
 		TextOutputSeen:    o.TextOutputSeen,
@@ -300,6 +311,9 @@ func (o *ResponsesStreamObservation) ToLogMap(receivedEvents int) map[string]int
 		"received_done":        snapshot.SawDone,
 		"usage_present":        snapshot.UsagePresent,
 		"completion_confirmed": (snapshot.Completed || snapshot.Incomplete) && !snapshot.Failed,
+	}
+	if snapshot.IncompleteReason != "" {
+		result["incomplete_reason"] = snapshot.IncompleteReason
 	}
 	if snapshot.OutputSeen {
 		result["output_seen"] = true
@@ -374,6 +388,7 @@ func (o *ResponsesStreamObservation) snapshotLocked() ResponsesStreamObservation
 		ResponseStatus:    o.ResponseStatus,
 		Completed:         o.Completed,
 		Incomplete:        o.Incomplete,
+		IncompleteReason:  o.IncompleteReason,
 		Failed:            o.Failed,
 		OutputSeen:        o.OutputSeen,
 		TextOutputSeen:    o.TextOutputSeen,
