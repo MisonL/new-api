@@ -1,0 +1,31 @@
+# 生产环境变量精确还原
+#
+# docker-compose.yml 在 2026-09 之后新增了大量环境变量（全局限流默认值等），
+# 而生产容器创建于 2026-09-08，实际只运行 14 个环境变量。直接用当前
+# compose 重建会把 GLOBAL_API_RATE_LIMIT 从代码默认 180 改成 600、
+# GLOBAL_WEB_RATE_LIMIT 从 60 改成 300，属于升级之外的行为变化。
+#
+# 该 override 用 !override 替换整个 environment，只保留生产实际运行的
+# 变量；新默认值需要单独评估后再移除本文件。
+#
+# 用法：
+#   NEW_API_IMAGE=new-api-local:prod-<sha> \
+#     docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml \
+#     up -d --no-deps --force-recreate new-api
+services:
+  new-api:
+    environment: !override
+      SESSION_SECRET: ${SESSION_SECRET}
+      CRYPTO_SECRET: ${CRYPTO_SECRET}
+      SQL_DSN: ${SQL_DSN}
+      REDIS_CONN_STRING: ${REDIS_CONN_STRING}
+      TZ: ${TZ:-Asia/Shanghai}
+      ERROR_LOG_ENABLED: ${ERROR_LOG_ENABLED:-true}
+      BATCH_UPDATE_ENABLED: ${BATCH_UPDATE_ENABLED:-true}
+      NODE_NAME: ""
+      CHANNEL_CONCURRENCY_LEASE_TTL_SECONDS: "30"
+      CHANNEL_CONCURRENCY_RESELECT_LIMIT: "5"
+      CHANNEL_CONCURRENCY_STRICT: "true"
+      CHANNEL_ROUTING_SHADOW_ENABLED: "false"
+      CHANNEL_ROUTING_V2_ENABLED: "false"
+      CHANNEL_ROUTING_V2_STRICT_WRITES: ""
