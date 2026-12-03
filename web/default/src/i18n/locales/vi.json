@@ -4978,7 +4978,7 @@
     "Year": "Năm",
     "Auto Detect": "Tự động phát hiện",
     "Params (in body)": "Tham số (trong body)",
-    "Header (Basic Auth)": "Header (Basic Auth)",
+    "Header (Basic Auth)": "Header (Xác thực cơ bản)",
     "User enabled successfully": "Đã kích hoạt người dùng thành công",
     "User disabled successfully": "Đã vô hiệu hóa người dùng thành công",
     "User promoted to admin successfully": "Đã thăng cấp người dùng lên quản trị viên thành công",
