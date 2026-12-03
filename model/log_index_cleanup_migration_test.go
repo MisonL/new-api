@@ -1,10 +1,13 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -199,4 +202,50 @@ func TestGormExecutorHasIndexReportsExistenceOnSQLite(t *testing.T) {
 	present, err = executor.HasIndex(&Log{}, "idx_logs_absent_probe")
 	require.NoError(t, err)
 	require.True(t, present, "a created index must report present")
+}
+
+// TestDropLogIndexConcurrentlyTimesOutWhileOldSnapshotHeld pins the guard that
+// keeps a stuck session from parking the migration forever: CONCURRENTLY waits
+// for every older snapshot, so the drop must carry its own deadline.
+func TestDropLogIndexConcurrentlyTimesOutWhileOldSnapshotHeld(t *testing.T) {
+	dsn := postgresSequenceTestDSN()
+	if dsn == "" {
+		skipWithoutDSN(t, []string{"NEW_API_POSTGRES_TEST_DSN", "POSTGRES_TEST_DSN"}, "三库语义未覆盖，本机无真实数据库")
+	}
+
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
+	tableName := "log_drop_probe_" + suffix
+	indexName := "idx_log_drop_probe_" + suffix
+
+	rootDB := openPostgresSequenceTestDB(t, dsn)
+	testDB := openPostgresSequenceTestDB(t, dsn)
+	require.NoError(t, testDB.Exec(fmt.Sprintf("CREATE TABLE %s (id integer)", tableName)).Error)
+	require.NoError(t, testDB.Exec(fmt.Sprintf("CREATE INDEX %s ON %s(id)", indexName, tableName)).Error)
+	require.NoError(t, testDB.Exec(fmt.Sprintf("INSERT INTO %s(id) VALUES (1)", tableName)).Error)
+
+	sqlDB, err := testDB.DB()
+	require.NoError(t, err)
+	blocker, err := sqlDB.Conn(context.Background())
+	require.NoError(t, err)
+	_, err = blocker.ExecContext(context.Background(), "BEGIN")
+	require.NoError(t, err)
+	var rows int
+	require.NoError(t, blocker.QueryRowContext(context.Background(), "SELECT count(*) FROM "+tableName).Scan(&rows))
+	require.Equal(t, 1, rows)
+
+	t.Cleanup(func() {
+		_, _ = blocker.ExecContext(context.Background(), "ROLLBACK")
+		_ = blocker.Close()
+		_ = testDB.Exec(fmt.Sprintf("DROP TABLE IF EXISTS %s", tableName)).Error
+		closeGormDB(testDB)
+		closeGormDB(rootDB)
+	})
+
+	start := time.Now()
+	err = dropLogIndexConcurrentlyWithTimeout(testDB, indexName, 750*time.Millisecond)
+	elapsed := time.Since(start)
+
+	require.Error(t, err, "the drop must not wait for the open snapshot forever")
+	require.Less(t, elapsed, 10*time.Second, "the deadline must bound the wait")
+	require.Contains(t, strings.ToLower(err.Error()), "context deadline")
 }

@@ -949,12 +949,14 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
 
 ### 23.8 独立复核后的遗留风险（Codex 只读复核 + 逐条验证）
 
-- `migrateLogIndexCleanup` 执行 `DROP INDEX CONCURRENTLY` 时没有
-  `lock_timeout`/`statement_timeout`，迁移 advisory lock 只约束迁移锁
-  等待。存在长事务或旧快照时，索引删除可能长时间等待，服务停在启动
-  迁移阶段。演练中 21 个索引分别耗时 1.5-2.8 秒；升级前应检查
-  `pg_stat_activity` 有无长事务。是否给该迁移加超时属于独立改动，
-  本轮未改。
+- `migrateLogIndexCleanup` 执行 `DROP INDEX CONCURRENTLY` 时，原先没有
+  `lock_timeout`/`statement_timeout`，存在长事务或旧快照时可能无限等待。
+  现已为并发删索引设置默认 600 秒的上下文超时（`LOG_INDEX_DROP_TIMEOUT_SECONDS`
+  可调），超时后迁移失败退出而不是挂起；被取消的索引可能处于 invalid 状态，
+  下次启动的 `HasIndex` 检查会再次删除。新增真实 PostgreSQL 测试
+  `TestDropLogIndexConcurrentlyTimesOutWhileOldSnapshotHeld`：保持一个旧快照，
+  750ms 截止内返回 `context deadline exceeded`。演练中 21 个索引分别耗时
+  1.5-2.8 秒；升级前仍建议检查 `pg_stat_activity` 有无长事务。
 - 已启用状态下修改保留天数不会唤醒 24 小时睡眠中的任务（见 23.3），
   需要在升级后手动执行一次清理或重启服务。
 - 批次上限按日志类型计算，payload 另有独立上限；“单次上限”不是全

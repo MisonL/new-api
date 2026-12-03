@@ -1,8 +1,10 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -65,7 +67,25 @@ type logIndexCleanupExecutor interface {
 // the migrator (which emits a plain DROP INDEX) or PrepareStmt. The caller
 // verifies PostgreSQL first, and every other dialect keeps the plain path.
 func dropLogIndexConcurrently(db *gorm.DB, name string) error {
-	return db.Exec("DROP INDEX CONCURRENTLY IF EXISTS " + quoteIdentifier(name)).Error
+	return dropLogIndexConcurrentlyWithTimeout(db, name, logIndexDropTimeout)
+}
+
+var logIndexDropTimeout = time.Duration(
+	common.GetEnvOrDefault("LOG_INDEX_DROP_TIMEOUT_SECONDS", 600),
+) * time.Second
+
+// dropLogIndexConcurrentlyWithTimeout bounds the statement because CONCURRENTLY
+// waits for every older transaction snapshot before it can finish. A long
+// reporting transaction or a stuck session would otherwise keep the migration
+// waiting forever with no log line and no health check. Cancelling leaves the
+// index either gone or invalid; the next start's HasIndex check retries it.
+func dropLogIndexConcurrentlyWithTimeout(db *gorm.DB, name string, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 600 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return db.WithContext(ctx).Exec("DROP INDEX CONCURRENTLY IF EXISTS " + quoteIdentifier(name)).Error
 }
 
 // quoteIdentifier double-quotes a PostgreSQL identifier and escapes embedded
