@@ -848,6 +848,7 @@ type logTokenStatsTotals struct {
 
 type logTokenStatsRow struct {
 	Id           int            `gorm:"column:id"`
+	CreatedAt    int64          `gorm:"column:created_at"`
 	PromptTokens sql.NullInt64  `gorm:"column:prompt_tokens"`
 	Other        sql.NullString `gorm:"column:other"`
 }
@@ -1029,21 +1030,22 @@ func sumLogTokenStats(ctx context.Context, filter LogFilter) (stats logTokenStat
 	// needs decoding. Restrict that pass to rows containing a cache field and
 	// fetch bounded keyset batches so a large log table never creates one
 	// unbounded result set or holds a long-lived cursor.
+	//
+	// The cursor is (created_at, id), not id alone: ORDER BY id cannot use the
+	// (created_at, id) index that serves the time-range filter, so PostgreSQL
+	// scans and sorts the whole window for every batch. On a 51k-row day that
+	// turned each 512-row batch into ~0.5-1.1s and pushed /api/log/stat past
+	// the client's 30s timeout.
 	lastID := 0
+	lastCreatedAt := filter.StartTimestamp
 	for {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		telemetryQuery := LOG_DB.WithContext(ctx).Table("logs").Select("logs.id, logs.prompt_tokens, logs.other")
-		telemetryQuery, err = applyLogFilters(telemetryQuery, filter)
+		telemetryQuery, err := logTokenStatsTelemetryQuery(LOG_DB.WithContext(ctx), filter, lastCreatedAt, lastID)
 		if err != nil {
 			return stats, err
 		}
-		telemetryQuery = telemetryQuery.
-			Where("logs.other LIKE ? ESCAPE '!'", "%cache!_%").
-			Where("logs.id > ?", lastID).
-			Order("logs.id ASC").
-			Limit(logTokenStatsBatchSize)
 
 		var rows []logTokenStatsRow
 		if err := telemetryQuery.Scan(&rows).Error; err != nil {
@@ -1072,16 +1074,29 @@ func sumLogTokenStats(ctx context.Context, filter LogFilter) (stats logTokenStat
 				stats.CacheRateDenominator = saturatingAddLogTokenCount(stats.CacheRateDenominator, cacheRateDenominator)
 			}
 		}
-		nextID := rows[len(rows)-1].Id
-		if nextID <= lastID {
+		next := rows[len(rows)-1]
+		if next.CreatedAt < lastCreatedAt || (next.CreatedAt == lastCreatedAt && next.Id <= lastID) {
 			return stats, errors.New("日志统计游标未前进")
 		}
-		lastID = nextID
+		lastCreatedAt, lastID = next.CreatedAt, next.Id
 		if len(rows) < logTokenStatsBatchSize {
 			break
 		}
 	}
 	return stats, nil
+}
+
+func logTokenStatsTelemetryQuery(db *gorm.DB, filter LogFilter, lastCreatedAt int64, lastID int) (*gorm.DB, error) {
+	tx := db.Table("logs").Select("logs.id, logs.created_at, logs.prompt_tokens, logs.other")
+	tx, err := applyLogFilters(tx, filter)
+	if err != nil {
+		return nil, err
+	}
+	return tx.
+		Where("logs.other LIKE ? ESCAPE '!'", "%cache!_%").
+		Where("(logs.created_at, logs.id) > (?, ?)", lastCreatedAt, lastID).
+		Order("logs.created_at ASC, logs.id ASC").
+		Limit(logTokenStatsBatchSize), nil
 }
 
 func sumUsedQuota(ctx context.Context, filter LogFilter) (stat Stat, err error) {

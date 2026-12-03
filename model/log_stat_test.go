@@ -3,11 +3,13 @@ package model
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestSumUsedQuotaUsesSingleFilteredConsumeStat(t *testing.T) {
@@ -296,4 +298,48 @@ func TestSumUsedQuotaWildcardUsernameIsExplicit(t *testing.T) {
 	require.Equal(t, 160, wildcardStat.Quota)
 	require.Equal(t, 2, wildcardStat.Rpm)
 	require.Equal(t, 30, wildcardStat.Tpm)
+}
+
+func TestLogTokenStatsTelemetryUsesCreatedAtIDIndexOnSQLite(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, LOG_DB.Exec("DELETE FROM logs").Error)
+
+	require.NoError(t, LOG_DB.Transaction(func(tx *gorm.DB) error {
+		for i := 0; i < 2000; i++ {
+			if err := tx.Create(&Log{
+				Type:      LogTypeConsume,
+				CreatedAt: int64(1000 + i),
+				Other:     `{"cache_tokens":1}`,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	q, err := logTokenStatsTelemetryQuery(LOG_DB, LogFilter{LogType: LogTypeConsume}, 0, 0)
+	require.NoError(t, err)
+	stmt := q.Session(&gorm.Session{DryRun: true}).Find(&[]logTokenStatsRow{}).Statement
+	require.Empty(t, stmt.Error)
+
+	rows, err := LOG_DB.Raw("EXPLAIN QUERY PLAN "+stmt.SQL.String(), stmt.Vars...).Rows()
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &notUsed, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	plan := strings.Join(details, "\n")
+
+	usesCreatedAtIndex := strings.Contains(plan, "idx_logs_created_at_id") ||
+		strings.Contains(plan, "idx_logs_type_created_at")
+	require.True(t, usesCreatedAtIndex,
+		"cache telemetry must walk a created_at index: %s", plan)
+	require.NotContains(t, strings.ToUpper(plan), "TEMP B-TREE",
+		"cache telemetry must not sort the whole time window per batch: %s", plan)
 }
