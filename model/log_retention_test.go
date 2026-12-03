@@ -322,3 +322,42 @@ func TestClearPayloadAuditFieldsByFilterClearsAllMatchingBatches(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, remaining)
 }
+
+func TestDeleteLogsByFilterBatchSelectUsesIndexOnSQLite(t *testing.T) {
+	truncateTables(t)
+
+	require.NoError(t, LOG_DB.Transaction(func(tx *gorm.DB) error {
+		for i := 0; i < 2000; i++ {
+			logType := LogTypeConsume
+			if i%4 == 0 {
+				logType = LogTypeError
+			}
+			if err := tx.Create(&Log{Type: logType, CreatedAt: int64(i)}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	rows, err := LOG_DB.Raw(
+		"EXPLAIN QUERY PLAN SELECT logs.id FROM logs WHERE logs.type = ? AND logs.created_at <= ? LIMIT ?",
+		LogTypeError, 1500, 10,
+	).Rows()
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &notUsed, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	plan := strings.Join(details, "\n")
+
+	require.Contains(t, plan, "idx_logs_type_created_at",
+		"batch selection must use the type/created_at index: %s", plan)
+	require.NotContains(t, strings.ToUpper(plan), "TEMP B-TREE",
+		"batch selection must not sort the whole table: %s", plan)
+}
