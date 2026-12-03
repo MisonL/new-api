@@ -74,7 +74,9 @@ export function sanitizeUserForStorage(user: AuthUser): AuthUser {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return user
     }
-    const setting: Record<string, unknown> = { ...(parsed as Record<string, unknown>) }
+    const setting: Record<string, unknown> = {
+      ...(parsed as Record<string, unknown>),
+    }
     for (const field of NOTIFICATION_SECRET_SETTING_FIELDS) {
       delete setting[field]
     }

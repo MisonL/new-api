@@ -2,9 +2,9 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { clearOAuthIntent } from '@/lib/oauth'
-import { removeUserId } from '@/features/auth/lib/storage'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { logout } from '@/features/auth/api'
+import { removeUserId } from '@/features/auth/lib/storage'
 
 interface SignOutDialogProps {
   open: boolean

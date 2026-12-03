@@ -4,9 +4,8 @@ import { AlertTriangle, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
-import { clearOAuthIntent } from '@/lib/oauth'
-import { removeUserId } from '@/features/auth/lib/storage'
 import { api } from '@/lib/api'
+import { clearOAuthIntent } from '@/lib/oauth'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -19,6 +18,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { removeUserId } from '@/features/auth/lib/storage'
 import { deleteUserAccount } from '../../api'
 
 // ============================================================================

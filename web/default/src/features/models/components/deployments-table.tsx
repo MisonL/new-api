@@ -39,9 +39,9 @@ import {
   TableSkeleton,
 } from '@/components/data-table'
 import { DataTablePagination } from '@/components/data-table/pagination'
+import { ErrorState } from '@/components/error-state'
 import { PageFooterPortal } from '@/components/layout'
 import { LazyMount } from '@/components/lazy-mount'
-import { ErrorState } from '@/components/error-state'
 import { deleteDeployment, listDeployments, searchDeployments } from '../api'
 import { getDeploymentStatusOptions } from '../constants'
 import { deploymentsQueryKeys } from '../lib'

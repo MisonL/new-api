@@ -35,8 +35,8 @@ import {
   TableError,
   MobileCardList,
 } from '@/components/data-table'
-import { PageFooterPortal } from '@/components/layout'
 import { ErrorState } from '@/components/error-state'
+import { PageFooterPortal } from '@/components/layout'
 import { getRedemptions, searchRedemptions } from '../api'
 import { REDEMPTION_STATUS, getRedemptionStatusOptions } from '../constants'
 import { isRedemptionExpired } from '../lib'

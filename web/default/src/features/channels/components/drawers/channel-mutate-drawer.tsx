@@ -4089,7 +4089,9 @@ export function ChannelMutateDrawer({
                           render={({ field }) => (
                             <FormItem className='flex items-center justify-between px-4 py-3'>
                               <div className='space-y-0.5'>
-                                <FormLabel>{t('Repair Tool History')}</FormLabel>
+                                <FormLabel>
+                                  {t('Repair Tool History')}
+                                </FormLabel>
                                 <FormDescription>
                                   {t(
                                     'Drop tool calls without a tool reply and tool replies without a call'

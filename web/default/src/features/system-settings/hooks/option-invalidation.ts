@@ -97,7 +97,10 @@ export function invalidatedQueryKeys(key: string): string[][] {
   if (key === 'Notice') {
     keys.push(['notice'])
   }
-  if (PRICING_RELATED_KEYS.includes(key) || key.startsWith('billing_setting.')) {
+  if (
+    PRICING_RELATED_KEYS.includes(key) ||
+    key.startsWith('billing_setting.')
+  ) {
     keys.push(['pricing'])
   }
   if (GROUP_PRICING_KEYS.includes(key)) {

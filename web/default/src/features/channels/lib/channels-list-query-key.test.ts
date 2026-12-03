@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-
 // 渠道列表按 shouldSearch 在两个端点之间切换：/api/channel/search 读
 // keyword 与 model，/api/channel 忽略它们。构建查询键时如果两种模式共用
 // 同一批字段，同一个关键字筛选项会产出键不同的缓存条目：关闭筛选（或先

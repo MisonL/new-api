@@ -2,8 +2,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 import { updateSystemOption } from '../api'
-import { invalidatedQueryKeys } from './option-invalidation'
 import type { UpdateOptionRequest } from '../types'
+import { invalidatedQueryKeys } from './option-invalidation'
 
 type UpdateOptionMutationRequest = UpdateOptionRequest & {
   silent?: boolean

@@ -50,7 +50,6 @@ import {
   CHANNEL_STATUS,
   CHANNEL_STATUS_OPTIONS,
 } from '../constants'
-import { buildChannelsListQueryKey } from '../lib/channels-list-query-key'
 import {
   channelsQueryKeys,
   aggregateChannelsByTag,
@@ -58,6 +57,7 @@ import {
   getChannelTypeIcon,
   getChannelTypeLabel,
 } from '../lib'
+import { buildChannelsListQueryKey } from '../lib/channels-list-query-key'
 import type { Channel, ChannelSortBy } from '../types'
 import { useChannelsColumns } from './channels-columns'
 import { useChannels } from './channels-provider'

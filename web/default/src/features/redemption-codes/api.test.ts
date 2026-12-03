@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-
 import { api } from '../../lib/api'
 import { searchRedemptions } from './api'
 

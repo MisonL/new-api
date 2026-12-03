@@ -27,14 +27,19 @@ describe('invalidatedQueryKeys', () => {
       'legal.privacy_policy',
       'perf_metrics_setting.enabled',
     ]) {
-      assert.ok(has(invalidatedQueryKeys(key), ['status']), `${key} 必须失效 status`)
+      assert.ok(
+        has(invalidatedQueryKeys(key), ['status']),
+        `${key} 必须失效 status`
+      )
     }
   })
 
   test('refreshes pricing for ratio and billing keys', () => {
     assert.ok(has(invalidatedQueryKeys('ModelRatio'), ['pricing']))
     assert.ok(has(invalidatedQueryKeys('ImageRatio'), ['pricing']))
-    assert.ok(has(invalidatedQueryKeys('billing_setting.currency'), ['pricing']))
+    assert.ok(
+      has(invalidatedQueryKeys('billing_setting.currency'), ['pricing'])
+    )
   })
 
   test('refreshes the key-form group lists for group keys', () => {

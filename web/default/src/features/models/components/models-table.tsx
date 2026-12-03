@@ -28,8 +28,8 @@ import {
   MobileCardList,
 } from '@/components/data-table'
 import { DataTablePagination } from '@/components/data-table/pagination'
-import { PageFooterPortal } from '@/components/layout'
 import { ErrorState } from '@/components/error-state'
+import { PageFooterPortal } from '@/components/layout'
 import { getModels, searchModels, getAllVendors } from '../api'
 import {
   DEFAULT_PAGE_SIZE,

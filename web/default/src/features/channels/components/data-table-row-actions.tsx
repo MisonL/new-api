@@ -551,9 +551,12 @@ export function DataTableRowActions({
           open={deleteConfirmOpen}
           onOpenChange={setDeleteConfirmOpen}
           title={t('Delete Channel')}
-          desc={t('Are you sure you want to delete "{{name}}"? This action cannot be undone.', {
-            name: channel.name,
-          })}
+          desc={t(
+            'Are you sure you want to delete "{{name}}"? This action cannot be undone.',
+            {
+              name: channel.name,
+            }
+          )}
           confirmText={t('Delete')}
           destructive
           handleConfirm={() => {
