@@ -1125,3 +1125,63 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
 - web/default 的 `format:check` 在 HEAD 上原本失败（20 个 11 月改动
   文件未格式化，会让 CI 变红），已用 prettier 修正（`d98dc52ef`，仅
   排版），format/lint/typecheck 恢复通过。
+
+## 26. 日志提示与 Responses 输出截断排查（2026-12-03 晚）
+
+### 26.1 日志详情提示
+
+- 现象：管理类日志的详情提示以“原因”结尾但没有内容；管理行的用户、渠道列显示 “?”。
+- 复现：同一镜像起本地实例，DOM 中该单元格只有一个
+  `.semi-tooltip-wrapper`；截图里的第二个提示框是鼠标跨行时上一行计费
+  提示尚未消失造成的叠加，不是重复渲染。
+- 修复：
+  - `cf5175382`：`UpdateChannelStatusWithActor` 仅在 reason 非空时追加
+    “，原因 %s”，不再输出悬空标签；新增回归用例。
+  - `68373eceb`：classic 管理日志从 `other.admin_info` 读取
+    `admin_username` 与 `channel_status_audit.channel_id`，用户列显示操作者
+    （无用户名时显示“系统”），渠道列显示被审计渠道 ID；审计行不再作为
+    可点击用户。
+- 验证：复现实例创建渠道并仅带 status 更新，新审计内容为
+  “渠道 repro-audit（1）状态变更：manually_disabled -> enabled，操作者
+  root，来源 channel_update”；用户列 root、渠道列 1。存量旧日志内容保持
+  原样，未回写。
+
+### 26.2 Responses 输出截断（max_output_tokens）
+
+- 现象：Codex 提示 `Incomplete response returned, reason:
+  max_output_tokens`。
+- 数据：近 6 小时 gpt-6.1-sol / gpt-6.2-sol 共 545 条成功消费日志中，
+  5 条 `incomplete=true`，全部来自渠道 204
+  （straitapi.com-136-gpt）3 条、189（straitapi.com-847-gpt）2 条；5 条
+  输出 token 均精确为 8192，请求体 485-596KB。
+- 根因判定：部署 `124909119` 后，所有 gpt-6.x Responses 请求的
+  `responses_request_shape.has_max_output_tokens` 均为 false（0 条 true），
+  说明客户端没有发送 max_output_tokens；网关也未改写该字段（只有合法性
+  校验）。8192 是上游 straitapi 在该模型上的默认上限，不是客户端指定值。
+- 诊断增强：`124909119` 在请求形状记录 `has_max_output_tokens` 与
+  `max_output_tokens`，流观测在 `response.incomplete` 时记录
+  `incomplete_reason`（兼容 legacy `reasoning` 字段），补齐此前无法从日志
+  判定的缺口。
+- 处理建议：提高上限需要上游/线路调整；客户端可显式传更大的
+  max_output_tokens（是否被上游接受需实测），或换用支持更大输出的渠道/
+  模型。
+
+### 26.3 验证与部署
+
+- Go：`go build ./...`、`go test ./model -run TestChannelStatusAudit`、
+  `go test ./relay/common -run TestResponsesStreamObservation`、
+  `go test ./service -run TestGenerateTextOtherInfo` 全部通过。
+- 前端：classic `bun run lint`（0 error）、`bun run i18n:coverage`、
+  `bun run i18n:complete`、`bun run build` 通过。
+- 生产：`new-api` 运行 `prod-68373eceb`，healthy，`/api/status` 200；与
+  复现实例的 `assets/index-ewXvCIaU.js` 哈希一致
+  （`0f8cb140…ce6d8`）。复现容器与临时数据已清理，3013 端口释放。
+
+### 26.4 遗留
+
+- 生产仍有约 2205 条 gpt-6.2-sol 消费日志按 37.5 兜底倍率计费（上游
+  实际映射为 gpt-6.1-sol，配置倍率 1.0）；是否补 `gpt-6.2-sol` 倍率并
+  回算历史，属计费维护操作，待确认后按
+  `docs/operations/pricing-maintenance.md` 处理。
+- 上游是否接受更大的 max_output_tokens 未实测；多 master 并发清理仍未
+  验证。
