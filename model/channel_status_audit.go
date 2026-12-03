@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -100,10 +101,13 @@ func UpdateChannelStatusWithActor(channelId int, usingKey string, status int, re
 	// The content names the channel and the operator so a log reader can
 	// attribute a change without decoding the JSON payload.
 	actor = resolveAuditActor(actor)
-	statusAuditLog(channelId, oldStatus, status, reason, actor, "channel_status_audit",
-		fmt.Sprintf("渠道 %s（%d）状态变更：%s -> %s，操作者 %s，来源 %s，原因 %s",
-			channel.Name, channelId, channelStatusName(oldStatus), channelStatusName(status),
-			actorLabel(actor), actor.Source, reason))
+	content := fmt.Sprintf("渠道 %s（%d）状态变更：%s -> %s，操作者 %s，来源 %s",
+		channel.Name, channelId, channelStatusName(oldStatus), channelStatusName(status),
+		actorLabel(actor), actor.Source)
+	if trimmed := strings.TrimSpace(reason); trimmed != "" {
+		content += "，原因 " + trimmed
+	}
+	statusAuditLog(channelId, oldStatus, status, reason, actor, "channel_status_audit", content)
 	return true
 }
 

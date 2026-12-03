@@ -93,6 +93,23 @@ func TestChannelStatusChangeIsAuditedWithActor(t *testing.T) {
 	require.Equal(t, "audit-admin", audit["_admin_username"])
 }
 
+// A manual change usually carries no operator-supplied reason. The audit line
+// must not end with a dangling "原因" label when the field is empty.
+func TestChannelStatusAuditOmitsEmptyReason(t *testing.T) {
+	prepareStatusAuditTest(t)
+
+	seedAuditChannel(t, 97004, common.ChannelStatusEnabled)
+
+	ok := UpdateChannelStatusWithActor(97004, "", common.ChannelStatusManuallyDisabled, "",
+		ChannelStatusActor{AdminID: 42, AdminUsername: "audit-admin", Source: "channel_update"})
+	require.True(t, ok)
+
+	audit := singleStatusAudit(t, 97004)
+	content := audit["_content"].(string)
+	require.NotContains(t, content, "原因", "an empty reason must not leave a dangling label")
+	require.Contains(t, content, "来源 channel_update")
+}
+
 // An automatic disable must be recorded too, attributed to the system rather
 // than to an admin, so an unexplained status can be told apart from an
 // operator's deliberate change.
