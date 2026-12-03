@@ -36,70 +36,110 @@ const StatsCards = ({ groupedStatsData, loading, CARD_PROPS }) => {
             className={`${group.color} border-0 !rounded-2xl w-full`}
             title={group.title}
           >
-            <div className='space-y-4'>
-              {group.items.map((item, itemIdx) => (
-                <div
-                  key={itemIdx}
-                  className='flex items-center justify-between cursor-pointer'
-                  onClick={item.onClick}
-                >
-                  <div className='flex items-center'>
-                    <Avatar
-                      className='mr-3'
-                      size='small'
-                      color={item.avatarColor}
-                    >
-                      {item.icon}
-                    </Avatar>
-                    <div>
-                      <div className='text-xs text-gray-500'>{item.title}</div>
-                      <div className='text-lg font-semibold'>
-                        <Skeleton
-                          loading={loading}
-                          active
-                          placeholder={
-                            <Skeleton.Paragraph
-                              active
-                              rows={1}
-                              style={{
-                                width: '65px',
-                                height: '24px',
-                                marginTop: '4px',
-                              }}
-                            />
-                          }
-                        >
-                          {item.value}
-                        </Skeleton>
-                      </div>
+            {group.compact ? (
+              <div className='grid grid-cols-2 gap-x-4 gap-y-3'>
+                {group.items.map((item, itemIdx) => (
+                  <div
+                    key={itemIdx}
+                    className={
+                      item.wide
+                        ? 'col-span-2 flex items-center justify-between'
+                        : 'min-w-0'
+                    }
+                  >
+                    <div className='text-xs text-gray-500 truncate'>
+                      {item.title}
+                    </div>
+                    <div className='text-base font-semibold truncate'>
+                      <Skeleton
+                        loading={loading}
+                        active
+                        placeholder={
+                          <Skeleton.Paragraph
+                            active
+                            rows={1}
+                            style={{
+                              width: '65px',
+                              height: '20px',
+                              marginTop: '2px',
+                            }}
+                          />
+                        }
+                      >
+                        {item.value}
+                      </Skeleton>
                     </div>
                   </div>
-                  {item.title === t('当前余额') ? (
-                    <Tag
-                      color='white'
-                      shape='circle'
-                      size='large'
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate('/console/topup');
-                      }}
-                    >
-                      {t('充值')}
-                    </Tag>
-                  ) : (
-                    (loading ||
-                      (item.trendData && item.trendData.length > 0)) && (
-                      <div className='w-24 h-10'>
-                        <Sparkline
-                          data={item.trendData}
-                          color={item.trendColor}
-                        />
+                ))}
+              </div>
+            ) : (
+              <div className='space-y-4'>
+                {group.items.map((item, itemIdx) => (
+                  <div
+                    key={itemIdx}
+                    className='flex items-center justify-between cursor-pointer'
+                    onClick={item.onClick}
+                  >
+                    <div className='flex items-center'>
+                      <Avatar
+                        className='mr-3'
+                        size='small'
+                        color={item.avatarColor}
+                      >
+                        {item.icon}
+                      </Avatar>
+                      <div>
+                        <div className='text-xs text-gray-500'>
+                          {item.title}
+                        </div>
+                        <div className='text-lg font-semibold'>
+                          <Skeleton
+                            loading={loading}
+                            active
+                            placeholder={
+                              <Skeleton.Paragraph
+                                active
+                                rows={1}
+                                style={{
+                                  width: '65px',
+                                  height: '24px',
+                                  marginTop: '4px',
+                                }}
+                              />
+                            }
+                          >
+                            {item.value}
+                          </Skeleton>
+                        </div>
                       </div>
-                    )
-                  )}
-                </div>
-              ))}
-            </div>
+                    </div>
+                    {item.title === t('当前余额') ? (
+                      <Tag
+                        color='white'
+                        shape='circle'
+                        size='large'
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate('/console/topup');
+                        }}
+                      >
+                        {t('充值')}
+                      </Tag>
+                    ) : (
+                      (loading ||
+                        (item.trendData && item.trendData.length > 0)) && (
+                        <div className='w-24 h-10'>
+                          <Sparkline
+                            data={item.trendData}
+                            color={item.trendColor}
+                          />
+                        </div>
+                      )
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </Card>
         ))}
       </div>

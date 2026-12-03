@@ -114,6 +114,7 @@ export const useDashboardStats = (
       {
         title: createSectionTitle(Layers, t('统计Tokens')),
         color: 'bg-purple-50',
+        compact: true,
         items: [
           {
             title: t('输入 Token 数'),
@@ -153,6 +154,7 @@ export const useDashboardStats = (
           },
           {
             title: t('命中率'),
+            wide: true,
             value:
               tokenStats?.cache_rate == null
                 ? 'N/A'
