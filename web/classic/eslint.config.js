@@ -45,6 +45,9 @@ export default [
       'react-hooks': reactHooks,
     },
     rules: {
+      // classic 的构建链不校验未定义标识符；缺 import 会在运行时崩溃，
+      // 2026-12-03 的日志页事故即为此类。lint 必须兜住。
+      'no-undef': 'error',
       'header/header': [
         2,
         'block',

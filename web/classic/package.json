@@ -55,7 +55,7 @@
     "test:desktop-runtime": "node --test ../tests/desktopRuntime.test.mjs",
     "test:setup-validation": "node --test ../tests/setupValidation.test.mjs",
     "test:node": "node --test ../tests/*.test.mjs",
-    "lint": "prettier . --check",
+    "lint": "prettier . --check && bun x eslint \"**/*.{js,jsx}\" --cache",
     "lint:fix": "prettier . --write",
     "eslint": "bun x eslint \"**/*.{js,jsx}\" --cache",
     "eslint:fix": "bun x eslint \"**/*.{js,jsx}\" --fix --cache",

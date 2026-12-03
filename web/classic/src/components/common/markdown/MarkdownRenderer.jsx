@@ -661,6 +661,7 @@ function _MarkdownContent(props) {
 export const MarkdownContent = React.memo(_MarkdownContent);
 
 export function MarkdownRenderer(props) {
+  const { t } = useTranslation();
   const {
     content,
     loading,

@@ -1592,6 +1592,10 @@ const buildConditionPayload = (condition) => {
   return payload;
 };
 
+// 选项常量在模块作用域定义，label 需在渲染期按当前语言翻译。
+const translateOptions = (t, options) =>
+  options.map((item) => ({ ...item, label: t(item.label) }));
+
 const validateOperations = (operations, t) => {
   for (let i = 0; i < operations.length; i++) {
     const op = operations[i];
@@ -1722,13 +1726,6 @@ const validateOperations = (operations, t) => {
 const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-
-  // 常量里的 label 在模块作用域定义、无法用 hook 的 t()，故在渲染期按当前语言映射
-  const tOptions = useMemo(
-    () => (options) =>
-      options.map((item) => ({ ...item, label: t(item.label) })),
-    [t],
-  );
 
   const [editMode, setEditMode] = useState('visual');
   const [visualMode, setVisualMode] = useState('operations');
@@ -2805,7 +2802,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                   </Text>
                   <Select
                     value={templateGroupKey}
-                    optionList={tOptions(TEMPLATE_GROUP_OPTIONS)}
+                    optionList={translateOptions(t, TEMPLATE_GROUP_OPTIONS)}
                     onChange={(nextValue) =>
                       setTemplateGroupKey(nextValue || 'recommended')
                     }
@@ -3240,7 +3237,8 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                   </Text>
                                   <Select
                                     value={mode}
-                                    optionList={tOptions(
+                                    optionList={translateOptions(
+                                      t,
                                       OPERATION_MODE_OPTIONS,
                                     )}
                                     onChange={(nextMode) =>
@@ -4016,7 +4014,8 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                       <div className='flex gap-2'>
                                         <Select
                                           value={syncFromTarget?.type || 'json'}
-                                          optionList={tOptions(
+                                          optionList={translateOptions(
+                                            t,
                                             SYNC_TARGET_TYPE_OPTIONS,
                                           )}
                                           style={{ width: 120 }}
@@ -4058,7 +4057,8 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                       <div className='flex gap-2'>
                                         <Select
                                           value={syncToTarget?.type || 'json'}
-                                          optionList={tOptions(
+                                          optionList={translateOptions(
+                                            t,
                                             SYNC_TARGET_TYPE_OPTIONS,
                                           )}
                                           style={{ width: 120 }}
@@ -4559,7 +4559,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
               />
               <Select
                 value={fieldGuideTarget}
-                optionList={tOptions(FIELD_GUIDE_TARGET_OPTIONS)}
+                optionList={translateOptions(t, FIELD_GUIDE_TARGET_OPTIONS)}
                 onChange={(nextValue) =>
                   setFieldGuideTarget(nextValue || 'path')
                 }
@@ -4987,7 +4987,7 @@ const HeaderValueEditor = ({
         <Space spacing={6}>
           <Select
             value={draft.mode}
-            optionList={tOptions(HEADER_VALUE_MODE_OPTIONS)}
+            optionList={translateOptions(t, HEADER_VALUE_MODE_OPTIONS)}
             onChange={(nextValue) =>
               updateDraft({ mode: nextValue || 'direct' })
             }
@@ -5120,7 +5120,10 @@ const HeaderValueEditor = ({
                         </Text>
                         <Select
                           value={row.action}
-                          optionList={tOptions(HEADER_TOKEN_ACTION_OPTIONS)}
+                          optionList={translateOptions(
+                            t,
+                            HEADER_TOKEN_ACTION_OPTIONS,
+                          )}
                           onChange={(nextValue) =>
                             updateRow(row.id, {
                               action: nextValue || 'replace',
@@ -5262,7 +5265,7 @@ const StructuredValueNodeEditor = ({
     <div className='flex flex-col gap-2'>
       <Select
         value={currentNode.kind}
-        optionList={tOptions(STRUCTURED_VALUE_TYPE_OPTIONS)}
+        optionList={translateOptions(t, STRUCTURED_VALUE_TYPE_OPTIONS)}
         onChange={(nextKind) => {
           const nextNode = createStructuredValueNode(nextKind || 'string');
           emitNode({ ...nextNode, id: currentNode.id });
