@@ -1108,8 +1108,20 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
 - 重启后唯一的 500 是上游 `context canceled`（渠道 #204，客户端取消），
   与本次改动无关；Codex `/v1/responses` 无动态头报错。
 
-### 25.7 遗留
+### 25.7 剩余项复测（2026-12-03 晚）
 
-- 保留任务的多 master 并发场景、MySQL 执行计划仍未实测。
-- classic 的 no-undef 已进 lint，但 CI 是否调用 `bun run lint` 取决于
-  流水线配置，未在本轮核对。
+- CI：`.github/workflows/repo-gates.yml` 在 web/classic 下同时执行
+  `bun run lint`（现已含 eslint `no-undef`）与独立的 `bun run eslint`，
+  并运行 classic 单测与 `web/tests` 契约测试；新增门禁在 CI 中真实生效。
+- MySQL：用临时 mysql:8.4.13 实例（20 万行、与仓库一致的索引）EXPLAIN
+  两条改动过的查询：
+  - 删除批次 `type=? AND created_at<=? LIMIT 1000` 使用
+    `idx_logs_type_created_at`（Using index，无 filesort）；
+  - 缓存遥测 `(created_at,id) > (?,?) ORDER BY created_at,id LIMIT 512`
+    同样走 `idx_logs_type_created_at`（Using index condition，无 filesort）。
+  MySQL 侧无回归；多 master 并发清理仍未验证。
+- 回归：classic `bun test` 229 个用例、`bun run test:node` 契约测试
+  全部通过。
+- web/default 的 `format:check` 在 HEAD 上原本失败（20 个 11 月改动
+  文件未格式化，会让 CI 变红），已用 prettier 修正（`d98dc52ef`，仅
+  排版），format/lint/typecheck 恢复通过。
