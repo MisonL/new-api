@@ -1231,6 +1231,22 @@ export const getLogsColumns = ({
           }
         }
 
+        if (record.type === 3) {
+          const auditChannelId =
+            other?.admin_info?.channel_status_audit?.channel_id;
+          if (!auditChannelId) {
+            return null;
+          }
+          return (
+            <Tag
+              color={colors[parseInt(auditChannelId) % colors.length] || 'grey'}
+              shape='circle'
+            >
+              {auditChannelId}
+            </Tag>
+          );
+        }
+
         return isAdminUser &&
           (record.type === 0 ||
             record.type === 2 ||
@@ -1318,8 +1334,15 @@ export const getLogsColumns = ({
         if (!isAdminUser) {
           return <></>;
         }
-        const displayText = String(text || record.user_id || '?');
-        const canOpen = Boolean(record.user_id);
+        const other = getLogOther(record.other);
+        const isManageLog = record.type === 3;
+        const manageActor = isManageLog
+          ? other?.admin_info?.admin_username || t('系统')
+          : '';
+        const displayText = isManageLog
+          ? manageActor
+          : String(text || record.user_id || '?');
+        const canOpen = Boolean(record.user_id) && !isManageLog;
         const handleOpen = (event) => {
           if (!canOpen) {
             return;
