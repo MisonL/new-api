@@ -18,6 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import './helpers/browserCompatibility';
+// Semi static APIs (Toast, Modal.confirm, Notification) render through an
+// internal root; React 19 removed ReactDOM.render and no longer exposes
+// createRoot on the react-dom default export, so without this adapter they
+// silently render nothing. Must load before any Semi static API is used.
+import '@douyinfe/semi-ui/react19-adapter';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
