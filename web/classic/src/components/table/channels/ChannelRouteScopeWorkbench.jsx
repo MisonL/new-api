@@ -106,6 +106,7 @@ const ChannelRouteScopeWorkbench = ({
   const [scopes, setScopes] = useState([]);
   const [selectedId, setSelectedId] = useState('');
   const [query, setQuery] = useState('');
+  const [stateFilter, setStateFilter] = useState('');
   const [weightInputs, setWeightInputs] = useState({});
   const [priority, setPriority] = useState(0);
   const [locked, setLocked] = useState({});
@@ -377,8 +378,8 @@ const ChannelRouteScopeWorkbench = ({
   }, [draftDirty, draftsVersion]);
 
   const searchResult = useMemo(
-    () => searchRouteScopes(scopes, query, SCOPE_LIST_LIMIT),
-    [scopes, query],
+    () => searchRouteScopes(scopes, query, SCOPE_LIST_LIMIT, stateFilter),
+    [scopes, query, stateFilter],
   );
   const summary = useMemo(() => summarizeRouteScopes(scopes), [scopes]);
 
@@ -855,18 +856,75 @@ const ChannelRouteScopeWorkbench = ({
                   </Tag>
                 ) : null}
                 {summary.zeroTrafficCount > 0 ? (
-                  <Tag color='orange' size='small'>
-                    {t('{{count}} 个 Scope 权重为 0，不会接收流量', {
-                      count: summary.zeroTrafficCount,
-                    })}
-                  </Tag>
+                  <button
+                    type='button'
+                    className='cursor-pointer border-0 bg-transparent p-0'
+                    aria-pressed={stateFilter === 'zero'}
+                    title={t('点击仅显示这些 Scope')}
+                    style={{
+                      borderRadius: 4,
+                      outline:
+                        stateFilter === 'zero'
+                          ? '2px solid var(--semi-color-primary)'
+                          : 'none',
+                    }}
+                    onClick={() =>
+                      setStateFilter((value) =>
+                        value === 'zero' ? '' : 'zero',
+                      )
+                    }
+                  >
+                    <Tag color='orange' size='small'>
+                      {t('{{count}} 个 Scope 权重为 0，不会接收流量', {
+                        count: summary.zeroTrafficCount,
+                      })}
+                    </Tag>
+                  </button>
                 ) : null}
                 {summary.abnormalWeightCount > 0 ? (
-                  <Tag color='red' size='small'>
-                    {t('{{count}} 个 Scope 权重合计未归一', {
-                      count: summary.abnormalWeightCount,
-                    })}
-                  </Tag>
+                  <button
+                    type='button'
+                    className='cursor-pointer border-0 bg-transparent p-0'
+                    aria-pressed={stateFilter === 'abnormal'}
+                    title={t('点击仅显示这些 Scope')}
+                    style={{
+                      borderRadius: 4,
+                      outline:
+                        stateFilter === 'abnormal'
+                          ? '2px solid var(--semi-color-primary)'
+                          : 'none',
+                    }}
+                    onClick={() =>
+                      setStateFilter((value) =>
+                        value === 'abnormal' ? '' : 'abnormal',
+                      )
+                    }
+                  >
+                    <Tag color='red' size='small'>
+                      {t('{{count}} 个 Scope 权重合计未归一', {
+                        count: summary.abnormalWeightCount,
+                      })}
+                    </Tag>
+                  </button>
+                ) : null}
+                {stateFilter ? (
+                  <>
+                    <Tag
+                      color={stateFilter === 'abnormal' ? 'red' : 'orange'}
+                      size='small'
+                    >
+                      {stateFilter === 'abnormal'
+                        ? t('仅看权重未归一')
+                        : t('仅看权重为 0')}
+                    </Tag>
+                    <Button
+                      size='small'
+                      theme='borderless'
+                      onClick={() => setStateFilter('')}
+                    >
+                      {t('清除筛选')}
+                    </Button>
+                  </>
                 ) : null}
               </div>
               <div

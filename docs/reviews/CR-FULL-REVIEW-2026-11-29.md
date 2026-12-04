@@ -1631,3 +1631,16 @@ P3：
   541 断言、`bun run lint` 0 error、`bun run test:node` 0 skip、
   `bun run i18n:coverage`、`bun run i18n:complete`、`bun run build`
   （Safari 兼容检查通过）全部通过。
+
+### 29.6 复评遗留的收尾（2026-12-05 凌晨）
+
+- 焦点闭环补全：焦点圈定从抽屉 body 上移到 SideSheet 根节点（capture
+  阶段监听，覆盖头部关闭钮）；打开时主动把焦点移入抽屉首个可聚焦元素。
+  实测：打开后焦点落在「关闭工作台」；从关闭钮 Shift+Tab 回卷到末位
+  可聚焦元素、从末位 Tab 回卷到关闭钮，均不逃逸到背景。
+- 工作台左列汇总过滤：零权重/未归一 Tag 与概览同样可点击过滤
+  （aria-pressed + 描边选中态 + 「清除筛选」）；实测过滤后 163/163。
+- 更新后残留清单（P3，维持不修）：Semi Toast 顶部居中会短暂遮挡抽屉
+  标题；Semi Toast 的 aria-label 固定为「<type> type」（上游库行为，
+  未用真实读屏器验证）。
+- 收尾门禁：bun test 260/0、lint 0 error、test:node、build 全部通过。

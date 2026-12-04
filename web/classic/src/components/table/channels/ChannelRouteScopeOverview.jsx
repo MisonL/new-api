@@ -132,34 +132,51 @@ const ChannelRouteScopeOverview = ({ t }) => {
     [scopes, query, stateFilter],
   );
 
-  // Semi's SideSheet has no focus trap of its own; keep Tab cycling inside
-  // the workbench while it is the only interactive surface on screen.
-  const handleSheetKeyDown = (event) => {
-    if (event.key !== 'Tab') return;
-    const root = event.currentTarget.closest('.semi-sidesheet');
-    if (!root) return;
-    const focusables = [
-      ...root.querySelectorAll(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ),
-    ].filter((el) => el.offsetParent !== null);
-    if (focusables.length === 0) return;
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    const active = document.activeElement;
-    if (!root.contains(active)) {
-      event.preventDefault();
-      first.focus();
-      return;
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
+  // Semi's SideSheet has no focus trap of its own and does not move focus on
+  // open. Listen on the sheet root (header included) in the capture phase so
+  // Tab cycles inside the workbench and Shift+Tab from the close button
+  // wraps instead of escaping to the masked page behind.
+  useEffect(() => {
+    if (!workbenchOpen) return undefined;
+    const root = document.querySelector('.semi-sidesheet');
+    if (!root) return undefined;
+    const collectFocusables = () =>
+      [
+        ...root.querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ].filter((el) => el.offsetParent !== null);
+    const onKeyDown = (event) => {
+      if (event.key !== 'Tab') return;
+      const focusables = collectFocusables();
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (!root.contains(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    root.addEventListener('keydown', onKeyDown, true);
+    const focusFrame = requestAnimationFrame(() => {
+      if (root.contains(document.activeElement)) return;
+      const target = collectFocusables()[0] || root;
+      target.focus?.();
+    });
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      root.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [workbenchOpen]);
 
   const modeTag = useMemo(() => {
     if (!routingConfig) return null;
@@ -468,17 +485,15 @@ const ChannelRouteScopeOverview = ({ t }) => {
         bodyStyle={{ padding: 16 }}
       >
         {workbenchOpen ? (
-          <div onKeyDown={handleSheetKeyDown}>
-            <ChannelRouteScopeWorkbench
-              key={workbenchScopeId || 'all-scopes'}
-              t={t}
-              initialScopeId={workbenchScopeId}
-              routingConfig={routingConfig}
-              onConfigChange={handleConfigChange}
-              onDirtyChange={setWorkbenchDraftCount}
-              onScopesChanged={handleScopesChanged}
-            />
-          </div>
+          <ChannelRouteScopeWorkbench
+            key={workbenchScopeId || 'all-scopes'}
+            t={t}
+            initialScopeId={workbenchScopeId}
+            routingConfig={routingConfig}
+            onConfigChange={handleConfigChange}
+            onDirtyChange={setWorkbenchDraftCount}
+            onScopesChanged={handleScopesChanged}
+          />
         ) : null}
       </SideSheet>
     </div>
