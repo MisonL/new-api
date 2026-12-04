@@ -18,13 +18,30 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Banner, Button, Card, Spin, Tag, Toast } from '@douyinfe/semi-ui';
-import { IconRefresh } from '@douyinfe/semi-icons';
+import {
+  Banner,
+  Button,
+  Spin,
+  Tag,
+  Toast,
+  Typography,
+} from '@douyinfe/semi-ui';
+import {
+  IconChevronDown,
+  IconChevronUp,
+  IconRefresh,
+} from '@douyinfe/semi-icons';
 import { API } from '../../../helpers';
 
+const { Text } = Typography;
+
+// The scope list can hold a thousand entries, so it stays collapsed to a single
+// summary row by default; expanding it scrolls within a fixed height instead of
+// pushing the channel table further down.
 const ChannelRouteScopeOverview = ({ t }) => {
   const [scopes, setScopes] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   const loadScopes = useCallback(async () => {
     setLoading(true);
@@ -47,40 +64,69 @@ const ChannelRouteScopeOverview = ({ t }) => {
   }, [loadScopes]);
 
   return (
-    <Card
-      title={t('路由 Scope')}
-      headerExtraContent={
-        <Button
-          theme='borderless'
-          icon={<IconRefresh />}
-          onClick={() => void loadScopes()}
-          loading={loading}
-        >
-          {t('刷新')}
-        </Button>
-      }
-      style={{ marginBottom: 12 }}
+    <div
+      className='rounded-xl border p-3'
+      style={{ borderColor: 'var(--semi-color-border)', marginBottom: 12 }}
     >
-      {loading && scopes.length === 0 ? (
-        <Spin size='small' />
-      ) : scopes.length === 0 ? (
-        <Banner type='info' description={t('暂无路由 Scope')} />
-      ) : (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          {scopes.slice(0, 24).map((scope) => (
-            <Tag key={scope.id} color='blue' size='large'>
-              {scope.group} / {scope.effective_route_model} / P
-              {scope.route_priority} ({scope.total_weight_bps} {t('bps')})
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <div className='flex items-center gap-2'>
+          <Text strong>{t('路由 Scope')}</Text>
+          {loading && scopes.length === 0 ? (
+            <Spin size='small' />
+          ) : (
+            <Tag color='blue' size='small'>
+              {scopes.length}
             </Tag>
-          ))}
-          {scopes.length > 24 ? (
-            <Tag color='grey'>
-              {t('还有 {{count}} 个 Scope', { count: scopes.length - 24 })}
-            </Tag>
-          ) : null}
+          )}
         </div>
-      )}
-    </Card>
+        <div className='flex items-center gap-1'>
+          <Button
+            size='small'
+            theme='borderless'
+            icon={expanded ? <IconChevronUp /> : <IconChevronDown />}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? t('收起') : t('展开')}
+          </Button>
+          <Button
+            size='small'
+            theme='borderless'
+            icon={<IconRefresh />}
+            onClick={() => void loadScopes()}
+            loading={loading}
+          >
+            {t('刷新')}
+          </Button>
+        </div>
+      </div>
+      {expanded ? (
+        scopes.length === 0 ? (
+          <Banner
+            type='info'
+            description={t('暂无路由 Scope')}
+            style={{ marginTop: 8 }}
+          />
+        ) : (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 8,
+              marginTop: 8,
+              maxHeight: 148,
+              overflowY: 'auto',
+            }}
+          >
+            {scopes.map((scope) => (
+              <Tag key={scope.id} color='blue' size='large'>
+                {scope.group} / {scope.effective_route_model} / P
+                {scope.route_priority} ({scope.total_weight_bps} {t('bps')})
+              </Tag>
+            ))}
+          </div>
+        )
+      ) : null}
+    </div>
   );
 };
 
