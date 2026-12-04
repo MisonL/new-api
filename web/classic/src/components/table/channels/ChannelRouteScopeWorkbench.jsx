@@ -21,6 +21,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from 'react';
@@ -29,6 +30,7 @@ import {
   Button,
   Input,
   InputNumber,
+  Modal,
   Select,
   Space,
   Spin,
@@ -42,6 +44,8 @@ import { IconRefresh, IconSave } from '@douyinfe/semi-icons';
 import { API } from '../../../helpers';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
 import {
+  formatScopeWeightPercent,
+  scopeWeightState,
   searchRouteScopes,
   summarizeRouteScopes,
 } from '../../../helpers/channelRouteScopeSearch';
@@ -51,12 +55,40 @@ import {
   formatRouteWeightPercent,
   parseRouteWeightPercent,
   ROUTE_WEIGHT_TOTAL_BPS,
+  routeDraftMatchesServer,
 } from '../../../helpers/channelRouteWeight';
 
 const { Text } = Typography;
 const SCOPE_LIST_LIMIT = 200;
 
 const isVersionConflict = (error) => error?.response?.status === 409;
+
+const sourceLabel = (snapshot, t) => {
+  if (!snapshot.confirmed) return t('未确认');
+  if (snapshot.source === 'redis') return t('Redis 实时');
+  if (snapshot.source === 'local_fallback') return t('本地兜底');
+  return snapshot.source;
+};
+
+const serverWeightInputs = (scope) =>
+  Object.fromEntries(
+    (scope?.items || []).map((item) => [
+      item.channel_id,
+      formatRouteWeightPercent(item.route_weight_bps),
+    ]),
+  );
+
+const serverPriority = (scope) => scope?.route_priority || 0;
+
+const draftMatchesServer = (scope, weights, priorityValue) => {
+  if (!scope) return true;
+  return routeDraftMatchesServer(
+    scope.items,
+    weights,
+    priorityValue,
+    serverPriority(scope),
+  );
+};
 
 // The workbench is rendered inside a side sheet from the channel page. It keeps
 // the editing semantics (percent inputs over bps storage, equal/proportional
@@ -67,6 +99,8 @@ const ChannelRouteScopeWorkbench = ({
   initialScopeId = '',
   routingConfig = null,
   onConfigChange = null,
+  onDirtyChange = null,
+  onScopesChanged = null,
 }) => {
   const [scopes, setScopes] = useState([]);
   const [selectedId, setSelectedId] = useState('');
@@ -79,21 +113,42 @@ const ChannelRouteScopeWorkbench = ({
   const [metricsError, setMetricsError] = useState(false);
   const [config, setConfig] = useState(routingConfig);
   const [configLoaded, setConfigLoaded] = useState(Boolean(routingConfig));
+  const [configError, setConfigError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [conflictNotice, setConflictNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const scopesRequestRef = useRef(0);
   const initialAppliedRef = useRef('');
+  const draftsRef = useRef(new Map());
+  const lastScopeRef = useRef(null);
+  const forceCleanOutgoingRef = useRef('');
+  const renamedFromIdRef = useRef('');
+  const selectedRowRef = useRef(null);
+  const currentDraftRef = useRef(null);
+  const [draftsVersion, bumpDraftsVersion] = useReducer(
+    (version) => version + 1,
+    0,
+  );
   const isMobile = useIsMobile();
 
   const selectedScope = useMemo(
     () => scopes.find((scope) => scope.id === selectedId) || null,
     [scopes, selectedId],
   );
+  const draftDirty = useMemo(() => {
+    if (!selectedScope) return false;
+    return !draftMatchesServer(selectedScope, weightInputs, priority);
+  }, [selectedScope, weightInputs, priority]);
+  currentDraftRef.current = selectedScope
+    ? { scopeId: selectedScope.id, weights: weightInputs, priority }
+    : null;
   const v2Enabled = config?.v2_enabled === true;
 
   useEffect(() => {
     if (!routingConfig) return;
     setConfig(routingConfig);
+    setConfigError('');
     setConfigLoaded(true);
   }, [routingConfig]);
 
@@ -105,44 +160,93 @@ const ChannelRouteScopeWorkbench = ({
         throw new Error(response?.data?.message || t('路由 Scope 加载失败'));
       }
       setConfig(response.data.data);
+      setConfigError('');
       onConfigChange?.(response.data.data);
     } catch (error) {
-      setConfig({
-        v2_enabled: false,
-        shadow_enabled: false,
-        strict_writes: false,
-      });
-      Toast.error(error?.message || t('路由 Scope 加载失败'));
+      // Never guess a disabled config here: an unreachable config endpoint is
+      // an unknown editability state, not "V2 is off".
+      setConfigError(error?.message || t('路由配置加载失败，无法确认可编辑性'));
     } finally {
       setConfigLoaded(true);
     }
   }, [routingConfig, onConfigChange, t]);
 
-  const loadScopes = useCallback(async () => {
-    const requestId = ++scopesRequestRef.current;
-    setLoading(true);
-    try {
-      const response = await API.get('/api/channel-route-scopes');
-      if (!response?.data?.success) {
-        throw new Error(response?.data?.message || t('路由 Scope 加载失败'));
+  const loadScopes = useCallback(
+    async (options = {}) => {
+      const requestId = ++scopesRequestRef.current;
+      setLoading(true);
+      try {
+        const response = await API.get('/api/channel-route-scopes', {
+          disableDuplicate: Boolean(options?.disableDuplicate),
+        });
+        if (!response?.data?.success || !Array.isArray(response.data.data)) {
+          throw new Error(response?.data?.message || t('路由 Scope 加载失败'));
+        }
+        const nextScopes = response.data.data;
+        if (requestId !== scopesRequestRef.current) return;
+        // Drafts keyed by a scope id that no longer exists can never be
+        // restored (the scope id embeds the priority, so a concurrent move
+        // retires it). Drop them and say so instead of keeping an invisible
+        // draft that only shows up in discard confirmations.
+        const nextScopeIds = new Set(nextScopes.map((scope) => scope.id));
+        const prunedDraftIds = [];
+        for (const draftScopeId of [...draftsRef.current.keys()]) {
+          if (!nextScopeIds.has(draftScopeId)) {
+            draftsRef.current.delete(draftScopeId);
+            prunedDraftIds.push(draftScopeId);
+          }
+        }
+        // The scope being edited also loses its id when another admin moves
+        // it. Its draft lives in component state, not in the map yet, so this
+        // has to be handled independently of the map contents; otherwise the
+        // draft effect would persist it under the retired id right after.
+        const currentScope = lastScopeRef.current;
+        const currentDraft = currentDraftRef.current;
+        // A rename we initiated retires the old id on purpose; that is not a
+        // scope that vanished under us.
+        const renamedFrom = renamedFromIdRef.current;
+        renamedFromIdRef.current = '';
+        const currentScopeVanished = Boolean(
+          currentScope &&
+          currentScope.id !== renamedFrom &&
+          !nextScopeIds.has(currentScope.id),
+        );
+        const currentDraftDiscarded =
+          currentScopeVanished &&
+          currentDraft?.scopeId === currentScope.id &&
+          !draftMatchesServer(
+            currentScope,
+            currentDraft.weights,
+            currentDraft.priority,
+          );
+        if (currentScopeVanished) {
+          forceCleanOutgoingRef.current = currentScope.id;
+        }
+        if (prunedDraftIds.length > 0 || currentScopeVanished) {
+          bumpDraftsVersion();
+          setConflictNotice('');
+          if (prunedDraftIds.length > 0 || currentDraftDiscarded) {
+            Toast.warning(t('该 Scope 已不存在，未保存的草稿已丢弃'));
+          }
+        }
+        setScopes(nextScopes);
+        setLoadError('');
+        setSelectedId((current) =>
+          nextScopes.some((scope) => scope.id === current)
+            ? current
+            : nextScopes[0]?.id || '',
+        );
+      } catch (error) {
+        if (requestId !== scopesRequestRef.current) return;
+        const message = error?.message || t('路由 Scope 加载失败');
+        setLoadError(message);
+        Toast.error(message);
+      } finally {
+        if (requestId === scopesRequestRef.current) setLoading(false);
       }
-      const nextScopes = Array.isArray(response.data.data)
-        ? response.data.data
-        : [];
-      if (requestId !== scopesRequestRef.current) return;
-      setScopes(nextScopes);
-      setSelectedId((current) =>
-        nextScopes.some((scope) => scope.id === current)
-          ? current
-          : nextScopes[0]?.id || '',
-      );
-    } catch (error) {
-      if (requestId !== scopesRequestRef.current) return;
-      Toast.error(error?.message || t('路由 Scope 加载失败'));
-    } finally {
-      if (requestId === scopesRequestRef.current) setLoading(false);
-    }
-  }, [t]);
+    },
+    [t],
+  );
 
   useEffect(() => {
     void loadRoutingConfig();
@@ -160,22 +264,51 @@ const ChannelRouteScopeWorkbench = ({
   }, [initialScopeId, scopes]);
 
   useEffect(() => {
+    const previousScope = lastScopeRef.current;
+    let draftsChanged = false;
+    // Persist the outgoing draft before the incoming scope resets the inputs,
+    // so clicking a row (or a reload) never silently drops unsaved edits.
+    if (previousScope) {
+      const forceCleanId = forceCleanOutgoingRef.current;
+      forceCleanOutgoingRef.current = '';
+      if (forceCleanId === previousScope.id) {
+        draftsChanged = draftsRef.current.delete(previousScope.id);
+      } else if (!draftMatchesServer(previousScope, weightInputs, priority)) {
+        if (!draftsRef.current.has(previousScope.id)) draftsChanged = true;
+        draftsRef.current.set(previousScope.id, {
+          weights: weightInputs,
+          priority,
+        });
+      } else {
+        draftsChanged = draftsRef.current.delete(previousScope.id);
+      }
+    }
+    lastScopeRef.current = selectedScope;
     if (!selectedScope) {
+      if (draftsChanged) bumpDraftsVersion();
       setWeightInputs({});
       setPriority(0);
       setMetrics(null);
       setMetricsError(false);
       return;
     }
+    const savedDraft = draftsRef.current.get(selectedScope.id);
+    if (
+      savedDraft &&
+      draftMatchesServer(selectedScope, savedDraft.weights, savedDraft.priority)
+    ) {
+      if (draftsRef.current.delete(selectedScope.id)) draftsChanged = true;
+    }
+    if (draftsChanged) bumpDraftsVersion();
+    const effectiveDraft = draftsRef.current.get(selectedScope.id);
     setWeightInputs(
-      Object.fromEntries(
-        (selectedScope.items || []).map((item) => [
-          item.channel_id,
-          formatRouteWeightPercent(item.route_weight_bps),
-        ]),
-      ),
+      effectiveDraft
+        ? effectiveDraft.weights
+        : serverWeightInputs(selectedScope),
     );
-    setPriority(selectedScope.route_priority || 0);
+    setPriority(
+      effectiveDraft ? effectiveDraft.priority : serverPriority(selectedScope),
+    );
     setLocked({});
     setMetrics(null);
     setMetricsError(false);
@@ -198,6 +331,22 @@ const ChannelRouteScopeWorkbench = ({
     };
   }, [selectedScope]);
 
+  useEffect(() => {
+    if (!selectedScope?.id) return;
+    selectedRowRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [selectedScope?.id]);
+
+  useEffect(() => {
+    onDirtyChange?.(draftDirty || draftsRef.current.size > 0);
+  }, [draftDirty, selectedScope?.id, draftsVersion, onDirtyChange]);
+
+  useEffect(
+    () => () => {
+      onDirtyChange?.(false);
+    },
+    [onDirtyChange],
+  );
+
   const searchResult = useMemo(
     () => searchRouteScopes(scopes, query, SCOPE_LIST_LIMIT),
     [scopes, query],
@@ -218,23 +367,26 @@ const ChannelRouteScopeWorkbench = ({
       return;
     }
     const items = selectedScope?.items || [];
-    const currentValues = items.map(
-      (item) =>
-        parseRouteWeightPercent(weightInputs[item.channel_id] || '') ?? 0,
-    );
     const targetIndex = items.findIndex(
       (item) => item.channel_id === channelId,
     );
     if (targetIndex < 0) return;
+    if (locked[channelId]) {
+      Toast.error(t('调整前请先解锁该渠道'));
+      return;
+    }
+    const currentValues = items.map(
+      (item) =>
+        parseRouteWeightPercent(weightInputs[item.channel_id] || '') ?? 0,
+    );
     if (
       currentValues.reduce((sum, current) => sum + current, 0) !==
       ROUTE_WEIGHT_TOTAL_BPS
     ) {
-      Toast.error(t('权重合计不是 100%，请先均分再调整'));
-      return;
-    }
-    if (locked[channelId]) {
-      Toast.error(t('调整前请先解锁该渠道'));
+      // A draft whose total is not 100% (for example a stored 200% pool) takes
+      // plain typing instead of a linked adjustment; the banner and the save
+      // guard keep the total honest without rejecting every keystroke.
+      setWeightInputs((current) => ({ ...current, [channelId]: raw }));
       return;
     }
     const next = adjustRouteWeights(
@@ -275,7 +427,7 @@ const ChannelRouteScopeWorkbench = ({
       items.map((item) => Boolean(locked[item.channel_id])),
     );
     if (!next) {
-      Toast.error(t('请先解锁其他渠道再调整该权重'));
+      Toast.error(t('锁定渠道的权重合计已超过 100%，请先解锁或调整锁定行'));
       return;
     }
     setWeightInputs(
@@ -296,10 +448,16 @@ const ChannelRouteScopeWorkbench = ({
 
   const reportSaveError = (error) => {
     if (isVersionConflict(error)) {
-      Toast.warning(t('路由配置已被其他改动更新，已重新加载'));
+      setConflictNotice(
+        t('路由配置已被其他改动更新，未保存的草稿已保留，请核对后重新保存'),
+      );
       return;
     }
-    Toast.error(error?.message || t('路由 Scope 保存失败'));
+    Toast.error(
+      error?.response?.data?.message ||
+        error?.message ||
+        t('路由 Scope 保存失败'),
+    );
   };
 
   const saveWeights = async () => {
@@ -332,15 +490,18 @@ const ChannelRouteScopeWorkbench = ({
             ),
           })),
         },
+        { skipErrorHandler: true },
       );
       if (!response?.data?.success) {
         throw new Error(response?.data?.message || t('路由 Scope 保存失败'));
       }
+      setConflictNotice('');
       Toast.success(t('路由权重已保存'));
-      await loadScopes();
+      await loadScopes({ disableDuplicate: true });
+      onScopesChanged?.();
     } catch (error) {
       reportSaveError(error);
-      await loadScopes();
+      await loadScopes({ disableDuplicate: true });
     } finally {
       setSaving(false);
     }
@@ -352,41 +513,149 @@ const ChannelRouteScopeWorkbench = ({
       Toast.error(t('V2 路由未启用，Scope 只能查看'));
       return;
     }
-    if (!Number.isInteger(Number(priority)) || Number(priority) < 0) {
+    if (
+      priority === '' ||
+      priority === null ||
+      priority === undefined ||
+      !Number.isInteger(Number(priority)) ||
+      Number(priority) < 0
+    ) {
       Toast.error(t('路由优先级必须是非负整数'));
       return;
+    }
+    const targetPriority = Number(priority);
+    let mergeOccupied = null;
+    if (targetPriority !== serverPriority(selectedScope)) {
+      mergeOccupied =
+        scopes.find(
+          (scope) =>
+            scope.id !== selectedScope.id &&
+            scope.group === selectedScope.group &&
+            scope.effective_route_model ===
+              selectedScope.effective_route_model &&
+            scope.route_priority === targetPriority,
+        ) || null;
+      if (mergeOccupied) {
+        const confirmed = await new Promise((resolve) => {
+          Modal.confirm({
+            title: t('合并到已有优先级？'),
+            content: t(
+              '目标优先级 P{{priority}} 已存在（{{count}} 个成员）。保存后两个 Scope 的成员将合并，并按现有权重比例重新归一化到 100%。',
+              {
+                priority: mergeOccupied.route_priority,
+                count: (mergeOccupied.items || []).length,
+              },
+            ),
+            okText: t('合并并保存'),
+            cancelText: t('取消'),
+            onOk: () => resolve(true),
+            onCancel: () => resolve(false),
+          });
+        });
+        if (!confirmed) return;
+      }
     }
     setSaving(true);
     try {
       const response = await API.put(
         `/api/channel-route-scopes/${selectedScope.id}/priority`,
-        { version: selectedScope.version, route_priority: Number(priority) },
+        { version: selectedScope.version, route_priority: targetPriority },
+        { skipErrorHandler: true },
       );
       if (!response?.data?.success) {
         throw new Error(response?.data?.message || t('路由 Scope 保存失败'));
       }
+      // The scope id embeds the priority, so a move retires the old id.
+      // Detect from the server response whether a merge actually happened:
+      // another admin may have moved a scope into the target priority after
+      // our client snapshot, or removed it before the PUT. A merge keeps no
+      // draft (the merged server state is authoritative); a plain move
+      // carries any unsaved weight draft onto the new id.
+      const previousScopeId = selectedScope.id;
+      const nextScopeId = response?.data?.data?.scope?.id;
+      const resultItems = response?.data?.data?.scope?.items || [];
+      const sourceChannelIds = new Set(
+        (selectedScope.items || []).map((item) => item.channel_id),
+      );
+      // A merge adds members, so any channel absent from the source proves
+      // one happened. Do not derive this from the possibly stale target
+      // snapshot: another admin may have replaced the target's members
+      // between our load and the PUT while the source version still matched.
+      const resultGrew = resultItems.some(
+        (item) => !sourceChannelIds.has(item.channel_id),
+      );
+      const unexpectedMerge = !mergeOccupied && resultGrew;
+      if (unexpectedMerge) {
+        Toast.warning(
+          t('目标优先级已被占用，本次保存按合并处理，请核对成员与权重'),
+        );
+      }
+      if (nextScopeId && nextScopeId !== previousScopeId) {
+        draftsRef.current.delete(previousScopeId);
+        if (resultGrew) {
+          draftsRef.current.delete(nextScopeId);
+        } else if (draftDirty) {
+          draftsRef.current.set(nextScopeId, {
+            weights: weightInputs,
+            priority: targetPriority,
+          });
+        }
+        bumpDraftsVersion();
+        forceCleanOutgoingRef.current = previousScopeId;
+        renamedFromIdRef.current = previousScopeId;
+      }
+      if (nextScopeId) {
+        // Never steal a selection the operator made while the PUT was in
+        // flight.
+        setSelectedId((current) =>
+          current === previousScopeId ? nextScopeId : current,
+        );
+      }
+      setConflictNotice('');
       Toast.success(t('路由优先级已保存'));
-      await loadScopes();
+      await loadScopes({ disableDuplicate: true });
+      onScopesChanged?.();
     } catch (error) {
       reportSaveError(error);
-      await loadScopes();
+      await loadScopes({ disableDuplicate: true });
     } finally {
       setSaving(false);
     }
   };
 
+  const discardDraftsAndReload = () => {
+    draftsRef.current.clear();
+    bumpDraftsVersion();
+    setConflictNotice('');
+    if (selectedScope) {
+      setWeightInputs(serverWeightInputs(selectedScope));
+      setPriority(serverPriority(selectedScope));
+    }
+    setLocked({});
+    void loadScopes({ disableDuplicate: true });
+  };
+
+  const handleRefresh = () => {
+    if (!draftDirty && draftsRef.current.size === 0) {
+      void loadScopes();
+      return;
+    }
+    Modal.confirm({
+      title: t('丢弃未保存的修改？'),
+      content: t('刷新会丢弃所有未保存的权重草稿，是否继续？'),
+      okText: t('丢弃'),
+      cancelText: t('取消'),
+      onOk: discardDraftsAndReload,
+    });
+  };
+
   const resetDraft = () => {
     if (!selectedScope) return;
-    setWeightInputs(
-      Object.fromEntries(
-        selectedScope.items.map((item) => [
-          item.channel_id,
-          formatRouteWeightPercent(item.route_weight_bps),
-        ]),
-      ),
-    );
-    setPriority(selectedScope.route_priority || 0);
+    if (draftsRef.current.delete(selectedScope.id)) bumpDraftsVersion();
+    setWeightInputs(serverWeightInputs(selectedScope));
+    setPriority(serverPriority(selectedScope));
     setLocked({});
+    setConflictNotice('');
   };
 
   const columns = [
@@ -395,7 +664,13 @@ const ChannelRouteScopeWorkbench = ({
       dataIndex: 'channel_name',
       render: (_value, item) => (
         <div>
-          <Text strong>{`#${item.channel_id} ${item.channel_name}`}</Text>
+          <Text
+            strong
+            ellipsis={{ showTooltip: true }}
+            style={{ maxWidth: 220, display: 'block' }}
+          >
+            {`#${item.channel_id} ${item.channel_name}`}
+          </Text>
           <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
             {item.ability_enabled ? t('能力已启用') : t('能力未启用')}
           </div>
@@ -431,7 +706,7 @@ const ChannelRouteScopeWorkbench = ({
       render: (_value, item) => {
         const snapshot = metricsByChannel.get(item.channel_id);
         if (!snapshot || item.max_concurrency <= 0) return '-';
-        return `${snapshot.current_in_flight}/${item.max_concurrency} (${snapshot.confirmed ? snapshot.source : t('未确认')})`;
+        return `${snapshot.current_in_flight}/${item.max_concurrency} (${sourceLabel(snapshot, t)})`;
       },
     },
     {
@@ -443,6 +718,9 @@ const ChannelRouteScopeWorkbench = ({
             setLocked((current) => ({ ...current, [item.channel_id]: checked }))
           }
           disabled={saving || !v2Enabled}
+          aria-label={t('锁定 {{channel}} 权重', {
+            channel: item.channel_name,
+          })}
         />
       ),
     },
@@ -463,7 +741,18 @@ const ChannelRouteScopeWorkbench = ({
         <Spin size='small' />
       ) : (
         <>
-          {!v2Enabled && (
+          {configError ? (
+            <Banner
+              type='danger'
+              closeIcon={null}
+              description={t('路由配置加载失败，无法确认可编辑性')}
+              style={{ marginBottom: 12 }}
+            >
+              <Button size='small' onClick={() => void loadRoutingConfig()}>
+                {t('重试')}
+              </Button>
+            </Banner>
+          ) : !v2Enabled ? (
             <Banner
               type='warning'
               description={
@@ -473,7 +762,7 @@ const ChannelRouteScopeWorkbench = ({
               }
               style={{ marginBottom: 12 }}
             />
-          )}
+          ) : null}
           <div
             className='flex flex-wrap items-start gap-3'
             style={{ marginBottom: 12 }}
@@ -501,6 +790,11 @@ const ChannelRouteScopeWorkbench = ({
                     total: searchResult.total,
                   })}
                 </Text>
+                {loadError && scopes.length > 0 ? (
+                  <Tag color='orange' size='small'>
+                    {t('数据可能已过期')}
+                  </Tag>
+                ) : null}
                 {summary.zeroTrafficCount > 0 ? (
                   <Tag color='orange' size='small'>
                     {t('{{count}} 个 Scope 权重为 0，不会接收流量', {
@@ -508,32 +802,75 @@ const ChannelRouteScopeWorkbench = ({
                     })}
                   </Tag>
                 ) : null}
+                {summary.abnormalWeightCount > 0 ? (
+                  <Tag color='red' size='small'>
+                    {t('{{count}} 个 Scope 权重合计未归一', {
+                      count: summary.abnormalWeightCount,
+                    })}
+                  </Tag>
+                ) : null}
               </div>
               <div
                 className='flex flex-col gap-1'
-                style={{ marginTop: 8, maxHeight: 480, overflowY: 'auto' }}
+                style={{
+                  marginTop: 8,
+                  maxHeight: isMobile ? 200 : 480,
+                  overflowY: 'auto',
+                }}
               >
-                {searchResult.matches.length === 0 ? (
+                {scopes.length === 0 ? (
                   loading ? (
                     <Spin size='small' />
+                  ) : loadError ? (
+                    <Banner
+                      type='danger'
+                      closeIcon={null}
+                      description={loadError}
+                    >
+                      <Button size='small' onClick={() => void loadScopes()}>
+                        {t('重试')}
+                      </Button>
+                    </Banner>
                   ) : (
-                    <Banner type='info' description={t('无匹配的 Scope')} />
+                    <Banner
+                      type='info'
+                      closeIcon={null}
+                      description={t('暂无路由 Scope')}
+                    />
                   )
+                ) : searchResult.matches.length === 0 ? (
+                  <Banner
+                    type='info'
+                    closeIcon={null}
+                    description={t('无匹配的 Scope')}
+                  />
                 ) : (
                   searchResult.matches.map((scope) => {
                     const selected = scope.id === selectedScope?.id;
+                    const weightState = scopeWeightState(
+                      scope.total_weight_bps,
+                    );
                     return (
                       <button
                         key={scope.id}
                         type='button'
-                        onClick={() => setSelectedId(scope.id)}
+                        ref={selected ? selectedRowRef : undefined}
+                        onClick={() => {
+                          setConflictNotice('');
+                          setSelectedId(scope.id);
+                        }}
                         className={`w-full cursor-pointer rounded-lg border-0 px-2 py-1.5 text-left ${
                           selected
-                            ? 'bg-[var(--semi-color-fill-0)]'
+                            ? 'bg-[var(--semi-color-primary-light-default)]'
                             : 'bg-transparent hover:bg-[var(--semi-color-fill-0)]'
                         }`}
-                        style={{ color: 'inherit' }}
-                        aria-pressed={selected}
+                        style={{
+                          color: 'inherit',
+                          borderLeft: selected
+                            ? '2px solid var(--semi-color-primary)'
+                            : '2px solid transparent',
+                        }}
+                        aria-current={selected ? 'true' : undefined}
                       >
                         <div className='flex items-center justify-between gap-2'>
                           <Text strong ellipsis={{ showTooltip: true }}>
@@ -543,14 +880,24 @@ const ChannelRouteScopeWorkbench = ({
                             P{scope.route_priority}
                           </Text>
                         </div>
-                        <div
-                          className='text-xs'
-                          style={{ color: 'var(--semi-color-text-2)' }}
-                        >
-                          {scope.group} ·{' '}
-                          {t('{{count}} 个成员', {
-                            count: (scope.items || []).length,
-                          })}
+                        <div className='flex flex-wrap items-center gap-2'>
+                          <Text size='small' type='tertiary'>
+                            {scope.group} ·{' '}
+                            {t('{{count}} 个成员', {
+                              count: (scope.items || []).length,
+                            })}{' '}
+                            · {formatScopeWeightPercent(scope.total_weight_bps)}
+                          </Text>
+                          {weightState === 'zero' ? (
+                            <Tag color='orange' size='small'>
+                              {t('权重为 0')}
+                            </Tag>
+                          ) : null}
+                          {weightState === 'abnormal' ? (
+                            <Tag color='red' size='small'>
+                              {t('权重未归一')}
+                            </Tag>
+                          ) : null}
                         </div>
                       </button>
                     );
@@ -563,17 +910,30 @@ const ChannelRouteScopeWorkbench = ({
                 <Button
                   theme='borderless'
                   icon={<IconRefresh />}
-                  onClick={() => void loadScopes()}
+                  onClick={handleRefresh}
                   loading={loading}
                   disabled={saving}
                 >
                   {t('刷新')}
                 </Button>
                 {selectedScope ? (
-                  <Text type='tertiary' size='small'>
-                    {t('版本')}{' '}
-                    {String(selectedScope.version || '').slice(0, 12)}
-                  </Text>
+                  <>
+                    <Text
+                      strong
+                      ellipsis={{ showTooltip: true }}
+                      style={{ maxWidth: 340 }}
+                    >
+                      {`${selectedScope.group} · ${selectedScope.effective_route_model} · P${selectedScope.route_priority}`}
+                    </Text>
+                    <Text type='tertiary' size='small'>
+                      {t('版本')}{' '}
+                      <Text code size='small'>
+                        {selectedScope.version
+                          ? String(selectedScope.version).slice(0, 12)
+                          : '-'}
+                      </Text>
+                    </Text>
+                  </>
                 ) : null}
               </Space>
               {selectedScope ? (
@@ -586,11 +946,12 @@ const ChannelRouteScopeWorkbench = ({
                       prefix={t('优先级')}
                       onChange={setPriority}
                       disabled={saving || !v2Enabled}
+                      aria-label={t('路由优先级')}
                     />
                     <Button
                       icon={<IconSave />}
                       onClick={() => void savePriority()}
-                      disabled={saving || !v2Enabled}
+                      disabled={saving || !v2Enabled || priority === ''}
                     >
                       {t('保存优先级')}
                     </Button>
@@ -608,6 +969,7 @@ const ChannelRouteScopeWorkbench = ({
                         saving || !v2Enabled || selectedScope.items.length <= 1
                       }
                       style={{ width: 160 }}
+                      aria-label={t('权重再分配方式')}
                     />
                     <Button
                       onClick={equalizeDraft}
@@ -636,19 +998,12 @@ const ChannelRouteScopeWorkbench = ({
                       })}
                     </Text>
                   </Space>
-                  <Table
-                    columns={columns}
-                    dataSource={selectedScope.items}
-                    rowKey='channel_id'
-                    pagination={false}
-                    loading={loading}
-                    size='small'
-                  />
-                  {metricsError ? (
+                  {conflictNotice ? (
                     <Banner
-                      type='warning'
-                      description={t('容量指标加载失败，路由配置仍可编辑')}
-                      style={{ marginTop: 12 }}
+                      type='danger'
+                      closeIcon={null}
+                      description={conflictNotice}
+                      style={{ marginBottom: 12 }}
                     />
                   ) : null}
                   {allWeightsZero ? (
@@ -657,7 +1012,7 @@ const ChannelRouteScopeWorkbench = ({
                       description={t(
                         '所有路由权重都是 0%，该 Scope 不会接收流量',
                       )}
-                      style={{ marginTop: 12 }}
+                      style={{ marginBottom: 12 }}
                     />
                   ) : null}
                   {Number.isFinite(weightTotal) &&
@@ -665,14 +1020,14 @@ const ChannelRouteScopeWorkbench = ({
                     <Banner
                       type='warning'
                       description={t('权重合计不是 100%，请先均分再调整')}
-                      style={{ marginTop: 12 }}
+                      style={{ marginBottom: 12 }}
                     />
                   ) : null}
-                  <Space style={{ marginTop: 12 }}>
+                  <Space style={{ marginBottom: 12 }}>
                     <Button
                       theme='light'
                       onClick={resetDraft}
-                      disabled={saving}
+                      disabled={saving || !v2Enabled}
                     >
                       {t('重置草稿')}
                     </Button>
@@ -683,10 +1038,43 @@ const ChannelRouteScopeWorkbench = ({
                     >
                       {t('保存权重')}
                     </Button>
+                    {draftDirty ? (
+                      <Tag color='orange' size='small'>
+                        {t('有未保存的修改')}
+                      </Tag>
+                    ) : null}
                   </Space>
+                  <Table
+                    columns={columns}
+                    dataSource={selectedScope.items}
+                    rowKey='channel_id'
+                    pagination={false}
+                    loading={loading}
+                    size='small'
+                    scroll={{ x: 'max-content' }}
+                  />
+                  {metricsError ? (
+                    <Banner
+                      type='warning'
+                      description={t('容量指标加载失败，路由配置仍可编辑')}
+                      style={{ marginTop: 12 }}
+                    />
+                  ) : null}
                 </>
+              ) : loading && scopes.length === 0 ? (
+                <Spin size='small' />
+              ) : loadError ? (
+                <Banner type='danger' closeIcon={null} description={loadError}>
+                  <Button size='small' onClick={() => void loadScopes()}>
+                    {t('重试')}
+                  </Button>
+                </Banner>
               ) : (
-                <Banner type='info' description={t('暂无路由 Scope')} />
+                <Banner
+                  type='info'
+                  closeIcon={null}
+                  description={t('暂无路由 Scope')}
+                />
               )}
             </div>
           </div>

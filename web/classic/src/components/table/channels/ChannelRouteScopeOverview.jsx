@@ -17,11 +17,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Banner,
   Button,
   Input,
+  Modal,
   SideSheet,
   Spin,
   Tag,
@@ -36,6 +43,8 @@ import {
 import { API } from '../../../helpers';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
 import {
+  formatScopeWeightPercent,
+  scopeWeightState,
   searchRouteScopes,
   summarizeRouteScopes,
 } from '../../../helpers/channelRouteScopeSearch';
@@ -44,20 +53,31 @@ import ChannelRouteScopeWorkbench from './ChannelRouteScopeWorkbench';
 const { Text } = Typography;
 const SCOPE_PREVIEW_LIMIT = 200;
 
+const weightTextType = (state) => {
+  if (state === 'zero') return 'warning';
+  if (state === 'abnormal') return 'danger';
+  return 'tertiary';
+};
+
 // The scope list can hold a thousand entries, so it stays collapsed to a single
 // summary row by default; expanding it shows a searchable list instead of a
 // flat tag cloud, and one click jumps into the editing workbench.
 const ChannelRouteScopeOverview = ({ t }) => {
   const [scopes, setScopes] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState('');
   const [routingConfig, setRoutingConfig] = useState(null);
+  const [configError, setConfigError] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [workbenchScopeId, setWorkbenchScopeId] = useState('');
+  const [workbenchDirty, setWorkbenchDirty] = useState(false);
+  const scopesRequestRef = useRef(0);
   const isMobile = useIsMobile();
 
   const loadScopes = useCallback(async () => {
+    const requestId = ++scopesRequestRef.current;
     setLoading(true);
     try {
       const response = await API.get('/api/channel-route-scopes');
@@ -65,11 +85,15 @@ const ChannelRouteScopeOverview = ({ t }) => {
       if (!response?.data?.success || !Array.isArray(data)) {
         throw new Error(response?.data?.message || t('路由 Scope 加载失败'));
       }
+      if (requestId !== scopesRequestRef.current) return;
       setScopes(data);
+      setLoadError('');
     } catch (error) {
+      if (requestId !== scopesRequestRef.current) return;
+      setLoadError(error?.message || t('路由 Scope 加载失败'));
       Toast.error(error?.message || t('路由 Scope 加载失败'));
     } finally {
-      setLoading(false);
+      if (requestId === scopesRequestRef.current) setLoading(false);
     }
   }, [t]);
 
@@ -78,9 +102,14 @@ const ChannelRouteScopeOverview = ({ t }) => {
       const response = await API.get('/api/channel-route-scopes/config');
       if (response?.data?.success && response.data.data) {
         setRoutingConfig(response.data.data);
+        setConfigError(false);
+      } else {
+        setConfigError(true);
       }
     } catch {
-      // The mode tag is informational; the workbench surfaces config errors.
+      // The workbench surfaces its own config error with a retry; the header
+      // still shows that the mode could not be determined.
+      setConfigError(true);
     }
   }, []);
 
@@ -106,9 +135,33 @@ const ChannelRouteScopeOverview = ({ t }) => {
     return { color: 'grey', text: t('V2 未启用') };
   }, [routingConfig, t]);
 
+  const handleConfigChange = useCallback((config) => {
+    setRoutingConfig(config);
+    setConfigError(false);
+  }, []);
+
+  const handleScopesChanged = useCallback(() => {
+    void loadScopes();
+  }, [loadScopes]);
+
   const openWorkbench = (scopeId = '') => {
     setWorkbenchScopeId(scopeId);
+    setWorkbenchDirty(false);
     setWorkbenchOpen(true);
+  };
+
+  const closeWorkbench = () => {
+    if (!workbenchDirty) {
+      setWorkbenchOpen(false);
+      return;
+    }
+    Modal.confirm({
+      title: t('丢弃未保存的修改？'),
+      content: t('关闭工作台会丢弃所有未保存的权重修改。'),
+      okText: t('丢弃'),
+      cancelText: t('取消'),
+      onOk: () => setWorkbenchOpen(false),
+    });
   };
 
   return (
@@ -117,27 +170,56 @@ const ChannelRouteScopeOverview = ({ t }) => {
       style={{ borderColor: 'var(--semi-color-border)', marginBottom: 12 }}
     >
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <div className='flex items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-2'>
           <Text strong>{t('路由 Scope')}</Text>
-          {loading && scopes.length === 0 ? (
-            <Spin size='small' />
-          ) : (
-            <Tag color='blue' size='small'>
-              {scopes.length}
-            </Tag>
-          )}
+          <Tag color={loadError ? 'red' : 'blue'} size='small'>
+            {loadError && scopes.length === 0 ? t('加载失败') : scopes.length}
+          </Tag>
+          {loading ? <Spin size='small' /> : null}
           {modeTag ? (
             <Tag color={modeTag.color} size='small'>
               {modeTag.text}
             </Tag>
           ) : null}
+          {configError ? (
+            <Button
+              size='small'
+              theme='borderless'
+              type='danger'
+              onClick={() => void loadRoutingConfig()}
+            >
+              {t('配置加载失败，点击重试')}
+            </Button>
+          ) : null}
+          {loadError && scopes.length > 0 ? (
+            <Tag color='orange' size='small'>
+              {t('数据可能已过期')}
+            </Tag>
+          ) : null}
+          {summary.zeroTrafficCount > 0 ? (
+            <Tag color='orange' size='small'>
+              {t('{{count}} 个 Scope 权重为 0，不会接收流量', {
+                count: summary.zeroTrafficCount,
+              })}
+            </Tag>
+          ) : null}
+          {summary.abnormalWeightCount > 0 ? (
+            <Tag color='red' size='small'>
+              {t('{{count}} 个 Scope 权重合计未归一', {
+                count: summary.abnormalWeightCount,
+              })}
+            </Tag>
+          ) : null}
+          {summary.disabledMemberCount > 0 ? (
+            <Tag color='grey' size='small'>
+              {t('{{count}} 个成员已停用', {
+                count: summary.disabledMemberCount,
+              })}
+            </Tag>
+          ) : null}
         </div>
         <div className='flex items-center gap-1'>
-          <Button
-            size='small'
-            theme='borderless'
-            onClick={() => openWorkbench()}
-          >
+          <Button size='small' theme='light' onClick={() => openWorkbench()}>
             {t('打开工作台')}
           </Button>
           <Button
@@ -173,32 +255,35 @@ const ChannelRouteScopeOverview = ({ t }) => {
             style={{ marginTop: 8 }}
           >
             <Text type='tertiary' size='small'>
-              {t('显示前 {{shown}} 个，共 {{total}} 个', {
-                shown: searchResult.matches.length,
-                total: searchResult.total,
-              })}
+              {query.trim()
+                ? t('命中 {{total}} 个，显示前 {{shown}} 个', {
+                    shown: searchResult.matches.length,
+                    total: searchResult.total,
+                  })
+                : t('显示前 {{shown}} 个，共 {{total}} 个', {
+                    shown: searchResult.matches.length,
+                    total: searchResult.total,
+                  })}
             </Text>
-            {summary.zeroTrafficCount > 0 ? (
-              <Tag color='orange' size='small'>
-                {t('{{count}} 个 Scope 权重为 0，不会接收流量', {
-                  count: summary.zeroTrafficCount,
-                })}
-              </Tag>
-            ) : null}
-            {summary.disabledMemberCount > 0 ? (
-              <Tag color='grey' size='small'>
-                {t('{{count}} 个成员已停用', {
-                  count: summary.disabledMemberCount,
-                })}
-              </Tag>
-            ) : null}
           </div>
           {scopes.length === 0 ? (
             loading ? (
-              <Spin size='small' />
+              <Spin size='small' style={{ marginTop: 8 }} />
+            ) : loadError ? (
+              <Banner
+                type='danger'
+                closeIcon={null}
+                description={loadError}
+                style={{ marginTop: 8 }}
+              >
+                <Button size='small' onClick={() => void loadScopes()}>
+                  {t('重试')}
+                </Button>
+              </Banner>
             ) : (
               <Banner
                 type='info'
+                closeIcon={null}
                 description={t('暂无路由 Scope')}
                 style={{ marginTop: 8 }}
               />
@@ -206,6 +291,7 @@ const ChannelRouteScopeOverview = ({ t }) => {
           ) : searchResult.matches.length === 0 ? (
             <Banner
               type='info'
+              closeIcon={null}
               description={t('无匹配的 Scope')}
               style={{ marginTop: 8 }}
             />
@@ -214,55 +300,54 @@ const ChannelRouteScopeOverview = ({ t }) => {
               className='flex flex-col gap-1'
               style={{ marginTop: 8, maxHeight: 320, overflowY: 'auto' }}
             >
-              {searchResult.matches.map((scope) => (
-                <button
-                  key={scope.id}
-                  type='button'
-                  onClick={() => openWorkbench(scope.id)}
-                  className='w-full cursor-pointer rounded-lg border-0 bg-transparent px-2 py-1.5 text-left hover:bg-[var(--semi-color-fill-0)]'
-                  style={{ color: 'inherit' }}
-                  aria-label={`${scope.group} / ${scope.effective_route_model} / P${scope.route_priority}`}
-                >
-                  <div className='flex flex-wrap items-center justify-between gap-2'>
-                    <Text strong ellipsis={{ showTooltip: true }}>
-                      {scope.effective_route_model}
-                    </Text>
-                    <Text type='tertiary' size='small'>
-                      {scope.group} · P{scope.route_priority} ·{' '}
-                      {t('{{count}} 个成员', {
-                        count: (scope.items || []).length,
-                      })}
-                    </Text>
-                  </div>
-                  <div
-                    className='text-xs'
-                    style={{ color: 'var(--semi-color-text-2)' }}
+              {searchResult.matches.map((scope) => {
+                const weightState = scopeWeightState(scope.total_weight_bps);
+                return (
+                  <button
+                    key={scope.id}
+                    type='button'
+                    onClick={() => openWorkbench(scope.id)}
+                    className='w-full cursor-pointer rounded-lg border-0 bg-transparent px-2 py-1.5 text-left hover:bg-[var(--semi-color-fill-0)]'
+                    style={{ color: 'inherit' }}
                   >
-                    {(Number(scope.total_weight_bps || 0) / 100).toFixed(2)}%
-                  </div>
-                </button>
-              ))}
+                    <div className='flex flex-wrap items-center justify-between gap-2'>
+                      <Text strong ellipsis={{ showTooltip: true }}>
+                        {scope.effective_route_model}
+                      </Text>
+                      <Text type='tertiary' size='small'>
+                        {scope.group} · P{scope.route_priority} ·{' '}
+                        {t('{{count}} 个成员', {
+                          count: (scope.items || []).length,
+                        })}
+                      </Text>
+                    </div>
+                    <div className='flex flex-wrap items-center gap-2'>
+                      <Text size='small' type={weightTextType(weightState)}>
+                        {formatScopeWeightPercent(scope.total_weight_bps)}
+                      </Text>
+                      {weightState === 'zero' ? (
+                        <Tag color='orange' size='small'>
+                          {t('权重为 0')}
+                        </Tag>
+                      ) : null}
+                      {weightState === 'abnormal' ? (
+                        <Tag color='red' size='small'>
+                          {t('权重未归一')}
+                        </Tag>
+                      ) : null}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
-          {searchResult.truncated ? (
-            <Text
-              type='tertiary'
-              size='small'
-              style={{ display: 'block', marginTop: 8 }}
-            >
-              {t('显示前 {{shown}} 个，共 {{total}} 个', {
-                shown: searchResult.matches.length,
-                total: searchResult.total,
-              })}
-            </Text>
-          ) : null}
         </div>
       ) : null}
       <SideSheet
         visible={workbenchOpen}
-        onCancel={() => setWorkbenchOpen(false)}
+        onCancel={closeWorkbench}
         placement='right'
-        width={isMobile ? '100%' : 960}
+        width={isMobile ? '100%' : 'min(960px, calc(100vw - 24px))'}
         title={t('路由 Scope 工作台')}
         bodyStyle={{ padding: 16 }}
       >
@@ -272,7 +357,9 @@ const ChannelRouteScopeOverview = ({ t }) => {
             t={t}
             initialScopeId={workbenchScopeId}
             routingConfig={routingConfig}
-            onConfigChange={setRoutingConfig}
+            onConfigChange={handleConfigChange}
+            onDirtyChange={setWorkbenchDirty}
+            onScopesChanged={handleScopesChanged}
           />
         ) : null}
       </SideSheet>

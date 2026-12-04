@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 
 import { expect, test } from 'bun:test';
 import {
+  formatScopeWeightPercent,
+  scopeWeightState,
   searchRouteScopes,
   summarizeRouteScopes,
 } from './channelRouteScopeSearch.js';
@@ -130,12 +132,73 @@ test('summary counts pools, members, zero-traffic pools and disabled members', (
     scopeCount: 3,
     memberCount: 3,
     zeroTrafficCount: 1,
+    abnormalWeightCount: 0,
     disabledMemberCount: 1,
   });
   expect(summarizeRouteScopes(null)).toEqual({
     scopeCount: 0,
     memberCount: 0,
     zeroTrafficCount: 0,
+    abnormalWeightCount: 0,
     disabledMemberCount: 0,
   });
+});
+
+test('summary separates non-normal weight totals from zero-traffic pools', () => {
+  const scopes = [
+    scope({ id: 'ok' }),
+    scope({ id: 'zero', total_weight_bps: 0 }),
+    scope({ id: 'over', total_weight_bps: 20000 }),
+    scope({ id: 'odd', total_weight_bps: 9999 }),
+  ];
+  expect(summarizeRouteScopes(scopes)).toMatchObject({
+    zeroTrafficCount: 1,
+    abnormalWeightCount: 2,
+  });
+});
+
+test('members whose model ability is disabled count as disabled', () => {
+  const scopes = [
+    scope({
+      items: [
+        {
+          channel_id: 1,
+          channel_name: 'status-off',
+          channel_status: 2,
+          ability_enabled: true,
+        },
+        {
+          channel_id: 2,
+          channel_name: 'ability-off',
+          channel_status: 1,
+          ability_enabled: false,
+        },
+        {
+          channel_id: 3,
+          channel_name: 'healthy',
+          channel_status: 1,
+          ability_enabled: true,
+        },
+      ],
+    }),
+  ];
+  expect(summarizeRouteScopes(scopes).disabledMemberCount).toBe(2);
+});
+
+test('weight state flags zero, non-normalized and healthy totals', () => {
+  expect(scopeWeightState(0)).toBe('zero');
+  expect(scopeWeightState(10000)).toBe('ok');
+  expect(scopeWeightState(9999)).toBe('abnormal');
+  expect(scopeWeightState(20000)).toBe('abnormal');
+  expect(scopeWeightState(undefined)).toBe('abnormal');
+  expect(scopeWeightState('10000')).toBe('ok');
+});
+
+test('total weight formatting keeps abnormal totals visible and trims zeros', () => {
+  expect(formatScopeWeightPercent(10000)).toBe('100%');
+  expect(formatScopeWeightPercent(0)).toBe('0%');
+  expect(formatScopeWeightPercent(20000)).toBe('200%');
+  expect(formatScopeWeightPercent(1234)).toBe('12.34%');
+  expect(formatScopeWeightPercent(1230)).toBe('12.3%');
+  expect(formatScopeWeightPercent(undefined)).toBe('-');
 });

@@ -172,6 +172,35 @@ export function formatRouteWeightPercent(bps) {
   return (bps / 100).toFixed(2).replace(/\.?(0+)$/, '');
 }
 
+// Compares an in-progress draft with the persisted items. Both sides are
+// parsed back to bps so formatting differences such as "50.0" versus "50"
+// do not keep a scope that was just saved marked as dirty. A cleared input,
+// a missing member, an invalid value or a pending priority edit all count as
+// differences.
+export function routeDraftMatchesServer(
+  items,
+  weights,
+  priorityValue,
+  serverPriorityValue,
+) {
+  if (
+    priorityValue === '' ||
+    priorityValue === null ||
+    priorityValue === undefined
+  ) {
+    return false;
+  }
+  if (Number(priorityValue) !== (Number(serverPriorityValue) || 0)) {
+    return false;
+  }
+  return (items || []).every((item) => {
+    const raw = weights?.[item.channel_id];
+    if (raw === undefined || raw === null || raw === '') return false;
+    const parsed = parseRouteWeightPercent(String(raw));
+    return parsed !== null && parsed === item.route_weight_bps;
+  });
+}
+
 // Resets a scope to an even split. Stored weights can add up to something other
 // than 100% (for example two members kept at 100% each), and the linked
 // adjustment above cannot run until the total is exactly 100%, so this gives

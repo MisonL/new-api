@@ -1312,3 +1312,189 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
   deepseek/deepseek-v4.1-flash-1017-free、MiniMax-M3.1-Flash、
   LongCat-2.5）未找到官方定价页，本次不做猜测性定价；如需显式倍率，
   需提供官方价或按渠道合同价确认。
+
+## 28. classic 路由 Scope 面板视觉/体验/UI-UX 复核与修复（2026-12-04 晚）
+
+### 28.1 评审方式
+
+- 两路独立只读评审（视觉与可访问性、交互与边界状态），各自出报告；
+  本会话再用真实浏览器（ego 任务空间 review-scope-ux，V2 开启的隔离
+  开发实例，823 个 Scope）逐项复核。
+- 按全局约定执行：subagent 的每条 P0/P1 先独立对照代码与后端实现复现，
+  再决定是否采信；修复按 P0-P3 分级，P0-P2 清零。
+
+### 28.2 分级结论（评审发现，均已复现）
+
+- P0：无（两路评审一致）。
+- P1（7 项）：
+  1. 加载失败被渲染成「暂无数据」空态（概览与工作台），错误无持久态、
+     无重试入口，属伪成功路径。
+  2. `/api/channel-route-scopes/config` 失败被写成「V2 未启用」只读
+     结论并锁死编辑（ChannelRouteScopeWorkbench 旧 catch 伪造
+     `v2_enabled:false`）。
+  3. SideSheet 固定 960px，在 768–959px 视口（iPad 竖屏/分屏）左侧
+     列表出屏；`useIsMobile` 断点为 767px，中间档位无适配。
+  4. 未保存草稿在切换 Scope、刷新、关抽屉、409 冲突重载时静默丢失。
+  5. 保存优先级后选中项漂移到列表第一项：scope id 是
+     base64(group\0model\0priority)（model/channel_route_scope.go:181），
+     改优先级后旧 id 消失，`loadScopes` 回退选中 `nextScopes[0]`。
+  6. 清空优先级输入框后保存写入 0：Semi InputNumber 清空发出 `''`，
+     旧校验 `Number.isInteger(Number(''))` 为真，后端把 Scope 并入 P0
+     （目标已存在时还会走合并分支）。
+  7. 改优先级撞上已占用优先级时，后端静默合并两个池并用
+     NormalizeRouteWeights 重归一化全部成员权重
+     （model/channel_route_scope.go:981-1056），前端只提示「已保存」。
+  附加（本轮真实浏览器复核新发现，P1）：React 19 下 Semi 静态
+  `Toast`/`Modal.confirm`/`Notification` 全部静默 no-op。react-dom@19
+  不再从默认导出提供 `createRoot`，Semi 2.104 的 reactRender 回退到
+  `legacyRender` 也不存在，只在首次调用时 console.error 一次
+  `[Semi UI] createRoot is not available`（开发日志 2026-12-04
+  15:09:57 实测捕获）。此前提交里所有保存成功/失败提示与既有 5 处
+  `Modal.confirm` 均不可见。
+- P2（14 项，摘要）：选中态与 hover 同形且 aria-pressed 语义不当；
+  表格缺 `scroll.x` 且渠道名不截断；概览行 `aria-label` 覆盖子树文本
+  丢失成员数/权重；Switch/InputNumber/Select 无可访问名称；保存按钮
+  排在表格之后（键盘动线 2N 次 Tab）；移动端列表 480px 把详情推到
+  折叠线下且打开时不滚到选中项；权重合计 ≠100% 时输入框可编辑但
+  逐键回滚 + Toast；异常 Scope 无逐项/聚合标记；工作台加载中/错误/
+  真空态混用；保存失败双 Toast 且含 axios 英文原文；抽屉保存后概览
+  不刷新；折叠态看不到零权重/停用告警；右栏无当前 Scope 身份；
+  停用成员计数漏 `ability_enabled === false`。
+
+### 28.3 修复内容
+
+- classic 入口新增 `import '@douyinfe/semi-ui/react19-adapter'`
+  （web/classic/src/index.jsx），修复 React 19 下 Semi 静态 API；
+  必须在所有 Semi 静态调用之前求值。
+- 错误态：概览与工作台均新增 `loadError`/`configError` 持久
+  Banner + 重试按钮；刷新失败保留旧数据并标注「数据可能已过期」；
+  加载中、失败、搜索无结果、真空态四种状态分开渲染；
+  `/config` 失败不再伪造任何结论。
+- 草稿保护：weightInputs/priority 按 scopeId 存入 `draftsRef`，切换
+  Scope 前持久化、进入时恢复；刷新与关闭抽屉（含 mask 点击）在脏
+  状态下弹确认；「有未保存的修改」常驻标记；`discardDrafts` 只在
+  GET 成功时生效，避免刷新失败误删草稿。
+- 优先级保存：用 PUT 响应 `data.scope.id` 重新选中；改名场景把
+  未保存的权重草稿迁移到新 id 并用 `forceCleanOutgoingRef` 清理旧
+  id，避免残留脏标记与无意义放弃确认；目标优先级已占用时先弹
+  合并确认（列出成员数与重归一化说明），取消不发请求；空优先级
+  直接拒绝并禁用保存按钮。
+- 可访问性与视觉：选中行改为 primary-light 底 + 左侧 2px 主色边、
+  `aria-current`；权重输入/锁定开关/优先级/重分配模式补齐可访问名；
+  表格 `scroll={{ x: 'max-content' }}` + 渠道名 ellipsis；保存权重
+  按钮移到表格上方；打开工作台时选中行 `scrollIntoView`。
+- 信息层级：折叠条直接展示「N 个 Scope 权重为 0」「N 个 Scope 权重
+  合计未归一」「N 个成员已停用」；两个列表的异常行带「权重为 0」/
+  「权重未归一」标签，权重数字按状态着色（非纯颜色载体）；折叠条与
+  工作台左列表共用 `scopeWeightState`/`formatScopeWeightPercent`；
+  工作台右栏显示 `group · model · P{priority}` 身份行与实际 version。
+- 编辑语义：草稿合计 ≠100% 时允许自由编辑（保存仍强制恰好
+  10000 bps），不再逐键回滚 + Toast；「均分」失败文案改为
+  「锁定渠道的权重合计已超过 100%…」。
+- 请求与刷新：权重/优先级 PUT 使用 `skipErrorHandler`，失败只弹
+  一条并在非 409 时优先展示后端 message；保存后重载带
+  `disableDuplicate` 规避 GET 去重竞态；保存成功回调概览刷新。
+- i18n：新增 19 个基础词条（含合并确认、草稿确认、异常标签、来源
+  映射等），并为 5 个 `{{count}}` 键在各语言补齐复数变体；全部按
+  原始行插入 7 个语言文件，未运行 extract。
+- P3 顺手修复：截断计数重复行删除、搜索态文案改为「命中 N 个，显示
+  前 M 个」、空态 Banner 去掉无意义关闭 X（`closeIcon={null}`）、
+  「打开工作台」改 light 主题、加载时计数 Tag 不再被 Spin 替换、
+  容量来源映射为「Redis 实时/本地兜底」、version 空值显示 `-`、
+  只读态禁用「重置草稿」、概览 `loadScopes` 增加请求序号保护。
+- 明确不修（记录为已知取舍）：后端列表接口无分页、工作台打开即拉
+  全量（保留是为了 version 新鲜度，配合去重与保存后单次重载）；
+  渠道列表「请去工作台调整」的深链跳转；Redis 不可用时容量列未单独
+  降级；后端 weights 端点允许全 0（仅前端黄条提示）；200 条截断无
+  「加载更多」；切换 Scope 的一帧中间态。
+
+### 28.4 验证（2026-12-04 晚）
+
+- classic 门禁：`bun run lint`（0 error，5 个无关文件的既有 warning）、
+  `bun test` 243 通过、`bun run test:node` 0 失败、
+  `bun run i18n:coverage`（7 个语言文件）与 `bun run i18n:complete`
+  通过、`bun run build` 通过（Safari 兼容检查通过）。
+- 真实浏览器（开发实例 127.0.0.1:3001 + classic dev server，823 个
+  Scope，V2 开启）：
+  - 折叠条：`823 / V2 生效 / 165 个 Scope 权重合计未归一 / 490 个
+    成员已停用`；控制台 0 错误。
+  - 列表与搜索：异常行显示 `200%` + 红色「权重未归一」；查询
+    `claude-fable-5.1` 显示「命中 1 个，显示前 1 个」；空结果
+    Banner 无关闭 X。
+  - 工作台：经概览行打开后选中行在滚动容器可视区内
+    （top 604 < 容器底 656，容器 top 176），选中样式为高亮底 +
+    左侧主色边；身份行 `default · MiniMax-M3.1-Flash · P11`；保存
+    按钮位于表格上方（rect.top 比较）；权重/锁定/优先级的
+    aria-label 实测为「…的路由权重 / 锁定 … 权重 / 路由优先级」。
+  - 草稿：把 200% 池首行权重改为 60 → 出现「有未保存的修改」与
+    合计横幅；切到另一个 Scope（服务端 100）再切回，输入恢复 60
+    且脏标记仍在；点刷新弹出「丢弃未保存的修改？/ 刷新会丢弃所有
+    未保存的权重草稿」，取消后草稿保留；点关闭 X 弹出关闭确认，
+    取消后抽屉不关，确认丢弃后关闭。
+  - 均分/保存：均分把 100/100 归一到 50/50，合计 100.00%，横幅
+    消失；保存弹出 Toast「路由权重已保存」，行变为 100%，脏标记
+    消失，概览异常计数 165→164（onScopesChanged 生效）。
+  - 优先级：MiniMax-M3.1-Flash P11→P10→P11 两次保存均有
+    「路由优先级已保存」Toast，选中项保持在该 Scope（身份行同步为
+    P11），未漂移到第一项；改为已被占用的 P10（MiniMax-M3 P10 存在）
+    时弹出「合并到已有优先级？…P10 已存在（1 个成员）…」确认，
+    取消后无保存 Toast、未发请求；清空优先级后保存按钮置灰。
+  - 响应式：834px 视口抽屉宽 810、左偏移 24，左列 40–340 完整
+    可见；390px 视口抽屉全宽 390，左列表 maxHeight 200px，页面
+    scrollWidth 390 无横向溢出。
+  - Semi 静态 API：修复前点击「刷新」无任何弹窗、校验失败无 Toast，
+    开发日志捕获 `[Semi UI] createRoot is not available`；注入
+    react19-adapter 后 Toast 与 Modal.confirm 均正常渲染。
+- 数据与环境影响（仅隔离开发环境）：修复
+  `anthropic/claude-fable-5.1` P11 从 200% 为 50/50（有效比例不变，
+  异常 Scope 165→164）；MiniMax-M3.1-Flash P11→P10→P11 往返后已
+  恢复；验证用户 ui-verify-tmp4（id 83）连同 token 已删除。
+- 未覆盖：409 冲突横幅、加载失败与 /config 失败 Banner 的实机故障
+  注入未执行（仅代码审查与状态机推演）；生产未部署任何前端改动，
+  生产仍是 prod-68373eceb，V2 按设计保持关闭。
+
+### 28.5 独立复评与第二至四轮修复（2026-12-04 深夜）
+
+- 复评第一轮（独立只读复评者）：P0 无；P1 1 项——确认「丢弃」后到
+  GET 返回前的输入会被静默覆盖；P2 8 项——草稿比较用原始输入串导致
+  保存后仍脏、forceClean 在过渡不匹配时泄漏、合并判定依赖过期目标
+  快照（正反两向竞态）、确认合并会恢复目标旧草稿、409 提示被 reload
+  立即清掉、父级 dirty 在丢弃后残留、非数组响应被当成空列表、
+  概览 /config 失败静默。全部复现成立并修复：
+  - discard 改为确认时立即清 Map 并重置输入，再普通刷新；刷新期间
+    的新输入按旧基线成为新草稿并在重载后恢复。
+  - 比较逻辑抽到 helpers/channelRouteWeight.js 的
+    `routeDraftMatchesServer`（两侧解析回 bps），新增 4 个单测。
+  - forceClean 每次 effect 无条件清空；setSelectedId 改函数式，不抢占
+    用户在保存途中的选择。
+  - 合并判定改为「响应中存在不属于源 scope 的成员即为合并」
+    （resultGrew），覆盖目标整体换员的过期快照；反向竞态迁移草稿；
+    未确认的合并弹警告。
+  - 确认合并时删除目标旧草稿；409 提示不再被 reload 清除；新增
+    draftsVersion 纳入 dirty 上报依赖；工作台 loadScopes 严格要求数组
+    响应；概览 /config 失败显示可聚焦的重试按钮。
+- 复评第二轮：P0/P1 清零；残留 P2 3 项——孤儿草稿不可达、合并检测仍
+  用过期目标快照、概览重试不可聚焦。
+- 第三轮修复：loadScopes 成功后剪除不可达草稿并声明丢弃（新增词条，
+  7 个语言文件）；合并判定改用 resultGrew；概览重试改用 Button。
+- 复评第三轮：P2-B/P2-C 通过；P2-A 未完全修复——当前选中 Scope 的
+  未保存输入不在 Map 中，剪除逻辑遍历 Map 为空，随后 effect 仍把草稿
+  写回已消失的 id。
+- P2-A 第二次修复：新增 currentDraftRef（渲染期记录当前草稿）与
+  renamedFromIdRef（区分自身改名）；loadScopes 在 Map 无条目时也判断
+  当前 scope id 是否消失，消失则无条件挂 forceClean、清冲突提示、仅在
+  确有未保存差异时告警。
+- 复评第四轮（聚焦 P2-A）：通过，**确认 P0–P2 清零**；复评者同时确认
+  未引入渲染循环，自身改名的重载不会误报。
+- 已知残留（记录为 P3，未再修复）：后端没有写前「目标优先级已占用/
+  需要合并」的预检，合并确认建立在客户端快照上，极端并发窗口靠
+  resultGrew 与事后警告收窄而非根除；彻底方案需要后端在写前返回
+  专用结果并由两个前端一起适配。
+- 验证边界：§28.4 的浏览器实测覆盖复评修复前的版本；复评第二至四轮
+  的增量（discard 立即重置、剪除与消失判定、resultGrew、改名区分、
+  概览 config 重试）以代码审查、单测与门禁验证，未再执行实机故障注入。
+- 最终门禁（在 P2-A 第二次修复后的代码上重跑，退出码 0）：
+  `bun test` 247 个测试 / 24 个文件全部通过（0 失败、516 断言）、
+  `bun run test:node` 0 skip / 0 todo、`bun run i18n:coverage`
+  （7 个语言文件）与 `bun run i18n:complete` 通过、`bun run build`
+  通过（Safari 兼容检查通过）。

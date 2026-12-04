@@ -24,6 +24,7 @@ import {
   formatRouteWeightPercent,
   parseRouteWeightPercent,
   ROUTE_WEIGHT_TOTAL_BPS,
+  routeDraftMatchesServer,
 } from './channelRouteWeight.js';
 
 describe('classic channel route weights', () => {
@@ -81,5 +82,65 @@ describe('classic channel route equalize', () => {
     expect(equalizeRouteWeights([10000, 0], [true, true])).toBeNull();
     expect(equalizeRouteWeights([10000], [true, false])).toBeNull();
     expect(equalizeRouteWeights([])).toBeNull();
+  });
+});
+
+describe('classic channel route draft comparison', () => {
+  const items = [
+    { channel_id: 1, route_weight_bps: 5000 },
+    { channel_id: 2, route_weight_bps: 5000 },
+  ];
+
+  test('treats formatting differences as equal to the persisted values', () => {
+    expect(
+      routeDraftMatchesServer(items, { 1: '50.0', 2: '50.00' }, 11, 11),
+    ).toBe(true);
+    expect(routeDraftMatchesServer(items, { 1: '50', 2: '50' }, '11', 11)).toBe(
+      true,
+    );
+  });
+
+  test('flags real differences, missing values and invalid input', () => {
+    expect(routeDraftMatchesServer(items, { 1: '60', 2: '40' }, 11, 11)).toBe(
+      false,
+    );
+    expect(routeDraftMatchesServer(items, { 1: '50' }, 11, 11)).toBe(false);
+    expect(routeDraftMatchesServer(items, { 1: '', 2: '100' }, 11, 11)).toBe(
+      false,
+    );
+    expect(
+      routeDraftMatchesServer(items, { 1: '100.01', 2: '0' }, 11, 11),
+    ).toBe(false);
+  });
+
+  test('flags a pending priority edit or a cleared priority input', () => {
+    expect(routeDraftMatchesServer(items, { 1: '50', 2: '50' }, 10, 11)).toBe(
+      false,
+    );
+    expect(routeDraftMatchesServer(items, { 1: '50', 2: '50' }, '', 0)).toBe(
+      false,
+    );
+  });
+
+  test('handles zero-weight and unnormalized persisted items', () => {
+    expect(
+      routeDraftMatchesServer(
+        [{ channel_id: 1, route_weight_bps: 0 }],
+        { 1: '0' },
+        0,
+        0,
+      ),
+    ).toBe(true);
+    expect(
+      routeDraftMatchesServer(
+        [
+          { channel_id: 1, route_weight_bps: 10000 },
+          { channel_id: 2, route_weight_bps: 10000 },
+        ],
+        { 1: '100', 2: '100' },
+        12,
+        12,
+      ),
+    ).toBe(true);
   });
 });

@@ -58,22 +58,52 @@ export function searchRouteScopes(scopes, query, limit = 200) {
   };
 }
 
+export const ROUTE_SCOPE_NORMAL_WEIGHT_BPS = 10000;
+
+// Totals shown in the scope lists are not capped at 100%: abnormal pools such
+// as 200% must stay readable so the warning tag next to them makes sense.
+export function formatScopeWeightPercent(totalWeightBps) {
+  const total = Number(totalWeightBps);
+  if (!Number.isFinite(total)) return '-';
+  return `${(total / 100).toFixed(2).replace(/\.?0+$/, '')}%`;
+}
+
+// A scope whose total is not exactly 100% silently changes which channels can
+// receive traffic, so both the list rows and the aggregate tags grade it the
+// same way the workbench does.
+export function scopeWeightState(totalWeightBps) {
+  if (totalWeightBps === undefined || totalWeightBps === null) {
+    return 'abnormal';
+  }
+  const total = Number(totalWeightBps);
+  if (!Number.isFinite(total)) return 'abnormal';
+  if (total === 0) return 'zero';
+  if (total === ROUTE_SCOPE_NORMAL_WEIGHT_BPS) return 'ok';
+  return 'abnormal';
+}
+
 export function summarizeRouteScopes(scopes) {
   const list = Array.isArray(scopes) ? scopes : [];
   let memberCount = 0;
   let disabledMemberCount = 0;
   let zeroTrafficCount = 0;
+  let abnormalWeightCount = 0;
   for (const scope of list) {
-    if (Number(scope.total_weight_bps) === 0) zeroTrafficCount += 1;
+    const state = scopeWeightState(scope.total_weight_bps);
+    if (state === 'zero') zeroTrafficCount += 1;
+    if (state === 'abnormal') abnormalWeightCount += 1;
     for (const item of scope.items || []) {
       memberCount += 1;
-      if (item.channel_status !== 1) disabledMemberCount += 1;
+      if (item.channel_status !== 1 || item.ability_enabled === false) {
+        disabledMemberCount += 1;
+      }
     }
   }
   return {
     scopeCount: list.length,
     memberCount,
     zeroTrafficCount,
+    abnormalWeightCount,
     disabledMemberCount,
   };
 }
