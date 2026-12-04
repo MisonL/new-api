@@ -49,8 +49,9 @@ import {
   searchRouteScopes,
   summarizeRouteScopes,
 } from '../../../helpers/channelRouteScopeSearch';
+import { scopeRequestErrorMessage } from '../../../helpers/channelRouteScopeError';
 import {
-  adjustRouteWeights,
+  adjustRouteWeightsWithReason,
   equalizeRouteWeights,
   formatRouteWeightPercent,
   parseRouteWeightPercent,
@@ -125,6 +126,7 @@ const ChannelRouteScopeWorkbench = ({
   const forceCleanOutgoingRef = useRef('');
   const renamedFromIdRef = useRef('');
   const selectedRowRef = useRef(null);
+  const editorRef = useRef(null);
   const currentDraftRef = useRef(null);
   const [draftsVersion, bumpDraftsVersion] = useReducer(
     (version) => version + 1,
@@ -155,7 +157,9 @@ const ChannelRouteScopeWorkbench = ({
   const loadRoutingConfig = useCallback(async () => {
     if (routingConfig) return;
     try {
-      const response = await API.get('/api/channel-route-scopes/config');
+      const response = await API.get('/api/channel-route-scopes/config', {
+        skipErrorHandler: true,
+      });
       if (!response?.data?.success || !response.data.data) {
         throw new Error(response?.data?.message || t('路由 Scope 加载失败'));
       }
@@ -165,7 +169,13 @@ const ChannelRouteScopeWorkbench = ({
     } catch (error) {
       // Never guess a disabled config here: an unreachable config endpoint is
       // an unknown editability state, not "V2 is off".
-      setConfigError(error?.message || t('路由配置加载失败，无法确认可编辑性'));
+      setConfigError(
+        scopeRequestErrorMessage(
+          error,
+          t,
+          '路由配置加载失败，无法确认可编辑性',
+        ),
+      );
     } finally {
       setConfigLoaded(true);
     }
@@ -177,6 +187,7 @@ const ChannelRouteScopeWorkbench = ({
       setLoading(true);
       try {
         const response = await API.get('/api/channel-route-scopes', {
+          skipErrorHandler: true,
           disableDuplicate: Boolean(options?.disableDuplicate),
         });
         if (!response?.data?.success || !Array.isArray(response.data.data)) {
@@ -238,7 +249,7 @@ const ChannelRouteScopeWorkbench = ({
         );
       } catch (error) {
         if (requestId !== scopesRequestRef.current) return;
-        const message = error?.message || t('路由 Scope 加载失败');
+        const message = scopeRequestErrorMessage(error, t);
         setLoadError(message);
         Toast.error(message);
       } finally {
@@ -313,7 +324,9 @@ const ChannelRouteScopeWorkbench = ({
     setMetrics(null);
     setMetricsError(false);
     let active = true;
-    API.get(`/api/channel-route-scopes/${selectedScope.id}/metrics`)
+    API.get(`/api/channel-route-scopes/${selectedScope.id}/metrics`, {
+      skipErrorHandler: true,
+    })
       .then((response) => {
         if (!active) return;
         if (response?.data?.success) {
@@ -337,15 +350,31 @@ const ChannelRouteScopeWorkbench = ({
   }, [selectedScope?.id]);
 
   useEffect(() => {
-    onDirtyChange?.(draftDirty || draftsRef.current.size > 0);
+    // Report how many scopes hold unsaved work so the host can name the loss
+    // in its discard confirmation instead of a bare "some changes".
+    const selectedDraftPending =
+      draftDirty && selectedScope && !draftsRef.current.has(selectedScope.id);
+    onDirtyChange?.(draftsRef.current.size + (selectedDraftPending ? 1 : 0));
   }, [draftDirty, selectedScope?.id, draftsVersion, onDirtyChange]);
 
   useEffect(
     () => () => {
-      onDirtyChange?.(false);
+      onDirtyChange?.(0);
     },
     [onDirtyChange],
   );
+
+  useEffect(() => {
+    // Drafts live in memory only; a browser refresh would lose them without
+    // the confirm the in-app close paths already provide.
+    if (!draftDirty && draftsRef.current.size === 0) return undefined;
+    const warnBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeUnload);
+    return () => window.removeEventListener('beforeunload', warnBeforeUnload);
+  }, [draftDirty, draftsVersion]);
 
   const searchResult = useMemo(
     () => searchRouteScopes(scopes, query, SCOPE_LIST_LIMIT),
@@ -389,17 +418,27 @@ const ChannelRouteScopeWorkbench = ({
       setWeightInputs((current) => ({ ...current, [channelId]: raw }));
       return;
     }
-    const next = adjustRouteWeights(
+    const outcome = adjustRouteWeightsWithReason(
       currentValues,
       targetIndex,
       target,
       redistributionMode,
       items.map((item) => Boolean(locked[item.channel_id])),
     );
-    if (!next) {
-      Toast.error(t('请先解锁其他渠道再调整该权重'));
+    if (!outcome.ok) {
+      // One message per failure cause: blaming locks when the pool has a
+      // single channel, or when unlocked siblings simply cannot spare the
+      // weight, sends operators to flip switches that do not apply.
+      const reasonMessages = {
+        single_channel: t('该 Scope 只有 1 个渠道，权重只能为 100%'),
+        locked_others: t('请先解锁其他渠道再调整该权重'),
+        insufficient_capacity: t('其他渠道可让出的权重不足，请先调整其他渠道'),
+        invalid: t('权重输入无效，请检查后重试'),
+      };
+      Toast.error(reasonMessages[outcome.reason] || reasonMessages.invalid);
       return;
     }
+    const next = outcome.result;
     setWeightInputs(
       Object.fromEntries(
         items.map((item, index) => [
@@ -453,11 +492,7 @@ const ChannelRouteScopeWorkbench = ({
       );
       return;
     }
-    Toast.error(
-      error?.response?.data?.message ||
-        error?.message ||
-        t('路由 Scope 保存失败'),
-    );
+    Toast.error(scopeRequestErrorMessage(error, t, '路由 Scope 保存失败'));
   };
 
   const saveWeights = async () => {
@@ -536,17 +571,32 @@ const ChannelRouteScopeWorkbench = ({
             scope.route_priority === targetPriority,
         ) || null;
       if (mergeOccupied) {
+        const mergePrompt = t(
+          '目标优先级 P{{priority}} 已存在（{{count}} 个成员）。保存后两个 Scope 的成员将合并，并按现有权重比例重新归一化到 100%。',
+          {
+            priority: mergeOccupied.route_priority,
+            count: (mergeOccupied.items || []).length,
+          },
+        );
+        // Merging replaces the weight inputs with the server's renormalized
+        // snapshot; say so before the operator confirms instead of silently
+        // dropping the unsaved edits afterwards.
+        const content = draftDirty ? (
+          <>
+            {mergePrompt}
+            <br />
+            {t('当前未保存的权重草稿将被丢弃。')}
+          </>
+        ) : (
+          mergePrompt
+        );
         const confirmed = await new Promise((resolve) => {
           Modal.confirm({
             title: t('合并到已有优先级？'),
-            content: t(
-              '目标优先级 P{{priority}} 已存在（{{count}} 个成员）。保存后两个 Scope 的成员将合并，并按现有权重比例重新归一化到 100%。',
-              {
-                priority: mergeOccupied.route_priority,
-                count: (mergeOccupied.items || []).length,
-              },
-            ),
+            content,
             okText: t('合并并保存'),
+            // The merge itself is intended, but it also drops the draft.
+            okType: draftDirty ? 'danger' : 'primary',
             cancelText: t('取消'),
             onOk: () => resolve(true),
             onCancel: () => resolve(false),
@@ -640,10 +690,19 @@ const ChannelRouteScopeWorkbench = ({
       void loadScopes();
       return;
     }
+    const selectedPending =
+      draftDirty && selectedScope && !draftsRef.current.has(selectedScope.id);
+    const draftCount = draftsRef.current.size + (selectedPending ? 1 : 0);
     Modal.confirm({
       title: t('丢弃未保存的修改？'),
-      content: t('刷新会丢弃所有未保存的权重草稿，是否继续？'),
+      content:
+        draftCount > 1
+          ? t('刷新会丢弃 {{count}} 个 Scope 未保存的权重草稿，是否继续？', {
+              count: draftCount,
+            })
+          : t('刷新会丢弃所有未保存的权重草稿，是否继续？'),
       okText: t('丢弃'),
+      okType: 'danger',
       cancelText: t('取消'),
       onOk: discardDraftsAndReload,
     });
@@ -689,7 +748,7 @@ const ChannelRouteScopeWorkbench = ({
           value={weightInputs[item.channel_id] ?? ''}
           onChange={(value) => changeWeight(item.channel_id, value)}
           disabled={saving || !v2Enabled || Boolean(locked[item.channel_id])}
-          style={{ width: 120 }}
+          style={{ width: 120, ...(isMobile ? { minHeight: 44 } : {}) }}
           aria-label={t('Route weight for {{channel}}', {
             channel: item.channel_name,
           })}
@@ -784,7 +843,7 @@ const ChannelRouteScopeWorkbench = ({
                 className='flex flex-wrap items-center gap-2'
                 style={{ marginTop: 8 }}
               >
-                <Text type='tertiary' size='small'>
+                <Text type='tertiary' size='small' aria-live='polite'>
                   {t('显示前 {{shown}} 个，共 {{total}} 个', {
                     shown: searchResult.matches.length,
                     total: searchResult.total,
@@ -850,6 +909,9 @@ const ChannelRouteScopeWorkbench = ({
                     const weightState = scopeWeightState(
                       scope.total_weight_bps,
                     );
+                    const hasDraft =
+                      draftsRef.current.has(scope.id) ||
+                      (selected && draftDirty);
                     return (
                       <button
                         key={scope.id}
@@ -858,6 +920,19 @@ const ChannelRouteScopeWorkbench = ({
                         onClick={() => {
                           setConflictNotice('');
                           setSelectedId(scope.id);
+                          if (isMobile) {
+                            // On phones the list sits above the editor; bring
+                            // the editing column into view after selection.
+                            requestAnimationFrame(() => {
+                              const reduceMotion = window.matchMedia?.(
+                                '(prefers-reduced-motion: reduce)',
+                              )?.matches;
+                              editorRef.current?.scrollIntoView({
+                                block: 'start',
+                                behavior: reduceMotion ? 'auto' : 'smooth',
+                              });
+                            });
+                          }
                         }}
                         className={`w-full cursor-pointer rounded-lg border-0 px-2 py-1.5 text-left ${
                           selected
@@ -881,12 +956,29 @@ const ChannelRouteScopeWorkbench = ({
                           </Text>
                         </div>
                         <div className='flex flex-wrap items-center gap-2'>
-                          <Text size='small' type='tertiary'>
+                          <Text
+                            size='small'
+                            type='tertiary'
+                            style={{ fontVariantNumeric: 'tabular-nums' }}
+                          >
                             {scope.group} ·{' '}
                             {t('{{count}} 个成员', {
                               count: (scope.items || []).length,
                             })}{' '}
-                            · {formatScopeWeightPercent(scope.total_weight_bps)}
+                            ·{' '}
+                          </Text>
+                          <Text
+                            size='small'
+                            type={
+                              weightState === 'abnormal'
+                                ? 'danger'
+                                : weightState === 'zero'
+                                  ? 'warning'
+                                  : 'tertiary'
+                            }
+                            style={{ fontVariantNumeric: 'tabular-nums' }}
+                          >
+                            {formatScopeWeightPercent(scope.total_weight_bps)}
                           </Text>
                           {weightState === 'zero' ? (
                             <Tag color='orange' size='small'>
@@ -898,6 +990,11 @@ const ChannelRouteScopeWorkbench = ({
                               {t('权重未归一')}
                             </Tag>
                           ) : null}
+                          {hasDraft ? (
+                            <Tag color='orange' size='small'>
+                              {t('有草稿')}
+                            </Tag>
+                          ) : null}
                         </div>
                       </button>
                     );
@@ -905,7 +1002,7 @@ const ChannelRouteScopeWorkbench = ({
                 )}
               </div>
             </div>
-            <div style={{ flex: '1 1 420px', minWidth: 0 }}>
+            <div ref={editorRef} style={{ flex: '1 1 420px', minWidth: 0 }}>
               <Space wrap style={{ marginBottom: 12 }}>
                 <Button
                   theme='borderless'
@@ -913,6 +1010,7 @@ const ChannelRouteScopeWorkbench = ({
                   onClick={handleRefresh}
                   loading={loading}
                   disabled={saving}
+                  style={isMobile ? { minHeight: 44 } : undefined}
                 >
                   {t('刷新')}
                 </Button>
@@ -927,7 +1025,14 @@ const ChannelRouteScopeWorkbench = ({
                     </Text>
                     <Text type='tertiary' size='small'>
                       {t('版本')}{' '}
-                      <Text code size='small'>
+                      <Text
+                        code
+                        size='small'
+                        style={{
+                          backgroundColor: 'var(--semi-color-fill-1)',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
                         {selectedScope.version
                           ? String(selectedScope.version).slice(0, 12)
                           : '-'}
@@ -943,15 +1048,23 @@ const ChannelRouteScopeWorkbench = ({
                       value={priority}
                       min={0}
                       precision={0}
-                      prefix={t('优先级')}
+                      prefix={
+                        <span style={{ paddingRight: 6, whiteSpace: 'nowrap' }}>
+                          {t('优先级')}
+                        </span>
+                      }
                       onChange={setPriority}
                       disabled={saving || !v2Enabled}
                       aria-label={t('路由优先级')}
+                      style={isMobile ? { minHeight: 44 } : undefined}
                     />
                     <Button
                       icon={<IconSave />}
+                      theme='light'
                       onClick={() => void savePriority()}
+                      loading={saving}
                       disabled={saving || !v2Enabled || priority === ''}
+                      style={isMobile ? { minHeight: 44 } : undefined}
                     >
                       {t('保存优先级')}
                     </Button>
@@ -968,7 +1081,10 @@ const ChannelRouteScopeWorkbench = ({
                       disabled={
                         saving || !v2Enabled || selectedScope.items.length <= 1
                       }
-                      style={{ width: 160 }}
+                      style={{
+                        width: 160,
+                        ...(isMobile ? { minHeight: 44 } : {}),
+                      }}
                       aria-label={t('权重再分配方式')}
                     />
                     <Button
@@ -980,6 +1096,7 @@ const ChannelRouteScopeWorkbench = ({
                           Boolean(locked[item.channel_id]),
                         )
                       }
+                      style={isMobile ? { minHeight: 44 } : undefined}
                     >
                       {t('均分')}
                     </Button>
@@ -989,11 +1106,12 @@ const ChannelRouteScopeWorkbench = ({
                           ? 'tertiary'
                           : 'danger'
                       }
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
                     >
                       {t('权重总和显示', {
                         current: Number.isFinite(weightTotal)
                           ? (weightTotal / 100).toFixed(2)
-                          : '-',
+                          : '--',
                         total: '100.00',
                       })}
                     </Text>
@@ -1009,6 +1127,7 @@ const ChannelRouteScopeWorkbench = ({
                   {allWeightsZero ? (
                     <Banner
                       type='warning'
+                      closeIcon={null}
                       description={t(
                         '所有路由权重都是 0%，该 Scope 不会接收流量',
                       )}
@@ -1019,22 +1138,28 @@ const ChannelRouteScopeWorkbench = ({
                   weightTotal !== ROUTE_WEIGHT_TOTAL_BPS ? (
                     <Banner
                       type='warning'
+                      closeIcon={null}
                       description={t('权重合计不是 100%，请先均分再调整')}
                       style={{ marginBottom: 12 }}
                     />
                   ) : null}
-                  <Space style={{ marginBottom: 12 }}>
+                  <Space wrap style={{ marginBottom: 12 }}>
                     <Button
                       theme='light'
                       onClick={resetDraft}
-                      disabled={saving || !v2Enabled}
+                      disabled={saving || !v2Enabled || !draftDirty}
+                      style={isMobile ? { minHeight: 44 } : undefined}
                     >
                       {t('重置草稿')}
                     </Button>
                     <Button
                       icon={<IconSave />}
+                      theme='solid'
+                      type='primary'
                       onClick={() => void saveWeights()}
+                      loading={saving}
                       disabled={saving || !v2Enabled}
+                      style={isMobile ? { minHeight: 44 } : undefined}
                     >
                       {t('保存权重')}
                     </Button>
@@ -1053,15 +1178,27 @@ const ChannelRouteScopeWorkbench = ({
                     size='small'
                     scroll={{ x: 'max-content' }}
                   />
+                  {isMobile ? (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        fontSize: 12,
+                        color: 'var(--semi-color-text-2)',
+                      }}
+                    >
+                      {t('左右滑动表格可查看全部列')}
+                    </div>
+                  ) : null}
                   {metricsError ? (
                     <Banner
                       type='warning'
+                      closeIcon={null}
                       description={t('容量指标加载失败，路由配置仍可编辑')}
                       style={{ marginTop: 12 }}
                     />
                   ) : null}
                 </>
-              ) : loading && scopes.length === 0 ? (
+              ) : loading ? (
                 <Spin size='small' />
               ) : loadError ? (
                 <Banner type='danger' closeIcon={null} description={loadError}>

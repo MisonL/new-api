@@ -74,7 +74,7 @@ function redistributeProportional(values, indexes, amount, add) {
   }
 }
 
-export function adjustRouteWeights(
+export function adjustRouteWeightsWithReason(
   current,
   targetIndex,
   target,
@@ -96,14 +96,14 @@ export function adjustRouteWeights(
     ) ||
     current.reduce((sum, value) => sum + value, 0) !== ROUTE_WEIGHT_TOTAL_BPS
   ) {
-    return null;
+    return { ok: false, reason: 'invalid' };
   }
 
   const result = [...current];
   const old = result[targetIndex];
   result[targetIndex] = target;
   const delta = target - old;
-  if (delta === 0) return result;
+  if (delta === 0) return { ok: true, result };
 
   const participants = current
     .map((_value, index) => index)
@@ -111,14 +111,20 @@ export function adjustRouteWeights(
       (index) =>
         index !== targetIndex && !(locked.length !== 0 && locked[index]),
     );
-  if (participants.length === 0) return null;
+  if (participants.length === 0) {
+    return {
+      ok: false,
+      reason: current.length === 1 ? 'single_channel' : 'locked_others',
+    };
+  }
 
   if (delta > 0) {
     const available = participants.reduce(
       (sum, index) => sum + result[index],
       0,
     );
-    if (delta > available) return null;
+    if (delta > available)
+      return { ok: false, reason: 'insufficient_capacity' };
     if (mode === 'proportional_adjust') {
       redistributeProportional(result, participants, delta, false);
     } else {
@@ -140,9 +146,26 @@ export function adjustRouteWeights(
     ) ||
     result.reduce((sum, value) => sum + value, 0) !== ROUTE_WEIGHT_TOTAL_BPS
   ) {
-    return null;
+    return { ok: false, reason: 'invalid' };
   }
-  return result;
+  return { ok: true, result };
+}
+
+export function adjustRouteWeights(
+  current,
+  targetIndex,
+  target,
+  mode = 'equal_adjust',
+  locked = [],
+) {
+  const outcome = adjustRouteWeightsWithReason(
+    current,
+    targetIndex,
+    target,
+    mode,
+    locked,
+  );
+  return outcome.ok ? outcome.result : null;
 }
 
 export function parseRouteWeightPercent(value) {

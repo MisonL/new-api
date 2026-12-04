@@ -86,6 +86,58 @@ test('query matches group, effective model, priority, channel name and channel i
   ).toEqual(['other']);
 });
 
+test('state filter keeps only abnormal or zero-traffic scopes', () => {
+  const scopes = [
+    scope({ id: 'ok', total_weight_bps: 10000 }),
+    scope({ id: 'abnormal', total_weight_bps: 20000 }),
+    scope({ id: 'zero', total_weight_bps: 0 }),
+    scope({ id: 'missing', total_weight_bps: null }),
+  ];
+  expect(
+    searchRouteScopes(scopes, '', 200, 'abnormal').matches.map((s) => s.id),
+  ).toEqual(['abnormal', 'missing']);
+  expect(searchRouteScopes(scopes, '', 200, 'abnormal').total).toBe(2);
+  expect(
+    searchRouteScopes(scopes, '', 200, 'zero').matches.map((s) => s.id),
+  ).toEqual(['zero']);
+  expect(searchRouteScopes(scopes, '', 200, 'zero').total).toBe(1);
+});
+
+test('state filter composes with the text query', () => {
+  const scopes = [
+    scope({
+      id: 'a',
+      effective_route_model: 'gpt-6.2-sol',
+      total_weight_bps: 20000,
+    }),
+    scope({
+      id: 'b',
+      effective_route_model: 'claude-fable-5-1',
+      total_weight_bps: 20000,
+      items: [
+        { channel_id: 301, channel_name: 'NodeProxy-Fable', channel_status: 1 },
+      ],
+    }),
+    scope({
+      id: 'c',
+      effective_route_model: 'gpt-4o',
+      total_weight_bps: 10000,
+    }),
+  ];
+  const result = searchRouteScopes(scopes, 'gpt', 200, 'abnormal');
+  expect(result.matches.map((s) => s.id)).toEqual(['a']);
+  expect(result.total).toBe(1);
+});
+
+test('unknown or empty state filter does not restrict', () => {
+  const scopes = [
+    scope({ id: 'ok' }),
+    scope({ id: 'zero', total_weight_bps: 0 }),
+  ];
+  expect(searchRouteScopes(scopes, '', 200, '').total).toBe(2);
+  expect(searchRouteScopes(scopes, '', 200, 'bogus').total).toBe(2);
+});
+
 test('query is case-insensitive on both sides and ignores surrounding spaces', () => {
   const scopes = [
     scope({ group: 'Default', effective_route_model: 'GPT-6.2-Sol' }),

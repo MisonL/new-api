@@ -1498,3 +1498,136 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
   `bun run test:node` 0 skip / 0 todo、`bun run i18n:coverage`
   （7 个语言文件）与 `bun run i18n:complete` 通过、`bun run build`
   通过（Safari 兼容检查通过）。
+
+## 29. 路由 Scope 面板视觉/UX/审美专项复核（2026-12-05 凌晨）
+
+### 29.1 评审方式
+
+- 用户要求「复核视觉效果」，范围明确含用户体验、UI/UX 与审美标准
+  （全局规范 §11/§12）。
+- 三路独立只读评审（互不共享结论）：交互/UX、视觉/设计系统一致性、
+  可访问性与响应式；作者另做一轮自评并按「先复现再采信」逐条核对。
+- 真实浏览器实测：ego-browser 驱动 dev 前端（5175，代理隔离后端 3001，
+  admin 用户），覆盖 1440 浅色/深色、834 平板、390 手机；深色经应用
+  自身「切换主题」菜单进入（html.dark），此前因误触系统公告弹窗产生的
+  无效暗色截图已全部重拍。
+- 数据面：dev 环境 823 个 Scope / 41 个渠道 / 163 个权重未归一；
+  另实测 823 个 Scope 的 `total_weight_bps` 与成员权重求和漂移为 0，
+  证明概览行与汇总使用同一口径（见 29.3）。
+
+### 29.2 修复内容（P1 4 项，P2 14 项，P3 5 项）
+
+P1：
+
+1. 单成员 Scope 调整权重弹「请先解锁其他渠道」的误导归因：
+   `adjustRouteWeights` 拆出 `adjustRouteWeightsWithReason`，区分
+   `single_channel` / `locked_others` / `insufficient_capacity` /
+   `invalid` 四种原因，文案按因输出；新增 5 个单测（红→绿）。
+2. 加载失败双重 Toast 且直接暴露 axios 英文报文：
+   Overview/Workbench 的 5 处 GET 全部加 `skipErrorHandler`，
+   新增 `channelRouteScopeError.js` 把超时/断网映射为中文可行动文案
+   （服务端 message 原样保留），组件层每次失败只报一次 + 持久 Banner；
+   新增 5 个单测。
+3. 合并优先级确认未告知「未保存的权重草稿将被丢弃」：
+   `draftDirty` 时确认文案追加该句，`okType` 同步改 `danger`。
+4. SideSheet 键盘闭环断裂（Semi 默认 `closeOnEsc:false`、无焦点圈定、
+   关闭钮无名称）：补 `closeOnEsc`；关闭钮改 IconClose + sr-only
+   「关闭工作台」（实测可访问名生效）；新增 Tab/Shift+Tab 在抽屉内
+   首尾环绕的焦点圈定。
+
+P2：
+
+- 保存优先级成功后瞬时显示「暂无路由 Scope」：右栏兜底改为 loading 时
+  显示 Spin，不再落入空态文案。
+- 跨 Scope 草稿不可见：列表行新增橙色「有草稿」Tag（与工具栏
+  「有未保存的修改」同色）；关闭/刷新确认按草稿数输出，>1 时带 count。
+- 汇总异常不可达（163 个未归一只能肉眼翻 200 条）：零权重/未归一
+  汇总 Tag 改为可点击过滤（aria-pressed + 主色描边选中态），
+  `searchRouteScopes` 新增 `stateFilter` 参数并补 3 个单测，
+  列表头显示「仅看权重未归一/仅看权重为 0」+「清除筛选」。
+  实测过滤后 163/163 全部为异常行。
+- 破坏性确认主按钮一律 primary：丢弃类与「丢弃草稿的合并」确认改
+  `okType: 'danger'`；实测 Semi 默认焦点落在「取消」而非 OK。
+- 动态计数（命中/显示前）无读屏播报：概览与工作台计数加
+  `aria-live="polite"`。
+- 手机表格横向滚动不可发现：表尾新增「左右滑动表格可查看全部列」。
+- 手机选中 Scope 后编辑区在屏幕外：点选行后编辑列自动滚入视口。
+- 手机触控目标 <44px：保存/均分/重置/优先级相关按钮手机端
+  minHeight 44（实测 44×N），权重输入随行距调整。
+- 概览刷新失败时计数 Tag 变红误导：仅「无数据且失败」才红，
+  过期状态由「数据可能已过期」橙 Tag 承担。
+- 工作台列表异常权重为灰字：百分比拆为独立文本按状态着色
+  （abnormal=danger、zero=warning），与概览一致。
+- 草稿标签蓝/橙两色并存：统一橙色。
+- `metricsError` 与权重类警告 Banner 可被一键关闭：全部
+  `closeIcon={null}`，数据完整性警示保持可见。
+- 两个保存按钮同权重：保存权重改为唯一 solid primary，
+  保存优先级降为 light。
+- 操作行 Space 缺 wrap：补齐 `wrap`。
+
+P3：
+
+- 优先级前缀在窄屏渲染为「优先级11」：前缀 nowrap + padding 分隔。
+- 同一合计口径三种叫法（总和/权重合计）：统一为「权重合计」，
+  7 个语言文件同步。
+- 非法输入时「总和：-%」：改为「--」。
+- 展开/收起按钮补 `aria-expanded`；重置草稿在干净态禁用；
+  保存按钮补 loading；草稿存在时注册 `beforeunload` 守卫。
+
+### 29.3 被推翻的评审结论（复核证据）
+
+1. 「概览行显示绿色 100% 却被计入 163 个异常」——不成立：
+   行与汇总同用 `scopeWeightState(scope.total_weight_bps)`
+   （channelRouteScopeSearch.js），且实测 823 个 Scope 的
+   `total_weight_bps` 与成员求和漂移为 0，不存在「汇总按成员求和、
+   行按存储字段」的分叉。
+2. 「工作台搜索框有 showFocus、概览没有」——不成立：两处搜索框均无
+   `showFocus`（grep 0 命中），不存在不一致。
+3. 「选中行缺 aria-current」——不成立：Workbench 行内存在
+   `aria-current`（与 a11y 评审结论一致）。
+4. 行号漂移说明：并行会话与 dev server 转换模块下两路评审引用的行号
+   与磁盘文件不符，本轮记录一律以逐条代码复核 + lint/单测门禁为准。
+
+### 29.4 验证与边界
+
+- 浏览器实测：单成员提示文案、异常筛 163/163、Esc 触发关闭确认、
+  关闭钮可访问名「关闭工作台」、确认弹窗默认焦点「取消」、
+  合并确认含草稿警告且按钮为 danger、草稿 Tag 与数量文案、
+  手机 390 无横向溢出、按钮高度 44、表格滑动提示。
+- 门禁（退出码 0）：`bun test` 260 个测试 / 25 个文件全部通过
+  （0 失败、541 断言）、`bun run test:node` 0 skip / 0 todo、
+  `bun run lint` 0 error（5 条既有无关 warning）、
+  `bun run build` 通过（Safari 兼容检查通过）、
+  `bun run i18n:coverage` 与 `bun run i18n:complete` 通过。
+- 验证边界：复核期间 dev 后端多次 30 秒级超时（环境性，非面板缺陷，
+  见既有并发会话记忆）；超时文案以单测覆盖，未在真实超时下重拍 UI。
+- 已知残留（P3，不修）：Semi Toast 固定在视口顶部居中，会短暂遮挡
+  抽屉标题（全局行为，改为单点报错后每次仅一条、约 3 秒）；
+  Semi Toast 的 `aria-label` 固定为「<type> type」，可能掩盖正文播报
+  （上游库行为，未用真实读屏器验证）；焦点圈定不覆盖抽屉头部关闭钮
+  （该钮自身可用，Esc/关闭钮两条关闭路径均实测）；权重列保留
+  `Input type='number'` 而优先级用 InputNumber（刻意设计：允许非法
+  中间值，保存时统一校验，InputNumber 的 clamp 会破坏未归一池的
+  纯输入路径）。
+
+### 29.5 三路独立复评（修复后）
+
+- 交互/UX 复评：3 项 P1、5 项 P2 全部「清零」（代码级证据 + 对应
+  单测），新增 3 条 P3（合并确认换行、PUT 超时英文文案、工作台左列
+  汇总不可点）。
+- 视觉一致性复评：P1 5/5、P2 3/3（正确性/一致性项）清零；
+  「橙色语义过载 / 汇总栏层级 / 权重 Input vs InputNumber」三条按其
+  复核意见降为 P3（分别为 Semi 语义色 + 文字标签、可扫读性偏好、
+  刻意保留的非法中间值输入路径）。复评者另确认 P0（陈旧标识符）已消
+  失，lint `no-undef` 0 error 为佐证。
+- 可访问性复评：P1（键盘闭环）清零，P2-1/2/4/5 清零；P2-3（Semi
+  Toast aria-label 为库行为）与关闭钮 24px 接受为记录性遗留；新增
+  4 条 P3（刷新/选择器手机尺寸、PUT 超时文案、reduced-motion、
+  焦点圈定两条窄缝）。
+- 复评后的收尾修复：合并确认改为 JSX `<br/>` 分隔（实测 brCount=1）、
+  PUT 保存失败改走 `scopeRequestErrorMessage`、手机端刷新/分配选择器
+  补 44px、`scrollIntoView` 尊重 `prefers-reduced-motion`。
+- 收尾修复后重跑门禁（退出码 0）：`bun test` 260 通过 / 0 失败 /
+  541 断言、`bun run lint` 0 error、`bun run test:node` 0 skip、
+  `bun run i18n:coverage`、`bun run i18n:complete`、`bun run build`
+  （Safari 兼容检查通过）全部通过。

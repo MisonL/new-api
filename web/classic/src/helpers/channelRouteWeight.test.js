@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, test } from 'bun:test';
 import {
   adjustRouteWeights,
+  adjustRouteWeightsWithReason,
   equalizeRouteWeights,
   formatRouteWeightPercent,
   parseRouteWeightPercent,
@@ -52,6 +53,67 @@ describe('classic channel route weights', () => {
     expect(
       adjustRouteWeights([5000, 5000], 0, 6000, 'equal_adjust', [false, true]),
     ).toBeNull();
+  });
+});
+
+describe('classic channel route weight adjustment reasons', () => {
+  test('reports success with the redistributed values', () => {
+    const result = adjustRouteWeightsWithReason(
+      [5000, 3000, 2000],
+      0,
+      7000,
+      'equal_adjust',
+      [false, true, false],
+    );
+    expect(result.ok).toBe(true);
+    expect(result.result).toEqual([7000, 3000, 0]);
+  });
+
+  test('names the single-channel case instead of blaming locks', () => {
+    const result = adjustRouteWeightsWithReason([10000], 0, 6000);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('single_channel');
+  });
+
+  test('names locked siblings when every other row is locked', () => {
+    const result = adjustRouteWeightsWithReason(
+      [5000, 5000],
+      0,
+      6000,
+      'equal_adjust',
+      [false, true],
+    );
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('locked_others');
+  });
+
+  test('names insufficient capacity separately from locks', () => {
+    const result = adjustRouteWeightsWithReason(
+      [5000, 3000, 2000],
+      0,
+      9000,
+      'equal_adjust',
+      [false, true, false],
+    );
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('insufficient_capacity');
+  });
+
+  test('names invalid input and keeps the wrapper null-compatible', () => {
+    expect(adjustRouteWeightsWithReason([10000, 10000], 0, 6000).reason).toBe(
+      'invalid',
+    );
+    expect(adjustRouteWeightsWithReason([5000, 5000], 0, 10001).reason).toBe(
+      'invalid',
+    );
+    expect(
+      adjustRouteWeights([5000, 3000, 2000], 0, 7000, 'equal_adjust', [
+        false,
+        true,
+        false,
+      ]),
+    ).toEqual([7000, 3000, 0]);
+    expect(adjustRouteWeights([10000], 0, 6000)).toBeNull();
   });
 });
 

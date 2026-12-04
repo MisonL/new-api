@@ -38,19 +38,35 @@ function scopeHaystack(scope) {
     .toLowerCase();
 }
 
-export function searchRouteScopes(scopes, query, limit = 200) {
+export function searchRouteScopes(
+  scopes,
+  query,
+  limit = 200,
+  stateFilter = '',
+) {
   const list = Array.isArray(scopes) ? scopes : [];
   const needle = String(query ?? '')
     .trim()
     .toLowerCase();
+  // The summary bar advertises how many pools are abnormal or starved of
+  // traffic; the filter turns that count into a reachable list. An unknown
+  // state must not silently restrict the view.
+  const stateScoped =
+    stateFilter === 'abnormal' || stateFilter === 'zero'
+      ? list.filter(
+          (scope) => scopeWeightState(scope.total_weight_bps) === stateFilter,
+        )
+      : list;
   if (!needle) {
     return {
-      matches: list.slice(0, limit),
-      total: list.length,
-      truncated: list.length > limit,
+      matches: stateScoped.slice(0, limit),
+      total: stateScoped.length,
+      truncated: stateScoped.length > limit,
     };
   }
-  const matched = list.filter((scope) => scopeHaystack(scope).includes(needle));
+  const matched = stateScoped.filter((scope) =>
+    scopeHaystack(scope).includes(needle),
+  );
   return {
     matches: matched.slice(0, limit),
     total: matched.length,
