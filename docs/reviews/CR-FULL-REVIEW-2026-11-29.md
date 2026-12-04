@@ -1185,3 +1185,85 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
   `docs/operations/pricing-maintenance.md` 处理。
 - 上游是否接受更大的 max_output_tokens 未实测；多 master 并发清理仍未
   验证。
+
+## 27. 模型价格审计、历史账单修正与路由 Scope 面板（2026-12-04）
+
+### 27.1 新模型官方价审计与同步（提交 d6838673d）
+
+- 审计范围：生产近期出现的新模型，包括 gpt-6.x 系列（6.1/6.2
+  sol、terra、astra）、claude-fable-5-1、claude-opus-5-5、
+  gemini-3.8-flash、step-5-preview、mimo-v2.6 系列、qwen3-embedding
+  系列、grok-4.7、glm-5.3-flashx 等。
+- 价格来源：只用各厂商官方定价页，不采用第三方价格或推测值。
+- 提交 d6838673d 同步了四类倍率表与 272K 阶梯表达式：
+  - gpt-6.1-sol / gpt-6.2-sol：输入 $2 / 输出 $10 / 缓存读 $0.1 /
+    缓存写 $2.5（每 1M token）。
+  - gpt-6.1-terra：$1 / $5 / $0.05 / $1.25。
+  - gpt-6.2-astra：$8 / $40 / $0.4 / $10。
+  - 超过 272K 上下文时整单按输入与缓存 2 倍、输出 1.5 倍计价，表达式为
+    `len <= 272000 ? tier("standard", ...) : tier("long_context", ...)`。
+- 同步更新修复工具白名单（bin/repair_channel_quota_logs.go），并新增
+  断言测试：setting/ratio_setting/model_ratio_new_models_test.go、
+  setting/billing_setting/tiered_billing_test.go（272K 边界数值断言）。
+
+### 27.2 生产配置同步与生效验证
+
+- 同步前备份 options 全表：pricing_repair_options_20261204（60 行）。
+- 同步 6 个 option 键（整体快照合并，不做半覆盖）：ModelRatio、
+  CompletionRatio、CacheRatio、CreateCacheRatio、
+  billing_setting.billing_mode、billing_setting.billing_expr。
+- 生效机制：SyncOptions 每 60 秒（SYNC_FREQUENCY 默认 60）从数据库全量
+  重载选项，SQL 写入无需重启；这一点与 docs/operations/
+  pricing-maintenance.md 记载一致。
+- 实测（2026-12-04，生产 127.0.0.1:13000/api/pricing）：gpt-6.1-sol /
+  gpt-6.2-sol 返回 model_ratio=1、completion_ratio=5、
+  cache_ratio=0.05、create_cache_ratio=1.25；gpt-6.1-terra 为 0.5；
+  gpt-6.2-astra 为 4；四个模型均返回 billing_mode=tiered_expr 及上述
+  272K 阶梯表达式，线上计费已按新价生效。
+- 运行镜像仍为 prod-68373eceb（不含 d6838673d 的源码默认值），但价格由
+  options 表驱动，不依赖二进制；二进制更新随下次发布即可。
+
+### 27.3 历史账单修正（应用与校验）
+
+- 计划（dry-run）：命中 39,004 条消费日志，涉及 2 个模型：
+  gpt-6.1-terra 3,325 条（旧计费合计 14,123,305,526，新 34,159,233，
+  delta -14,089,146,293）、gpt-6.2-sol 35,679 条（旧 249,227,715,507，
+  新 1,592,308,552，delta -247,635,406,955）。旧值均为 37.5 兜底倍率。
+- 应用：单事务内完成日志更新、users/tokens/channels 余额回补与
+  quota_data 重建，提交后失效 Redis 键 2 个（user:*、token:*），
+  避免 60 秒内存缓存窗口内的旧余额。apply 日志：
+  /tmp/repair-apply-20261204.log（repaired_logs=39004）。
+- 备份：pricing_repair_logs_20261204（79,578 行，修复范围内日志的修复前
+  快照）、pricing_repair_options_20261204。回滚按备份表恢复。
+- 校验：重跑 dry-run（同一 DSN、-channel-id 0）输出
+  repaired_logs=0（/tmp/repair-verify-20261204.log），无剩余可修复行。
+- 工具用法要点：-channel-id 0 表示全渠道（默认 106 只修单渠道）；
+  -apply 需要可达的 Redis 与 CRYPTO_SECRET（token 缓存键需与运行实例
+  一致），否则拒绝执行。
+
+### 27.4 渠道列表路由 Scope 面板调整
+
+- 结论：路由 Scope 面板不是上游功能，来自本仓库提交 cac5eea9e
+  （2026-09-14，渠道健康路由能力）；classic 的
+  ChannelRouteScopeWorkbench 并未挂载到任何页面。
+- 问题：生产有 823 条 scope，原实现平铺最多 24 个标签（3 行以上），
+  持续挤压下方渠道列表的操作空间。
+- 改动：ChannelRouteScopeOverview 默认折叠为单行摘要（标题 + 计数 +
+  展开/刷新按钮）；展开后标签放进固定高度（148px）滚动区，表格最多
+  下移约 148px。
+- 验证：隔离开发环境 + 真实浏览器（823 条真实 scope）：折叠态 0 个
+  标签、条高 50px、表格紧邻其下；展开态 823 个标签、容器
+  scrollHeight 5784px / clientHeight 148px；再次收起恢复单行；无
+  console 异常。i18n 复用既有词条，未新增语言键。
+
+### 27.5 验证与遗留
+
+- Go：`go test ./setting/ratio_setting ./setting/billing_setting`
+  通过（0.115s / 0.068s，2026-12-04）。
+- classic 前端：`bun run lint`、`bun test`、`bun run test:node`、
+  `bun run build` 通过（见提交说明）。
+- §26.4 遗留的 gpt-6.2-sol 兜底计费已由本节修正关闭。
+- 遗留：审计中其余走 37.5 兜底的模型（如 deepseek-v4.1-flash-1017、
+  deepseek/deepseek-v4.1-flash-1017-free、MiniMax-M3.1-Flash、
+  LongCat-2.5）未找到官方定价页，本次不做猜测性定价；如需显式倍率，
+  需提供官方价或按渠道合同价确认。
