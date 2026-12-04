@@ -243,7 +243,7 @@ where type = 2
 			)
 		)
 		or (
-			lower(model_name) in ('gpt-6-astra', 'gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.6-cyber', 'gpt-5.5-cyber', 'gpt-daybreak-blue-latest', 'gpt-daybreak-red-latest', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-2026-03-05', 'gpt-5.5-pro', 'gpt-5.4-pro', 'gpt-5.4-pro-2026-03-05')
+			lower(model_name) in ('gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.6-cyber', 'gpt-5.5-cyber', 'gpt-daybreak-blue-latest', 'gpt-daybreak-red-latest', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-2026-03-05', 'gpt-5.5-pro', 'gpt-5.4-pro', 'gpt-5.4-pro-2026-03-05')
 			and (
 				position('"expr_b64"' in other) = 0
 				__OPENAI_EXPR_MARKERS__
@@ -262,6 +262,9 @@ where type = 2
 `
 	knownExprMarkers := []string{
 		billing_setting.GPT6AstraBillingExpr,
+		billing_setting.GPT61SolBillingExpr,
+		billing_setting.GPT61TerraBillingExpr,
+		billing_setting.GPT62AstraBillingExpr,
 		billing_setting.GPT56SolBillingExpr,
 		billing_setting.GPT56SolPromotionBillingExpr,
 		billing_setting.GPT56TerraBillingExpr,
@@ -891,6 +894,9 @@ func repairOpenAITieredFallback(row logRow, other map[string]interface{}, origin
 func isKnownOpenAITieredExpr(expr string) bool {
 	switch expr {
 	case billing_setting.GPT6AstraBillingExpr,
+		billing_setting.GPT61SolBillingExpr,
+		billing_setting.GPT61TerraBillingExpr,
+		billing_setting.GPT62AstraBillingExpr,
 		billing_setting.GPT56SolBillingExpr,
 		billing_setting.GPT56SolPromotionBillingExpr,
 		billing_setting.GPT56TerraBillingExpr,
@@ -1062,6 +1068,10 @@ func isOpenAITieredModel(modelName string) bool {
 	}
 	for _, candidate := range []string{
 		"gpt-6-astra",
+		"gpt-6.1-sol",
+		"gpt-6.1-terra",
+		"gpt-6.2-sol",
+		"gpt-6.2-astra",
 		"gpt-5.6",
 		"gpt-5.6-sol",
 		"gpt-5.6-terra",

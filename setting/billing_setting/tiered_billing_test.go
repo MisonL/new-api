@@ -161,6 +161,10 @@ func TestOpenAIOfficialListPriceExpressionsSelect272KBoundary(t *testing.T) {
 		long     float64
 	}{
 		{name: "gpt-6-astra", expr: GPT6AstraBillingExpr, standard: 73500, long: 122000},
+		{name: "gpt-6.1-sol", expr: GPT61SolBillingExpr, standard: 14600, long: 24200},
+		{name: "gpt-6.1-terra", expr: GPT61TerraBillingExpr, standard: 7300, long: 12100},
+		{name: "gpt-6.2-sol", expr: GPT62SolBillingExpr, standard: 14600, long: 24200},
+		{name: "gpt-6.2-astra", expr: GPT62AstraBillingExpr, standard: 58400, long: 96800},
 		{name: "gpt-5.6-sol", expr: GPT56SolBillingExpr, standard: 41750, long: 68500},
 		{name: "gpt-5.6-terra", expr: GPT56TerraBillingExpr, standard: 16700, long: 27400},
 		{name: "gpt-5.6-luna", expr: GPT56LunaBillingExpr, standard: 1670, long: 2740},
@@ -188,6 +192,10 @@ func TestOpenAIOfficialListPriceExpressionsSelect272KBoundary(t *testing.T) {
 func TestOpenAIOfficialPricingAliasesUseTieredBilling(t *testing.T) {
 	cases := map[string]string{
 		"gpt-6-astra":                   GPT6AstraBillingExpr,
+		"gpt-6.1-sol":                   GPT61SolBillingExpr,
+		"gpt-6.1-terra":                 GPT61TerraBillingExpr,
+		"gpt-6.2-sol":                   GPT62SolBillingExpr,
+		"gpt-6.2-astra":                 GPT62AstraBillingExpr,
 		"gpt-5.6":                       GPT56SolBillingExpr,
 		"gpt-5.6-sol":                   GPT56SolBillingExpr,
 		"gpt-5.6-terra":                 GPT56TerraBillingExpr,

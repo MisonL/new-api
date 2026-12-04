@@ -80,6 +80,12 @@ const (
 	// expressions use cc explicitly. GPT-5.5 and GPT-5.4 do not publish a
 	// cache-write price and therefore leave that usage in p.
 	GPT6AstraBillingExpr = `len <= 272000 ? tier("standard", p * 10 + c * 50 + cr * 1 + cc * 12.5) : tier("long_context", p * 20 + c * 75 + cr * 2 + cc * 25)`
+	// GPT-6.1 and GPT-6.2 Sol/Terra/Astra publish a 272K context threshold.
+	// Above it the whole request is billed at 2x input/cache and 1.5x output.
+	GPT61SolBillingExpr   = `len <= 272000 ? tier("standard", p * 2 + c * 10 + cr * 0.1 + cc * 2.5) : tier("long_context", p * 4 + c * 15 + cr * 0.2 + cc * 5)`
+	GPT61TerraBillingExpr = `len <= 272000 ? tier("standard", p * 1 + c * 5 + cr * 0.05 + cc * 1.25) : tier("long_context", p * 2 + c * 7.5 + cr * 0.1 + cc * 2.5)`
+	GPT62SolBillingExpr   = GPT61SolBillingExpr
+	GPT62AstraBillingExpr = `len <= 272000 ? tier("standard", p * 8 + c * 40 + cr * 0.4 + cc * 10) : tier("long_context", p * 16 + c * 60 + cr * 0.8 + cc * 20)`
 	// OpenAI's non-promotional Standard API list price for gpt-5.6-sol is
 	// $5/$0.50/$6.25/$30 per million input/cache-read/cache-write/output
 	// tokens. The >272K tier is $10/$1/$12.5/$45. The OpenAI page separately
@@ -173,6 +179,10 @@ var billingSetting = BillingSetting{
 		"grok-build-0.1":                           BillingModeTieredExpr,
 		"grok-code-fast-1":                         BillingModeTieredExpr,
 		"gpt-6-astra":                              BillingModeTieredExpr,
+		"gpt-6.1-sol":                              BillingModeTieredExpr,
+		"gpt-6.1-terra":                            BillingModeTieredExpr,
+		"gpt-6.2-sol":                              BillingModeTieredExpr,
+		"gpt-6.2-astra":                            BillingModeTieredExpr,
 		"gpt-5.6":                                  BillingModeTieredExpr,
 		"gpt-5.6-sol":                              BillingModeTieredExpr,
 		"gpt-5.6-terra":                            BillingModeTieredExpr,
@@ -233,6 +243,10 @@ var billingSetting = BillingSetting{
 		"grok-build-0.1":                           GrokBuild01BillingExpr,
 		"grok-code-fast-1":                         GrokBuild01BillingExpr,
 		"gpt-6-astra":                              GPT6AstraBillingExpr,
+		"gpt-6.1-sol":                              GPT61SolBillingExpr,
+		"gpt-6.1-terra":                            GPT61TerraBillingExpr,
+		"gpt-6.2-sol":                              GPT62SolBillingExpr,
+		"gpt-6.2-astra":                            GPT62AstraBillingExpr,
 		"gpt-5.6":                                  GPT56SolBillingExpr,
 		"gpt-5.6-sol":                              GPT56SolBillingExpr,
 		"gpt-5.6-terra":                            GPT56TerraBillingExpr,

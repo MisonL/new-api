@@ -51,6 +51,16 @@ func TestRecentVendorModelPricingIsPinned(t *testing.T) {
 		{model: "qwen3-embedding-8b", modelRatio: 0.04 / 2, completionRatio: 1},
 		{model: "qwen3-embedding-4b", modelRatio: 0.02 / 2, completionRatio: 1},
 		{model: "qwen3-embedding-0.6b", modelRatio: 0.01 / 2, completionRatio: 1},
+		// gpt-6.1-sol / gpt-6.2-sol: $2 / 1M input, $10 / 1M output,
+		// $0.10 cache read, $2.50 cache write.
+		{model: "gpt-6.1-sol", modelRatio: 2.0 / 2, completionRatio: 5, cacheRatio: floatPtr(0.1 / 2.0), createCacheRatio: floatPtr(2.5 / 2.0)},
+		{model: "gpt-6.2-sol", modelRatio: 2.0 / 2, completionRatio: 5, cacheRatio: floatPtr(0.1 / 2.0), createCacheRatio: floatPtr(2.5 / 2.0)},
+		// gpt-6.1-terra: $1 / 1M input, $5 / 1M output, $0.05 cache read,
+		// $1.25 cache write.
+		{model: "gpt-6.1-terra", modelRatio: 1.0 / 2, completionRatio: 5, cacheRatio: floatPtr(0.05 / 1.0), createCacheRatio: floatPtr(1.25 / 1.0)},
+		// gpt-6.2-astra: $8 / 1M input, $40 / 1M output, $0.40 cache read,
+		// $10 cache write.
+		{model: "gpt-6.2-astra", modelRatio: 8.0 / 2, completionRatio: 5, cacheRatio: floatPtr(0.4 / 8.0), createCacheRatio: floatPtr(10.0 / 8.0)},
 		// gpt-6-sol: $2 / 1M input, $10 / 1M output, $0.20 cache read, $2.50
 		// cache write. Output includes the published reasoning-token rate.
 		{model: "gpt-6-sol", modelRatio: 2.0 / 2, completionRatio: 5, cacheRatio: floatPtr(0.1), createCacheRatio: floatPtr(1.25)},

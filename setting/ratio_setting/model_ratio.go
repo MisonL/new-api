@@ -103,6 +103,10 @@ var defaultModelRatio = map[string]float64{
 	"gpt-5-nano":                       0.025,
 	"gpt-5-nano-2025-08-07":            0.025,
 	"gpt-6-astra":                      5.0,  // $10 / 1M tokens; standard list price
+	"gpt-6.1-sol":                      1.0,  // $2 / 1M tokens; official model page
+	"gpt-6.1-terra":                    0.5,  // $1 / 1M tokens; official model page
+	"gpt-6.2-sol":                      1.0,  // $2 / 1M tokens; official model page
+	"gpt-6.2-astra":                    4.0,  // $8 / 1M tokens; official model page
 	"gpt-6-sol":                        1.0,  // $2 / 1M tokens; base tier, see billing tier below 272K input
 	"gpt-6-luna":                       0.05, // $0.1 / 1M tokens; base tier, see billing tier below 272K input
 	"gpt-5.5":                          2.5,  // $5 / 1M tokens
@@ -720,6 +724,10 @@ var defaultCompletionRatio = map[string]float64{
 	"agnes-2.5-pro-alpha":                      2,
 	"agnes-2.5-pro-beta":                       3,
 	"gpt-6-astra":                              5, // $50 / $10 output/input
+	"gpt-6.1-sol":                              5, // $10 / $2 output/input; base tier
+	"gpt-6.1-terra":                            5, // $5 / $1 output/input; base tier
+	"gpt-6.2-sol":                              5, // $10 / $2 output/input; base tier
+	"gpt-6.2-astra":                            5, // $40 / $8 output/input; base tier
 	"gpt-6-sol":                                5, // $10 / $2 output/input; base tier
 	"gpt-6-luna":                               5, // $0.5 / $0.1 output/input; base tier
 	"gpt-5.6":                                  6, // gpt-5.6-sol list output/input ratio: $30 / $5
