@@ -5501,6 +5501,20 @@
     "在浏览器中输入确认码": "Nhập mã xác nhận trong trình duyệt",
     "完成第三方授权后，请在浏览器页面中输入：": "Sau khi hoàn tất ủy quyền bên thứ ba, hãy nhập vào trang trình duyệt:",
     "知道了": "Đã hiểu",
-    "= 0": "= 0"
+    "= 0": "= 0",
+    "V2 生效": "V2 đang hoạt động",
+    "影子模式": "Chế độ bóng",
+    "V2 未启用": "V2 chưa bật",
+    "打开工作台": "Mở bảng điều khiển",
+    "搜索分组、模型或渠道": "Tìm nhóm, mô hình hoặc kênh",
+    "{{count}} 个成员": "{{count}} thành viên",
+    "显示前 {{shown}} 个，共 {{total}} 个": "Hiển thị {{shown}} đầu tiên trong {{total}}",
+    "{{count}} 个 Scope 权重为 0，不会接收流量": "{{count}} Scope có trọng số 0% và không nhận lưu lượng",
+    "{{count}} 个成员已停用": "{{count}} thành viên đã bị tắt",
+    "搜索 Scope（分组 / 模型 / 渠道）": "Tìm Scope (nhóm / mô hình / kênh)",
+    "无匹配的 Scope": "Không có Scope phù hợp",
+    "路由配置已被其他改动更新，已重新加载": "Cấu hình định tuyến đã được thay đổi ở nơi khác; đã tải lại",
+    "均分": "Chia đều",
+    "权重合计不是 100%，请先均分再调整": "Tổng trọng số không phải 100%; hãy chia đều trước"
   }
 }

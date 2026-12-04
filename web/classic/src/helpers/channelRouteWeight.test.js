@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, test } from 'bun:test';
 import {
   adjustRouteWeights,
+  equalizeRouteWeights,
   formatRouteWeightPercent,
   parseRouteWeightPercent,
   ROUTE_WEIGHT_TOTAL_BPS,
@@ -50,5 +51,35 @@ describe('classic channel route weights', () => {
     expect(
       adjustRouteWeights([5000, 5000], 0, 6000, 'equal_adjust', [false, true]),
     ).toBeNull();
+  });
+});
+
+describe('classic channel route equalize', () => {
+  test('equalizes a scope whose weights do not sum to 100% yet', () => {
+    const result = equalizeRouteWeights([10000, 10000]);
+    expect(result).toEqual([5000, 5000]);
+    expect(result.reduce((sum, value) => sum + value, 0)).toBe(
+      ROUTE_WEIGHT_TOTAL_BPS,
+    );
+  });
+
+  test('distributes the rounding remainder deterministically', () => {
+    expect(equalizeRouteWeights([0, 0, 0])).toEqual([3334, 3333, 3333]);
+  });
+
+  test('keeps locked rows untouched and splits the rest', () => {
+    expect(
+      equalizeRouteWeights([4000, 3000, 3000], [true, false, false]),
+    ).toEqual([4000, 3000, 3000]);
+    expect(
+      equalizeRouteWeights([6000, 10000, 0], [true, false, false]),
+    ).toEqual([6000, 2000, 2000]);
+  });
+
+  test('rejects impossible splits instead of guessing', () => {
+    expect(equalizeRouteWeights([12000, 0], [true, false])).toBeNull();
+    expect(equalizeRouteWeights([10000, 0], [true, true])).toBeNull();
+    expect(equalizeRouteWeights([10000], [true, false])).toBeNull();
+    expect(equalizeRouteWeights([])).toBeNull();
   });
 });

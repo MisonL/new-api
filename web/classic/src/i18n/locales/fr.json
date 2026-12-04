@@ -5464,6 +5464,20 @@
     "在浏览器中输入确认码": "Saisissez le code de confirmation dans le navigateur",
     "完成第三方授权后，请在浏览器页面中输入：": "Après avoir terminé l'autorisation tierce, saisissez-le sur la page du navigateur :",
     "知道了": "Compris",
-    "= 0": "= 0"
+    "= 0": "= 0",
+    "V2 生效": "V2 actif",
+    "影子模式": "Mode miroir",
+    "V2 未启用": "V2 désactivé",
+    "打开工作台": "Ouvrir l'atelier",
+    "搜索分组、模型或渠道": "Rechercher un groupe, un modèle ou un canal",
+    "{{count}} 个成员": "{{count}} membres",
+    "显示前 {{shown}} 个，共 {{total}} 个": "Affichage des {{shown}} premiers sur {{total}}",
+    "{{count}} 个 Scope 权重为 0，不会接收流量": "{{count}} scopes ont un poids de 0 % et ne reçoivent aucun trafic",
+    "{{count}} 个成员已停用": "{{count}} membres sont désactivés",
+    "搜索 Scope（分组 / 模型 / 渠道）": "Rechercher des scopes (groupe / modèle / canal)",
+    "无匹配的 Scope": "Aucun scope correspondant",
+    "路由配置已被其他改动更新，已重新加载": "La configuration de routage a été modifiée ailleurs ; rechargée",
+    "均分": "Égaliser",
+    "权重合计不是 100%，请先均分再调整": "Le total des poids n’est pas 100 % ; égalisez d’abord"
   }
 }

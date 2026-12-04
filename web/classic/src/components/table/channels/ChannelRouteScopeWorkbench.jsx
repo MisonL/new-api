@@ -27,7 +27,6 @@ import React, {
 import {
   Banner,
   Button,
-  Card,
   Input,
   InputNumber,
   Select,
@@ -41,95 +40,124 @@ import {
 } from '@douyinfe/semi-ui';
 import { IconRefresh, IconSave } from '@douyinfe/semi-icons';
 import { API } from '../../../helpers';
+import { useIsMobile } from '../../../hooks/common/useIsMobile';
+import {
+  searchRouteScopes,
+  summarizeRouteScopes,
+} from '../../../helpers/channelRouteScopeSearch';
 import {
   adjustRouteWeights,
+  equalizeRouteWeights,
   formatRouteWeightPercent,
   parseRouteWeightPercent,
   ROUTE_WEIGHT_TOTAL_BPS,
 } from '../../../helpers/channelRouteWeight';
 
 const { Text } = Typography;
+const SCOPE_LIST_LIMIT = 200;
 
-const ChannelRouteScopeWorkbench = ({ t }) => {
+const isVersionConflict = (error) => error?.response?.status === 409;
+
+// The workbench is rendered inside a side sheet from the channel page. It keeps
+// the editing semantics (percent inputs over bps storage, equal/proportional
+// redistribution, per-row locks and version-checked saves) and adds a
+// searchable scope list so a deployment with hundreds of pools stays usable.
+const ChannelRouteScopeWorkbench = ({
+  t,
+  initialScopeId = '',
+  routingConfig = null,
+  onConfigChange = null,
+}) => {
   const [scopes, setScopes] = useState([]);
   const [selectedId, setSelectedId] = useState('');
-  const [groupFilter, setGroupFilter] = useState('');
-  const [modelFilter, setModelFilter] = useState('');
+  const [query, setQuery] = useState('');
   const [weightInputs, setWeightInputs] = useState({});
   const [priority, setPriority] = useState(0);
   const [locked, setLocked] = useState({});
   const [redistributionMode, setRedistributionMode] = useState('equal_adjust');
   const [metrics, setMetrics] = useState(null);
   const [metricsError, setMetricsError] = useState(false);
-  const [routingConfig, setRoutingConfig] = useState(null);
-  const [routingConfigLoaded, setRoutingConfigLoaded] = useState(false);
+  const [config, setConfig] = useState(routingConfig);
+  const [configLoaded, setConfigLoaded] = useState(Boolean(routingConfig));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const scopesRequestRef = useRef(0);
+  const initialAppliedRef = useRef('');
+  const isMobile = useIsMobile();
 
   const selectedScope = useMemo(
-    () => scopes.find((scope) => scope.id === selectedId) || scopes[0],
+    () => scopes.find((scope) => scope.id === selectedId) || null,
     [scopes, selectedId],
   );
-  const v2Enabled = routingConfig?.v2_enabled === true;
+  const v2Enabled = config?.v2_enabled === true;
+
+  useEffect(() => {
+    if (!routingConfig) return;
+    setConfig(routingConfig);
+    setConfigLoaded(true);
+  }, [routingConfig]);
 
   const loadRoutingConfig = useCallback(async () => {
+    if (routingConfig) return;
     try {
       const response = await API.get('/api/channel-route-scopes/config');
       if (!response?.data?.success || !response.data.data) {
         throw new Error(response?.data?.message || t('路由 Scope 加载失败'));
       }
-      setRoutingConfig(response.data.data);
+      setConfig(response.data.data);
+      onConfigChange?.(response.data.data);
     } catch (error) {
-      setRoutingConfig({
+      setConfig({
         v2_enabled: false,
         shadow_enabled: false,
         strict_writes: false,
       });
       Toast.error(error?.message || t('路由 Scope 加载失败'));
     } finally {
-      setRoutingConfigLoaded(true);
+      setConfigLoaded(true);
+    }
+  }, [routingConfig, onConfigChange, t]);
+
+  const loadScopes = useCallback(async () => {
+    const requestId = ++scopesRequestRef.current;
+    setLoading(true);
+    try {
+      const response = await API.get('/api/channel-route-scopes');
+      if (!response?.data?.success) {
+        throw new Error(response?.data?.message || t('路由 Scope 加载失败'));
+      }
+      const nextScopes = Array.isArray(response.data.data)
+        ? response.data.data
+        : [];
+      if (requestId !== scopesRequestRef.current) return;
+      setScopes(nextScopes);
+      setSelectedId((current) =>
+        nextScopes.some((scope) => scope.id === current)
+          ? current
+          : nextScopes[0]?.id || '',
+      );
+    } catch (error) {
+      if (requestId !== scopesRequestRef.current) return;
+      Toast.error(error?.message || t('路由 Scope 加载失败'));
+    } finally {
+      if (requestId === scopesRequestRef.current) setLoading(false);
     }
   }, [t]);
-
-  const loadScopes = useCallback(
-    async (filters = {}) => {
-      const requestId = ++scopesRequestRef.current;
-      setLoading(true);
-      try {
-        const response = await API.get('/api/channel-route-scopes', {
-          params: {
-            group: filters.group?.trim() || undefined,
-            model: filters.model?.trim() || undefined,
-          },
-        });
-        if (!response?.data?.success) {
-          throw new Error(response?.data?.message || t('路由 Scope 加载失败'));
-        }
-        const nextScopes = Array.isArray(response.data.data)
-          ? response.data.data
-          : [];
-        if (requestId !== scopesRequestRef.current) return;
-        setScopes(nextScopes);
-        setSelectedId((current) =>
-          nextScopes.some((scope) => scope.id === current)
-            ? current
-            : nextScopes[0]?.id || '',
-        );
-      } catch (error) {
-        if (requestId !== scopesRequestRef.current) return;
-        Toast.error(error?.message || t('路由 Scope 加载失败'));
-      } finally {
-        if (requestId === scopesRequestRef.current) setLoading(false);
-      }
-    },
-    [t],
-  );
 
   useEffect(() => {
     void loadRoutingConfig();
     void loadScopes();
   }, [loadRoutingConfig, loadScopes]);
+
+  useEffect(() => {
+    if (!initialScopeId || initialAppliedRef.current === initialScopeId) {
+      return;
+    }
+    if (scopes.some((scope) => scope.id === initialScopeId)) {
+      initialAppliedRef.current = initialScopeId;
+      setSelectedId(initialScopeId);
+    }
+  }, [initialScopeId, scopes]);
 
   useEffect(() => {
     if (!selectedScope) {
@@ -170,6 +198,12 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
     };
   }, [selectedScope]);
 
+  const searchResult = useMemo(
+    () => searchRouteScopes(scopes, query, SCOPE_LIST_LIMIT),
+    [scopes, query],
+  );
+  const summary = useMemo(() => summarizeRouteScopes(scopes), [scopes]);
+
   const metricsByChannel = useMemo(
     () =>
       new Map((metrics?.items || []).map((item) => [item.channel_id, item])),
@@ -192,6 +226,13 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
       (item) => item.channel_id === channelId,
     );
     if (targetIndex < 0) return;
+    if (
+      currentValues.reduce((sum, current) => sum + current, 0) !==
+      ROUTE_WEIGHT_TOTAL_BPS
+    ) {
+      Toast.error(t('权重合计不是 100%，请先均分再调整'));
+      return;
+    }
     if (locked[channelId]) {
       Toast.error(t('调整前请先解锁该渠道'));
       return;
@@ -221,12 +262,45 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
     const value = parseRouteWeightPercent(weightInputs[item.channel_id] || '');
     return value === null ? Number.NaN : total + value;
   }, 0);
+
+  const equalizeDraft = () => {
+    if (!selectedScope) return;
+    const items = selectedScope.items;
+    const currentValues = items.map(
+      (item) =>
+        parseRouteWeightPercent(weightInputs[item.channel_id] || '') ?? 0,
+    );
+    const next = equalizeRouteWeights(
+      currentValues,
+      items.map((item) => Boolean(locked[item.channel_id])),
+    );
+    if (!next) {
+      Toast.error(t('请先解锁其他渠道再调整该权重'));
+      return;
+    }
+    setWeightInputs(
+      Object.fromEntries(
+        items.map((item, index) => [
+          item.channel_id,
+          formatRouteWeightPercent(next[index]),
+        ]),
+      ),
+    );
+  };
   const allWeightsZero =
     Boolean(selectedScope?.items?.length) &&
     selectedScope.items.every(
       (item) =>
         parseRouteWeightPercent(weightInputs[item.channel_id] || '') === 0,
     );
+
+  const reportSaveError = (error) => {
+    if (isVersionConflict(error)) {
+      Toast.warning(t('路由配置已被其他改动更新，已重新加载'));
+      return;
+    }
+    Toast.error(error?.message || t('路由 Scope 保存失败'));
+  };
 
   const saveWeights = async () => {
     if (!selectedScope) return;
@@ -263,26 +337,23 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
         throw new Error(response?.data?.message || t('路由 Scope 保存失败'));
       }
       Toast.success(t('路由权重已保存'));
-      await loadScopes({ group: groupFilter, model: modelFilter });
+      await loadScopes();
     } catch (error) {
-      Toast.error(error?.message || t('路由 Scope 保存失败'));
-      await loadScopes({ group: groupFilter, model: modelFilter });
+      reportSaveError(error);
+      await loadScopes();
     } finally {
       setSaving(false);
     }
   };
 
   const savePriority = async () => {
-    if (
-      !selectedScope ||
-      !Number.isInteger(Number(priority)) ||
-      Number(priority) < 0
-    ) {
-      Toast.error(t('路由优先级必须是非负整数'));
-      return;
-    }
+    if (!selectedScope) return;
     if (!v2Enabled) {
       Toast.error(t('V2 路由未启用，Scope 只能查看'));
+      return;
+    }
+    if (!Number.isInteger(Number(priority)) || Number(priority) < 0) {
+      Toast.error(t('路由优先级必须是非负整数'));
       return;
     }
     setSaving(true);
@@ -295,10 +366,10 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
         throw new Error(response?.data?.message || t('路由 Scope 保存失败'));
       }
       Toast.success(t('路由优先级已保存'));
-      await loadScopes({ group: groupFilter, model: modelFilter });
+      await loadScopes();
     } catch (error) {
-      Toast.error(error?.message || t('路由 Scope 保存失败'));
-      await loadScopes({ group: groupFilter, model: modelFilter });
+      reportSaveError(error);
+      await loadScopes();
     } finally {
       setSaving(false);
     }
@@ -387,23 +458,8 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
   ];
 
   return (
-    <Card
-      title={t('路由 Scope 工作台')}
-      headerExtraContent={
-        <Button
-          theme='borderless'
-          icon={<IconRefresh />}
-          onClick={() =>
-            void loadScopes({ group: groupFilter, model: modelFilter })
-          }
-          loading={loading}
-        >
-          {t('刷新')}
-        </Button>
-      }
-      style={{ marginBottom: 12 }}
-    >
-      {!routingConfigLoaded ? (
+    <div>
+      {!configLoaded ? (
         <Spin size='small' />
       ) : (
         <>
@@ -411,66 +467,116 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
             <Banner
               type='warning'
               description={
-                routingConfig.shadow_enabled
+                config?.shadow_enabled
                   ? t('路由影子模式已启用，当前流量仍由旧选择器处理')
                   : t('V2 路由未启用，Scope 编辑为只读')
               }
               style={{ marginBottom: 12 }}
             />
           )}
-          <Space wrap style={{ marginBottom: 12 }}>
-            <Input
-              value={groupFilter}
-              onChange={setGroupFilter}
-              placeholder={t('全部分组')}
-              prefix={t('分组')}
-              style={{ width: 180 }}
-            />
-            <Input
-              value={modelFilter}
-              onChange={setModelFilter}
-              placeholder={t('全部模型')}
-              prefix={t('模型')}
-              style={{ width: 220 }}
-            />
-            <Button
-              onClick={() =>
-                void loadScopes({ group: groupFilter, model: modelFilter })
-              }
-              disabled={saving}
-            >
-              {t('应用筛选')}
-            </Button>
-            <Button
-              theme='borderless'
-              onClick={() => {
-                setGroupFilter('');
-                setModelFilter('');
-                void loadScopes({ group: '', model: '' });
+          <div
+            className='flex flex-wrap items-start gap-3'
+            style={{ marginBottom: 12 }}
+          >
+            <div
+              style={{
+                width: isMobile ? '100%' : 300,
+                flexShrink: 0,
               }}
-              disabled={saving}
             >
-              {t('重置筛选')}
-            </Button>
-          </Space>
-          {scopes.length === 0 ? (
-            loading ? (
-              <Spin size='small' />
-            ) : (
-              <Banner type='info' description={t('暂无路由 Scope')} />
-            )
-          ) : (
-            <>
-              <Select
-                value={selectedScope?.id}
-                onChange={setSelectedId}
-                optionList={scopes.map((scope) => ({
-                  value: scope.id,
-                  label: `${scope.group} / ${scope.effective_route_model} / P${scope.route_priority}`,
-                }))}
-                style={{ width: '100%', marginBottom: 12 }}
+              <Input
+                value={query}
+                onChange={setQuery}
+                placeholder={t('搜索 Scope（分组 / 模型 / 渠道）')}
+                showClear
+                aria-label={t('搜索 Scope（分组 / 模型 / 渠道）')}
               />
-              {selectedScope && (
+              <div
+                className='flex flex-wrap items-center gap-2'
+                style={{ marginTop: 8 }}
+              >
+                <Text type='tertiary' size='small'>
+                  {t('显示前 {{shown}} 个，共 {{total}} 个', {
+                    shown: searchResult.matches.length,
+                    total: searchResult.total,
+                  })}
+                </Text>
+                {summary.zeroTrafficCount > 0 ? (
+                  <Tag color='orange' size='small'>
+                    {t('{{count}} 个 Scope 权重为 0，不会接收流量', {
+                      count: summary.zeroTrafficCount,
+                    })}
+                  </Tag>
+                ) : null}
+              </div>
+              <div
+                className='flex flex-col gap-1'
+                style={{ marginTop: 8, maxHeight: 480, overflowY: 'auto' }}
+              >
+                {searchResult.matches.length === 0 ? (
+                  loading ? (
+                    <Spin size='small' />
+                  ) : (
+                    <Banner type='info' description={t('无匹配的 Scope')} />
+                  )
+                ) : (
+                  searchResult.matches.map((scope) => {
+                    const selected = scope.id === selectedScope?.id;
+                    return (
+                      <button
+                        key={scope.id}
+                        type='button'
+                        onClick={() => setSelectedId(scope.id)}
+                        className={`w-full cursor-pointer rounded-lg border-0 px-2 py-1.5 text-left ${
+                          selected
+                            ? 'bg-[var(--semi-color-fill-0)]'
+                            : 'bg-transparent hover:bg-[var(--semi-color-fill-0)]'
+                        }`}
+                        style={{ color: 'inherit' }}
+                        aria-pressed={selected}
+                      >
+                        <div className='flex items-center justify-between gap-2'>
+                          <Text strong ellipsis={{ showTooltip: true }}>
+                            {scope.effective_route_model}
+                          </Text>
+                          <Text type='tertiary' size='small'>
+                            P{scope.route_priority}
+                          </Text>
+                        </div>
+                        <div
+                          className='text-xs'
+                          style={{ color: 'var(--semi-color-text-2)' }}
+                        >
+                          {scope.group} ·{' '}
+                          {t('{{count}} 个成员', {
+                            count: (scope.items || []).length,
+                          })}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+            <div style={{ flex: '1 1 420px', minWidth: 0 }}>
+              <Space wrap style={{ marginBottom: 12 }}>
+                <Button
+                  theme='borderless'
+                  icon={<IconRefresh />}
+                  onClick={() => void loadScopes()}
+                  loading={loading}
+                  disabled={saving}
+                >
+                  {t('刷新')}
+                </Button>
+                {selectedScope ? (
+                  <Text type='tertiary' size='small'>
+                    {t('版本')}{' '}
+                    {String(selectedScope.version || '').slice(0, 12)}
+                  </Text>
+                ) : null}
+              </Space>
+              {selectedScope ? (
                 <>
                   <Space wrap style={{ marginBottom: 12 }}>
                     <InputNumber
@@ -503,6 +609,18 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
                       }
                       style={{ width: 160 }}
                     />
+                    <Button
+                      onClick={equalizeDraft}
+                      disabled={
+                        saving ||
+                        !v2Enabled ||
+                        selectedScope.items.every((item) =>
+                          Boolean(locked[item.channel_id]),
+                        )
+                      }
+                    >
+                      {t('均分')}
+                    </Button>
                     <Text
                       type={
                         weightTotal === ROUTE_WEIGHT_TOTAL_BPS
@@ -524,6 +642,7 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
                     rowKey='channel_id'
                     pagination={false}
                     loading={loading}
+                    size='small'
                   />
                   {metricsError ? (
                     <Banner
@@ -538,6 +657,14 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
                       description={t(
                         '所有路由权重都是 0%，该 Scope 不会接收流量',
                       )}
+                      style={{ marginTop: 12 }}
+                    />
+                  ) : null}
+                  {Number.isFinite(weightTotal) &&
+                  weightTotal !== ROUTE_WEIGHT_TOTAL_BPS ? (
+                    <Banner
+                      type='warning'
+                      description={t('权重合计不是 100%，请先均分再调整')}
                       style={{ marginTop: 12 }}
                     />
                   ) : null}
@@ -558,12 +685,14 @@ const ChannelRouteScopeWorkbench = ({ t }) => {
                     </Button>
                   </Space>
                 </>
+              ) : (
+                <Banner type='info' description={t('暂无路由 Scope')} />
               )}
-            </>
-          )}
+            </div>
+          </div>
         </>
       )}
-    </Card>
+    </div>
   );
 };
 

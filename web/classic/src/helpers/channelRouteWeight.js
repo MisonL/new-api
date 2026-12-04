@@ -171,3 +171,42 @@ export function formatRouteWeightPercent(bps) {
   }
   return (bps / 100).toFixed(2).replace(/\.?(0+)$/, '');
 }
+
+// Resets a scope to an even split. Stored weights can add up to something other
+// than 100% (for example two members kept at 100% each), and the linked
+// adjustment above cannot run until the total is exactly 100%, so this gives
+// the editor a deterministic way back to a valid baseline. Locked rows keep
+// their current values and only the unlocked remainder is redistributed.
+export function equalizeRouteWeights(current, locked = []) {
+  const length = Array.isArray(current) ? current.length : 0;
+  if (length === 0) return null;
+  if (locked.length !== 0 && locked.length !== length) return null;
+  if (
+    current.some(
+      (value) =>
+        !Number.isInteger(value) || value < 0 || value > ROUTE_WEIGHT_TOTAL_BPS,
+    )
+  ) {
+    return null;
+  }
+  const unlockedIndexes = [];
+  let lockedSum = 0;
+  for (let index = 0; index < length; index += 1) {
+    if (locked.length !== 0 && locked[index]) {
+      lockedSum += current[index];
+    } else {
+      unlockedIndexes.push(index);
+    }
+  }
+  if (unlockedIndexes.length === 0) return null;
+  const remaining = ROUTE_WEIGHT_TOTAL_BPS - lockedSum;
+  if (remaining < 0) return null;
+  const base = Math.floor(remaining / unlockedIndexes.length);
+  let extra = remaining - base * unlockedIndexes.length;
+  const result = [...current];
+  for (const index of unlockedIndexes) {
+    result[index] = base + (extra > 0 ? 1 : 0);
+    if (extra > 0) extra -= 1;
+  }
+  return result;
+}

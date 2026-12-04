@@ -5399,6 +5399,20 @@
     "在浏览器中输入确认码": "Enter the confirmation code in the browser",
     "完成第三方授权后，请在浏览器页面中输入：": "After completing third-party authorization, enter it on the browser page:",
     "知道了": "Got it",
-    "= 0": "= 0"
+    "= 0": "= 0",
+    "V2 生效": "V2 active",
+    "影子模式": "Shadow mode",
+    "V2 未启用": "V2 off",
+    "打开工作台": "Open workbench",
+    "搜索分组、模型或渠道": "Search group, model or channel",
+    "{{count}} 个成员": "{{count}} members",
+    "显示前 {{shown}} 个，共 {{total}} 个": "Showing first {{shown}} of {{total}}",
+    "{{count}} 个 Scope 权重为 0，不会接收流量": "{{count}} scopes have 0% weight and receive no traffic",
+    "{{count}} 个成员已停用": "{{count}} members are disabled",
+    "搜索 Scope（分组 / 模型 / 渠道）": "Search scopes (group / model / channel)",
+    "无匹配的 Scope": "No matching scopes",
+    "路由配置已被其他改动更新，已重新加载": "Routing config was changed elsewhere; reloaded",
+    "均分": "Equalize",
+    "权重合计不是 100%，请先均分再调整": "Weights do not total 100%; equalize first"
   }
 }
