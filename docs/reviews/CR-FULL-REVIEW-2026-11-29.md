@@ -1246,8 +1246,10 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
 - 结论：路由 Scope 面板不是上游功能，来自本仓库提交 cac5eea9e
   （2026-09-14，渠道健康路由能力）；classic 的
   ChannelRouteScopeWorkbench 并未挂载到任何页面。
-- 问题：生产有 823 条 scope，原实现平铺最多 24 个标签（3 行以上），
-  持续挤压下方渠道列表的操作空间。
+- 问题：scope 按 (分组, 生效上游模型, 优先级) 组合展开，量级很大（隔离
+  开发环境实测 823 条；生产按同口径的原始 ability 组合约 893 条，SQL
+  采样于 2026-12-04），原实现平铺最多 24 个标签（3 行以上），持续挤压
+  下方渠道列表的操作空间。
 - 改动：ChannelRouteScopeOverview 默认折叠为单行摘要（标题 + 计数 +
   展开/刷新按钮）；展开后标签放进固定高度（148px）滚动区，表格最多
   下移约 148px。
@@ -1255,6 +1257,28 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
   标签、条高 50px、表格紧邻其下；展开态 823 个标签、容器
   scrollHeight 5784px / clientHeight 148px；再次收起恢复单行；无
   console 异常。i18n 复用既有词条，未新增语言键。
+- 设计口径：路由 Scope 是渠道路由 V2（`docs/architecture/
+  channel-routing-priority-weight-concurrency-plan.md` §6/§7/§11.8）的
+  管理视图。scope key 为 (group, effective_route_model, route_priority)，
+  ID 是这三者的编码；选路先剔除不可用候选，再按优先级从高到低分层，
+  `retry` 索引决定落在哪一层（重试即下沉到下一层），层内按 10000 bps
+  加权随机，0 bps 不主动接流量（model/channel_route_selector.go:503-601）。
+- 启用状态（2026-12-04 采样）：生产容器
+  `CHANNEL_ROUTING_V2_ENABLED=false`、`CHANNEL_ROUTING_SHADOW_ENABLED=false`
+  （deploy/compose/prod-env-exact.yml:29-31）；`abilities` 1457 行的
+  `route_priority_configured` 与 `route_weight_bps_configured` 均为 0，
+  即未做字段回填，线上选路仍是旧 priority + weight。因此生产页面上的
+  Scope 面板只是按 legacy weight 归一化出来的只读推导视图
+  （model/channel_route_scope.go:794 `applyDerivedRouteWeights`），V2 选路
+  本身对未回填行是直接跳过、不回退旧字段
+  （model/channel_route_selector.go:474-480）。隔离开发环境为 V2 +
+  strict writes 开启，1107 行中 557 行已回填。
+- 前端入口：可编辑的 Scope 工作台只在 `web/default` 挂载
+  （web/default/src/features/channels/components/
+  channel-route-scope-workbench.tsx）；`web/classic` 有同名
+  ChannelRouteScopeWorkbench.jsx 但未被任何页面 import，classic 渠道页
+  只有只读概览。要在 UI 里改权重/优先级，需切到 default 前端或直接调
+  `/api/channel-route-scopes/:id/weights`。
 
 ### 27.5 验证与遗留
 
