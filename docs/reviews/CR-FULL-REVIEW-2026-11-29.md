@@ -1273,12 +1273,33 @@ embeddings/imagen 转换有代码实现，但因无 Gemini 渠道未做端到端
   本身对未回填行是直接跳过、不回退旧字段
   （model/channel_route_selector.go:474-480）。隔离开发环境为 V2 +
   strict writes 开启，1107 行中 557 行已回填。
-- 前端入口：可编辑的 Scope 工作台只在 `web/default` 挂载
+- 前端入口：可编辑的 Scope 工作台此前只在 `web/default` 挂载
   （web/default/src/features/channels/components/
   channel-route-scope-workbench.tsx）；`web/classic` 有同名
   ChannelRouteScopeWorkbench.jsx 但未被任何页面 import，classic 渠道页
-  只有只读概览。要在 UI 里改权重/优先级，需切到 default 前端或直接调
-  `/api/channel-route-scopes/:id/weights`。
+  只有只读概览。
+- 前端体验改造（2026-12-04 下午，classic）：
+  - 概览条显示实例路由模式（V2 生效 / 影子模式 / V2 未启用），
+    展开后由标签云改为可搜索列表（分组、生效模型、优先级、渠道名、
+    渠道 ID 子串匹配），并汇总命中数、0 权重池与停用成员；点击行直接
+    打开对应 Scope。
+  - classic 工作台已挂载为侧边抽屉（桌面 960px、移动端全宽）：左侧
+    可搜索 Scope 列表，右侧权重/优先级详情，保留 Equal/Proportional
+    联动、逐行锁定、容量指标与 version 校验；保存遇到 409 时给出
+    “配置已被其他改动更新”并自动重载。
+  - 新增“均分”动作：开发库实测 166/823 个 Scope 权重合计为 200%
+    （两成员各 100%，V2 选路会把它归一化成 50/50），而原联动算法要求
+    合计先等于 10000 bps，这些池子在 UI 里改不动；现在一键归一后即可
+    微调，保存仍要求合计 10000 bps。实测把 `anthropic/claude-fable-5`
+    P11 从 200% 修正为 50/50 并保存成功（有效路由比例不变）。
+  - 纯函数 `searchRouteScopes`/`summarizeRouteScopes`
+    （helpers/channelRouteScopeSearch.js）与 `equalizeRouteWeights`
+    （helpers/channelRouteWeight.js）均有单测；新增 14 个 i18n 词条并
+    补齐 7 个语言文件（手工补录，未运行 extract）。
+  - 真浏览器验证：V2 开启态（开发环境）与关闭态（临时把开发实例
+    `CHANNEL_ROUTING_V2_ENABLED=false` 重建后验证，已恢复）两种状态
+    的徽标、只读横幅与禁用态；深色模式与 390px 移动端布局正常；
+    控制台 0 异常。
 
 ### 27.5 验证与遗留
 
