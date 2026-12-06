@@ -423,8 +423,8 @@ const ChannelRouteScopeOverview = ({ t }) => {
             />
           ) : (
             <div
-              className='flex flex-col gap-1'
-              style={{ marginTop: 8, maxHeight: 320, overflowY: 'auto' }}
+              className='grid gap-1 md:grid-cols-2 lg:grid-cols-3'
+              style={{ marginTop: 8, maxHeight: 176, overflowY: 'auto' }}
             >
               {searchResult.matches.map((scope) => {
                 const weightState = scopeWeightState(scope.total_weight_bps);
@@ -433,22 +433,22 @@ const ChannelRouteScopeOverview = ({ t }) => {
                     key={scope.id}
                     type='button'
                     onClick={() => openWorkbench(scope.id)}
-                    className='w-full cursor-pointer rounded-lg border-0 bg-transparent px-2 py-1.5 text-left hover:bg-[var(--semi-color-fill-0)]'
+                    className='flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2 py-1 text-left hover:bg-[var(--semi-color-fill-0)]'
                     style={{ color: 'inherit' }}
                   >
-                    <div className='flex flex-wrap items-center justify-between gap-2'>
-                      <Text strong ellipsis={{ showTooltip: true }}>
-                        {scope.effective_route_model}
-                      </Text>
+                    <span className='min-w-0 flex-1 truncate'>
+                      <Text strong>{scope.effective_route_model}</Text>
                       <Text type='tertiary' size='small'>
-                        {scope.group} · P{scope.route_priority} ·{' '}
-                        {t('{{count}} 个成员', {
-                          count: (scope.items || []).length,
-                        })}
+                        {' '}
+                        {scope.group} · P{scope.route_priority}
                       </Text>
-                    </div>
-                    <div className='flex flex-wrap items-center gap-2'>
-                      <Text size='small' type={weightTextType(weightState)}>
+                    </span>
+                    <span className='flex shrink-0 items-center gap-1'>
+                      <Text
+                        size='small'
+                        type={weightTextType(weightState)}
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
                         {formatScopeWeightPercent(scope.total_weight_bps)}
                       </Text>
                       {weightState === 'zero' ? (
@@ -461,7 +461,7 @@ const ChannelRouteScopeOverview = ({ t }) => {
                           {t('权重未归一')}
                         </Tag>
                       ) : null}
-                    </div>
+                    </span>
                   </button>
                 );
               })}
