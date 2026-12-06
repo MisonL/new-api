@@ -1644,3 +1644,56 @@ P3：
   标题；Semi Toast 的 aria-label 固定为「<type> type」（上游库行为，
   未用真实读屏器验证）。
 - 收尾门禁：bun test 260/0、lint 0 error、test:node、build 全部通过。
+
+## 30. 生产缺陷：Semi 静态 API 适配器被生产打包 tree-shake（2026-12-06）
+
+### 30.1 现象
+
+用户在正式环境编辑渠道（修改模型清单与模型重定向）后点「提交」无任何反应：
+无请求发出、无提示、无报错，弹窗保持打开。
+
+### 30.2 根因
+
+- `EditChannelModal.submit` 在模型重定向含未加入模型列表的键时，会
+  `await confirmMissingModelMappings(...)`（`Modal.confirm` 包成的 Promise），
+  等用户点「返回修改 / 直接提交 / 添加后提交」后才继续。
+- React 19 下 Semi 静态 API（Toast、Modal.confirm、Notification）依赖
+  `semiGlobal.config.createRoot`。仓库此前通过
+  `import '@douyinfe/semi-ui/react19-adapter'` 注入，但该模块是纯副作用模块：
+  **生产打包时整段被 tree-shake**，产物里查不到任何
+  `semiGlobal.config.createRoot` 赋值。
+- 结果是 `Modal.confirm` 不渲染任何内容，Promise 永远不 resolve，提交函数
+  静默挂起——与用户看到的「点了没反应」完全一致。
+- 该缺陷只影响生产构建；dev 服务器不打包，`05-12-05` 的 dev 实测因此
+  误判为「已修复」。
+
+### 30.3 修复
+
+`web/classic/src/index.jsx` 改为显式赋值：
+
+```js
+import ReactDOM, { createRoot } from 'react-dom/client';
+import semiGlobal from '@douyinfe/semi-ui/lib/es/_utils/semi-global';
+semiGlobal.config.createRoot = createRoot;
+```
+
+显式赋值语句无法被 tree-shake。证据（dist 产物 grep）：
+修复前 `.config.createRoot` 出现 0 次；修复后出现 1 次
+（`index-Cy7LV3yM.js`）。
+
+### 30.4 首次发版未修好（如实记录）
+
+第一次把 `c91b493b6` 部署到生产时，镜像内前端仍是未修复的产物，
+部署后 grep 生产 asset 得 0 次命中，说明「healthy + 版本号一致」不能
+证明前端行为正确。已按 `23558b3e2` 重新构建部署，并以生产 asset 的
+grep 结果作为验收证据。
+
+### 30.5 验证边界
+
+- 已覆盖：dist/生产 asset 中适配器赋值存在；容器 healthy、版本号与
+  git HEAD 一致、迁移无错误、`/api/status` 200。
+- 未覆盖：未用生产管理员账号实际点击一次「提交」验证端到端
+  （不在本会话持有生产凭据），需用户复测确认。
+- 附带结论：生产 `CHANNEL_ROUTING_V2_ENABLED=false`，新路由 Scope
+  面板在生产为只读；Scope 列表由 abilities 实时推导，不依赖独立表，
+  接口可正常返回。
