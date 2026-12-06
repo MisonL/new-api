@@ -25,8 +25,7 @@ import ChannelsTable from './ChannelsTable';
 import ChannelsActions from './ChannelsActions';
 import ChannelsFilters from './ChannelsFilters';
 import ChannelsTabs from './ChannelsTabs';
-import ChannelHealthRuntimeOverview from './ChannelHealthRuntimeOverview';
-import ChannelRouteScopeOverview from './ChannelRouteScopeOverview';
+import ChannelRoutingPanels from './ChannelRoutingPanels';
 import { useChannelsData } from '../../../hooks/channels/useChannelsData';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
 import { createCardProPagination } from '../../../helpers/utils';
@@ -129,14 +128,7 @@ const ChannelsPage = () => {
           style={{ marginBottom: 12 }}
         />
       ) : null}
-      {channelsData.canViewChannelHealthRuntime ? (
-        <ChannelHealthRuntimeOverview
-          runtimeState={channelsData.channelHealthRuntime}
-          canConfigure={channelsData.canConfigureChannelHealthRuntime}
-          onLocateChannel={channelsData.locateChannelHealthRuntimeEntry}
-        />
-      ) : null}
-      <ChannelRouteScopeOverview t={channelsData.t} />
+      <ChannelRoutingPanels channelsData={channelsData} />
       <CardPro
         type='type3'
         className='channel-table-card'
