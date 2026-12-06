@@ -907,6 +907,13 @@ const ChannelRouteScopeWorkbench = ({
                     </Tag>
                   </button>
                 ) : null}
+                {summary.disabledMemberCount > 0 ? (
+                  <Tag color='grey' size='small'>
+                    {t('{{count}} 个成员已停用', {
+                      count: summary.disabledMemberCount,
+                    })}
+                  </Tag>
+                ) : null}
                 {stateFilter ? (
                   <>
                     <Tag
@@ -1072,6 +1079,24 @@ const ChannelRouteScopeWorkbench = ({
                 >
                   {t('刷新')}
                 </Button>
+                {config ? (
+                  <Tag
+                    color={
+                      config.v2_enabled
+                        ? 'green'
+                        : config.shadow_enabled
+                          ? 'orange'
+                          : 'grey'
+                    }
+                    size='small'
+                  >
+                    {config.v2_enabled
+                      ? t('V2 生效')
+                      : config.shadow_enabled
+                        ? t('影子模式')
+                        : t('V2 未启用')}
+                  </Tag>
+                ) : null}
                 {selectedScope ? (
                   <>
                     <Text

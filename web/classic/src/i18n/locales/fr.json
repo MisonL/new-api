@@ -22,6 +22,7 @@
     "有草稿": "Brouillon",
     "权重输入无效，请检查后重试": "Saisie de poids invalide. Vérifiez la valeur et réessayez.",
     "清除筛选": "Effacer le filtre",
+    "渠道列表": "Liste des canaux",
     "点击仅显示这些 Scope": "Cliquez pour n’afficher que ces scopes",
     "该 Scope 只有 1 个渠道，权重只能为 100%": "Ce Scope n'a qu'un seul canal ; son poids doit rester à 100 %.",
     "路由数据加载失败，请检查网络后重试": "Échec du chargement des données de routage. Vérifiez le réseau et réessayez.",
