@@ -1697,3 +1697,58 @@ grep 结果作为验收证据。
 - 附带结论：生产 `CHANNEL_ROUTING_V2_ENABLED=false`，新路由 Scope
   面板在生产为只读；Scope 列表由 abilities 实时推导，不依赖独立表，
   接口可正常返回。
+
+## 31. 路由模式运行时开关与分组/用户级覆盖（2026-12-06）
+
+### 31.1 需求
+
+传统渠道管理（渠道级 priority/weight）与 Scope 路由（(分组,模型,优先级)
+池权重）需要由功能开关二选一，并支持指定分组或用户单独走另一种模式。
+
+### 31.2 设计
+
+- 新增 `channel_routing_setting` 配置（options 表，走既有
+  ConfigManager 快照与校验钩子）：
+  - `default_mode`：`traditional` / `scope` / 空（空 = 跟随
+    `CHANNEL_ROUTING_V2_ENABLED`，保持存量部署行为）；
+  - `group_modes` / `user_modes`：JSON 对象，键为具体分组名/用户 ID。
+- 请求解析顺序：用户覆盖 > 分组覆盖 > 默认模式 > 环境变量。分组使用
+  选路时的具体分组（auto 分组已展开），用户来自请求上下文 `id`。
+- 选路：`GetRandomSatisfiedChannelWithOptions` 按请求解析模式；
+  `SatisfiedChannelSelectionOptions` 新增 `UserID`，服务层四处调用点
+  统一注入；影子模式仍只对传统模式请求做环境级对比。
+- 数据维护：V2 路由字段播种条件从「全局开关」改为「任一请求可能走
+  Scope」（默认 scope 或存在 scope 覆盖），避免混合模式下新渠道缺池
+  字段。
+- 严格写保护：仅当默认 scope 且没有任何 traditional 覆盖时开启；显式
+  环境变量仍优先。混合模式保留渠道表单 priority/weight 编辑（传统
+  流量仍需要）。
+- 接口：`GET /api/channel-route-scopes/config` 扩展
+  `routing_mode/default_mode/scope_mode_active/group_modes/user_modes/
+  migration_ready`；新增 `PUT /api/channel-route-scopes/mode-setting`，
+  写前校验（模式枚举、JSON 对象、用户 ID 正整数、覆盖上限 1000），
+  坏值不落库。
+- 前端（classic）：渠道页顶部新增模式条（传统/Scope 单选 + 二次确认 +
+  覆盖统计 + 迁移预警），覆盖管理弹窗（分组/用户两段增删）；默认 Tab
+  跟随模式；工作台可编辑性改为 `scope_mode_active`，混合模式显示
+  「默认走传统路由；Scope 仅对覆盖为 Scope 模式的分组/用户生效」。
+
+### 31.3 验证
+
+- Go 单测：设置包覆盖 用户>分组>默认 优先级与非法输入拒绝；model
+  测试覆盖默认/覆盖/strict/active 联动；最小套件
+  controller/model/relay/common/relay/helper/service 全绿；go vet 通过。
+- 前端门禁：lint 0 error、260 单测、test:node、i18n 两门禁、build
+  （Safari 检查）通过。
+- dev 端到端（隔离环境）：非法用户 ID 被拒；设置
+  `traditional + vip→scope + 84→traditional` 后接口返回 routing_mode
+  traditional、scope_mode_active true、覆盖映射正确；恢复后回到环境
+  默认 scope；UI 模式单选触发确认弹窗、覆盖弹窗增删保存成功、混合
+  模式下工作台显示提示且保存按钮可用、默认 Tab 跟随模式切换。
+- 验证边界：未用真实 relay 请求验证「同一模型下不同用户的选路差异」
+  （需构造带 token 的流量样本），该路径由解析单测与选路分支代码覆盖，
+  未做实机流量对比；生产尚未部署本提交，生产当前仍是
+  `CHANNEL_ROUTING_V2_ENABLED=false`、默认传统模式。
+- 迁移前提：`migration_ready=false` 时说明仍有渠道缺 V2 路由字段，
+  启用 Scope 前必须执行 `/migration/apply`，否则这些渠道会被 V2
+  选择器排除；模式条对未就绪状态给出红色提示。
