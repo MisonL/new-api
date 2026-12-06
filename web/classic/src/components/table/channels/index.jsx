@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { lazy, Suspense, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Banner, TabPane, Tabs, Tag } from '@douyinfe/semi-ui';
 import { IconAlertTriangle } from '@douyinfe/semi-icons';
 import CardPro from '../../common/ui/CardPro';
@@ -27,6 +27,7 @@ import ChannelsFilters from './ChannelsFilters';
 import ChannelsTabs from './ChannelsTabs';
 import ChannelHealthRuntimeOverview from './ChannelHealthRuntimeOverview';
 import ChannelRouteScopeWorkbench from './ChannelRouteScopeWorkbench';
+import ChannelRoutingModeBar from './ChannelRoutingModeBar';
 import { useChannelsData } from '../../../hooks/channels/useChannelsData';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
 import { createCardProPagination } from '../../../helpers/utils';
@@ -46,6 +47,17 @@ const ChannelsPage = () => {
   const isMobile = useIsMobile();
   const [activeView, setActiveView] = useState('channels');
   const [scopeDraftCount, setScopeDraftCount] = useState(0);
+  const viewChosenRef = useRef(false);
+  const routingConfig = channelsData.channelRoutingConfig;
+
+  useEffect(() => {
+    if (viewChosenRef.current || !routingConfig) return;
+    // Open the editor that matches the configured default mode; a later manual
+    // tab choice is never overridden.
+    setActiveView(
+      routingConfig.routing_mode === 'scope' ? 'scope' : 'channels',
+    );
+  }, [routingConfig]);
 
   return (
     <>
@@ -131,10 +143,18 @@ const ChannelsPage = () => {
           style={{ marginBottom: 12 }}
         />
       ) : null}
+      <ChannelRoutingModeBar
+        t={channelsData.t}
+        config={channelsData.channelRoutingConfig}
+        onSaved={channelsData.fetchChannelRoutingConfig}
+      />
       <Tabs
         activeKey={activeView}
         type='line'
-        onChange={setActiveView}
+        onChange={(key) => {
+          viewChosenRef.current = true;
+          setActiveView(key);
+        }}
         className='mb-2'
       >
         <TabPane itemKey='channels' keepDOM tab={channelsData.t('渠道列表')}>

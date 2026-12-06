@@ -134,6 +134,7 @@ func cacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	var err error
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
+	requestUserID := common.GetContextKeyInt(param.Ctx, constant.ContextKeyUserId)
 	requestBodySize, requestBodyLimitTTLHours, requestBodyLimitNow := getRequestBodyLimitSelectorParams(param.Ctx)
 	selectionDiagnostics := &dto.ChannelRouteSelectionDiagnostics{}
 	// Keep one resolver on the Gin request context for the complete retry
@@ -180,6 +181,7 @@ func cacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 					0,
 					excludedChannels,
 					model.SatisfiedChannelSelectionOptions{
+						UserID:                requestUserID,
 						RequestBodySize:       requestBodySize,
 						BodyLimitTTLHours:     requestBodyLimitTTLHours,
 						Now:                   requestBodyLimitNow,
@@ -207,6 +209,7 @@ func cacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				priorityRetry,
 				excludedChannels,
 				model.SatisfiedChannelSelectionOptions{
+					UserID:                requestUserID,
 					RequestBodySize:       requestBodySize,
 					BodyLimitTTLHours:     requestBodyLimitTTLHours,
 					Now:                   requestBodyLimitNow,
@@ -265,6 +268,7 @@ func cacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				0,
 				usedChannels,
 				model.SatisfiedChannelSelectionOptions{
+					UserID:                requestUserID,
 					RequestBodySize:       requestBodySize,
 					BodyLimitTTLHours:     requestBodyLimitTTLHours,
 					Now:                   requestBodyLimitNow,
@@ -288,6 +292,7 @@ func cacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			param.GetRetry(),
 			usedChannels,
 			model.SatisfiedChannelSelectionOptions{
+				UserID:                requestUserID,
 				RequestBodySize:       requestBodySize,
 				BodyLimitTTLHours:     requestBodyLimitTTLHours,
 				Now:                   requestBodyLimitNow,

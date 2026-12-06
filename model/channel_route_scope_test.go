@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -754,4 +755,47 @@ func mustLoadAllAbilities(t *testing.T, db *gorm.DB) []Ability {
 	var abilities []Ability
 	require.NoError(t, db.Order("channel_id ASC, model ASC").Find(&abilities).Error)
 	return abilities
+}
+
+func TestChannelRoutingModeOverrides(t *testing.T) {
+	t.Setenv("CHANNEL_ROUTING_V2_ENABLED", "false")
+	restore := func() {
+		_ = config.GlobalConfig.Update("channel_routing_setting", map[string]string{
+			"default_mode": "",
+			"group_modes":  "{}",
+			"user_modes":   "{}",
+		})
+	}
+	defer restore()
+	require.NoError(t, config.GlobalConfig.Update("channel_routing_setting", map[string]string{
+		"default_mode": "traditional",
+		"group_modes":  `{"vip":"scope"}`,
+		"user_modes":   `{"42":"traditional","77":"scope"}`,
+	}))
+
+	// User override wins over the group override.
+	require.Equal(t, "traditional", ChannelRoutingModeFor(42, "vip"))
+	// Group override applies when the user has none.
+	require.Equal(t, "scope", ChannelRoutingModeFor(0, "vip"))
+	// Configured default applies when nothing matches.
+	require.Equal(t, "traditional", ChannelRoutingModeFor(7, "default"))
+	// Scope is reachable through the override even though the default is traditional.
+	require.True(t, IsChannelRoutingV2Active())
+	// Legacy channel edits must keep working in mixed mode.
+	require.False(t, IsChannelRoutingV2StrictWrites())
+
+	require.NoError(t, config.GlobalConfig.Update("channel_routing_setting", map[string]string{
+		"default_mode": "scope",
+		"group_modes":  "{}",
+		"user_modes":   "{}",
+	}))
+	require.Equal(t, "scope", ChannelRoutingModeFor(7, "default"))
+	require.True(t, IsChannelRoutingV2Enabled())
+	require.True(t, IsChannelRoutingV2StrictWrites())
+
+	// A traditional override keeps strict writes off again.
+	require.NoError(t, config.GlobalConfig.Update("channel_routing_setting", map[string]string{
+		"group_modes": `{"legacy":"traditional"}`,
+	}))
+	require.False(t, IsChannelRoutingV2StrictWrites())
 }

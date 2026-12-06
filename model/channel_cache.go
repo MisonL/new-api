@@ -633,6 +633,10 @@ type SatisfiedChannelSelectionOptions struct {
 	BodyLimitTTLHours     int
 	Now                   time.Time
 	ExcludeBeforePriority bool
+	// UserID is the authenticated user of the request. It selects the routing
+	// mode together with the concrete group, so per-user overrides apply
+	// without threading a mode through every selector call.
+	UserID int
 	// CandidateFilter is evaluated before priority and weight selection. It is
 	// intentionally a callback so request-scoped route exclusions (for example
 	// one mapped model or protocol route cooling down) do not get collapsed into
@@ -864,7 +868,10 @@ func GetRandomSatisfiedChannelWithOptions(
 	}
 	var channel *Channel
 	var err error
-	if IsChannelRoutingV2Enabled() {
+	// The routing mode is resolved per request: user override, group override,
+	// configured default, then the environment flag. Shadow comparison stays an
+	// environment-only diagnostic for legacy-mode requests.
+	if ChannelRoutingUsesScope(options.UserID, group) {
 		pathOptions, preflightError := withPreflight(options)
 		channel, err = getRandomSatisfiedChannelV2(group, model, retry, excluded, pathOptions)
 		if err := preflightError(); err != nil {

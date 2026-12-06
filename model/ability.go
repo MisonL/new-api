@@ -695,7 +695,10 @@ type routeSeedScopeState struct {
 // same effective model, the existing channel's explicit route fields are
 // inherited so all raw identities remain one route member.
 func seedV2RouteFieldsForNewAbilities(tx *gorm.DB, channel *Channel, abilities []Ability) error {
-	if !IsChannelRoutingV2Enabled() || channel == nil || len(abilities) == 0 {
+	// Per-group/user overrides can route traffic through scopes even when the
+	// default mode stays traditional, so pool fields must be seeded whenever
+	// scope mode is reachable at all.
+	if !IsChannelRoutingV2Active() || channel == nil || len(abilities) == 0 {
 		return nil
 	}
 	ensureAbilityColumnsInitialized()

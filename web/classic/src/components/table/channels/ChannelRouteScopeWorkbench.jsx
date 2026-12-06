@@ -146,7 +146,10 @@ const ChannelRouteScopeWorkbench = ({
   currentDraftRef.current = selectedScope
     ? { scopeId: selectedScope.id, weights: weightInputs, priority }
     : null;
-  const v2Enabled = config?.v2_enabled === true;
+  // Scope editing is available whenever any request may route through
+  // scopes, even if the configured default mode stays traditional.
+  const v2Enabled =
+    config?.scope_mode_active === true || config?.v2_enabled === true;
 
   useEffect(() => {
     if (!routingConfig) return;
@@ -815,11 +818,21 @@ const ChannelRouteScopeWorkbench = ({
           ) : !v2Enabled ? (
             <Banner
               type='warning'
+              closeIcon={null}
               description={
                 config?.shadow_enabled
                   ? t('路由影子模式已启用，当前流量仍由旧选择器处理')
                   : t('V2 路由未启用，Scope 编辑为只读')
               }
+              style={{ marginBottom: 12 }}
+            />
+          ) : config?.routing_mode === 'traditional' ? (
+            <Banner
+              type='info'
+              closeIcon={null}
+              description={t(
+                '默认走传统路由；Scope 仅对覆盖为 Scope 模式的分组/用户生效',
+              )}
               style={{ marginBottom: 12 }}
             />
           ) : null}
@@ -1082,7 +1095,7 @@ const ChannelRouteScopeWorkbench = ({
                 {config ? (
                   <Tag
                     color={
-                      config.v2_enabled
+                      config.routing_mode === 'scope'
                         ? 'green'
                         : config.shadow_enabled
                           ? 'orange'
@@ -1090,11 +1103,9 @@ const ChannelRouteScopeWorkbench = ({
                     }
                     size='small'
                   >
-                    {config.v2_enabled
-                      ? t('V2 生效')
-                      : config.shadow_enabled
-                        ? t('影子模式')
-                        : t('V2 未启用')}
+                    {config.routing_mode === 'scope'
+                      ? t('Scope 模式')
+                      : t('传统模式')}
                   </Tag>
                 ) : null}
                 {selectedScope ? (

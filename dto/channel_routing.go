@@ -6,6 +6,21 @@ type ChannelRoutingConfig struct {
 	V2Enabled     bool `json:"v2_enabled"`
 	ShadowEnabled bool `json:"shadow_enabled"`
 	StrictWrites  bool `json:"strict_writes"`
+	// RoutingMode is the resolved default ("traditional" or "scope").
+	RoutingMode string `json:"routing_mode"`
+	// DefaultMode is the raw configured default; empty means the environment
+	// flag decides.
+	DefaultMode string `json:"default_mode"`
+	// ScopeModeActive is true when any request may route through scopes (the
+	// default mode or a group/user override). Scope editing is allowed exactly
+	// while this is true.
+	ScopeModeActive bool `json:"scope_mode_active"`
+	// GroupModes/user modes are the configured per-group and per-user overrides.
+	GroupModes map[string]string `json:"group_modes"`
+	UserModes  map[string]string `json:"user_modes"`
+	// MigrationReady is false when some abilities still lack V2 route fields;
+	// scope mode would exclude those channels until the migration is applied.
+	MigrationReady bool `json:"migration_ready"`
 }
 
 // ChannelRouteSelectionDiagnostics is an internal, credential-free snapshot

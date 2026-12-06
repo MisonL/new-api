@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/channel_routing_setting"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -28,11 +29,90 @@ func GetChannelRouteScopes(c *gin.Context) {
 // GetChannelRoutingConfig returns the routing feature flags used by both
 // administrator frontends. The response is deliberately non-sensitive.
 func GetChannelRoutingConfig(c *gin.Context) {
-	common.ApiSuccess(c, dto.ChannelRoutingConfig{
-		V2Enabled:     model.IsChannelRoutingV2Enabled(),
-		ShadowEnabled: model.IsChannelRoutingShadowEnabled(),
-		StrictWrites:  model.IsChannelRoutingV2StrictWrites(),
-	})
+	common.ApiSuccess(c, currentChannelRoutingConfig())
+}
+
+type channelRoutingModeUpdateRequest struct {
+	DefaultMode string            `json:"default_mode"`
+	GroupModes  map[string]string `json:"group_modes"`
+	UserModes   map[string]string `json:"user_modes"`
+}
+
+// UpdateChannelRoutingModeSetting switches the default routing mode and the
+// per-group/per-user overrides. Values are validated before persistence, so a
+// bad payload never lands in the options table.
+func UpdateChannelRoutingModeSetting(c *gin.Context) {
+	var request channelRoutingModeUpdateRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		common.ApiErrorMsg(c, "请求体格式错误")
+		return
+	}
+	defaultMode, err := channel_routing_setting.NormalizeValue(
+		"default_mode",
+		request.DefaultMode,
+	)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	groupJSON, err := channel_routing_setting.NormalizeValue(
+		"group_modes",
+		channel_routing_setting.MarshalOverrides(request.GroupModes),
+	)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	userJSON, err := channel_routing_setting.NormalizeValue(
+		"user_modes",
+		channel_routing_setting.MarshalOverrides(request.UserModes),
+	)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	updates := map[string]string{
+		"channel_routing_setting.default_mode": defaultMode,
+		"channel_routing_setting.group_modes":  groupJSON,
+		"channel_routing_setting.user_modes":   userJSON,
+	}
+	for key, value := range updates {
+		if err := model.UpdateOption(key, value); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	common.ApiSuccess(c, currentChannelRoutingConfig())
+}
+
+func currentChannelRoutingConfig() dto.ChannelRoutingConfig {
+	setting := channel_routing_setting.GetChannelRoutingSetting()
+	groupModes := decodeOverrideMap(setting.GroupModes)
+	userModes := decodeOverrideMap(setting.UserModes)
+	migrationReady := false
+	if count, err := model.CountAbilitiesMissingV2RouteFields(); err == nil {
+		migrationReady = count == 0
+	}
+	return dto.ChannelRoutingConfig{
+		V2Enabled:       model.IsChannelRoutingV2Enabled(),
+		ShadowEnabled:   model.IsChannelRoutingShadowEnabled(),
+		StrictWrites:    model.IsChannelRoutingV2StrictWrites(),
+		RoutingMode:     model.ChannelRoutingModeFor(0, ""),
+		DefaultMode:     setting.DefaultMode,
+		ScopeModeActive: model.IsChannelRoutingV2Active(),
+		GroupModes:      groupModes,
+		UserModes:       userModes,
+		MigrationReady:  migrationReady,
+	}
+}
+
+func decodeOverrideMap(raw string) map[string]string {
+	decoded := map[string]string{}
+	if strings.TrimSpace(raw) == "" {
+		return decoded
+	}
+	_ = common.UnmarshalJsonStr(raw, &decoded)
+	return decoded
 }
 
 // GetChannelRouteScopeMetrics returns bounded, point-in-time capacity data for

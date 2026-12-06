@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/channel_routing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/log_retention_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -625,6 +626,9 @@ func normalizeOptionValueForInMemoryConfig(key string, value string) (string, er
 	if strings.HasPrefix(key, log_retention_setting.ConfigName+".") {
 		return log_retention_setting.NormalizeValue(strings.TrimPrefix(key, log_retention_setting.ConfigName+"."), value)
 	}
+	if strings.HasPrefix(key, channel_routing_setting.ConfigName+".") {
+		return channel_routing_setting.NormalizeValue(strings.TrimPrefix(key, channel_routing_setting.ConfigName+"."), value)
+	}
 	switch key {
 	case "global.chat_completions_to_responses_policy":
 		return model_setting.NormalizeChatCompletionsToResponsesPolicyJSON(value)
@@ -708,6 +712,9 @@ func normalizeInviteRebateRate(value string) (string, error) {
 func validateOptionValue(key string, value string) error {
 	if strings.HasPrefix(key, log_retention_setting.ConfigName+".") {
 		return log_retention_setting.ValidateValue(strings.TrimPrefix(key, log_retention_setting.ConfigName+"."), value)
+	}
+	if strings.HasPrefix(key, channel_routing_setting.ConfigName+".") {
+		return channel_routing_setting.ValidateValue(strings.TrimPrefix(key, channel_routing_setting.ConfigName+"."), value)
 	}
 	switch key {
 	// 这两个值是金额换算与通道延迟判定的除数/阈值，非有限值或非正值会让

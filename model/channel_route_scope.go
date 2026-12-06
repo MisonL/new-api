@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/channel_routing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"gorm.io/gorm"
@@ -146,8 +148,52 @@ type routeScopeKey struct {
 	RoutePriority       int64
 }
 
+// IsChannelRoutingV2Enabled reports the global default routing mode. An
+// administrator-configured default mode wins over the environment flag; an
+// empty default keeps the historical env-driven behaviour.
 func IsChannelRoutingV2Enabled() bool {
+	if mode := channel_routing_setting.GetChannelRoutingSetting().DefaultMode; strings.TrimSpace(mode) != "" {
+		return mode == channel_routing_setting.ModeScope
+	}
 	return common.GetEnvOrDefaultBool("CHANNEL_ROUTING_V2_ENABLED", false)
+}
+
+// ChannelRoutingModeFor resolves the effective routing mode for a request
+// source: user override, then group override, then the configured default,
+// then the environment flag. The group must be the concrete group the request
+// is routed in (auto groups are expanded before selection).
+func ChannelRoutingModeFor(userID int, group string) string {
+	if mode := channel_routing_setting.ResolveRoutingMode(userID, group); mode != "" {
+		return mode
+	}
+	if common.GetEnvOrDefaultBool("CHANNEL_ROUTING_V2_ENABLED", false) {
+		return channel_routing_setting.ModeScope
+	}
+	return channel_routing_setting.ModeTraditional
+}
+
+// ChannelRoutingUsesScope is the per-request selector switch.
+func ChannelRoutingUsesScope(userID int, group string) bool {
+	return ChannelRoutingModeFor(userID, group) == channel_routing_setting.ModeScope
+}
+
+// IsChannelRoutingV2Active reports whether scope routing can serve any request,
+// through the default mode or a group/user override. Route-pool data must be
+// maintained while this is true even if the default mode is traditional.
+func IsChannelRoutingV2Active() bool {
+	return IsChannelRoutingV2Enabled() || channel_routing_setting.HasScopeOverride()
+}
+
+// CountAbilitiesMissingV2RouteFields counts ability rows without explicit V2
+// route fields. Scope mode excludes them until the migration is applied, so the
+// administrator UI uses this as a readiness warning.
+func CountAbilitiesMissingV2RouteFields() (int64, error) {
+	ensureAbilityColumnsInitialized()
+	var count int64
+	err := DB.Model(&Ability{}).
+		Where("route_priority IS NULL OR route_weight_bps IS NULL").
+		Count(&count).Error
+	return count, err
 }
 
 func IsChannelRoutingShadowEnabled() bool {
@@ -155,11 +201,20 @@ func IsChannelRoutingShadowEnabled() bool {
 }
 
 // IsChannelRoutingV2StrictWrites controls the migration-time guard that rejects
-// legacy channel priority/weight writes. Once V2 selection is enabled, the
-// guard is on by default; operators can explicitly set the flag to false for a
-// bounded compatibility window during frontend migration.
+// legacy channel priority/weight writes. An explicit env value still wins; the
+// guard is otherwise on only when every request routes through scopes, because
+// mixed mode keeps the legacy channel fields live.
 func IsChannelRoutingV2StrictWrites() bool {
-	return common.GetEnvOrDefaultBool("CHANNEL_ROUTING_V2_STRICT_WRITES", IsChannelRoutingV2Enabled())
+	if raw, ok := os.LookupEnv("CHANNEL_ROUTING_V2_STRICT_WRITES"); ok {
+		value, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err == nil {
+			return value
+		}
+	}
+	if !IsChannelRoutingV2Enabled() {
+		return false
+	}
+	return !channel_routing_setting.HasTraditionalOverride()
 }
 
 func effectiveRouteModelForAbility(ability Ability, channel *Channel) (string, error) {

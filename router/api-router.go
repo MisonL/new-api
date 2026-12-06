@@ -326,6 +326,7 @@ func SetApiRouter(router *gin.Engine) {
 		routeScopeRoute.Use(middleware.AdminAuth())
 		{
 			routeScopeRoute.GET("/config", controller.GetChannelRoutingConfig)
+			routeScopeRoute.PUT("/mode-setting", controller.UpdateChannelRoutingModeSetting)
 			routeScopeRoute.GET("", controller.GetChannelRouteScopes)
 			routeScopeRoute.GET("/migration/preview", controller.PreviewChannelRouteScopeMigration)
 			routeScopeRoute.POST("/migration/apply", controller.ApplyChannelRouteScopeMigration)

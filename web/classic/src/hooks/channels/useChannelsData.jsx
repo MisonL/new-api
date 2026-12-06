@@ -1379,6 +1379,7 @@ export const useChannelsData = () => {
     globalPassThroughEnabled,
     requestHeaderPolicyAuxiliaryRequestsEnabled,
     channelRoutingConfig,
+    fetchChannelRoutingConfig,
     canViewChannelHealthRuntime,
     canConfigureChannelHealthRuntime,
     channelHealthRuntime,
