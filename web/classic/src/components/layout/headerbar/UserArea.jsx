@@ -144,7 +144,7 @@ const UserArea = ({
             aria-haspopup='menu'
             aria-expanded={open}
             onClick={toggle}
-            className='flex items-center gap-1.5 !p-1 !rounded-full !bg-zinc-800 hover:!bg-zinc-700 dark:!bg-semi-color-fill-1 dark:hover:!bg-semi-color-fill-2'
+            className='flex items-center gap-1.5 !p-1 !rounded-full !bg-[var(--semi-color-fill-1)] hover:!bg-[var(--semi-color-fill-2)]'
           >
             <span
               aria-hidden='true'
@@ -154,11 +154,14 @@ const UserArea = ({
               {userInitial}
             </span>
             <span className='hidden md:inline'>
-              <Typography.Text className='!text-xs !font-medium !text-white mr-1'>
+              <Typography.Text className='!text-xs !font-medium !text-[var(--semi-color-text-0)] mr-1'>
                 {username}
               </Typography.Text>
             </span>
-            <ChevronDown size={14} className='text-xs text-white/80' />
+            <ChevronDown
+              size={14}
+              className='text-xs text-[var(--semi-color-text-2)]'
+            />
           </Button>
         )}
         renderContent={({ closeMenu }) => (
