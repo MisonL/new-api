@@ -1808,3 +1808,33 @@ x-codex-exclude, x-codex-exclude-stream-fields`。
   换行）；仅保存覆盖时不再把默认模式从"跟随环境变量"钉死为显式值。
 - 设置跨重启验证：写入 mixed 配置 → 重启隔离后端 → 配置保留；随后
   恢复为空（跟随环境变量）。
+
+### 32.6 放宽策略（2026-12-07 下午，按用户要求）
+
+用户诉求：统一请求头模板照常使用，但不得限制接入方使用哪种 agent；
+不是所有渠道都需要 Codex 身份校验。
+
+- 默认放宽：路由预检不再隐式要求 `x-codex-*` 身份头。非 Codex
+  agent（不携带动态头）可以正常使用启用了 Codex 档案的渠道；仅当
+  客户端实际发送了动态头、而渠道 pass_headers 清单未覆盖时，才会
+  跳过该渠道（避免静默丢弃会话/sticky 元数据）。
+- 按渠道严格：新增渠道设置 `require_codex_dynamic_header_identity`
+  （默认关闭）。需要证明 Codex 身份的上游（Sub2API 类网关）可在渠道
+  编辑「请求头档案」区块打开「要求 Codex 身份校验」，开启后无
+  `x-codex-*` 的请求仍按原逻辑拒绝。原
+  `allow_missing_codex_dynamic_request_headers` 仍保留为整段预检跳过。
+- 通配透传：`pass_headers` 清单支持结尾通配（如 `X-Codex-*`），
+  运行时把请求中所有同前缀头原样透传并登记，覆盖判定同步按前缀
+  匹配；客户端未来新增的任何 `x-codex-*` 不再需要改配置。安全约束：
+  只允许一个结尾 `*`，拒绝裸 `*`，拒绝前缀可能匹配凭证头
+  （authorization/api-key/x-api-key/x-goog-api-key/cookie）的模式，
+  执行时再按凭证头清单逐名跳过。
+- 预设与数据：`CodexCliPassThroughHeaders` 加入 `X-Codex-*`
+  （Desktop 继承），钉住测试同步；生产 11 个已配置 Codex 透传的渠道
+  清单追加 `X-Codex-*`（备份 `/tmp/codex_param_backup_20261207_wildcard.json`）。
+  旧运行版本把通配项当字面名忽略，部署新版本后生效；显式头名仍保留，
+  当前客户端不受影响。
+- 验证：controller 单测覆盖 默认放行非 Codex 客户端 / 动态头未覆盖仍
+  拒绝 / allow_missing 整段跳过 / 严格开关开启后哨兵生效 / 通配覆盖；
+  relay/common 单测覆盖通配解析、凭证模式拒绝、运行时展开与登记；
+  预设钉住测试更新；前端 lint/i18n/单测/构建通过。
