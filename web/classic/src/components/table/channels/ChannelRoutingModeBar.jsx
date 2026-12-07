@@ -106,11 +106,24 @@ export default function ChannelRoutingModeBar({ t, config, onSaved }) {
 
   const changeDefault = (mode) => {
     if (!mode || mode === effectiveDefault) return;
+    const base = t(
+      '切换后，所有没有分组/用户覆盖的请求将改用新的路由方式；已覆盖的分组和用户不受影响。',
+    );
+    const content =
+      mode === 'scope' && config && !config.migration_ready ? (
+        <>
+          {base}
+          <br />
+          {t(
+            '当前仍有渠道未回填 Scope 路由字段，切换后这些渠道将不可路由，请先执行迁移。',
+          )}
+        </>
+      ) : (
+        base
+      );
     Modal.confirm({
       title: t('切换默认路由模式？'),
-      content: t(
-        '切换后，所有没有分组/用户覆盖的请求将改用新的路由方式；已覆盖的分组和用户不受影响。',
-      ),
+      content,
       okText: t('切换'),
       cancelText: t('取消'),
       onOk: () =>
@@ -157,20 +170,20 @@ export default function ChannelRoutingModeBar({ t, config, onSaved }) {
     const userModes = Object.fromEntries(
       userRows.map((row) => [row.key, row.mode]),
     );
-    const ok = await putModeSetting(effectiveDefault, groupModes, userModes);
+    // Keep an unset default unset: saving only overrides must not pin the
+    // deployment to today's env-driven default.
+    const ok = await putModeSetting(
+      config?.default_mode || '',
+      groupModes,
+      userModes,
+    );
     if (ok) setOverrideVisible(false);
   };
 
   if (!config) return null;
 
   return (
-    <div
-      className='rounded-xl border p-3'
-      style={{
-        borderColor: 'var(--semi-color-border)',
-        marginBottom: 12,
-      }}
-    >
+    <div className='mb-2'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <Space wrap align='center'>
           <Text strong>{t('路由模式')}</Text>

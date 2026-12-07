@@ -25,6 +25,7 @@
     "切换默认路由模式？": "Changer le mode de routage par défaut ?",
     "刷新会丢弃 {{count}} 个 Scope 未保存的权重草稿，是否继续？": "L'actualisation supprimera les brouillons de poids non enregistrés de {{count}} scopes. Continuer ?",
     "左右滑动表格可查看全部列": "Faites glisser le tableau latéralement pour voir toutes les colonnes",
+    "当前仍有渠道未回填 Scope 路由字段，切换后这些渠道将不可路由，请先执行迁移。": "Certains canaux n'ont toujours pas de champs de route Scope ; après le changement, ils ne seront pas routables. Exécutez d'abord la migration.",
     "当前按 Scope 模式选路": "Routage actuel en mode Scope",
     "当前按传统模式选路": "Routage actuel en mode traditionnel",
     "当前未保存的权重草稿将被丢弃。": "Le brouillon de poids non enregistré sera perdu.",

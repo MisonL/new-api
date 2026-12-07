@@ -23,6 +23,7 @@
     "切换默认路由模式？": "Switch the default routing mode?",
     "刷新会丢弃 {{count}} 个 Scope 未保存的权重草稿，是否继续？": "Refresh will discard unsaved weight drafts for {{count}} scopes. Continue?",
     "左右滑动表格可查看全部列": "Swipe the table sideways to see all columns",
+    "当前仍有渠道未回填 Scope 路由字段，切换后这些渠道将不可路由，请先执行迁移。": "Some channels still have no Scope route fields; after switching they will be unroutable. Run the migration first.",
     "当前按 Scope 模式选路": "Currently routing in Scope mode",
     "当前按传统模式选路": "Currently routing in Traditional mode",
     "当前未保存的权重草稿将被丢弃。": "The unsaved weight draft will be discarded.",

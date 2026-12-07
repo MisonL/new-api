@@ -206,6 +206,7 @@ const ChannelsPage = () => {
           >
             <ChannelRouteScopeWorkbench
               t={channelsData.t}
+              routingConfig={channelsData.channelRoutingConfig}
               onDirtyChange={setScopeDraftCount}
             />
           </div>
