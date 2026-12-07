@@ -29,6 +29,8 @@ func TestCliHeaderPassthroughTemplateDefinitions(t *testing.T) {
 		"Session-Id",
 		"Thread-Id",
 		"X-Codex-Beta-Features",
+		"X-Codex-Exclude",
+		"X-Codex-Exclude-Stream-Fields",
 		"X-Codex-Installation-Id",
 		"X-Codex-Parent-Thread-Id",
 		"X-Codex-Turn-Metadata",
