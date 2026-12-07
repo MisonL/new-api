@@ -222,6 +222,7 @@ type ChannelOtherSettings struct {
 	AllowIncludeObfuscation                              bool                                `json:"allow_include_obfuscation,omitempty"` // 是否允许 stream_options.include_obfuscation 透传（默认过滤以避免关闭流混淆保护）
 	StripCodexEncryptedContext                           bool                                `json:"strip_codex_encrypted_context,omitempty"`
 	AllowMissingCodexDynamicRequestHeaders               *bool                               `json:"allow_missing_codex_dynamic_request_headers,omitempty"` // 是否允许该渠道在缺少 Codex 动态请求头时仍被选中（默认不允许）
+	RequireCodexDynamicHeaderIdentity                    *bool                               `json:"require_codex_dynamic_header_identity,omitempty"`       // 是否要求请求必须携带 x-codex-* 身份头（默认不要求，允许任意 agent 接入）
 	CodexFoldedSSEEnabled                                bool                                `json:"codex_folded_sse_enabled,omitempty"`                    // 是否启用 Codex SSE 截断续写折叠（默认关闭）
 	AwsKeyType                                           AwsKeyType                          `json:"aws_key_type,omitempty"`
 	HeaderPolicyMode                                     HeaderPolicyMode                    `json:"header_policy_mode,omitempty"`

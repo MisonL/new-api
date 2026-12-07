@@ -2178,7 +2178,7 @@ func TestMissingCodexDynamicRequestHeadersRequiresUnconditionalPassHeaders(t *te
 		"Session_id": "session-123",
 		"Thread-Id":  "thread-123",
 	})
-	if want := []string{"session_id", "thread-id", "x-codex-*"}; !reflect.DeepEqual(missing, want) {
+	if want := []string{"session_id", "thread-id"}; !reflect.DeepEqual(missing, want) {
 		t.Fatalf("session and thread metadata must be gated: got=%v want=%v", missing, want)
 	}
 }
@@ -2191,8 +2191,10 @@ func TestMissingCodexDynamicRequestHeadersIgnoresNonCodexProfilesAndEmptyHeaders
 	if missing := MissingCodexDynamicRequestHeaders("claude-code", nil, requestHeaders); len(missing) != 0 {
 		t.Fatalf("non-Codex profile should not require Codex passthrough: %v", missing)
 	}
-	if missing := MissingCodexDynamicRequestHeaders("codex-cli", nil, nil); !reflect.DeepEqual(missing, []string{"x-codex-*"}) {
-		t.Fatalf("Codex profile without x-codex-* metadata must fail closed: %v", missing)
+	// The no-identity sentinel is opt-in at the routing preflight now; the
+	// helper only reports client headers that were actually sent.
+	if missing := MissingCodexDynamicRequestHeaders("codex-cli", nil, nil); len(missing) != 0 {
+		t.Fatalf("missing client metadata is not a helper-level failure: %v", missing)
 	}
 }
 
@@ -2822,5 +2824,92 @@ func assertJSONEqual(t *testing.T, want, got string) {
 
 	if !reflect.DeepEqual(wantObj, gotObj) {
 		t.Fatalf("json not equal\nwant: %s\ngot:  %s", want, got)
+	}
+}
+
+func TestParseHeaderPassThroughNamesWildcard(t *testing.T) {
+	names, err := parseHeaderPassThroughNames("X-Codex-*")
+	if err != nil {
+		t.Fatalf("wildcard pattern rejected: %v", err)
+	}
+	if len(names) != 1 || names[0] != "x-codex-*" {
+		t.Fatalf("unexpected names: %v", names)
+	}
+	// A bare star and patterns that could match credential headers are dropped.
+	names, err = parseHeaderPassThroughNames("x-codex-*,,authorization*,cookie*,x-api-*,*")
+	if err != nil {
+		t.Fatalf("mixed list rejected: %v", err)
+	}
+	if len(names) != 1 || names[0] != "x-codex-*" {
+		t.Fatalf("credential-matching patterns must be dropped: %v", names)
+	}
+	if _, err = parseHeaderPassThroughNames("*"); err == nil {
+		t.Fatal("bare star must be rejected")
+	}
+}
+
+func TestApplyHeaderParamOverrideExpandsPassHeaderWildcard(t *testing.T) {
+	info := &RelayInfo{
+		RequestHeaders: map[string]string{
+			"X-Codex-Exclude":               "1",
+			"X-Codex-Exclude-Stream-Fields": "2",
+			"X-Other":                       "keep",
+		},
+		ChannelMeta: &ChannelMeta{
+			ParamOverride: map[string]interface{}{
+				"operations": []interface{}{
+					map[string]interface{}{
+						"mode":  "pass_headers",
+						"value": []interface{}{"X-Codex-*"},
+					},
+				},
+			},
+		},
+	}
+	if err := ApplyHeaderParamOverrideWithRelayInfo(info); err != nil {
+		t.Fatalf("ApplyHeaderParamOverrideWithRelayInfo returned error: %v", err)
+	}
+	if got := info.RuntimeHeadersOverride["x-codex-exclude"]; got != "1" {
+		t.Fatalf("expected x-codex-exclude to be passed, got: %v", got)
+	}
+	if got := info.RuntimeHeadersOverride["x-codex-exclude-stream-fields"]; got != "2" {
+		t.Fatalf("expected x-codex-exclude-stream-fields to be passed, got: %v", got)
+	}
+	if _, ok := info.RuntimeHeadersOverride["x-other"]; ok {
+		t.Fatalf("non-matching header must not be passed: %v", info.RuntimeHeadersOverride)
+	}
+	if got := info.RuntimePassedRequestHeaders["x-codex-exclude"]; got != "1" {
+		t.Fatalf("expected passed-request-header record, got: %v", info.RuntimePassedRequestHeaders)
+	}
+}
+
+func TestMissingCodexDynamicRequestHeadersWildcardCoverage(t *testing.T) {
+	paramOverride := map[string]interface{}{
+		"operations": []interface{}{
+			map[string]interface{}{
+				"mode":  "pass_headers",
+				"value": []interface{}{"X-Codex-*"},
+			},
+		},
+	}
+	missing := MissingCodexDynamicRequestHeaders(
+		"codex-cli@latest",
+		paramOverride,
+		map[string]string{
+			"X-Codex-Exclude":               "1",
+			"X-Codex-Exclude-Stream-Fields": "2",
+		},
+	)
+	if len(missing) != 0 {
+		t.Fatalf("wildcard must cover x-codex-* headers, missing: %v", missing)
+	}
+	// Session identifiers are not covered by the x-codex-* pattern.
+	missing = MissingCodexDynamicRequestHeaders(
+		"codex-cli@latest",
+		paramOverride,
+		map[string]string{"Session_id": "s"},
+	)
+	if len(missing) != 1 || missing[0] != "session_id" {
+		t.Fatalf("expected session_id to remain uncovered, got: %v", missing)
 	}
 }

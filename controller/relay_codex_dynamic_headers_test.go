@@ -50,26 +50,44 @@ func newCodexPreflightContext(t *testing.T, settings dto.ChannelOtherSettings, c
 	return ctx, info, channel
 }
 
-// A channel whose Codex header profile cannot forward client metadata is not
-// selectable for a client that sends none, which is the strict default.
-func TestCodexDynamicHeaderPreflightRejectsChannelWithoutOptOut(t *testing.T) {
+func withWildcardPassHeaders() map[string]interface{} {
+	return map[string]interface{}{
+		"operations": []interface{}{
+			map[string]interface{}{
+				"mode":  "pass_headers",
+				"value": []interface{}{"X-Codex-*"},
+			},
+		},
+	}
+}
+
+// A client that is not Codex sends no dynamic headers. The default policy must
+// let it use a channel that only applies a unified header template.
+func TestCodexDynamicHeaderPreflightAllowsNonCodexClientByDefault(t *testing.T) {
 	settings := dto.ChannelOtherSettings{HeaderProfileStrategy: codexHeaderProfileStrategy()}
 	ctx, info, channel := newCodexPreflightContext(t, settings, 221)
 
-	missing := missingResponsesCodexDynamicHeaders(ctx, info, channel)
-	require.Equal(t, []string{"x-codex-*"}, missing)
+	require.Empty(t, missingResponsesCodexDynamicHeaders(ctx, info, channel))
 
 	skip, err := shouldSkipChannelForResponsesToChatCompatibility(ctx, info, channel)
 	require.NoError(t, err)
-	require.True(t, skip)
-	requireResponsesRoutingChannelSkips(t, ctx, []dto.ResponsesRoutingChannelSkip{{
-		ChannelID: channel.Id,
-		Reason:    responsesRoutingChannelSkipReasonUnsupportedCodexDynamicHeaders,
-	}})
+	require.False(t, skip)
 }
 
-// An explicit channel-level opt-out clears the routing preflight while the
-// runtime passthrough check in the request path stays in force.
+// A Codex client whose dynamic headers are not covered by pass_headers is
+// still rejected: forwarding nothing would silently break session continuity.
+func TestCodexDynamicHeaderPreflightRequiresCoverageForCodexClient(t *testing.T) {
+	settings := dto.ChannelOtherSettings{HeaderProfileStrategy: codexHeaderProfileStrategy()}
+	ctx, info, channel := newCodexPreflightContext(t, settings, 221)
+	info.RequestHeaders = map[string]string{"X-Codex-Turn-Metadata": "turn"}
+
+	require.Equal(t, []string{"x-codex-turn-metadata"}, missingResponsesCodexDynamicHeaders(ctx, info, channel))
+
+	info.ChannelMeta.ParamOverride = withWildcardPassHeaders()
+	require.Empty(t, missingResponsesCodexDynamicHeaders(ctx, info, channel))
+}
+
+// The legacy opt-out skips the routing preflight entirely.
 func TestCodexDynamicHeaderPreflightHonoursChannelOptOut(t *testing.T) {
 	allow := true
 	settings := dto.ChannelOtherSettings{
@@ -77,18 +95,23 @@ func TestCodexDynamicHeaderPreflightHonoursChannelOptOut(t *testing.T) {
 		AllowMissingCodexDynamicRequestHeaders: &allow,
 	}
 	ctx, info, channel := newCodexPreflightContext(t, settings, 221)
+	info.RequestHeaders = map[string]string{"X-Codex-Turn-Metadata": "turn"}
 
 	require.Empty(t, missingResponsesCodexDynamicHeaders(ctx, info, channel))
 }
 
-// An explicit false is the same as an absent field: the channel stays strict.
-func TestCodexDynamicHeaderPreflightTreatsExplicitFalseAsStrict(t *testing.T) {
-	deny := false
+// Upstreams that prove Codex identity can opt in to the strict sentinel.
+func TestCodexDynamicHeaderPreflightRequiresIdentityWhenOptedIn(t *testing.T) {
+	requireIdentity := true
 	settings := dto.ChannelOtherSettings{
-		HeaderProfileStrategy:                  codexHeaderProfileStrategy(),
-		AllowMissingCodexDynamicRequestHeaders: &deny,
+		HeaderProfileStrategy:             codexHeaderProfileStrategy(),
+		RequireCodexDynamicHeaderIdentity: &requireIdentity,
 	}
 	ctx, info, channel := newCodexPreflightContext(t, settings, 221)
 
 	require.Equal(t, []string{"x-codex-*"}, missingResponsesCodexDynamicHeaders(ctx, info, channel))
+
+	info.RequestHeaders = map[string]string{"X-Codex-Turn-Metadata": "turn"}
+	info.ChannelMeta.ParamOverride = withWildcardPassHeaders()
+	require.Empty(t, missingResponsesCodexDynamicHeaders(ctx, info, channel))
 }

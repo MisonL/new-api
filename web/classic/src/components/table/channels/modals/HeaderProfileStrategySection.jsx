@@ -53,6 +53,8 @@ const HeaderProfileStrategySection = ({
   auxiliaryPolicyEnabled = true,
   auxiliaryPolicyGlobalEnabled = true,
   onAuxiliaryPolicyChange,
+  requireCodexIdentity = false,
+  onRequireCodexIdentityChange,
   onEnabledChange,
   onModeChange,
   onToggleSelect,
@@ -76,6 +78,9 @@ const HeaderProfileStrategySection = ({
   const selectedCount = selectedItems.length;
   const auxiliaryPolicyEffective =
     auxiliaryPolicyGlobalEnabled && auxiliaryPolicyEnabled;
+  const codexProfileSelected = (strategy?.selectedProfileIds || []).some((id) =>
+    /^codex-(cli|desktop)(@|$)/.test(String(id)),
+  );
   const auxiliarySwitchDisabled = !auxiliaryPolicyGlobalEnabled;
   const auxiliaryScopeText = auxiliaryPolicyGlobalEnabled
     ? t(
@@ -553,6 +558,39 @@ const HeaderProfileStrategySection = ({
             />
           </div>
         </div>
+        {codexProfileSelected ? (
+          <div
+            className='mt-2 pt-2 flex items-center justify-between gap-3 flex-wrap'
+            style={{ borderTop: '1px solid var(--semi-color-border)' }}
+          >
+            <div className='min-w-0 flex-1'>
+              <div className='flex items-center gap-1.5 flex-wrap min-w-0'>
+                <Text strong size='small'>
+                  {t('要求 Codex 身份校验')}
+                </Text>
+                <Tag
+                  color={requireCodexIdentity ? 'orange' : 'grey'}
+                  size='small'
+                >
+                  {requireCodexIdentity
+                    ? t('仅 Codex 客户端')
+                    : t('任意客户端')}
+                </Tag>
+              </div>
+              <Text type='tertiary' size='small' className='block mt-1'>
+                {t(
+                  '关闭时不限制接入使用的 agent；仅当上游要求 x-codex-* 身份头时开启',
+                )}
+              </Text>
+            </div>
+            <Switch
+              size='small'
+              checked={requireCodexIdentity}
+              onChange={(checked) => onRequireCodexIdentityChange?.(checked)}
+              aria-label={t('要求 Codex 身份校验')}
+            />
+          </div>
+        ) : null}
       </div>
 
       <Modal

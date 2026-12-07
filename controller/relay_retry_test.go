@@ -2302,7 +2302,9 @@ func TestShouldSkipNativeResponsesChannelWhenCodexDynamicHeadersAreMissing(t *te
 	}})
 }
 
-func TestShouldSkipNativeResponsesChannelWhenCodexDynamicHeadersAreAbsent(t *testing.T) {
+// A client that is not Codex sends no dynamic headers; by default the channel
+// still serves it so a unified header template never restricts the agent.
+func TestShouldNotSkipCodexChannelWhenDynamicHeadersAreAbsentByDefault(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(nil)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	info := &relaycommon.RelayInfo{
@@ -2320,6 +2322,37 @@ func TestShouldSkipNativeResponsesChannelWhenCodexDynamicHeadersAreAbsent(t *tes
 			Mode:               dto.HeaderProfileModeFixed,
 			SelectedProfileIDs: []string{"codex-cli@latest"},
 		},
+	})
+
+	skip, err := shouldSkipChannelForResponsesToChatCompatibility(ctx, info, channel)
+
+	require.NoError(t, err)
+	require.False(t, skip)
+	// LastError is a typed pointer; NoError would box a nil pointer as non-nil.
+	require.Nil(t, info.LastError)
+}
+
+// Upstreams that prove Codex identity can opt in to the strict sentinel.
+func TestShouldSkipCodexChannelWhenIdentityRequiredButMissing(t *testing.T) {
+	requireIdentity := true
+	ctx, _ := gin.CreateTestContext(nil)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	info := &relaycommon.RelayInfo{
+		RelayMode:       relayconstant.RelayModeResponses,
+		OriginModelName: "gpt-5.6",
+		Request: &dto.OpenAIResponsesRequest{
+			Model: "gpt-5.6",
+			Input: common.RawMessage(`[{"type":"message","role":"user","content":"continue"}]`),
+		},
+	}
+	channel := &model.Channel{Id: 151, Type: constant.ChannelTypeOpenAI}
+	channel.SetOtherSettings(dto.ChannelOtherSettings{
+		HeaderProfileStrategy: &dto.HeaderProfileStrategy{
+			Enabled:            true,
+			Mode:               dto.HeaderProfileModeFixed,
+			SelectedProfileIDs: []string{"codex-cli@latest"},
+		},
+		RequireCodexDynamicHeaderIdentity: &requireIdentity,
 	})
 
 	skip, err := shouldSkipChannelForResponsesToChatCompatibility(ctx, info, channel)

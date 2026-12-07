@@ -58,6 +58,9 @@ var CodexCliPassThroughHeaders = []string{
 	"X-Codex-Turn-State",
 	"X-Codex-Window-Id",
 	"X-Client-Request-Id",
+	// Forward every future x-codex-* dynamic header without another config
+	// change; exact names above keep the intent readable.
+	"X-Codex-*",
 }
 
 var CodexDesktopPassThroughHeaders = append([]string(nil), CodexCliPassThroughHeaders...)

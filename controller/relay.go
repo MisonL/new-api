@@ -1955,7 +1955,17 @@ func missingResponsesCodexDynamicHeaders(c *gin.Context, info *relaycommon.Relay
 			paramOverride = merged
 		}
 	}
-	return relaycommon.MissingCodexDynamicRequestHeaders(profileID, paramOverride, info.RequestHeaders)
+	missing := relaycommon.MissingCodexDynamicRequestHeaders(profileID, paramOverride, info.RequestHeaders)
+	if len(missing) == 0 &&
+		settings.RequireCodexDynamicHeaderIdentity != nil &&
+		*settings.RequireCodexDynamicHeaderIdentity &&
+		!relaycommon.HasCodexDynamicHeader(info.RequestHeaders) {
+		// Opt-in strict identity gate for upstreams that refuse clients which
+		// cannot prove Codex identity. The default policy lets any agent use a
+		// unified header template, so this sentinel is never implicit.
+		missing = []string{"x-codex-*"}
+	}
+	return missing
 }
 
 func skipUnsupportedResponsesNamespaceTools(c *gin.Context, info *relaycommon.RelayInfo, channel *model.Channel) bool {

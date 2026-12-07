@@ -315,6 +315,7 @@ const EditChannelModal = (props) => {
     upstream_model_update_ignored_models: '',
     request_body_limit_max_bytes: 0,
     auxiliary_request_header_policy_enabled: true,
+    require_codex_dynamic_header_identity: false,
   };
   const [batch, setBatch] = useState(false);
   const [multiToSingle, setMultiToSingle] = useState(false);
@@ -1600,6 +1601,8 @@ const EditChannelModal = (props) => {
               : 0;
           data.auxiliary_request_header_policy_enabled =
             parsedSettings.auxiliary_request_header_policy_enabled !== false;
+          data.require_codex_dynamic_header_identity =
+            parsedSettings.require_codex_dynamic_header_identity === true;
         } catch (error) {
           console.error('解析其他设置失败:', error);
           data.azure_responses_version = '';
@@ -2738,6 +2741,7 @@ const EditChannelModal = (props) => {
     delete localInputs.upstream_model_update_ignored_models;
     delete localInputs.request_body_limit_max_bytes;
     delete localInputs.auxiliary_request_header_policy_enabled;
+    delete localInputs.require_codex_dynamic_header_identity;
     if (legacyRouteFieldsReadOnly) {
       delete localInputs.priority;
       delete localInputs.weight;
@@ -3690,6 +3694,16 @@ const EditChannelModal = (props) => {
                           onAuxiliaryPolicyChange={(value) =>
                             handleChannelOtherSettingsChange(
                               'auxiliary_request_header_policy_enabled',
+                              value,
+                            )
+                          }
+                          requireCodexIdentity={
+                            inputs.require_codex_dynamic_header_identity ===
+                            true
+                          }
+                          onRequireCodexIdentityChange={(value) =>
+                            handleChannelOtherSettingsChange(
+                              'require_codex_dynamic_header_identity',
                               value,
                             )
                           }

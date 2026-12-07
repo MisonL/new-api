@@ -37,6 +37,7 @@ func TestCliHeaderPassthroughTemplateDefinitions(t *testing.T) {
 		"X-Codex-Turn-State",
 		"X-Codex-Window-Id",
 		"X-Client-Request-Id",
+		"X-Codex-*",
 	}, operation_setting.CodexCliPassThroughHeaders)
 	require.Equal(t, operation_setting.CodexCliPassThroughHeaders, operation_setting.CodexDesktopPassThroughHeaders)
 	require.Equal(t, []string{
