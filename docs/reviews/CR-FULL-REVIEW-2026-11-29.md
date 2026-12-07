@@ -1752,3 +1752,59 @@ grep 结果作为验收证据。
 - 迁移前提：`migration_ready=false` 时说明仍有渠道缺 V2 路由字段，
   启用 Scope 前必须执行 `/migration/apply`，否则这些渠道会被 V2
   选择器排除；模式条对未就绪状态给出红色提示。
+
+## 32. Codex 动态请求头 503、用户徽章主题与模式开关复查（2026-12-07）
+
+### 32.1 现象
+
+外部 Codex 客户端经网关请求 `/v1/responses` 返回 503：
+`responses Codex dynamic header passthrough unsupported: channel #171
+requires unconditional pass_headers for Codex dynamic request headers:
+x-codex-exclude, x-codex-exclude-stream-fields`。
+
+### 32.2 根因
+
+- 渠道 #171 启用了 `codex-cli` 请求头档案（固定客户端身份），其
+  `param_override` 里的 `pass_headers` 是 12-03 配置的 11 个动态头清单。
+- 新版 Codex 客户端在请求中增加了 `x-codex-exclude` 与
+  `x-codex-exclude-stream-fields`。守卫把任何 `x-codex-*` 都视为必须
+  原样透传的动态头；清单未覆盖 → 候选预检跳过该渠道，全部候选失败后
+  返回 503。
+- 绑定透传规则的原因：固定档案会用静态快照替换客户端身份头，而
+  会话/线程/turn metadata/窗口/字段排除这些值只能来自当前请求；不透传
+  会被静默丢弃，导致上游 Codex 身份校验失败、会话连续性/sticky 路由/
+  字段排除静默劣化。网关选择 fail-closed 并给出可行动错误，而不是
+  静默降级。早期版本没有该守卫和自动透传预设，请求在"上游不要求
+  这些头"时能工作，属于加固前的宽松行为。
+- 该语义有官方开关：渠道 settings 的
+  `allow_missing_codex_dynamic_request_headers=true` 可对不需要这些头
+  的上游关闭守卫（fail-open，仅跳过预检，运行期仍校验）。
+
+### 32.3 修复
+
+- 生产数据（先备份 `/tmp/codex_param_backup_20261207.json` 共 11 个
+  渠道）：向所有带 Codex 动态头 pass_headers 的渠道清单追加
+  `X-Codex-Exclude`、`X-Codex-Exclude-Stream-Fields`（string/array 两
+  种存储形态都兼容、去重）；渠道缓存 60 秒周期同步后生效，实测日志
+  11:07-11:09 连续 sync，无需重启。
+- 代码预设：`CodexCliPassThroughHeaders` 增加这两个头（Desktop 继承），
+  同步更新 `channel_affinity_template_test` 的钉住清单；此后新建渠道
+  套用「Codex CLI Dynamic Headers Passthrough」模板会包含新头。
+
+### 32.4 用户徽章主题
+
+右上角用户按钮写死 `!bg-zinc-800 hover:!bg-zinc-700`（浅色主题下也是
+深色药丸），改为 Semi 令牌 `var(--semi-color-fill-1/2)`，文字与箭头
+改用 `--semi-color-text-0/2`；实测浅色 `rgba(46,50,56,0.05)`、深色
+`rgba(255,255,255,0.16)`，两套主题均跟随。
+
+### 32.5 路由模式复查（补充 31 节）
+
+- 复查确认：V2 路由缓存无条件构建（混合模式安全）；分发与 relay 重试
+  两个入口都携带 gin 上下文，用户覆盖可生效。
+- 修复：工作台接收页面级路由配置 props，切换模式后无需刷新即更新
+  可编辑性与模式标签；模式条压缩为无边框工具条（减少占位）；迁移
+  未就绪时切到 Scope 的确认弹窗追加"这些渠道将不可路由"提示（JSX
+  换行）；仅保存覆盖时不再把默认模式从"跟随环境变量"钉死为显式值。
+- 设置跨重启验证：写入 mixed 配置 → 重启隔离后端 → 配置保留；随后
+  恢复为空（跟随环境变量）。
