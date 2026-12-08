@@ -2354,7 +2354,8 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 	if c.Request != nil && c.Request.Context().Err() != nil {
 		return false
 	}
-	if relaycommon.IsResponsesOpaqueEncryptedReplay(c) {
+	opaqueEncryptedReplay := relaycommon.IsResponsesOpaqueEncryptedReplay(c)
+	if opaqueEncryptedReplay && !isOpaqueEncryptedReplayRetryableTransportFailure(openaiErr) {
 		relaycommon.MarkResponsesEncryptedReasoningReplayRetrySuppressed(c)
 		return false
 	}
@@ -2395,6 +2396,9 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 		!service.ShouldRetryAfterChannelHealthAuthenticationFailure(openaiErr) {
 		return false
 	}
+	if opaqueEncryptedReplay {
+		return shouldRetryOpaqueEncryptedReplayAfterTransportFailure(c, openaiErr, retryTimes)
+	}
 	if types.IsChannelError(openaiErr) {
 		return true
 	}
@@ -2424,6 +2428,46 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 		return true
 	}
 	return operation_setting.ShouldRetryByStatusCode(code)
+}
+
+// isOpaqueEncryptedReplayRetryableTransportFailure is the closed allow-list for
+// cross-channel retries of opaque encrypted reasoning replay requests. Only
+// failures that prove the payload never completed at an upstream may retry:
+// the sealed reasoning state was not consumed, so another channel may serve it.
+// Content rejections (4xx), rate limits (429) and locally generated sentinels
+// stay suppressed.
+func isOpaqueEncryptedReplayRetryableTransportFailure(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	if types.IsUpstreamTransportInterruptedError(err) {
+		return true
+	}
+	switch err.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 524:
+		return true
+	}
+	return false
+}
+
+// shouldRetryOpaqueEncryptedReplayAfterTransportFailure runs after the shared
+// request-scoped safety guards (unsafe body read, settled usage, written SSE
+// headers, deterministic errors, affinity) already had their say. It only
+// re-applies the retry budget and the explicit channel pin, and never consults
+// the generic status-code retry ranges.
+func shouldRetryOpaqueEncryptedReplayAfterTransportFailure(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
+	if !isOpaqueEncryptedReplayRetryableTransportFailure(openaiErr) {
+		return false
+	}
+	if retryTimes <= 0 {
+		return false
+	}
+	if c != nil {
+		if _, ok := c.Get("specific_channel_id"); ok {
+			return false
+		}
+	}
+	return true
 }
 
 // Read failures must be classified at the relay boundary before a channel can
