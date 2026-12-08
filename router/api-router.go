@@ -297,6 +297,8 @@ func SetApiRouter(router *gin.Engine) {
 			channelRoute.PUT("/tag-policy", controller.UpsertTagHeaderPolicy)
 			channelRoute.DELETE("/tag-policy", controller.DeleteTagHeaderPolicy)
 			channelRoute.GET("/:id", controller.GetChannel)
+			channelRoute.GET("/:id/capability", controller.GetChannelCapability)
+			channelRoute.DELETE("/:id/capability/observation", controller.ClearChannelEncryptedReplayObservation)
 			channelRoute.DELETE("/:id", controller.DeleteChannel)
 			channelRoute.POST("/batch", controller.DeleteChannelBatch)
 			channelRoute.POST("/fix", controller.FixChannelsAbilities)

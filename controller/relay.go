@@ -331,6 +331,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 					recordResponsesStreamOptionsIncludeUsageCapabilityObservation(c, relayInfo)
 					recordResponsesToolCapabilityObservation(c, relayInfo)
 				}
+				recordResponsesEncryptedReplayAcceptedObservation(c, relayInfo)
 				relayInfo.LastError = nil
 				return
 			}
@@ -344,6 +345,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				recordResponsesCapabilityObservation(c, relayInfo, newAPIError)
 				recordChannelRequestBodyLimit(c, relayInfo, newAPIError)
 			}
+			recordResponsesEncryptedReplayObservation(c, relayInfo, newAPIError)
 
 			if !opaqueResponsesReplay && shouldFallbackResponsesCompactNativeContext(c, relayInfo, newAPIError) {
 				fallbackSnapshot := snapshotResponsesCompactFallbackContext(c)
@@ -2060,6 +2062,7 @@ func recordResponsesRoutingChannelSkip(c *gin.Context, channel *model.Channel, r
 		ChannelID: channel.Id,
 		Reason:    reason,
 	})
+	service.RecordResponsesRoutingChannelSkip(channel.Id, reason)
 	recordResponsesRoutingPreflightSkip(c, dto.ResponsesRoutingChannelSkip{
 		ChannelID: channel.Id,
 		Reason:    reason,
