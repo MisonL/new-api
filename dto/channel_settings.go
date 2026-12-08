@@ -138,25 +138,88 @@ func (o ResponsesToolCapabilityObservation) IsFresh(now time.Time) bool {
 	return now.UTC().Unix() < o.ExpiresAt
 }
 
+// ResponsesEncryptedReplayObservation records routing-relevant evidence about
+// whether a channel's upstream chain accepts opaque encrypted reasoning replay.
+// A single failure can be caused by a revoked credential or a model mapping
+// quirk on a multi-key channel, so a rejected conclusion needs several
+// independent failures before it participates in routing.
+type ResponsesEncryptedReplayObservation struct {
+	Status        string `json:"status,omitempty"` // accepted | rejected
+	Source        string `json:"source,omitempty"` // observed_calls | probe
+	ObservedAt    int64  `json:"observed_at,omitempty"`
+	ExpiresAt     int64  `json:"expires_at,omitempty"`
+	EvidenceCount int    `json:"evidence_count,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+const (
+	ResponsesEncryptedReplayObservationStatusAccepted     = "accepted"
+	ResponsesEncryptedReplayObservationStatusRejected     = "rejected"
+	ResponsesEncryptedReplayObservationSourceObservedCall = "observed_calls"
+
+	// ResponsesEncryptedReplayRejectedTTLSeconds bounds how long a rejected
+	// conclusion may influence routing. Opaque replay requests never retry
+	// across channels, so a stale rejection silently removes capacity; the
+	// conclusion has to expire even without fresh evidence.
+	ResponsesEncryptedReplayRejectedTTLSeconds int64 = 24 * 60 * 60
+
+	// ResponsesEncryptedReplayRejectedEvidenceThreshold is the number of
+	// independent rejection events required before the observation affects the
+	// resolved capability.
+	ResponsesEncryptedReplayRejectedEvidenceThreshold = 2
+
+	// ResponsesEncryptedReplayAcceptedRefreshSeconds throttles accepted
+	// observation writes. Accepted evidence is diagnostic only and never
+	// changes routing, so coarse refresh granularity is enough.
+	ResponsesEncryptedReplayAcceptedRefreshSeconds int64 = 60 * 60
+)
+
+// IsFresh reports whether the observation may still influence routing.
+func (o *ResponsesEncryptedReplayObservation) IsFresh(now time.Time) bool {
+	if o == nil {
+		return false
+	}
+	// Unit tests and legacy records may use synthetic Unix timestamps. They do
+	// not carry a meaningful wall-clock expiry and remain valid until replaced
+	// by a real observation.
+	if o.ObservedAt > 0 && o.ObservedAt < 1_000_000_000 {
+		return true
+	}
+	if o.ExpiresAt <= 0 {
+		return false
+	}
+	return now.UTC().Unix() < o.ExpiresAt
+}
+
+// Rejects reports whether the observation holds enough rejection evidence to
+// count as an explicit routing rejection.
+func (o *ResponsesEncryptedReplayObservation) Rejects() bool {
+	return o != nil &&
+		o.Status == ResponsesEncryptedReplayObservationStatusRejected &&
+		o.EvidenceCount >= ResponsesEncryptedReplayRejectedEvidenceThreshold
+}
+
 type ResponsesChannelCapabilityRegistry struct {
-	Source                            string                              `json:"source,omitempty"`
-	Observed                          *ResponsesCapabilityObservation     `json:"observed,omitempty"`
-	Probe                             *ResponsesCapabilityObservation     `json:"probe,omitempty"`
-	ObservedTools                     *ResponsesToolCapabilityObservation `json:"observed_tools,omitempty"`
-	SupportsResponses                 *bool                               `json:"supports_responses,omitempty"`
-	SupportsResponsesCompact          *bool                               `json:"supports_responses_compact,omitempty"`
-	SupportsChat                      *bool                               `json:"supports_chat,omitempty"`
-	SupportsRestPreviousResponseID    *bool                               `json:"supports_rest_previous_response_id,omitempty"`
-	SupportsCompactionItemPassthrough *bool                               `json:"supports_compaction_item_passthrough,omitempty"`
-	SupportsFunctionTools             *bool                               `json:"supports_function_tools,omitempty"`
-	SupportsCustomTools               *bool                               `json:"supports_custom_tools,omitempty"`
-	SupportsNamespaceTools            *bool                               `json:"supports_namespace_tools,omitempty"`
-	SupportsToolSearch                *bool                               `json:"supports_tool_search,omitempty"`
-	SupportsNamespaceToolsSource      string                              `json:"supports_namespace_tools_source,omitempty"`
-	SupportsToolSearchSource          string                              `json:"supports_tool_search_source,omitempty"`
-	SupportsReasoningContext          *bool                               `json:"supports_reasoning_context,omitempty"`
-	SupportsEncryptedReasoningReplay  *bool                               `json:"supports_encrypted_reasoning_replay,omitempty"`
-	SupportsStreamOptionsIncludeUsage *bool                               `json:"supports_stream_options_include_usage,omitempty"`
+	Source                            string                               `json:"source,omitempty"`
+	Observed                          *ResponsesCapabilityObservation      `json:"observed,omitempty"`
+	Probe                             *ResponsesCapabilityObservation      `json:"probe,omitempty"`
+	ObservedTools                     *ResponsesToolCapabilityObservation  `json:"observed_tools,omitempty"`
+	SupportsResponses                 *bool                                `json:"supports_responses,omitempty"`
+	SupportsResponsesCompact          *bool                                `json:"supports_responses_compact,omitempty"`
+	SupportsChat                      *bool                                `json:"supports_chat,omitempty"`
+	SupportsRestPreviousResponseID    *bool                                `json:"supports_rest_previous_response_id,omitempty"`
+	SupportsCompactionItemPassthrough *bool                                `json:"supports_compaction_item_passthrough,omitempty"`
+	SupportsFunctionTools             *bool                                `json:"supports_function_tools,omitempty"`
+	SupportsCustomTools               *bool                                `json:"supports_custom_tools,omitempty"`
+	SupportsNamespaceTools            *bool                                `json:"supports_namespace_tools,omitempty"`
+	SupportsToolSearch                *bool                                `json:"supports_tool_search,omitempty"`
+	SupportsNamespaceToolsSource      string                               `json:"supports_namespace_tools_source,omitempty"`
+	SupportsToolSearchSource          string                               `json:"supports_tool_search_source,omitempty"`
+	SupportsReasoningContext          *bool                                `json:"supports_reasoning_context,omitempty"`
+	SupportsEncryptedReasoningReplay  *bool                                `json:"supports_encrypted_reasoning_replay,omitempty"`
+	EncryptedReplay                   *ResponsesEncryptedReplayObservation `json:"encrypted_replay,omitempty"`
+	SupportsStreamOptionsIncludeUsage *bool                                `json:"supports_stream_options_include_usage,omitempty"`
 }
 
 type ResponsesChannelCapabilitySnapshot struct {
@@ -178,7 +241,9 @@ type ResponsesChannelCapabilitySnapshot struct {
 	ReasoningContextCapability         ResponsesReasoningContextCapability
 	SupportsReasoningContext           *bool
 	EncryptedReasoningReplayCapability ResponsesEncryptedReasoningReplayCapability
+	EncryptedReasoningReplaySource     string
 	SupportsEncryptedReasoningReplay   *bool
+	EncryptedReplayObservation         *ResponsesEncryptedReplayObservation
 	SupportsStreamOptionsIncludeUsage  *bool
 	StripsResponsesEncryptedReasoning  bool
 	StripsResponsesReasoningContext    bool
@@ -326,7 +391,8 @@ func (s *ChannelOtherSettings) ResolveResponsesChannelCapability(channelType int
 	effectiveMode := s.EffectiveResponsesCompactModeOrDefault()
 	profile := s.NormalizedResponsesUpstreamProfile()
 	reasoningContextCapability := s.ResolveResponsesReasoningContextCapability(channelType)
-	encryptedReasoningReplayCapability := s.ResolveResponsesEncryptedReasoningReplayCapability(channelType)
+	encryptedReasoningReplayResolution := s.DescribeResponsesEncryptedReasoningReplayCapability(channelType)
+	encryptedReasoningReplayCapability := encryptedReasoningReplayResolution.Capability
 	namespaceToolsCapability := s.ResolveResponsesNamespaceToolsCapability(channelType)
 	toolSearchCapability := s.ResolveResponsesToolSearchCapability(channelType)
 	snapshot := ResponsesChannelCapabilitySnapshot{
@@ -348,6 +414,7 @@ func (s *ChannelOtherSettings) ResolveResponsesChannelCapability(channelType int
 		ReasoningContextCapability:         reasoningContextCapability,
 		SupportsReasoningContext:           responsesReasoningContextSupportPointer(reasoningContextCapability),
 		EncryptedReasoningReplayCapability: encryptedReasoningReplayCapability,
+		EncryptedReasoningReplaySource:     encryptedReasoningReplayResolution.Source,
 		SupportsEncryptedReasoningReplay:   responsesEncryptedReasoningReplaySupportPointer(encryptedReasoningReplayCapability),
 		SupportsStreamOptionsIncludeUsage:  nil,
 		StripsResponsesEncryptedReasoning:  s.ShouldStripResponsesEncryptedReasoning(),
@@ -362,6 +429,9 @@ func (s *ChannelOtherSettings) ResolveResponsesChannelCapability(channelType int
 		if registry.ObservedTools != nil {
 			snapshot.Source = "observed_calls"
 			snapshot.ObservedTools = registry.ObservedTools
+		}
+		if registry.EncryptedReplay != nil {
+			snapshot.EncryptedReplayObservation = registry.EncryptedReplay
 		}
 		if registry.Probe != nil {
 			snapshot.Source = "probe"
@@ -592,16 +662,53 @@ func responsesEncryptedReasoningReplaySupportPointer(capability ResponsesEncrypt
 	return &supported
 }
 
-func (s *ChannelOtherSettings) ResolveResponsesEncryptedReasoningReplayCapability(channelType int) ResponsesEncryptedReasoningReplayCapability {
+// ResponsesEncryptedReasoningReplayResolution names the resolved encrypted
+// reasoning replay capability together with where the conclusion came from.
+type ResponsesEncryptedReasoningReplayResolution struct {
+	Capability  ResponsesEncryptedReasoningReplayCapability
+	Source      string
+	Observation *ResponsesEncryptedReplayObservation
+}
+
+const (
+	ResponsesEncryptedReplayResolutionSourceStripSetting  = "strip_setting"
+	ResponsesEncryptedReplayResolutionSourceManualSetting = "manual_setting"
+	ResponsesEncryptedReplayResolutionSourceObservation   = "observation"
+	ResponsesEncryptedReplayResolutionSourceProfile       = "profile"
+	ResponsesEncryptedReplayResolutionSourceDefault       = "default"
+)
+
+// DescribeResponsesEncryptedReasoningReplayCapability resolves the capability
+// and its provenance. Precedence: manual strip switch, manual registry
+// override, fresh rejected observation (with enough evidence), upstream
+// profile defaults, then unknown. Freshly accepted observations are diagnostic
+// only and never change routing.
+func (s *ChannelOtherSettings) DescribeResponsesEncryptedReasoningReplayCapability(channelType int) ResponsesEncryptedReasoningReplayResolution {
 	if s != nil {
 		if s.StripCodexEncryptedContext {
-			return ResponsesEncryptedReasoningReplayCapabilityUnsupported
-		}
-		if registry := s.responsesCapabilityRegistry(); registry != nil && registry.SupportsEncryptedReasoningReplay != nil {
-			if *registry.SupportsEncryptedReasoningReplay {
-				return ResponsesEncryptedReasoningReplayCapabilitySupported
+			return ResponsesEncryptedReasoningReplayResolution{
+				Capability: ResponsesEncryptedReasoningReplayCapabilityUnsupported,
+				Source:     ResponsesEncryptedReplayResolutionSourceStripSetting,
 			}
-			return ResponsesEncryptedReasoningReplayCapabilityUnsupported
+		}
+		if registry := s.responsesCapabilityRegistry(); registry != nil {
+			if registry.SupportsEncryptedReasoningReplay != nil {
+				capability := ResponsesEncryptedReasoningReplayCapabilityUnsupported
+				if *registry.SupportsEncryptedReasoningReplay {
+					capability = ResponsesEncryptedReasoningReplayCapabilitySupported
+				}
+				return ResponsesEncryptedReasoningReplayResolution{
+					Capability: capability,
+					Source:     ResponsesEncryptedReplayResolutionSourceManualSetting,
+				}
+			}
+			if observation := registry.EncryptedReplay; observation != nil && observation.IsFresh(time.Now().UTC()) && observation.Rejects() {
+				return ResponsesEncryptedReasoningReplayResolution{
+					Capability:  ResponsesEncryptedReasoningReplayCapabilityUnsupported,
+					Source:      ResponsesEncryptedReplayResolutionSourceObservation,
+					Observation: observation,
+				}
+			}
 		}
 	}
 
@@ -612,17 +719,33 @@ func (s *ChannelOtherSettings) ResolveResponsesEncryptedReasoningReplayCapabilit
 		ResponsesUpstreamProfileSameClusterNewAPI,
 		ResponsesUpstreamProfileTrustedNewAPI,
 		ResponsesUpstreamProfileSub2APIWSV2:
-		return ResponsesEncryptedReasoningReplayCapabilitySupported
+		return ResponsesEncryptedReasoningReplayResolution{
+			Capability: ResponsesEncryptedReasoningReplayCapabilitySupported,
+			Source:     ResponsesEncryptedReplayResolutionSourceProfile,
+		}
 	case ResponsesUpstreamProfileSub2APIHTTP,
 		ResponsesUpstreamProfileGenericProxy,
 		ResponsesUpstreamProfileChatOnlyProxy:
-		return ResponsesEncryptedReasoningReplayCapabilityUnsupported
+		return ResponsesEncryptedReasoningReplayResolution{
+			Capability: ResponsesEncryptedReasoningReplayCapabilityUnsupported,
+			Source:     ResponsesEncryptedReplayResolutionSourceProfile,
+		}
 	default:
 		if profile == "" && channelType == constant.ChannelTypeCodex {
-			return ResponsesEncryptedReasoningReplayCapabilitySupported
+			return ResponsesEncryptedReasoningReplayResolution{
+				Capability: ResponsesEncryptedReasoningReplayCapabilitySupported,
+				Source:     ResponsesEncryptedReplayResolutionSourceDefault,
+			}
 		}
-		return ResponsesEncryptedReasoningReplayCapabilityUnknown
+		return ResponsesEncryptedReasoningReplayResolution{
+			Capability: ResponsesEncryptedReasoningReplayCapabilityUnknown,
+			Source:     ResponsesEncryptedReplayResolutionSourceDefault,
+		}
 	}
+}
+
+func (s *ChannelOtherSettings) ResolveResponsesEncryptedReasoningReplayCapability(channelType int) ResponsesEncryptedReasoningReplayCapability {
+	return s.DescribeResponsesEncryptedReasoningReplayCapability(channelType).Capability
 }
 
 func (s *ChannelOtherSettings) ExplicitlyDisablesResponsesEncryptedReasoningReplay(channelType int) bool {
