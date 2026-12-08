@@ -9,27 +9,27 @@
     },
     "fr": {
       "file": "fr.json",
-      "missingCount": 0,
+      "missingCount": 14,
       "extrasCount": 0,
-      "untranslatedCount": 0
+      "untranslatedCount": 11
     },
     "ja": {
       "file": "ja.json",
-      "missingCount": 0,
+      "missingCount": 14,
       "extrasCount": 0,
-      "untranslatedCount": 0
+      "untranslatedCount": 23
     },
     "ru": {
       "file": "ru.json",
-      "missingCount": 0,
+      "missingCount": 14,
       "extrasCount": 0,
-      "untranslatedCount": 0
+      "untranslatedCount": 23
     },
     "vi": {
       "file": "vi.json",
-      "missingCount": 0,
+      "missingCount": 14,
       "extrasCount": 0,
-      "untranslatedCount": 0
+      "untranslatedCount": 11
     },
     "zh": {
       "file": "zh.json",

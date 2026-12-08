@@ -1,12 +1,12 @@
 {
   "translation": {
     "360": "360",
+    "1000": "1000",
+    "10000": "10000",
     "No content to copy": "No content to copy",
     "Please wait for the current generation to complete": "Please wait for the current generation to complete",
     "Failed to create {{count}} API Key(s)": "Failed to create {{count}} API Key(s)",
-    "1000": "1000",
     "Send reset email": "Send reset email",
-    "10000": "10000",
     "Failed to load channels": "Failed to load channels",
     "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?": "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?",
     "Failed to load data": "Failed to load data",
@@ -4983,6 +4983,20 @@
     "User disabled successfully": "Пользователь успешно отключён",
     "User promoted to admin successfully": "Пользователь успешно повышен до администратора",
     "User demoted to regular user successfully": "Пользователь успешно понижен до обычного пользователя",
-    "User deleted successfully": "Пользователь успешно удалён"
+    "User deleted successfully": "Пользователь успешно удалён",
+    "Encrypted reasoning replay capability": "Encrypted reasoning replay capability",
+    "Manual strip switch": "Manual strip switch",
+    "Manual capability setting": "Manual capability setting",
+    "Observed call evidence": "Observed call evidence",
+    "Channel type default": "Channel type default",
+    "Observation": "Observation",
+    "Evidence": "Evidence",
+    "No routing skips recorded in the last 24 hours": "No routing skips recorded in the last 24 hours",
+    "Routing skips in the last 24 hours (this instance)": "Routing skips in the last 24 hours (this instance)",
+    "Clear observation": "Clear observation",
+    "Encrypted reasoning replay observation cleared": "Encrypted reasoning replay observation cleared",
+    "Evidence is below the threshold or overridden by a manual setting": "Evidence is below the threshold or overridden by a manual setting",
+    "Accepted observations are diagnostic only and never change routing": "Accepted observations are diagnostic only and never change routing",
+    "Exclude encrypted reasoning replay requests from this channel": "Exclude encrypted reasoning replay requests from this channel"
   }
 }

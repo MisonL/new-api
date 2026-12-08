@@ -1,12 +1,12 @@
 {
   "translation": {
     "360": "360",
+    "1000": "1000",
+    "10000": "10000",
     "No content to copy": "没有可复制的内容",
     "Please wait for the current generation to complete": "请等待当前生成完成",
     "Failed to create {{count}} API Key(s)": "有 {{count}} 个 API 密钥创建失败",
-    "1000": "1000",
     "Send reset email": "发送重置邮件",
-    "10000": "10000",
     "Failed to load channels": "加载渠道失败",
     "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?": "将把标签 \"{{tag}}\" 下全部 {{count}} 个渠道的权重更新为 {{value}}。是否继续？",
     "Failed to load data": "加载失败",
@@ -4983,6 +4983,20 @@
     "User disabled successfully": "用户禁用成功",
     "User promoted to admin successfully": "已成功将用户提升为管理员",
     "User demoted to regular user successfully": "已成功将用户降级为普通用户",
-    "User deleted successfully": "用户删除成功"
+    "User deleted successfully": "用户删除成功",
+    "Encrypted reasoning replay capability": "加密推理回放能力",
+    "Manual strip switch": "手动剥离开关",
+    "Manual capability setting": "手动能力设置",
+    "Observed call evidence": "实际调用观测证据",
+    "Channel type default": "渠道类型默认值",
+    "Observation": "观测",
+    "Evidence": "证据",
+    "No routing skips recorded in the last 24 hours": "最近 24 小时没有路由跳过记录",
+    "Routing skips in the last 24 hours (this instance)": "最近 24 小时路由跳过次数（本实例）",
+    "Clear observation": "清除观测",
+    "Encrypted reasoning replay observation cleared": "已清除加密推理回放观测",
+    "Evidence is below the threshold or overridden by a manual setting": "证据未达阈值，或已被手动设置覆盖",
+    "Accepted observations are diagnostic only and never change routing": "成功观测仅作诊断，不改变路由",
+    "Exclude encrypted reasoning replay requests from this channel": "拒绝本渠道接收加密推理回放请求"
   }
 }

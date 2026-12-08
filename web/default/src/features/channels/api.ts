@@ -8,6 +8,7 @@ import type {
   BatchSetTagParams,
   Channel,
   ChannelBalanceResponse,
+  ChannelCapabilityResponse,
   ChannelTestResponse,
   ChannelRouteScope,
   ChannelRouteScopeDetailResponse,
@@ -123,6 +124,29 @@ export async function searchChannels(
  */
 export async function getChannel(id: number): Promise<GetChannelResponse> {
   const res = await api.get(`/api/channel/${id}`)
+  return res.data
+}
+
+/**
+ * Get resolved encrypted reasoning replay capability and 24h skip counters
+ */
+export async function getChannelCapability(
+  id: number
+): Promise<ChannelCapabilityResponse> {
+  const res = await api.get(`/api/channel/${id}/capability`)
+  return res.data
+}
+
+/**
+ * Clear observed encrypted reasoning replay evidence for a channel
+ */
+export async function clearChannelEncryptedReplayObservation(
+  id: number
+): Promise<ChannelCapabilityResponse> {
+  const res = await api.delete(
+    `/api/channel/${id}/capability/observation`,
+    channelActionConfig()
+  )
   return res.data
 }
 

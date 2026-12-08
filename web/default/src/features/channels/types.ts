@@ -275,6 +275,47 @@ export interface ResponsesCapabilityObservation {
   reason?: string
 }
 
+export interface ResponsesEncryptedReplayObservation {
+  status?: 'accepted' | 'rejected' | string
+  source?: string
+  observed_at?: number
+  expires_at?: number
+  evidence_count?: number
+  model?: string
+  reason?: string
+}
+
+export interface ChannelEncryptedReasoningReplayCapability {
+  capability: 'supported' | 'unsupported' | 'unknown' | string
+  source: string
+  strip_codex_encrypted_context?: boolean
+  upstream_profile?: string
+  manual_setting?: boolean
+  observation?: ResponsesEncryptedReplayObservation
+  observation_effective?: boolean
+}
+
+export interface ChannelSkipCount {
+  reason: string
+  count: number
+}
+
+export interface ChannelCapabilityData {
+  channel_id: number
+  channel_name?: string
+  channel_type?: number
+  status?: number
+  encrypted_reasoning_replay: ChannelEncryptedReasoningReplayCapability
+  skip_counts_24h?: ChannelSkipCount[]
+  skip_counts_source?: string
+}
+
+export interface ChannelCapabilityResponse {
+  success: boolean
+  message?: string
+  data?: ChannelCapabilityData
+}
+
 export interface ChannelTestErrorDiagnosis {
   category?: string
   summary?: string

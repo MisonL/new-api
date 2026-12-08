@@ -505,7 +505,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.allow_service_tier
   }
 
-  if (formData.type === 1 || formData.type === 3) {
+  if (formData.type === 1 || formData.type === 3 || formData.type === 57) {
     settingsObj.strip_codex_encrypted_context =
       formData.strip_codex_encrypted_context === true
   } else if ('strip_codex_encrypted_context' in settingsObj) {

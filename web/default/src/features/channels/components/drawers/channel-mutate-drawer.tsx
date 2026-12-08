@@ -180,6 +180,7 @@ import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dial
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import { HeaderProfileStrategyEditor } from '../header-profile-strategy-editor'
 import { ModelMappingEditor } from '../model-mapping-editor'
+import { ChannelCapabilityPanel } from './channel-capability-panel'
 
 type ChannelMutateDrawerProps = {
   open: boolean
@@ -3457,7 +3458,9 @@ export function ChannelMutateDrawer({
                               />
                             )}
 
-                            {(currentType === 1 || currentType === 3) && (
+                            {(currentType === 1 ||
+                              currentType === 3 ||
+                              currentType === 57) && (
                               <>
                                 <FormField
                                   control={form.control}
@@ -3470,7 +3473,7 @@ export function ChannelMutateDrawer({
                                         </FormLabel>
                                         <FormDescription>
                                           {t(
-                                            'Remove encrypted reasoning context before forwarding Responses requests'
+                                            'Exclude encrypted reasoning replay requests from this channel'
                                           )}
                                         </FormDescription>
                                       </div>
@@ -3482,6 +3485,11 @@ export function ChannelMutateDrawer({
                                       </FormControl>
                                     </FormItem>
                                   )}
+                                />
+
+                                <ChannelCapabilityPanel
+                                  channelId={channelId}
+                                  enabled={isEditing && open}
                                 />
 
                                 {currentType === 1 && (
