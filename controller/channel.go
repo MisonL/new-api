@@ -1435,6 +1435,7 @@ func UpdateChannel(c *gin.Context) {
 		channel.ChannelInfo.MultiKeyMode = constant.MultiKeyMode(*channel.MultiKeyMode)
 	}
 	resetResponsesCompactAutoFallbackOnModeChange(&channel.Channel, originChannel, responsesCompactAutoFallbackExplicitlySet)
+	preserveResponsesCapabilityRegistryOnUpdate(&channel.Channel, originChannel)
 
 	// 处理多key模式下的密钥追加/覆盖逻辑
 	if channel.KeyMode != nil && channel.ChannelInfo.IsMultiKey {
@@ -1659,6 +1660,26 @@ func UpdateChannelPinOrders(c *gin.Context) {
 		"message": "",
 		"data":    len(updates),
 	})
+}
+
+// preserveResponsesCapabilityRegistryOnUpdate keeps auto-observed capability
+// evidence when an update payload omits the registry entirely. Payloads that
+// carry an explicit registry (the web forms echo the full settings JSON) always
+// win, so an operator can still clear observations deliberately.
+func preserveResponsesCapabilityRegistryOnUpdate(channel *model.Channel, originChannel *model.Channel) {
+	if channel == nil || originChannel == nil {
+		return
+	}
+	originSettings := originChannel.GetOtherSettings()
+	if originSettings.ResponsesCapabilityRegistry == nil {
+		return
+	}
+	nextSettings := channel.GetOtherSettings()
+	if nextSettings.ResponsesCapabilityRegistry != nil {
+		return
+	}
+	nextSettings.ResponsesCapabilityRegistry = originSettings.ResponsesCapabilityRegistry
+	channel.SetOtherSettings(nextSettings)
 }
 
 func resetResponsesCompactAutoFallbackOnModeChange(channel *model.Channel, originChannel *model.Channel, fallbackMetadataExplicitlySet bool) {
