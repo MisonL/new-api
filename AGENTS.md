@@ -211,6 +211,7 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
 - 重要验证和阶段性事实优先放到 `docs/reviews/CR-*.md`。
 - 当前高价值索引：
   - `docs/reviews/CR-FULL-REVIEW-2026-11-29.md`（含 §24-§25 生产升级、热修复、看板与日志保留策略落地）
+  - `docs/reviews/CR-ENCRYPTED-REPLAY-CAPABILITY-OBSERVATION-RETRY-2026-12-08.md`（加密推理回放能力观测、诊断接口与传输级重试白名单）
   - `docs/reviews/CR-AUDIT-FIXES-PACK-2026-10-27.md`
   - `docs/reviews/CR-UPSTREAM-FIXES-PACK-2026-10-24.md`
   - `docs/reviews/CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md`
