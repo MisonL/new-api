@@ -30,6 +30,17 @@
 3. classic 新增"单次请求最大提示词令牌数"输入（max_prompt_tokens），与 web/default 同步。
 4. i18n：classic 七个语言文件补齐 10 条新词条；同时修复 web/default 上一提交中 fr/ja/ru/vi 的 14+3 条英文回退（i18n:complete 门禁实测报红），补齐后两前端门禁全绿。
 
+## 优化补充（同日复审后）
+
+复审与隔离环境实测后追加四项小改动，均在后端：
+
+- 路由跳过计数接入统一通道：`logChannelPromptTokenLimitSkip` 现在调用 `recordResponsesRoutingChannelSkip`（reason `max_prompt_tokens_exceeded`），渠道能力面板的"最近 24 小时路由跳过次数"可以直接看到上限拦截量；同一请求内对同一渠道只记一次。
+- 终态错误保留真实原因：全渠道因大小被跳过时，400 消息追加脱敏后的"上一错误"，避免大小跳过与上游失败混合时掩盖真实失败原因（`promptTokenLimitExhaustedError`）。
+- 判定快路径：`channelPromptTokenLimitExceeded` 先检查原始 settings 字符串是否包含 `max_prompt_tokens`，绝大多数未配置该字段的渠道不再做 JSON 反序列化。
+- 文档：`MaxPromptTokens` 字段注释写明对全局 `CountToken` 开关的依赖，以及 realtime/音频转写路径估算为 0（fail-open）的边界。
+
+新增测试：跳过计数去重与 reason 断言、终态错误含/不含上一错误两条用例。
+
 ## 验证
 
 全部命令在本轮（2026-12-09）执行并读取输出：
