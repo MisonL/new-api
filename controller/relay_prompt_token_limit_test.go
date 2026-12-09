@@ -1,13 +1,17 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,4 +61,39 @@ func TestPinnedChannelPromptTokenLimitError(t *testing.T) {
 	require.Contains(t, err.Error(), "100")
 	require.Contains(t, err.Error(), "250")
 	require.True(t, types.IsSkipRetryError(err))
+}
+
+func TestLogChannelPromptTokenLimitSkipRecordsRoutingSkipOncePerRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	channel := &model.Channel{Id: 990002, Name: "prompt-limit-skip-probe"}
+	channel.SetOtherSettings(dto.ChannelOtherSettings{MaxPromptTokens: 100})
+
+	logChannelPromptTokenLimitSkip(ctx, channel, 100, 250)
+	counts := service.SnapshotResponsesChannelSkipCounts(990002)
+	require.Len(t, counts, 1)
+	require.Equal(t, "max_prompt_tokens_exceeded", counts[0].Reason)
+	require.EqualValues(t, 1, counts[0].Count)
+
+	// A retry re-evaluating the same channel within the same request must not
+	// double count the skip in the routing trace and 24h counters.
+	logChannelPromptTokenLimitSkip(ctx, channel, 100, 250)
+	counts = service.SnapshotResponsesChannelSkipCounts(990002)
+	require.Len(t, counts, 1)
+	require.EqualValues(t, 1, counts[0].Count)
+}
+
+func TestPromptTokenLimitExhaustedError(t *testing.T) {
+	err := promptTokenLimitExhaustedError("default", "mock-model", 2, nil)
+	require.Equal(t, http.StatusBadRequest, err.StatusCode)
+	require.True(t, types.IsSkipRetryError(err))
+	require.Contains(t, err.Error(), "2 个渠道因最大提示词令牌限制被跳过")
+	require.NotContains(t, err.Error(), "上一错误")
+
+	last := types.NewErrorWithStatusCode(errors.New("upstream boom"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+	err = promptTokenLimitExhaustedError("default", "mock-model", 3, last)
+	require.Equal(t, http.StatusBadRequest, err.StatusCode)
+	require.Contains(t, err.Error(), "3 个渠道因最大提示词令牌限制被跳过")
+	require.Contains(t, err.Error(), "上一错误")
+	require.Contains(t, err.Error(), "upstream boom")
 }

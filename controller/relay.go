@@ -1076,6 +1076,9 @@ func channelPromptTokenLimitExceeded(info *relaycommon.RelayInfo, channel *model
 	if info == nil || channel == nil {
 		return 0, false
 	}
+	if !strings.Contains(channel.OtherSettings, "max_prompt_tokens") {
+		return 0, false
+	}
 	settings := channel.GetOtherSettings()
 	limit := settings.GetMaxPromptTokens()
 	if limit <= 0 {
@@ -1100,10 +1103,27 @@ func pinnedChannelPromptTokenLimitError(channel *model.Channel, limit, estimated
 	)
 }
 
+// promptTokenLimitExhaustedError names the size-cap reason when every candidate
+// was skipped, while preserving the last real channel error so operators are
+// not misled when size skips and upstream failures mixed in one request.
+func promptTokenLimitExhaustedError(selectGroup, modelName string, skipCount int, lastErr *types.NewAPIError) *types.NewAPIError {
+	message := fmt.Sprintf("分组 %s 下模型 %s 没有可承接该请求大小的渠道（%d 个渠道因最大提示词令牌限制被跳过）", selectGroup, modelName, skipCount)
+	if lastErr != nil {
+		message = fmt.Sprintf("%s，上一错误：%s", message, lastErr.MaskSensitiveErrorWithStatusCode())
+	}
+	return types.NewErrorWithStatusCode(
+		errors.New(message),
+		types.ErrorCodeInvalidRequest,
+		http.StatusBadRequest,
+		types.ErrOptionWithSkipRetry(),
+	)
+}
+
 func logChannelPromptTokenLimitSkip(c *gin.Context, channel *model.Channel, limit, estimated int) {
 	common.SetContextKey(c, constant.ContextKeyChannelPromptTokenLimitSkips,
 		common.GetContextKeyInt(c, constant.ContextKeyChannelPromptTokenLimitSkips)+1)
 	logger.LogInfo(c, fmt.Sprintf("channel skipped: estimated prompt tokens %d exceed channel #%d max_prompt_tokens %d", estimated, channel.Id, limit))
+	recordResponsesRoutingChannelSkip(c, channel, responsesRoutingChannelSkipReasonMaxPromptTokensExceeded)
 }
 
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam) (*model.Channel, *types.NewAPIError) {
@@ -1257,12 +1277,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 			}
 			if promptLimitSkips := common.GetContextKeyInt(c, constant.ContextKeyChannelPromptTokenLimitSkips); promptLimitSkips > 0 {
 				restoreRetryAfterProtocolIncompatibleSkip()
-				return nil, terminalRelayErrorAfterChannelExhaustion(c, types.NewErrorWithStatusCode(
-					fmt.Errorf("分组 %s 下模型 %s 没有可承接该请求大小的渠道（%d 个渠道因最大提示词令牌限制被跳过）", selectGroup, info.OriginModelName, promptLimitSkips),
-					types.ErrorCodeInvalidRequest,
-					http.StatusBadRequest,
-					types.ErrOptionWithSkipRetry(),
-				))
+				return nil, terminalRelayErrorAfterChannelExhaustion(c, promptTokenLimitExhaustedError(selectGroup, info.OriginModelName, promptLimitSkips, info.LastError))
 			}
 			restoreRetryAfterProtocolIncompatibleSkip()
 			return nil, terminalRelayErrorAfterChannelExhaustion(c, types.NewError(
@@ -1940,6 +1955,7 @@ const (
 	responsesRoutingChannelSkipReasonUnsupportedToolSearch                  = "unsupported_tool_search"
 	responsesRoutingChannelSkipReasonResponsesToChatIncompatible            = "responses_to_chat_incompatible"
 	responsesRoutingChannelSkipReasonUnsupportedResponsesProtocol           = "unsupported_responses_protocol"
+	responsesRoutingChannelSkipReasonMaxPromptTokensExceeded                = "max_prompt_tokens_exceeded"
 )
 
 func skipExplicitlyUnsupportedResponsesTools(c *gin.Context, info *relaycommon.RelayInfo, channel *model.Channel, unsupported responsesUnsupportedToolCapabilities) bool {

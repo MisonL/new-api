@@ -305,6 +305,9 @@ type ChannelOtherSettings struct {
 	// Requests whose estimate exceeds the limit skip the channel during routing
 	// without spending the retry budget, so a channel that under-counts or
 	// rejects long contexts cannot fail the request. Zero disables the guard.
+	// The guard relies on the global CountToken switch (default on): when token
+	// counting is disabled, or the relay mode produces no estimate (realtime,
+	// audio transcription), the estimate is zero and the guard never rejects.
 	MaxPromptTokens int `json:"max_prompt_tokens,omitempty"`
 }
 
