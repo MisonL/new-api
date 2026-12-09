@@ -5561,6 +5561,16 @@
     "{{count}} 个 Scope 权重合计未归一_one": "{{count}} Scope n’est pas normalisé à 100 %",
     "配置加载失败，点击重试": "Échec du chargement de la configuration ; cliquez pour réessayer",
     "目标优先级已被占用，本次保存按合并处理，请核对成员与权重": "La priorité cible était occupée ; cet enregistrement a été appliqué comme une fusion. Vérifiez les membres et les poids.",
-    "该 Scope 已不存在，未保存的草稿已丢弃": "Le Scope n’existe plus ; son brouillon non enregistré a été abandonné"
+    "该 Scope 已不存在，未保存的草稿已丢弃": "Le Scope n’existe plus ; son brouillon non enregistré a été abandonné",
+    "拒绝本渠道接收加密推理回放请求。": "Exclure les requêtes de relecture de raisonnement chiffré de ce canal.",
+    "单次请求最大提示词令牌数": "Tokens d'invite maximaux par requête",
+    "估算提示词令牌超过该值的请求会在路由时跳过此渠道（0 表示不限制）。适用于会拒绝或错误计算长上下文的上游。": "Les requêtes dont le nombre estimé de tokens d'invite dépasse cette valeur ignorent ce canal lors du routage (0 = sans limite). Pour les amonts qui rejettent ou comptent mal les longs contextes.",
+    "加密推理回放能力": "Capacité de relecture de raisonnement chiffré",
+    "观测": "Observation",
+    "证据": "Preuves",
+    "清除观测": "Effacer l'observation",
+    "已清除加密推理回放观测": "Observation de relecture de raisonnement chiffré effacée",
+    "最近 24 小时路由跳过次数（本实例）": "Sauts de routage des dernières 24 heures (cette instance)",
+    "最近 24 小时没有路由跳过记录": "Aucun saut de routage enregistré ces dernières 24 heures"
   }
 }

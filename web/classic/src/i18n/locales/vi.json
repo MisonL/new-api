@@ -5586,6 +5586,16 @@
     "路由配置已被其他改动更新，未保存的草稿已保留，请核对后重新保存": "Cấu hình định tuyến đã được cập nhật ở nơi khác. Bản nháp chưa lưu được giữ lại; hãy kiểm tra và lưu lại.",
     "配置加载失败，点击重试": "Tải cấu hình thất bại; nhấp để thử lại",
     "目标优先级已被占用，本次保存按合并处理，请核对成员与权重": "Độ ưu tiên đích đã bị chiếm; lần lưu này được xử lý như hợp nhất. Hãy kiểm tra thành viên và trọng số.",
-    "该 Scope 已不存在，未保存的草稿已丢弃": "Scope không còn tồn tại; bản nháp chưa lưu đã bị hủy"
+    "该 Scope 已不存在，未保存的草稿已丢弃": "Scope không còn tồn tại; bản nháp chưa lưu đã bị hủy",
+    "拒绝本渠道接收加密推理回放请求。": "Loại trừ các yêu cầu phát lại suy luận được mã hóa khỏi kênh này.",
+    "单次请求最大提示词令牌数": "Số token nhắc tối đa mỗi yêu cầu",
+    "估算提示词令牌超过该值的请求会在路由时跳过此渠道（0 表示不限制）。适用于会拒绝或错误计算长上下文的上游。": "Các yêu cầu có số token nhắc ước tính vượt quá giá trị này sẽ bỏ qua kênh này khi định tuyến (0 = không giới hạn). Dùng cho các upstream từ chối hoặc đếm sai ngữ cảnh dài.",
+    "加密推理回放能力": "Khả năng phát lại suy luận được mã hóa",
+    "观测": "Quan sát",
+    "证据": "Bằng chứng",
+    "清除观测": "Xóa quan sát",
+    "已清除加密推理回放观测": "Đã xóa quan sát phát lại suy luận được mã hóa",
+    "最近 24 小时路由跳过次数（本实例）": "Số lần bỏ qua định tuyến trong 24 giờ qua (phiên bản này)",
+    "最近 24 小时没有路由跳过记录": "Không có bản ghi bỏ qua định tuyến trong 24 giờ qua"
   }
 }

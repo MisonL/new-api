@@ -237,6 +237,20 @@ function type2secretPrompt(t, type) {
   }
 }
 
+const capabilityValue = (data) =>
+  data?.encrypted_reasoning_replay?.capability || '-';
+
+const capabilityTagColor = (data) => {
+  const capability = data?.encrypted_reasoning_replay?.capability;
+  if (capability === 'supported') {
+    return 'green';
+  }
+  if (capability === 'unsupported') {
+    return 'red';
+  }
+  return 'grey';
+};
+
 const EditChannelModal = (props) => {
   const { t } = useTranslation();
   const legacyRouteFieldsReadOnly =
@@ -314,6 +328,7 @@ const EditChannelModal = (props) => {
     upstream_model_update_last_detected_models: [],
     upstream_model_update_ignored_models: '',
     request_body_limit_max_bytes: 0,
+    max_prompt_tokens: 0,
     auxiliary_request_header_policy_enabled: true,
     require_codex_dynamic_header_identity: false,
   };
@@ -322,6 +337,55 @@ const EditChannelModal = (props) => {
   const [multiKeyMode, setMultiKeyMode] = useState('random');
   const [autoBan, setAutoBan] = useState(true);
   const [inputs, setInputs] = useState(originInputs);
+  const [capabilityData, setCapabilityData] = useState(null);
+  const [capabilityLoading, setCapabilityLoading] = useState(false);
+  const capabilityPanelEnabled =
+    isEdit && props.visible && [1, 3, 57].includes(inputs.type);
+  useEffect(() => {
+    if (!capabilityPanelEnabled || !channelId) {
+      setCapabilityData(null);
+      return undefined;
+    }
+    let canceled = false;
+    setCapabilityLoading(true);
+    API.get(`/api/channel/${channelId}/capability`)
+      .then((res) => {
+        if (canceled) {
+          return;
+        }
+        const payload = res?.data;
+        setCapabilityData(payload?.success ? payload.data : null);
+      })
+      .catch(() => {
+        if (!canceled) {
+          setCapabilityData(null);
+        }
+      })
+      .finally(() => {
+        if (!canceled) {
+          setCapabilityLoading(false);
+        }
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [capabilityPanelEnabled, channelId]);
+
+  const clearCapabilityObservation = async () => {
+    if (!channelId) {
+      return;
+    }
+    const res = await API.delete(
+      `/api/channel/${channelId}/capability/observation`,
+    );
+    const payload = res?.data;
+    if (payload?.success) {
+      setCapabilityData(payload.data);
+      showSuccess(t('已清除加密推理回放观测'));
+    } else {
+      showError(payload?.message || t('操作失败'));
+    }
+  };
   const [originModelOptions, setOriginModelOptions] = useState([]);
   const [modelOptions, setModelOptions] = useState([]);
   const [groupOptions, setGroupOptions] = useState([]);
@@ -1599,6 +1663,10 @@ const EditChannelModal = (props) => {
             Number.isFinite(Number(requestBodyLimit.max_bytes))
               ? Math.max(0, Math.trunc(Number(requestBodyLimit.max_bytes)))
               : 0;
+          data.max_prompt_tokens = Math.max(
+            0,
+            Math.trunc(Number(parsedSettings.max_prompt_tokens || 0)) || 0,
+          );
           data.auxiliary_request_header_policy_enabled =
             parsedSettings.auxiliary_request_header_policy_enabled !== false;
           data.require_codex_dynamic_header_identity =
@@ -1640,6 +1708,7 @@ const EditChannelModal = (props) => {
           data.upstream_model_update_last_detected_models = [];
           data.upstream_model_update_ignored_models = '';
           data.request_body_limit_max_bytes = 0;
+          data.max_prompt_tokens = 0;
           data.auxiliary_request_header_policy_enabled = true;
         }
       } else {
@@ -1677,6 +1746,7 @@ const EditChannelModal = (props) => {
         data.upstream_model_update_last_detected_models = [];
         data.upstream_model_update_ignored_models = '';
         data.request_body_limit_max_bytes = 0;
+        data.max_prompt_tokens = 0;
         data.auxiliary_request_header_policy_enabled = true;
       }
 
@@ -2615,7 +2685,11 @@ const EditChannelModal = (props) => {
         settings.claude_beta_query = localInputs.claude_beta_query === true;
       }
     }
-    if (localInputs.type === 1 || localInputs.type === 3) {
+    if (
+      localInputs.type === 1 ||
+      localInputs.type === 3 ||
+      localInputs.type === 57
+    ) {
       settings.strip_codex_encrypted_context =
         localInputs.strip_codex_encrypted_context === true;
     } else if ('strip_codex_encrypted_context' in settings) {
@@ -2661,6 +2735,15 @@ const EditChannelModal = (props) => {
     }
     settings.auxiliary_request_header_policy_enabled =
       localInputs.auxiliary_request_header_policy_enabled !== false;
+
+    const maxPromptTokens = Math.trunc(
+      Number(localInputs.max_prompt_tokens || 0),
+    );
+    if (Number.isFinite(maxPromptTokens) && maxPromptTokens > 0) {
+      settings.max_prompt_tokens = maxPromptTokens;
+    } else if ('max_prompt_tokens' in settings) {
+      delete settings.max_prompt_tokens;
+    }
 
     const requestBodyLimitMaxBytes = Math.trunc(
       Number(localInputs.request_body_limit_max_bytes || 0),
@@ -2740,6 +2823,7 @@ const EditChannelModal = (props) => {
     delete localInputs.upstream_model_update_last_detected_models;
     delete localInputs.upstream_model_update_ignored_models;
     delete localInputs.request_body_limit_max_bytes;
+    delete localInputs.max_prompt_tokens;
     delete localInputs.auxiliary_request_header_policy_enabled;
     delete localInputs.require_codex_dynamic_header_identity;
     if (legacyRouteFieldsReadOnly) {
@@ -3220,6 +3304,29 @@ const EditChannelModal = (props) => {
                     )}
                   />
                 </div>
+                <div className='pb-3 border-b border-gray-100'>
+                  <Form.InputNumber
+                    field='max_prompt_tokens'
+                    label={t('单次请求最大提示词令牌数')}
+                    min={0}
+                    precision={0}
+                    value={Math.max(
+                      0,
+                      Math.trunc(Number(inputs.max_prompt_tokens || 0)),
+                    )}
+                    onChange={(value) =>
+                      handleChannelOtherSettingsChange(
+                        'max_prompt_tokens',
+                        Number.isFinite(Number(value))
+                          ? Math.max(0, Math.trunc(Number(value)))
+                          : 0,
+                      )
+                    }
+                    extraText={t(
+                      '估算提示词令牌超过该值的请求会在路由时跳过此渠道（0 表示不限制）。适用于会拒绝或错误计算长上下文的上游。',
+                    )}
+                  />
+                </div>
                 {inputs.type === 57 && (
                   <div className='pb-3 border-b border-gray-100'>
                     <Form.Switch
@@ -3239,7 +3346,9 @@ const EditChannelModal = (props) => {
                     />
                   </div>
                 )}
-                {(inputs.type === 1 || inputs.type === 3) && (
+                {(inputs.type === 1 ||
+                  inputs.type === 3 ||
+                  inputs.type === 57) && (
                   <div className='pb-3 border-b border-gray-100'>
                     <Form.Switch
                       field='strip_codex_encrypted_context'
@@ -3253,8 +3362,90 @@ const EditChannelModal = (props) => {
                           value === true,
                         )
                       }
-                      extraText={t('转发 Responses 请求前移除加密推理上下文。')}
+                      extraText={t('拒绝本渠道接收加密推理回放请求。')}
                     />
+                  </div>
+                )}
+                {(inputs.type === 1 ||
+                  inputs.type === 3 ||
+                  inputs.type === 57) && (
+                  <div className='pb-3 border-b border-gray-100'>
+                    <div className='flex items-center justify-between gap-3'>
+                      <Typography.Text strong>
+                        {t('加密推理回放能力')}
+                      </Typography.Text>
+                      {capabilityLoading ? (
+                        <Spin size='small' />
+                      ) : (
+                        <Tag color={capabilityTagColor(capabilityData)}>
+                          {capabilityValue(capabilityData)}
+                        </Tag>
+                      )}
+                    </div>
+                    {capabilityData && (
+                      <div className='mt-2 space-y-1 text-xs text-gray-600'>
+                        <div>
+                          {t('来源')}:{' '}
+                          {capabilityData.encrypted_reasoning_replay?.source ||
+                            '-'}
+                          {capabilityData.encrypted_reasoning_replay
+                            ?.upstream_profile
+                            ? ` · ${t('上游配置')}: ${capabilityData.encrypted_reasoning_replay.upstream_profile}`
+                            : ''}
+                        </div>
+                        {capabilityData.encrypted_reasoning_replay
+                          ?.observation && (
+                          <div className='space-y-0.5 rounded border p-2 font-mono text-[11px]'>
+                            <div>
+                              {t('观测')}:{' '}
+                              {capabilityData.encrypted_reasoning_replay
+                                .observation.status || '-'}
+                              {' · '}
+                              {t('证据')}:{' '}
+                              {capabilityData.encrypted_reasoning_replay
+                                .observation.evidence_count || 0}
+                              {capabilityData.encrypted_reasoning_replay
+                                .observation.model
+                                ? ` · ${t('模型')}: ${capabilityData.encrypted_reasoning_replay.observation.model}`
+                                : ''}
+                            </div>
+                            {capabilityData.encrypted_reasoning_replay
+                              .observation.reason && (
+                              <div className='break-all text-gray-500'>
+                                {
+                                  capabilityData.encrypted_reasoning_replay
+                                    .observation.reason
+                                }
+                              </div>
+                            )}
+                            <Button
+                              size='small'
+                              theme='borderless'
+                              onClick={clearCapabilityObservation}
+                            >
+                              {t('清除观测')}
+                            </Button>
+                          </div>
+                        )}
+                        {(capabilityData.skip_counts_24h || []).length > 0 ? (
+                          <div className='space-y-0.5'>
+                            <div>
+                              {t('最近 24 小时路由跳过次数（本实例）')}:
+                            </div>
+                            {capabilityData.skip_counts_24h.map((row) => (
+                              <div
+                                key={row.reason}
+                                className='font-mono text-[11px]'
+                              >
+                                {row.reason} x {row.count}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div>{t('最近 24 小时没有路由跳过记录')}</div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
                 {inputs.type === 1 && (

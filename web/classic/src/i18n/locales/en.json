@@ -5491,6 +5491,16 @@
     "路由配置已被其他改动更新，未保存的草稿已保留，请核对后重新保存": "Route config was updated elsewhere. Your unsaved draft was kept; review it and save again.",
     "配置加载失败，点击重试": "Failed to load config; click to retry",
     "目标优先级已被占用，本次保存按合并处理，请核对成员与权重": "The target priority was occupied; this save was applied as a merge. Review members and weights.",
-    "该 Scope 已不存在，未保存的草稿已丢弃": "The scope no longer exists; its unsaved draft was discarded"
+    "该 Scope 已不存在，未保存的草稿已丢弃": "The scope no longer exists; its unsaved draft was discarded",
+    "拒绝本渠道接收加密推理回放请求。": "Exclude encrypted reasoning replay requests from this channel.",
+    "单次请求最大提示词令牌数": "Max prompt tokens per request",
+    "估算提示词令牌超过该值的请求会在路由时跳过此渠道（0 表示不限制）。适用于会拒绝或错误计算长上下文的上游。": "Requests whose estimated prompt tokens exceed this value skip this channel during routing (0 = no limit). Use it for upstreams that reject or miscount long contexts.",
+    "加密推理回放能力": "Encrypted reasoning replay capability",
+    "观测": "Observation",
+    "证据": "Evidence",
+    "清除观测": "Clear observation",
+    "已清除加密推理回放观测": "Encrypted reasoning replay observation cleared",
+    "最近 24 小时路由跳过次数（本实例）": "Routing skips in the last 24 hours (this instance)",
+    "最近 24 小时没有路由跳过记录": "No routing skips recorded in the last 24 hours"
   }
 }
