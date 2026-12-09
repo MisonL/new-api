@@ -141,9 +141,10 @@ const (
 	// ContextKeySelectedChannelSnapshot stores the complete channel snapshot
 	// selected for the current request. Relay's first selection reuses it instead
 	// of reconstructing a credential-less shell from channel_id/type/name.
-	ContextKeySelectedChannelSnapshot    ContextKey = "selected_channel_snapshot"
-	ContextKeyChannelConcurrencyLease    ContextKey = "channel_concurrency_lease"
-	ContextKeyChannelConcurrencyExcluded ContextKey = "excluded_due_to_concurrency"
+	ContextKeySelectedChannelSnapshot      ContextKey = "selected_channel_snapshot"
+	ContextKeyChannelConcurrencyLease      ContextKey = "channel_concurrency_lease"
+	ContextKeyChannelConcurrencyExcluded   ContextKey = "excluded_due_to_concurrency"
+	ContextKeyChannelPromptTokenLimitSkips ContextKey = "channel_prompt_token_limit_skips"
 	// ContextKeyChannelConcurrencyRootRequest keeps the original request
 	// wrapper for the lifetime of one Gin request. Channel-concurrency leases
 	// replace c.Request with cancellable attempt wrappers; retries must always

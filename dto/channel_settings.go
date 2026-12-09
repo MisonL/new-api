@@ -301,6 +301,20 @@ type ChannelOtherSettings struct {
 	UpstreamModelUpdateLastRemovedModels                 []string                            `json:"upstream_model_update_last_removed_models,omitempty"`  // 上次检测到的可删除模型
 	UpstreamModelUpdateIgnoredModels                     []string                            `json:"upstream_model_update_ignored_models,omitempty"`       // 手动忽略的模型
 	HeaderProfileStrategy                                *HeaderProfileStrategy              `json:"header_profile_strategy,omitempty"`
+	// MaxPromptTokens bounds the estimated prompt size this channel may serve.
+	// Requests whose estimate exceeds the limit skip the channel during routing
+	// without spending the retry budget, so a channel that under-counts or
+	// rejects long contexts cannot fail the request. Zero disables the guard.
+	MaxPromptTokens int `json:"max_prompt_tokens,omitempty"`
+}
+
+// GetMaxPromptTokens returns the channel's prompt-token cap, or zero when the
+// guard is disabled.
+func (s *ChannelOtherSettings) GetMaxPromptTokens() int {
+	if s == nil || s.MaxPromptTokens <= 0 {
+		return 0
+	}
+	return s.MaxPromptTokens
 }
 
 type ChannelRequestBodyLimit struct {

@@ -1067,6 +1067,45 @@ func fastTokenCountMetaForPricing(request dto.Request) *types.TokenCountMeta {
 	return meta
 }
 
+// channelPromptTokenLimitExceeded reports whether the channel's operator
+// configured max_prompt_tokens rejects this request's estimated prompt size.
+// The guard is opt-in per channel (zero disables it) and exists so routing can
+// avoid channels that under-count or reject long contexts before any upstream
+// bytes are spent or a mid-stream rejection reaches the client.
+func channelPromptTokenLimitExceeded(info *relaycommon.RelayInfo, channel *model.Channel) (int, bool) {
+	if info == nil || channel == nil {
+		return 0, false
+	}
+	settings := channel.GetOtherSettings()
+	limit := settings.GetMaxPromptTokens()
+	if limit <= 0 {
+		return 0, false
+	}
+	estimated := info.GetEstimatePromptTokens()
+	if estimated <= 0 {
+		return limit, false
+	}
+	return limit, estimated > limit
+}
+
+// pinnedChannelPromptTokenLimitError is the terminal answer for an explicitly
+// pinned channel whose prompt-token cap rejects the request: silently switching
+// channels would violate the pin, so fail clearly instead.
+func pinnedChannelPromptTokenLimitError(channel *model.Channel, limit, estimated int) *types.NewAPIError {
+	return types.NewErrorWithStatusCode(
+		fmt.Errorf("渠道 #%d 的最大提示词令牌数为 %d，本次请求估算 %d，已按渠道配置拒绝；可调整渠道配置或改用自动选路", channel.Id, limit, estimated),
+		types.ErrorCodeInvalidRequest,
+		http.StatusBadRequest,
+		types.ErrOptionWithSkipRetry(),
+	)
+}
+
+func logChannelPromptTokenLimitSkip(c *gin.Context, channel *model.Channel, limit, estimated int) {
+	common.SetContextKey(c, constant.ContextKeyChannelPromptTokenLimitSkips,
+		common.GetContextKeyInt(c, constant.ContextKeyChannelPromptTokenLimitSkips)+1)
+	logger.LogInfo(c, fmt.Sprintf("channel skipped: estimated prompt tokens %d exceed channel #%d max_prompt_tokens %d", estimated, channel.Id, limit))
+}
+
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam) (*model.Channel, *types.NewAPIError) {
 	if c != nil && retryParam != nil {
 		common.SetContextKey(c, constant.ContextKeyChannelHeaderProfileAttempt, retryParam.GetRetry())
@@ -1130,6 +1169,12 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 						addUsedChannel(c, channel.Id)
 						// The initial channel is excluded for this route. Fall through
 						// to the normal retry selection loop below.
+					} else if limit, exceeded := channelPromptTokenLimitExceeded(info, channel); exceeded {
+						// The pre-selected channel cannot serve this request size. Exclude
+						// it and fall through to the normal retry selection loop below.
+						service.ReleaseChannelHealthProbeForChannel(c, channel.Id)
+						addUsedChannel(c, channel.Id)
+						logChannelPromptTokenLimitSkip(c, channel, limit, info.GetEstimatePromptTokens())
 					} else {
 						restoreRetryAfterProtocolIncompatibleSkip()
 						strict := false
@@ -1165,6 +1210,10 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 			}
 			if skipChannel {
 				return nil, unsupportedResponsesToChatChannelError(channel, info.LastError)
+			}
+			if limit, exceeded := channelPromptTokenLimitExceeded(info, channel); exceeded {
+				service.ReleaseChannelHealthProbeForChannel(c, channel.Id)
+				return nil, pinnedChannelPromptTokenLimitError(channel, limit, info.GetEstimatePromptTokens())
 			}
 			restoreRetryAfterProtocolIncompatibleSkip()
 			acquired, concurrencyErr := acquireSelectedChannelConcurrency(c, channel, true)
@@ -1206,6 +1255,15 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 				restoreRetryAfterProtocolIncompatibleSkip()
 				return nil, channelConcurrencyExhaustedError(concurrencySkips)
 			}
+			if promptLimitSkips := common.GetContextKeyInt(c, constant.ContextKeyChannelPromptTokenLimitSkips); promptLimitSkips > 0 {
+				restoreRetryAfterProtocolIncompatibleSkip()
+				return nil, terminalRelayErrorAfterChannelExhaustion(c, types.NewErrorWithStatusCode(
+					fmt.Errorf("分组 %s 下模型 %s 没有可承接该请求大小的渠道（%d 个渠道因最大提示词令牌限制被跳过）", selectGroup, info.OriginModelName, promptLimitSkips),
+					types.ErrorCodeInvalidRequest,
+					http.StatusBadRequest,
+					types.ErrOptionWithSkipRetry(),
+				))
+			}
 			restoreRetryAfterProtocolIncompatibleSkip()
 			return nil, terminalRelayErrorAfterChannelExhaustion(c, types.NewError(
 				errors.New(formatNoAvailableChannelErrorMessage(selectGroup, info.OriginModelName, info.LastError)),
@@ -1229,6 +1287,14 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 			if isProtocolIncompatibleSkip(info.LastError) {
 				skippedProtocolIncompatibleInThisCall = true
 			}
+			continue
+		}
+		if limit, exceeded := channelPromptTokenLimitExceeded(info, channel); exceeded {
+			// The candidate cannot serve this request size. Exclude it for this
+			// request without spending the retry budget and keep selecting.
+			service.ReleaseChannelHealthProbeForChannel(c, channel.Id)
+			addUsedChannel(c, channel.Id)
+			logChannelPromptTokenLimitSkip(c, channel, limit, info.GetEstimatePromptTokens())
 			continue
 		}
 
