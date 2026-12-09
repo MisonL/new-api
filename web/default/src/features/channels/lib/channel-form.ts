@@ -107,6 +107,7 @@ export const channelFormSchema = z.object({
   upstream_model_update_auto_sync_enabled: z.boolean().optional(),
   upstream_model_update_ignored_models: z.string().optional(),
   request_body_limit_max_bytes: z.number().min(0).optional(),
+  max_prompt_tokens: z.number().int().min(0).optional(),
 })
 
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
@@ -180,6 +181,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   upstream_model_update_auto_sync_enabled: false,
   upstream_model_update_ignored_models: '',
   request_body_limit_max_bytes: 0,
+  max_prompt_tokens: 0,
 }
 
 type ChannelSubmitDirtyFields = Partial<
@@ -304,6 +306,7 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
   let requestBodyLimitMaxBytes = 0
+  let maxPromptTokens = 0
 
   if (channel.settings) {
     try {
@@ -320,6 +323,10 @@ export function transformChannelToFormDefaults(
         parsed.responses_upstream_profile
       )
       stripCodexEncryptedContext = parsed.strip_codex_encrypted_context === true
+      maxPromptTokens = Math.max(
+        0,
+        Math.trunc(Number(parsed.max_prompt_tokens || 0)) || 0
+      )
       codexFoldedSSEEnabled =
         channel.type === 57 && parsed.codex_folded_sse_enabled === true
       responsesCompactMode = getResponsesCompactModeFromSettings({
@@ -432,6 +439,7 @@ export function transformChannelToFormDefaults(
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
     upstream_model_update_ignored_models: upstreamModelUpdateIgnoredModels,
     request_body_limit_max_bytes: requestBodyLimitMaxBytes,
+    max_prompt_tokens: maxPromptTokens,
   }
 }
 
@@ -631,6 +639,13 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     if (typeof settingsObj.upstream_model_update_last_check_time !== 'number') {
       settingsObj.upstream_model_update_last_check_time = 0
     }
+  }
+
+  const maxPromptTokens = Math.trunc(Number(formData.max_prompt_tokens || 0))
+  if (Number.isFinite(maxPromptTokens) && maxPromptTokens > 0) {
+    settingsObj.max_prompt_tokens = maxPromptTokens
+  } else if ('max_prompt_tokens' in settingsObj) {
+    delete settingsObj.max_prompt_tokens
   }
 
   const requestBodyLimitMaxBytes = Math.trunc(

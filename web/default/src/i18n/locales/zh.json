@@ -4997,6 +4997,9 @@
     "Encrypted reasoning replay observation cleared": "已清除加密推理回放观测",
     "Evidence is below the threshold or overridden by a manual setting": "证据未达阈值，或已被手动设置覆盖",
     "Accepted observations are diagnostic only and never change routing": "成功观测仅作诊断，不改变路由",
-    "Exclude encrypted reasoning replay requests from this channel": "拒绝本渠道接收加密推理回放请求"
+    "Exclude encrypted reasoning replay requests from this channel": "拒绝本渠道接收加密推理回放请求",
+    "Prompt token routing limit": "提示词令牌路由限制",
+    "Max prompt tokens per request": "单次请求最大提示词令牌数",
+    "Requests whose estimated prompt tokens exceed this value skip this channel during routing (0 = no limit). Use it for upstreams that reject or miscount long contexts.": "估算提示词令牌超过该值的请求会在路由时跳过此渠道（0 表示不限制）。适用于会拒绝或错误计算长上下文的上游。"
   }
 }

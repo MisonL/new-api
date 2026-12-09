@@ -4997,6 +4997,9 @@
     "Encrypted reasoning replay observation cleared": "Encrypted reasoning replay observation cleared",
     "Evidence is below the threshold or overridden by a manual setting": "Evidence is below the threshold or overridden by a manual setting",
     "Accepted observations are diagnostic only and never change routing": "Accepted observations are diagnostic only and never change routing",
-    "Exclude encrypted reasoning replay requests from this channel": "Exclude encrypted reasoning replay requests from this channel"
+    "Exclude encrypted reasoning replay requests from this channel": "Exclude encrypted reasoning replay requests from this channel",
+    "Prompt token routing limit": "Prompt token routing limit",
+    "Max prompt tokens per request": "Max prompt tokens per request",
+    "Requests whose estimated prompt tokens exceed this value skip this channel during routing (0 = no limit). Use it for upstreams that reject or miscount long contexts.": "Requests whose estimated prompt tokens exceed this value skip this channel during routing (0 = no limit). Use it for upstreams that reject or miscount long contexts."
   }
 }

@@ -279,6 +279,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
       values.request_body_limit_max_bytes > 0
     ) ||
     values.strip_codex_encrypted_context ||
+    Boolean(values.max_prompt_tokens && values.max_prompt_tokens > 0) ||
     (values.type === 57 && values.codex_folded_sse_enabled) ||
     (values.type === 1 && values.responses_upstream_profile) ||
     (values.responses_compact_mode &&
@@ -3244,6 +3245,63 @@ export function ChannelMutateDrawer({
                                   </div>
                                 </div>
                               )}
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                      </div>
+                      <div className='space-y-3 rounded-lg border p-4'>
+                        <SubHeading
+                          title={t('Prompt token routing limit')}
+                          icon={<Route className='h-3.5 w-3.5' />}
+                        />
+                        <FormField
+                          control={form.control}
+                          name='max_prompt_tokens'
+                          render={({ field }) => (
+                            <FormItem>
+                              <div className='flex flex-col gap-3 sm:flex-row sm:items-end'>
+                                <div className='flex-1 space-y-2'>
+                                  <FormLabel>
+                                    {t('Max prompt tokens per request')}
+                                  </FormLabel>
+                                  <FormControl>
+                                    <Input
+                                      type='number'
+                                      min={0}
+                                      step={1}
+                                      value={field.value ?? 0}
+                                      onChange={(event) => {
+                                        const next = Number(event.target.value)
+                                        field.onChange(
+                                          Number.isFinite(next)
+                                            ? Math.max(0, Math.trunc(next))
+                                            : 0
+                                        )
+                                      }}
+                                      disabled={isSubmitting}
+                                    />
+                                  </FormControl>
+                                </div>
+                                <Button
+                                  type='button'
+                                  variant='outline'
+                                  onClick={() =>
+                                    form.setValue('max_prompt_tokens', 0, {
+                                      shouldDirty: true,
+                                    })
+                                  }
+                                  disabled={isSubmitting}
+                                >
+                                  <Trash2 className='mr-2 h-4 w-4' />
+                                  {t('Clear limit')}
+                                </Button>
+                              </div>
+                              <FormDescription>
+                                {t(
+                                  'Requests whose estimated prompt tokens exceed this value skip this channel during routing (0 = no limit). Use it for upstreams that reject or miscount long contexts.'
+                                )}
+                              </FormDescription>
                               <FormMessage />
                             </FormItem>
                           )}
