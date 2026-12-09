@@ -41,6 +41,17 @@
 
 新增测试：跳过计数去重与 reason 断言、终态错误含/不含上一错误两条用例。
 
+## 第二轮代码体检与修复（同日）
+
+对 controller/dto/service/middleware 跑 staticcheck（1.27 工具链重建）与全仓 go vet、govulncheck、两前端 bun audit，结论与修复：
+
+- 真实缺陷两处，均已修并带回归测试：
+  - `GetSubscription` 的余额分支用同一次 `err` 先后承接两次查询，`GetUserQuota` 的失败被 `GetUserUsedQuota` 的成功覆盖，余额查询故障会静默展示错误数据。改为前者失败即短路；新增 `TestGetSubscriptionSurfacesUserQuotaError`（RED→GREEN，构造缺列 users 表只让第一次查询失败）。
+  - `ResetPassword` 解码失败后仍继续走字段判空，错误被吞。改为解码失败即返回参数错误。
+- staticcheck 其余 235 条为上游继承的风格类（ST1005 错误文案大写、S1023 冗余 return、U1000 未用函数等），不构成缺陷，未做批量风格翻修以免扩大改动面；后续可作为独立清理任务。
+- 依赖安全：classic `bun audit` 13 个漏洞（1 critical：cross-spawn 经 eslint；dompurify、react-router-dom、ws 等运行期依赖）→ 修复后 0；default 6 个 → 0。修复方式：dompurify ^3.5.1、react-router-dom ^7.18.7，overrides 补 cross-spawn 7.1.2、ws ^8.23.1、minimatch 11.0.12，glob 14.0.4→14.0.9。
+- govulncheck（GOTOOLCHAIN=go1.27.4，与 Dockerfile 一致）：无代码可达漏洞；3 个模块级记录不可达。全仓 `go vet ./...` 退出码 0。
+
 ## 验证
 
 全部命令在本轮（2026-12-09）执行并读取输出：
