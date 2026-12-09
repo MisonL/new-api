@@ -129,7 +129,7 @@
     "decode-uri-component": "0.5.0",
     "fast-uri": "3.1.9",
     "body-parser": "2.4.0",
-    "minimatch": "11.0.5",
+    "minimatch": "11.0.12",
     "qs": "6.17.1",
     "follow-redirects": "1.16.2",
     "hono": "4.13.16",
@@ -137,7 +137,8 @@
     "ip-address": "^10.7.4",
     "@types/hast": "^3.0.5",
     "minimist": "1.2.6",
-    "katex": "^0.18.11"
+    "katex": "^0.18.11",
+    "cross-spawn": "7.1.2"
   },
   "browserslist": {
     "production": [
