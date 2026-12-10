@@ -113,6 +113,7 @@ import {
   CHANNEL_FORM_DEFAULT_VALUES,
   channelFormSchema,
   channelsQueryKeys,
+  clearEncryptedReplayObservationInSettings,
   mergeChannelSubmitFormValues,
   transformChannelToFormDefaults,
   transformFormDataToCreatePayload,
@@ -838,11 +839,22 @@ export function ChannelMutateDrawer({
     }
   }
 
+  // Keep the form's settings snapshot in sync after the capability endpoint
+  // clears the machine-written observation. Invalidating the channel detail
+  // query instead would refetch and reset the form, discarding unsaved edits.
+  const handleCapabilityObservationCleared = useCallback(() => {
+    const currentSettings = form.getValues('settings')
+    const nextSettings =
+      clearEncryptedReplayObservationInSettings(currentSettings)
+    if (nextSettings !== currentSettings) {
+      form.setValue('settings', nextSettings, { shouldDirty: true })
+    }
+  }, [form])
+
   const fetchChannelKey = useCallback(async () => {
     if (!channelId) {
       throw new Error('Channel is not selected')
     }
-
     setIsChannelKeyLoading(true)
     try {
       const res = await getChannelKey(channelId)
@@ -3548,6 +3560,9 @@ export function ChannelMutateDrawer({
                                 <ChannelCapabilityPanel
                                   channelId={channelId}
                                   enabled={isEditing && open}
+                                  onObservationCleared={
+                                    handleCapabilityObservationCleared
+                                  }
                                 />
 
                                 {currentType === 1 && (

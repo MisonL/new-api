@@ -3,6 +3,7 @@ import test from 'node:test'
 import type { Channel } from '../types'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
+  clearEncryptedReplayObservationInSettings,
   mergeChannelSubmitFormValues,
   transformChannelToFormDefaults,
   transformFormDataToCreatePayload,
@@ -202,6 +203,45 @@ test('Codex folded SSE setting is read and written only for Codex channels', () 
     String(transformFormDataToUpdatePayload(nonCodexValues, 123).settings)
   )
   assert.equal(nonCodexSettings.codex_folded_sse_enabled, undefined)
+})
+
+test('clearing the replay observation removes it from the settings snapshot', () => {
+  const settingsJson = JSON.stringify({
+    responses_capability_registry: {
+      source: 'observed_calls',
+      encrypted_replay: {
+        status: 'rejected',
+        evidence_count: 2,
+        evidence_users: [101, 102],
+      },
+    },
+    responses_upstream_profile: RESPONSES_UPSTREAM_PROFILE_GENERIC_OPENAI,
+  })
+
+  const cleared = clearEncryptedReplayObservationInSettings(settingsJson)
+  const settings = JSON.parse(String(cleared))
+  assert.equal(
+    settings.responses_capability_registry.encrypted_replay,
+    undefined
+  )
+  assert.equal(
+    settings.responses_capability_registry.source,
+    'observed_calls',
+    'other registry fields must stay untouched'
+  )
+  assert.equal(
+    settings.responses_upstream_profile,
+    RESPONSES_UPSTREAM_PROFILE_GENERIC_OPENAI
+  )
+
+  assert.equal(
+    clearEncryptedReplayObservationInSettings('not-json'),
+    'not-json',
+    'unparsable settings are left alone'
+  )
+  assert.equal(clearEncryptedReplayObservationInSettings(undefined), undefined)
+  const plain = JSON.stringify({ codex_folded_sse_enabled: true })
+  assert.equal(clearEncryptedReplayObservationInSettings(plain), plain)
 })
 
 test('channel settings transform preserves capability registry observations', () => {

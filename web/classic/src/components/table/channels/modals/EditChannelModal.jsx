@@ -381,6 +381,26 @@ const EditChannelModal = (props) => {
     const payload = res?.data;
     if (payload?.success) {
       setCapabilityData(payload.data);
+      // 保存渠道时会原样回传表单里的 settings 快照；不清掉快照中的观测证据，
+      // 这次保存就会把刚清除的证据写进请求体。后端更新路径以服务端的观测为准，
+      // 但表单状态也要同步，否则运营看到的状态与实际不一致。
+      setInputs((prev) => {
+        if (!prev?.settings) {
+          return prev;
+        }
+        let settings;
+        try {
+          settings = JSON.parse(prev.settings);
+        } catch (error) {
+          return prev;
+        }
+        const registry = settings?.responses_capability_registry;
+        if (!registry || typeof registry !== 'object') {
+          return prev;
+        }
+        delete registry.encrypted_replay;
+        return { ...prev, settings: JSON.stringify(settings) };
+      });
       showSuccess(t('已清除加密推理回放观测'));
     } else {
       showError(payload?.message || t('操作失败'));

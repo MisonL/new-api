@@ -746,6 +746,31 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
 /**
  * Transform form data to API payload for updating channel
  */
+// The drawer's `settings` field carries the channel's settings JSON snapshot.
+// After the capability endpoint clears the machine-written encrypted-replay
+// observation, the snapshot must drop the stale observation too; otherwise the
+// next save would echo it back to the server and resurrect the cleared
+// evidence.
+export function clearEncryptedReplayObservationInSettings(
+  settingsJson?: string
+): string | undefined {
+  if (!settingsJson) {
+    return settingsJson
+  }
+  let settingsObj: Record<string, unknown>
+  try {
+    settingsObj = JSON.parse(settingsJson)
+  } catch {
+    return settingsJson
+  }
+  const registry = settingsObj?.responses_capability_registry
+  if (!registry || typeof registry !== 'object') {
+    return settingsJson
+  }
+  delete (registry as Record<string, unknown>).encrypted_replay
+  return JSON.stringify(settingsObj)
+}
+
 export function transformFormDataToUpdatePayload(
   formData: ChannelFormValues,
   channelId: number

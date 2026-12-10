@@ -16,6 +16,13 @@ import type {
 type ChannelCapabilityPanelProps = {
   channelId: number | null
   enabled: boolean
+  /**
+   * Called after the server clears the encrypted-replay observation so the
+   * host drawer can drop the stale observation from its settings snapshot.
+   * Refetching the channel detail here would reset the whole form and discard
+   * unsaved edits.
+   */
+  onObservationCleared?: () => void
 }
 
 const capabilityVariantMap: Record<string, StatusVariant> = {
@@ -153,9 +160,7 @@ export function ChannelCapabilityPanel(props: ChannelCapabilityPanelProps) {
           ['channel_capability', props.channelId],
           response
         )
-        queryClient.invalidateQueries({
-          queryKey: ['channels', 'detail', props.channelId],
-        })
+        props.onObservationCleared?.()
       } else {
         toast.error(response.message || t('Operation failed'))
       }
