@@ -60,6 +60,34 @@ func TestUpdateOptionsRejectsBatchWithoutPartialWrite(t *testing.T) {
 	require.False(t, published)
 }
 
+// A batch publish must keep the seeded defaults. common.OptionMap starts from
+// InitOptionMap's defaults plus module exports; an options-table-shaped
+// rebuild would drop every key without a persisted row, and the settings
+// endpoint (/api/option) lists OptionMap, so admins would lose fields
+// mid-session after saving routing options.
+func TestUpdateOptionsKeepsSeededOptionMapEntries(t *testing.T) {
+	routingBefore := routingSettingSnapshot(t)
+	previousOptionMap := common.OptionMap
+	common.OptionMap = map[string]string{
+		"PasswordLoginEnabled":    "true",
+		"ChannelDisableThreshold": "5",
+	}
+	t.Cleanup(func() {
+		DB.Exec("DELETE FROM options")
+		common.OptionMap = previousOptionMap
+		restoreRoutingSettingSnapshot(t, routingBefore)
+	})
+
+	require.NoError(t, UpdateOptions(map[string]string{
+		"channel_routing_setting.default_mode": "traditional",
+	}))
+
+	require.Equal(t, "true", common.OptionMap["PasswordLoginEnabled"],
+		"a seeded default without a persisted row must survive a batch publish")
+	require.Equal(t, "5", common.OptionMap["ChannelDisableThreshold"])
+	require.Equal(t, "traditional", common.OptionMap["channel_routing_setting.default_mode"])
+}
+
 func TestUpdateOptionsPublishesAllKeys(t *testing.T) {
 	routingBefore := routingSettingSnapshot(t)
 	previousOptionMap := common.OptionMap
