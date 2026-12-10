@@ -188,27 +188,34 @@ func mergeResponsesEncryptedReplayObservation(existing *dto.ResponsesEncryptedRe
 			// 已达证据阈值：该渠道不会再收到 opaque 请求，不再写库。
 			return *existing, false
 		}
+		// Only a new caller adds evidence. Repeating rejections from callers
+		// already on record must not bump the count, extend the expiry or
+		// rewrite the row; the count tracks evidence-bearing distinct callers.
+		scratch := &dto.ResponsesEncryptedReplayObservation{}
+		for _, userID := range existing.EvidenceUsers {
+			scratch.MergeEvidenceUser(userID)
+		}
+		baselineUsers := len(scratch.EvidenceUsers)
+		for _, userID := range next.EvidenceUsers {
+			scratch.MergeEvidenceUser(userID)
+		}
+		if len(scratch.EvidenceUsers) == baselineUsers {
+			return *existing, false
+		}
+		merged.EvidenceUsers = scratch.EvidenceUsers
 		merged.EvidenceCount = existing.EvidenceCount + 1
 		if merged.EvidenceCount > dto.ResponsesEncryptedReplayRejectedEvidenceThreshold {
 			merged.EvidenceCount = dto.ResponsesEncryptedReplayRejectedEvidenceThreshold
 		}
-		merged.EvidenceUsers = append([]int(nil), existing.EvidenceUsers...)
-		grew := false
-		for _, userID := range next.EvidenceUsers {
-			before := len(merged.EvidenceUsers)
-			merged.MergeEvidenceUser(userID)
-			if len(merged.EvidenceUsers) > before {
-				grew = true
-			}
-		}
-		if existing.EvidenceCount >= dto.ResponsesEncryptedReplayRejectedEvidenceThreshold && !grew {
-			// The record already holds the maximum amount of evidence and no
-			// new caller appeared: repeating the same rejection adds nothing
-			// and must not extend the expiry or rewrite the database.
-			return *existing, false
-		}
 		return merged, true
 	}
 	merged.EvidenceCount = 1
+	// Normalize the incoming caller list (dedupe, positive ids, bounded) even
+	// on the first record so hand-crafted payloads cannot stuff the list.
+	scratch := &dto.ResponsesEncryptedReplayObservation{}
+	for _, userID := range merged.EvidenceUsers {
+		scratch.MergeEvidenceUser(userID)
+	}
+	merged.EvidenceUsers = scratch.EvidenceUsers
 	return merged, true
 }

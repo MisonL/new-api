@@ -150,11 +150,11 @@ func TestRecordResponsesEncryptedReplayObservationAccumulatesAcrossDistinctCalle
 	require.Equal(t, "gpt-6.1-sol", observation.Model)
 
 	// The same caller repeating the rejection is still one voice and must not
-	// flip the channel for everyone.
+	// flip the channel for everyone; it adds neither evidence nor a rewrite.
 	recordResponsesEncryptedReplayObservation(newEncryptedReplayObservationContextForUser(t, 11), info, rejection)
 	require.NoError(t, model.DB.First(&persisted, channel.Id).Error)
 	observation = persisted.GetOtherSettings().ResponsesCapabilityRegistry.EncryptedReplay
-	require.Equal(t, 2, observation.EvidenceCount)
+	require.Equal(t, 1, observation.EvidenceCount)
 	require.Equal(t, []int{11}, observation.EvidenceUsers)
 	persistedSettings := persisted.GetOtherSettings()
 	require.Equal(t, dto.ResponsesEncryptedReasoningReplayCapabilityUnknown,

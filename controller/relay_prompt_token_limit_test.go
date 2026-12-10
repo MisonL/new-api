@@ -45,7 +45,7 @@ func TestChannelPromptTokenLimitExceeded(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cap, skip := channelPromptTokenLimitExceeded(tc.info, tc.channel)
+			cap, _, skip := channelPromptTokenLimitExceeded(tc.info, tc.channel)
 			require.Equal(t, tc.wantSkip, skip)
 			require.Equal(t, tc.wantCap, cap)
 		})
@@ -135,16 +135,25 @@ func TestChannelPromptTokenLimitUsesInboundBaselineAfterRepairShrink(t *testing.
 	info.SetBaselineEstimatePromptTokens(1000)
 	info.MarkRepairEstimateOverride()
 
-	cap, exceeded := channelPromptTokenLimitExceeded(info, plainChannel)
+	cap, _, exceeded := channelPromptTokenLimitExceeded(info, plainChannel)
 	require.True(t, exceeded, "a non-repairing candidate must be judged against the inbound baseline")
 	require.Equal(t, 600, cap)
 
-	_, exceeded = channelPromptTokenLimitExceeded(info, repairChannel)
+	_, _, exceeded = channelPromptTokenLimitExceeded(info, repairChannel)
 	require.False(t, exceeded, "a repairing candidate keeps judging against its repaired outbound estimate")
+
+	// A repairing channel that also passes the body through forwards the
+	// inbound bytes verbatim; repair never rewrites pass-through bodies, so it
+	// must be judged against the inbound baseline as well.
+	passThroughRepairChannel := &model.Channel{Id: 9103, Name: "prompt-limit-pass-through"}
+	passThroughRepairChannel.SetOtherSettings(dto.ChannelOtherSettings{MaxPromptTokens: 600})
+	passThroughRepairChannel.SetSetting(dto.ChannelSettings{RepairToolHistory: true, PassThroughBodyEnabled: true})
+	_, _, exceeded = channelPromptTokenLimitExceeded(info, passThroughRepairChannel)
+	require.True(t, exceeded, "pass-through wins over repair; the inbound body is what gets sent")
 
 	// Without a repair override the working estimate is the inbound estimate.
 	plainInfo := promptLimitTestInfo(400)
 	plainInfo.SetBaselineEstimatePromptTokens(1000)
-	_, exceeded = channelPromptTokenLimitExceeded(plainInfo, plainChannel)
+	_, _, exceeded = channelPromptTokenLimitExceeded(plainInfo, plainChannel)
 	require.False(t, exceeded)
 }

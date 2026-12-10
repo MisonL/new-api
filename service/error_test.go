@@ -139,6 +139,10 @@ func TestRelayErrorHandlerNormalizesGatewayWrappedRequestParameterErrors(t *test
 
 			require.NotNil(t, err)
 			require.Equal(t, http.StatusBadRequest, err.StatusCode)
+			// The rewrite keeps the upstream status discoverable so
+			// evidence classifiers can tell a 5xx lookalike apart from a
+			// genuine client 400.
+			require.Equal(t, http.StatusBadGateway, err.OriginalStatusCode)
 			require.True(t, types.IsSkipRetryError(err))
 			require.Contains(t, strings.ToLower(err.Error()), "encrypted_content")
 		})

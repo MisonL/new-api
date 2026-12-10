@@ -26,7 +26,8 @@ var responsesSkipMetricsNow = time.Now
 
 var responsesSkipCounters = struct {
 	sync.Mutex
-	buckets map[responsesSkipCounterKey]map[int64]int64 // hour epoch -> count
+	buckets       map[responsesSkipCounterKey]map[int64]int64 // hour epoch -> count
+	lastPruneHour int64                                       // hour epoch of the last write-path prune
 }{buckets: make(map[responsesSkipCounterKey]map[int64]int64)}
 
 // RecordResponsesRoutingChannelSkip aggregates one preflight channel skip.
@@ -51,8 +52,13 @@ func RecordResponsesRoutingChannelSkip(channelID int, reason string) {
 	hours[hour]++
 	// Reclaim expired buckets for every key, not only the one being written:
 	// channels that stop being skipped (or are deleted) would otherwise keep
-	// their keys forever.
-	pruneResponsesSkipBucketsLocked(cutoff)
+	// their keys forever. Writes are hot, so the full scan runs at most once
+	// per hour; expired buckets never leak into reported counts because both
+	// paths filter by cutoff, they only linger in memory until the next prune.
+	if hour > responsesSkipCounters.lastPruneHour {
+		pruneResponsesSkipBucketsLocked(cutoff)
+		responsesSkipCounters.lastPruneHour = hour
+	}
 }
 
 // pruneResponsesSkipBucketsLocked drops hour buckets older than the window and

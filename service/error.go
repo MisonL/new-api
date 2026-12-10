@@ -193,6 +193,13 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 				options = append(options, types.ErrOptionWithStatusCode(http.StatusBadRequest), types.ErrOptionWithSkipRetry())
 			}
 			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode, options...)
+			// A status rewrite must leave the upstream status discoverable:
+			// downstream classifiers (capability evidence, retry decisions)
+			// tell an upstream 5xx that merely looks like a parameter error apart
+			// from a genuine client 4xx via OriginalStatusCode.
+			if newApiErr.StatusCode != resp.StatusCode && newApiErr.OriginalStatusCode == 0 {
+				newApiErr.OriginalStatusCode = resp.StatusCode
+			}
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
 			}

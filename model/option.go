@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -225,6 +226,13 @@ func SyncOptions(frequency int) {
 	}
 }
 
+// optionWriteMutex serializes option writers: the database row and the
+// in-memory snapshots (OptionMap and the ConfigManager modules) must move
+// together. Without it, two writers of the same key can interleave (A commits,
+// B commits, B publishes, A publishes) and leave the process serving a value
+// the database no longer holds until the next periodic reload.
+var optionWriteMutex sync.Mutex
+
 func UpdateOption(key string, value string) error {
 	normalizedValue, err := normalizeOptionValueForInMemoryConfig(key, value)
 	if err != nil {
@@ -233,6 +241,9 @@ func UpdateOption(key string, value string) error {
 	if err := validateOptionValue(key, normalizedValue); err != nil {
 		return err
 	}
+
+	optionWriteMutex.Lock()
+	defer optionWriteMutex.Unlock()
 
 	// Save to database first
 	option := Option{
@@ -275,6 +286,8 @@ func UpdateOptions(updates map[string]string) error {
 		normalized[key] = normalizedValue
 	}
 	sort.Strings(keys)
+	optionWriteMutex.Lock()
+	defer optionWriteMutex.Unlock()
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		for _, key := range keys {
 			option := Option{Key: key}
@@ -290,7 +303,54 @@ func UpdateOptions(updates map[string]string) error {
 	}); err != nil {
 		return err
 	}
+	// Publish module-scoped keys as one snapshot per module: the underlying
+	// ConfigManager.Update applies the whole map under one write lock, so a
+	// concurrent module reader (ReadLive, the routing hot path) observes either
+	// the previous configuration or the complete batch, never a mix.
+	moduleSnapshots := make(map[string]map[string]string)
 	for _, key := range keys {
+		configName, configKey, ok := splitRegisteredConfigKey(key)
+		if !ok {
+			continue
+		}
+		if moduleSnapshots[configName] == nil {
+			moduleSnapshots[configName] = make(map[string]string)
+		}
+		moduleSnapshots[configName][configKey] = normalized[key]
+	}
+	moduleNames := make([]string, 0, len(moduleSnapshots))
+	for name := range moduleSnapshots {
+		moduleNames = append(moduleNames, name)
+	}
+	sort.Strings(moduleNames)
+	// Loading the full set mirrors InitOptionMap/LoadFromDB: a key removed from
+	// the store (or replaced outside this path) must not keep a stale in-memory
+	// value. Only the entries present in this batch are overwritten.
+	storedOptions, err := AllOption()
+	if err != nil {
+		return err
+	}
+	freshOptionMap := make(map[string]string, len(storedOptions))
+	for _, option := range storedOptions {
+		freshOptionMap[option.Key] = option.Value
+	}
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = freshOptionMap
+	common.OptionMapRWMutex.Unlock()
+	for _, name := range moduleNames {
+		if err := config.GlobalConfig.Update(name, moduleSnapshots[name]); err != nil {
+			// The batch is already durable; mirror handleConfigUpdate: log and
+			// keep publishing the remaining keys rather than reporting a false
+			// total failure.
+			common.SysError("failed to update config module " + name + ": " + err.Error())
+			continue
+		}
+		postProcessConfigModuleUpdate(name)
+	}
+	for _, key := range keys {
+		if _, _, ok := splitRegisteredConfigKey(key); ok {
+			continue // published with its module snapshot above
+		}
 		if err := updateOptionMap(key, normalized[key]); err != nil {
 			return err
 		}
@@ -840,6 +900,35 @@ func validateOptionValue(key string, value string) error {
 	}
 }
 
+// splitRegisteredConfigKey reports whether key names a field of a registered
+// layered config module ("<module>.<field>") and returns its parts.
+func splitRegisteredConfigKey(key string) (configName, configKey string, ok bool) {
+	parts := strings.SplitN(key, ".", 2)
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	if config.GlobalConfig.Get(parts[0]) == nil {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+// postProcessConfigModuleUpdate runs the per-module side effects that must
+// follow a config module update.
+func postProcessConfigModuleUpdate(configName string) {
+	switch configName {
+	case "performance_setting":
+		performance_setting.UpdateAndSync()
+	case "tool_price_setting":
+		operation_setting.RebuildToolPriceIndex()
+	case "billing_setting":
+		InvalidatePricingCache()
+		ratio_setting.InvalidateExposedDataCache()
+	case "theme":
+		system_setting.UpdateAndSyncTheme()
+	}
+}
+
 // handleConfigUpdate 处理分层配置更新，返回是否已处理
 func handleConfigUpdate(key, value string) bool {
 	parts := strings.SplitN(key, ".", 2)
@@ -865,17 +954,7 @@ func handleConfigUpdate(key, value string) bool {
 		return true
 	}
 
-	// 特定配置的后处理
-	if configName == "performance_setting" {
-		performance_setting.UpdateAndSync()
-	} else if configName == "tool_price_setting" {
-		operation_setting.RebuildToolPriceIndex()
-	} else if configName == "billing_setting" {
-		InvalidatePricingCache()
-		ratio_setting.InvalidateExposedDataCache()
-	} else if configName == "theme" {
-		system_setting.UpdateAndSyncTheme()
-	}
+	postProcessConfigModuleUpdate(configName)
 
 	return true // 已处理
 }

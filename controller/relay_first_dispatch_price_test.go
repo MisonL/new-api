@@ -34,12 +34,23 @@ func TestFirstDispatchPriceRebindsWhenSelectedGroupChanges(t *testing.T) {
 		GroupRatioInfo:    types.GroupRatioInfo{GroupRatio: 1},
 		QuotaToPreConsume: 123,
 	}
-	rebound, err := firstDispatchPrice(c, info, 100, &types.TokenCountMeta{}, stale, "default")
+	rebound, pricedGroup, err := firstDispatchPrice(c, info, 100, &types.TokenCountMeta{}, stale, "default")
 	require.NoError(t, err)
 	require.Equal(t, 2.0, rebound.GroupRatioInfo.GroupRatio)
 	require.NotEqual(t, 123, rebound.QuotaToPreConsume)
+	require.Equal(t, "vip", pricedGroup, "the returned group must name the group the snapshot belongs to")
 
-	unchanged, err := firstDispatchPrice(c, info, 100, &types.TokenCountMeta{}, stale, "vip")
+	// Selection moving back to the original group must re-price again: the
+	// tracked group follows the snapshot, so a free intermediate group can
+	// never leak its zero-ratio snapshot into a later paid dispatch.
+	info.UsingGroup = "default"
+	repriced, pricedGroup, err := firstDispatchPrice(c, info, 100, &types.TokenCountMeta{}, rebound, "vip")
 	require.NoError(t, err)
-	require.Equal(t, stale.QuotaToPreConsume, unchanged.QuotaToPreConsume)
+	require.Equal(t, 1.0, repriced.GroupRatioInfo.GroupRatio)
+	require.Equal(t, "default", pricedGroup)
+
+	unchanged, pricedGroup, err := firstDispatchPrice(c, info, 100, &types.TokenCountMeta{}, repriced, "default")
+	require.NoError(t, err)
+	require.Equal(t, repriced.QuotaToPreConsume, unchanged.QuotaToPreConsume)
+	require.Equal(t, "default", pricedGroup)
 }

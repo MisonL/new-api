@@ -68,8 +68,10 @@ func TestMarkResponsesEncryptedReplayObservationAccumulatesRejectionEvidence(t *
 
 	settings, err = MarkResponsesEncryptedReplayObservation(channel.Id, rejectedEncryptedReplayObservation(base+60, 11))
 	require.NoError(t, err)
-	require.Equal(t, 2, settings.ResponsesCapabilityRegistry.EncryptedReplay.EvidenceCount)
+	require.Equal(t, 1, settings.ResponsesCapabilityRegistry.EncryptedReplay.EvidenceCount)
 	require.Equal(t, []int{11}, settings.ResponsesCapabilityRegistry.EncryptedReplay.EvidenceUsers)
+	require.Equal(t, int64(base), settings.ResponsesCapabilityRegistry.EncryptedReplay.ObservedAt,
+		"a repeated rejection from a recorded caller must not rewrite the record")
 	capability = settings.ResolveResponsesEncryptedReasoningReplayCapability(constant.ChannelTypeOpenAI)
 	require.Equal(t, dto.ResponsesEncryptedReasoningReplayCapabilityUnknown, capability,
 		"one caller repeating evidence must not reject replay for everyone")
@@ -198,6 +200,111 @@ func TestChannelUpdateKeepsServerOwnedEncryptedReplayObservation(t *testing.T) {
 	require.Nil(t, persisted.GetOtherSettings().ResponsesCapabilityRegistry.EncryptedReplay,
 		"a stale form must not resurrect a cleared observation")
 	require.Equal(t, "renamed-after-clear", persisted.Name)
+}
+
+func TestChannelUpdateKeepsServerOwnedObservedCapabilityFields(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&Ability{}))
+	channel := createEncryptedReplayObservationChannel(t, 8730)
+	base := time.Now().UTC().Unix()
+
+	// Simulate the machine writers, which write the settings column directly:
+	// a stream-options 413 observation, a tool capability observation, and the
+	// attribution source.
+	settings := channel.GetOtherSettings()
+	settings.ResponsesCapabilityRegistry.Observed = &dto.ResponsesCapabilityObservation{
+		ObservedAt: base, StatusCode: 413, Reason: "request too large",
+	}
+	settings.ResponsesCapabilityRegistry.ObservedTools = &dto.ResponsesToolCapabilityObservation{
+		ObservedAt: base, CustomToolCall: true, Source: dto.ResponsesToolCapabilityObservationSourceNative,
+	}
+	settings.ResponsesCapabilityRegistry.Source = "observed_calls"
+	channel.SetOtherSettings(settings)
+	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", channel.Id).
+		Update("settings", channel.OtherSettings).Error)
+	require.NoError(t, DB.First(channel, channel.Id).Error)
+
+	// A stale edit form echoes older/empty machine fields; the save must keep
+	// the persisted observations, the same way it keeps encrypted replay.
+	stale := *channel
+	stale.SetOtherSettings(dto.ChannelOtherSettings{
+		ResponsesCapabilityRegistry: &dto.ResponsesChannelCapabilityRegistry{
+			Source:        "",
+			Observed:      &dto.ResponsesCapabilityObservation{ObservedAt: base - 100, StatusCode: 200, Reason: "stale"},
+			ObservedTools: &dto.ResponsesToolCapabilityObservation{ObservedAt: base - 100},
+		},
+	})
+	stale.Name = "renamed-after-observed"
+	require.NoError(t, stale.Update())
+
+	var persisted Channel
+	require.NoError(t, DB.First(&persisted, channel.Id).Error)
+	registry := persisted.GetOtherSettings().ResponsesCapabilityRegistry
+	require.NotNil(t, registry)
+	require.NotNil(t, registry.Observed, "a stale form must not erase the observed 413 evidence")
+	require.Equal(t, 413, registry.Observed.StatusCode)
+	require.NotNil(t, registry.ObservedTools, "a stale form must not erase the tool capability observation")
+	require.True(t, registry.ObservedTools.HasEvidence())
+	require.Equal(t, "observed_calls", registry.Source)
+	require.Equal(t, "renamed-after-observed", persisted.Name)
+}
+
+func TestChannelUpdateDropsForgedMachineObservationWithoutServerRegistry(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&Ability{}))
+	channel := &Channel{
+		Id: 8731, Name: "no-registry", Key: "test-key", Status: 1, Group: "default", Models: "gpt-6.1-sol",
+	}
+	channel.SetOtherSettings(dto.ChannelOtherSettings{})
+	require.NoError(t, DB.Delete(&Channel{}, channel.Id).Error)
+	t.Cleanup(func() {
+		require.NoError(t, DB.Delete(&Channel{}, channel.Id).Error)
+	})
+	require.NoError(t, DB.Create(channel).Error)
+
+	// The persisted row never carried a registry, so a client-sent machine
+	// observation is not server state and must be dropped, not stored.
+	forged := *channel
+	now := time.Now().UTC().Unix()
+	forged.SetOtherSettings(dto.ChannelOtherSettings{
+		ResponsesCapabilityRegistry: &dto.ResponsesChannelCapabilityRegistry{
+			Source: "observed_calls",
+			EncryptedReplay: &dto.ResponsesEncryptedReplayObservation{
+				Status:     dto.ResponsesEncryptedReplayObservationStatusRejected,
+				ObservedAt: now, EvidenceCount: 2, EvidenceUsers: []int{1, 2},
+			},
+			Observed: &dto.ResponsesCapabilityObservation{StatusCode: 413, ObservedAt: now},
+		},
+	})
+	require.NoError(t, forged.Update())
+
+	var persisted Channel
+	require.NoError(t, DB.First(&persisted, channel.Id).Error)
+	if registry := persisted.GetOtherSettings().ResponsesCapabilityRegistry; registry != nil {
+		require.Nil(t, registry.EncryptedReplay)
+		require.Nil(t, registry.Observed)
+		require.Empty(t, registry.Source)
+	}
+}
+
+func TestChannelUpdateWithoutSettingsPayloadKeepsSettingsColumn(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&Ability{}))
+	channel := createEncryptedReplayObservationChannel(t, 8732)
+	_, err := MarkResponsesEncryptedReplayObservation(channel.Id, rejectedEncryptedReplayObservation(time.Now().UTC().Unix(), 31))
+	require.NoError(t, err)
+
+	var before Channel
+	require.NoError(t, DB.First(&before, channel.Id).Error)
+
+	// A payload that carries no settings at all must leave the column alone;
+	// restoring the observation into an empty snapshot would otherwise replace
+	// every other persisted setting with just the replay record.
+	partial := &Channel{Id: channel.Id, Name: "renamed-without-settings"}
+	require.NoError(t, partial.Update())
+
+	var persisted Channel
+	require.NoError(t, DB.First(&persisted, channel.Id).Error)
+	require.Equal(t, before.OtherSettings, persisted.OtherSettings,
+		"an update without a settings payload must not rewrite the settings column")
+	require.Equal(t, "renamed-without-settings", persisted.Name)
 }
 
 func TestClearResponsesEncryptedReplayObservation(t *testing.T) {

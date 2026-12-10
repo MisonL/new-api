@@ -953,26 +953,44 @@ func (channel *Channel) Update() error {
 	return nil
 }
 
-// mergeServerOwnedCapabilityObservation keeps the machine-written
-// encrypted-replay observation authoritative over a possibly stale client
-// snapshot. Manual registry fields from the payload (for example the explicit
-// support override) still win; only the observation is restored from the
-// persisted row so an edit form opened before a clear or before newer evidence
-// cannot resurrect or roll back routing state.
+// mergeServerOwnedCapabilityObservation keeps the machine-written capability
+// observations (encrypted-replay evidence, the observed 413 evidence, tool
+// capability evidence and their attribution source) authoritative over a
+// possibly stale client snapshot. Manual registry fields from the payload
+// (for example the explicit support override) still win; only the machine
+// observations are restored from the persisted row so an edit form opened
+// before a clear or before newer evidence cannot resurrect or roll back
+// routing state.
 func mergeServerOwnedCapabilityObservation(channel *Channel, persisted *Channel) {
 	if channel == nil || persisted == nil {
 		return
 	}
-	originRegistry := persisted.GetOtherSettings().ResponsesCapabilityRegistry
-	if originRegistry == nil {
-		// The persisted row has no registry: nothing machine-owned to protect.
+	// Payloads that do not carry settings leave the column untouched (GORM
+	// skips zero values); there is nothing to merge and no column to protect.
+	if strings.TrimSpace(channel.OtherSettings) == "" {
 		return
 	}
+	originRegistry := persisted.GetOtherSettings().ResponsesCapabilityRegistry
 	nextSettings := channel.GetOtherSettings()
+	if originRegistry == nil {
+		// The persisted row never carried a registry: any machine observation a
+		// client sends is not server state and is dropped.
+		if nextSettings.ResponsesCapabilityRegistry != nil {
+			nextSettings.ResponsesCapabilityRegistry.EncryptedReplay = nil
+			nextSettings.ResponsesCapabilityRegistry.Observed = nil
+			nextSettings.ResponsesCapabilityRegistry.ObservedTools = nil
+			nextSettings.ResponsesCapabilityRegistry.Source = ""
+			channel.SetOtherSettings(nextSettings)
+		}
+		return
+	}
 	if nextSettings.ResponsesCapabilityRegistry == nil {
 		nextSettings.ResponsesCapabilityRegistry = &dto.ResponsesChannelCapabilityRegistry{}
 	}
 	nextSettings.ResponsesCapabilityRegistry.EncryptedReplay = originRegistry.EncryptedReplay
+	nextSettings.ResponsesCapabilityRegistry.Observed = originRegistry.Observed
+	nextSettings.ResponsesCapabilityRegistry.ObservedTools = originRegistry.ObservedTools
+	nextSettings.ResponsesCapabilityRegistry.Source = originRegistry.Source
 	channel.SetOtherSettings(nextSettings)
 }
 

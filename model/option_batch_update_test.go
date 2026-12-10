@@ -1,15 +1,42 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/stretchr/testify/require"
 )
+
+// routingSettingSnapshot captures the ConfigManager state a test is about to
+// touch: UpdateOptions publishes through updateOptionMap into the registered
+// config modules, and that snapshot outlives common.OptionMap, so tests that
+// write routing options must restore it or later runs observe their values.
+func routingSettingSnapshot(t *testing.T) map[string]string {
+	t.Helper()
+	snapshot := make(map[string]string)
+	for key, value := range config.GlobalConfig.ExportAllConfigs() {
+		if strings.HasPrefix(key, "channel_routing_setting.") {
+			snapshot[strings.TrimPrefix(key, "channel_routing_setting.")] = value
+		}
+	}
+	return snapshot
+}
+
+func restoreRoutingSettingSnapshot(t *testing.T, snapshot map[string]string) {
+	t.Helper()
+	if len(snapshot) == 0 {
+		return
+	}
+	require.NoError(t, config.GlobalConfig.Update("channel_routing_setting", snapshot),
+		"restore the channel_routing_setting snapshot the test overwrote")
+}
 
 // Related routing options must be persisted together: a rejected value in one
 // of them must not leave the others half-applied.
 func TestUpdateOptionsRejectsBatchWithoutPartialWrite(t *testing.T) {
+	routingBefore := routingSettingSnapshot(t)
 	previousOptionMap := common.OptionMap
 	previousQuotaPerUnit := common.QuotaPerUnit
 	common.OptionMap = map[string]string{}
@@ -17,6 +44,7 @@ func TestUpdateOptionsRejectsBatchWithoutPartialWrite(t *testing.T) {
 		DB.Exec("DELETE FROM options")
 		common.OptionMap = previousOptionMap
 		common.QuotaPerUnit = previousQuotaPerUnit
+		restoreRoutingSettingSnapshot(t, routingBefore)
 	})
 
 	err := UpdateOptions(map[string]string{
@@ -33,11 +61,13 @@ func TestUpdateOptionsRejectsBatchWithoutPartialWrite(t *testing.T) {
 }
 
 func TestUpdateOptionsPublishesAllKeys(t *testing.T) {
+	routingBefore := routingSettingSnapshot(t)
 	previousOptionMap := common.OptionMap
 	common.OptionMap = map[string]string{}
 	t.Cleanup(func() {
 		DB.Exec("DELETE FROM options")
 		common.OptionMap = previousOptionMap
+		restoreRoutingSettingSnapshot(t, routingBefore)
 	})
 
 	require.NoError(t, UpdateOptions(map[string]string{
@@ -51,4 +81,10 @@ func TestUpdateOptionsPublishesAllKeys(t *testing.T) {
 	require.Equal(t, "traditional", common.OptionMap["channel_routing_setting.default_mode"])
 	_, published := common.OptionMap["channel_routing_setting.group_modes"]
 	require.True(t, published)
+	// The write also lands in the ConfigManager snapshot, which is why the
+	// cleanup must restore it; this assertion keeps the restore load-bearing.
+	exported := config.GlobalConfig.ExportAllConfigs()
+	require.Equal(t, "traditional", exported["channel_routing_setting.default_mode"])
+	require.Equal(t, "{}", exported["channel_routing_setting.group_modes"],
+		"both keys of the batch must be published to the module snapshot")
 }

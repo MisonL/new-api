@@ -45,7 +45,12 @@ func WrapAsViolationFeeGrokCSAM(err *types.NewAPIError) *types.NewAPIError {
 	oai := err.ToOpenAIError()
 	oai.Type = string(types.ErrorCodeViolationFeeGrokCSAM)
 	oai.Code = string(types.ErrorCodeViolationFeeGrokCSAM)
-	return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+	violation := types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+	// The rebuild replaces the error object: carry the upstream status forward
+	// so downstream classifiers (status mapping, capability evidence, health)
+	// still see what the upstream actually answered.
+	violation.OriginalStatusCode = err.OriginalStatusCode
+	return violation
 }
 
 // NormalizeViolationFeeError ensures:
@@ -64,7 +69,9 @@ func NormalizeViolationFeeError(err *types.NewAPIError) *types.NewAPIError {
 
 	if IsViolationFeeCode(err.GetErrorCode()) {
 		oai := err.ToOpenAIError()
-		return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+		violation := types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+		violation.OriginalStatusCode = err.OriginalStatusCode
+		return violation
 	}
 
 	return err

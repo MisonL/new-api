@@ -125,12 +125,20 @@ func relayRequestProducedNormalEnd(info *relaycommon.RelayInfo) bool {
 // resolved the request's group; when selection (including a prompt-cap skip)
 // rerouted the request to another group, the snapshot has to be recomputed so
 // the pre-consumption and the frozen tiered billing snapshot use the ratio of
-// the group that actually serves the request.
-func firstDispatchPrice(c *gin.Context, info *relaycommon.RelayInfo, tokens int, meta *types.TokenCountMeta, priceData types.PriceData, pricedGroup string) (types.PriceData, error) {
+// the group that actually serves the request. The returned group names the
+// group the returned snapshot belongs to: callers must track it instead of the
+// original pre-loop group, otherwise a later selection round that returns to
+// the original group would reuse a snapshot priced for an intermediate group
+// (for example a free group).
+func firstDispatchPrice(c *gin.Context, info *relaycommon.RelayInfo, tokens int, meta *types.TokenCountMeta, priceData types.PriceData, pricedGroup string) (types.PriceData, string, error) {
 	if info == nil || info.UsingGroup == pricedGroup {
-		return priceData, nil
+		return priceData, pricedGroup, nil
 	}
-	return helper.ModelPriceHelper(c, info, tokens, meta)
+	recomputed, err := helper.ModelPriceHelper(c, info, tokens, meta)
+	if err != nil {
+		return types.PriceData{}, pricedGroup, err
+	}
+	return recomputed, info.UsingGroup, nil
 }
 
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
@@ -320,7 +328,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			relayInfo.IsStream = common.GetContextKeyBool(c, constant.ContextKeyIsStream)
 
 			if relayInfo.Billing == nil {
-				priceData, err = firstDispatchPrice(c, relayInfo, tokens, meta, priceData, pricedGroup)
+				priceData, pricedGroup, err = firstDispatchPrice(c, relayInfo, tokens, meta, priceData, pricedGroup)
 				if err != nil {
 					newAPIError = types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
 					completeResponsesRoutingAttempt(c, attemptIndex, newAPIError)
@@ -1093,37 +1101,56 @@ func fastTokenCountMetaForPricing(request dto.Request) *types.TokenCountMeta {
 }
 
 // channelPromptTokenLimitExceeded reports whether the channel's operator
-// configured max_prompt_tokens rejects this request's estimated prompt size.
-// The guard is opt-in per channel (zero disables it) and exists so routing can
-// avoid channels that under-count or reject long contexts before any upstream
-// bytes are spent or a mid-stream rejection reaches the client.
-func channelPromptTokenLimitExceeded(info *relaycommon.RelayInfo, channel *model.Channel) (int, bool) {
+// configured max_prompt_tokens rejects this request's estimated prompt size,
+// together with the estimate the decision used (so skip logs quote the same
+// number the decision was based on). The guard is opt-in per channel (zero
+// disables it) and exists so routing can avoid channels that under-count or
+// reject long contexts before any upstream bytes are spent or a mid-stream
+// rejection reaches the client.
+func channelPromptTokenLimitExceeded(info *relaycommon.RelayInfo, channel *model.Channel) (int, int, bool) {
 	if info == nil || channel == nil {
-		return 0, false
+		return 0, 0, false
 	}
 	if !strings.Contains(channel.OtherSettings, "max_prompt_tokens") {
-		return 0, false
+		return 0, 0, false
 	}
 	settings := channel.GetOtherSettings()
 	limit := settings.GetMaxPromptTokens()
 	if limit <= 0 {
-		return 0, false
+		return 0, 0, false
 	}
 	estimated := info.GetEstimatePromptTokens()
 	// A previous attempt may have replaced the working estimate with the count
 	// of its repaired outbound body. That smaller number only describes
-	// candidates that repair as well; a candidate that forwards the inbound
-	// request unchanged must be judged against the inbound baseline, otherwise
-	// a shrunken estimate lets an oversized prompt through the cap.
-	if info.RepairEstimateOverridden() && !channel.GetSetting().RepairToolHistory {
+	// candidates that actually repair; a candidate that forwards the inbound
+	// request unchanged (repair disabled, or body pass-through wins over
+	// repair) must be judged against the inbound baseline, otherwise a
+	// shrunken estimate lets an oversized prompt through the cap.
+	if info.RepairEstimateOverridden() && !channelRepairsToolHistory(channel) {
 		if baseline := info.GetBaselineEstimatePromptTokens(); baseline > 0 {
 			estimated = baseline
 		}
 	}
 	if estimated <= 0 {
-		return limit, false
+		return limit, estimated, false
 	}
-	return limit, estimated > limit
+	return limit, estimated, estimated > limit
+}
+
+// channelRepairsToolHistory reports whether the candidate channel will
+// actually rewrite the outbound body through tool-history repair.
+// Pass-through bodies are forwarded verbatim (repair never rewrites them), so
+// a repairing channel that also passes the body through does not shrink the
+// prompt and must be judged on the inbound estimate.
+func channelRepairsToolHistory(channel *model.Channel) bool {
+	if channel == nil {
+		return false
+	}
+	if model_setting.GlobalSettingsSnapshot().PassThroughRequestEnabled {
+		return false
+	}
+	settings := channel.GetSetting()
+	return settings.RepairToolHistory && !settings.PassThroughBodyEnabled
 }
 
 // pinnedChannelPromptTokenLimitError is the terminal answer for an explicitly
@@ -1246,12 +1273,12 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 						addUsedChannel(c, channel.Id)
 						// The initial channel is excluded for this route. Fall through
 						// to the normal retry selection loop below.
-					} else if limit, exceeded := channelPromptTokenLimitExceeded(info, channel); exceeded {
+					} else if limit, estimated, exceeded := channelPromptTokenLimitExceeded(info, channel); exceeded {
 						// The pre-selected channel cannot serve this request size. Exclude
 						// it and fall through to the normal retry selection loop below.
 						service.ReleaseChannelHealthProbeForChannel(c, channel.Id)
 						excludeChannelForRequest(c, info.UsingGroup, info.OriginModelName, channel.Id)
-						logChannelPromptTokenLimitSkip(c, channel, limit, info.GetEstimatePromptTokens())
+						logChannelPromptTokenLimitSkip(c, channel, limit, estimated)
 					} else {
 						restoreRetryAfterProtocolIncompatibleSkip()
 						strict := false
@@ -1288,9 +1315,9 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 			if skipChannel {
 				return nil, unsupportedResponsesToChatChannelError(channel, info.LastError)
 			}
-			if limit, exceeded := channelPromptTokenLimitExceeded(info, channel); exceeded {
+			if limit, estimated, exceeded := channelPromptTokenLimitExceeded(info, channel); exceeded {
 				service.ReleaseChannelHealthProbeForChannel(c, channel.Id)
-				return nil, pinnedChannelPromptTokenLimitError(channel, limit, info.GetEstimatePromptTokens())
+				return nil, pinnedChannelPromptTokenLimitError(channel, limit, estimated)
 			}
 			restoreRetryAfterProtocolIncompatibleSkip()
 			acquired, concurrencyErr := acquireSelectedChannelConcurrency(c, channel, true)
@@ -1367,12 +1394,12 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 			}
 			continue
 		}
-		if limit, exceeded := channelPromptTokenLimitExceeded(info, channel); exceeded {
+		if limit, estimated, exceeded := channelPromptTokenLimitExceeded(info, channel); exceeded {
 			// The candidate cannot serve this request size. Exclude it for this
 			// request without spending the retry budget and keep selecting.
 			service.ReleaseChannelHealthProbeForChannel(c, channel.Id)
 			excludeChannelForRequest(c, selectGroup, info.OriginModelName, channel.Id)
-			logChannelPromptTokenLimitSkip(c, channel, limit, info.GetEstimatePromptTokens())
+			logChannelPromptTokenLimitSkip(c, channel, limit, estimated)
 			continue
 		}
 
@@ -2588,11 +2615,12 @@ func isOpaqueEncryptedReplayRetryableTransportFailure(err *types.NewAPIError) bo
 	if types.IsUpstreamTransportInterruptedError(err) {
 		return true
 	}
-	// The request never left the gateway (dial/DNS/TLS setup failure), so
-	// replaying it cannot consume upstream state twice.
-	if err.GetErrorCode() == types.ErrorCodeDoRequestFailed {
-		return true
-	}
+	// ErrorCodeDoRequestFailed is deliberately not retryable here: it also
+	// covers failures that happen after the request was fully written (for
+	// example ResponseHeaderTimeout while awaiting response headers), and
+	// replaying a request that already reached the upstream would duplicate
+	// upstream consumption. Only failures with a provable transport-stage
+	// signature belong in this whitelist.
 	switch err.StatusCode {
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 524:
 		return true
