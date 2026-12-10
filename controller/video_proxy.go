@@ -72,7 +72,7 @@ func copyVideoProxyRetryAfter(c *gin.Context, resp *http.Response, statusCode in
 	c.Header("Retry-After", value)
 }
 
-func copyVideoProxyRetryAfterSeconds(c *gin.Context, seconds int) {
+func copyRetryAfterHeader(c *gin.Context, seconds int) {
 	if c == nil || seconds <= 0 {
 		return
 	}
@@ -89,7 +89,7 @@ func videoProxyTaskRouteErrorStatus(c *gin.Context, err error) int {
 	var apiErr *types.NewAPIError
 	if errors.As(err, &apiErr) && apiErr != nil {
 		statusCode = videoProxyUpstreamStatus(apiErr.StatusCode)
-		copyVideoProxyRetryAfterSeconds(c, apiErr.RetryAfterSeconds)
+		copyRetryAfterHeader(c, apiErr.RetryAfterSeconds)
 	}
 	return statusCode
 }

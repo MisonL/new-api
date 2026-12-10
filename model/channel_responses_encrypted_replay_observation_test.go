@@ -350,6 +350,57 @@ func TestInsertChannelDropsMachineObservationsKeepsManualFields(t *testing.T) {
 	require.Equal(t, 100, settings.MaxPromptTokens)
 }
 
+func TestBatchInsertChannelsDropsMachineObservations(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&Ability{}))
+	ids := []int{8734, 8735}
+	t.Cleanup(func() {
+		for _, id := range ids {
+			require.NoError(t, DB.Delete(&Channel{}, id).Error)
+		}
+	})
+	for _, id := range ids {
+		require.NoError(t, DB.Delete(&Channel{}, id).Error)
+	}
+
+	// The main create API (POST /api/channel, single and batch modes) lands
+	// through BatchInsertChannels; a forged observation in the payload must not
+	// persist there either.
+	now := time.Now().UTC().Unix()
+	settingsJSON := func() string {
+		channel := &Channel{Id: 0, Name: "batch", Key: "test-key", Status: 1, Group: "default", Models: "gpt-6.1-sol"}
+		channel.SetOtherSettings(dto.ChannelOtherSettings{
+			MaxPromptTokens: 100,
+			ResponsesCapabilityRegistry: &dto.ResponsesChannelCapabilityRegistry{
+				Source: "observed_calls",
+				EncryptedReplay: &dto.ResponsesEncryptedReplayObservation{
+					Status:        dto.ResponsesEncryptedReplayObservationStatusRejected,
+					ObservedAt:    now,
+					EvidenceCount: dto.ResponsesEncryptedReplayRejectedEvidenceThreshold,
+					EvidenceUsers: []int{21, 22},
+				},
+			},
+		})
+		return channel.OtherSettings
+	}()
+	channels := []Channel{
+		{Id: ids[0], Name: "batch-a", Key: "k1", Status: 1, Group: "default", Models: "gpt-6.1-sol", OtherSettings: settingsJSON},
+		{Id: ids[1], Name: "batch-b", Key: "k2", Status: 1, Group: "default", Models: "gpt-6.1-sol", OtherSettings: settingsJSON},
+	}
+	require.NoError(t, BatchInsertChannels(channels))
+
+	for _, id := range ids {
+		var persisted Channel
+		require.NoError(t, DB.First(&persisted, id).Error)
+		settings := persisted.GetOtherSettings()
+		if registry := settings.ResponsesCapabilityRegistry; registry != nil {
+			require.Nil(t, registry.EncryptedReplay,
+				"a batch-created channel must not inherit rejection evidence from the payload")
+			require.Empty(t, registry.Source)
+		}
+		require.Equal(t, 100, settings.MaxPromptTokens)
+	}
+}
+
 func TestClearResponsesEncryptedReplayObservation(t *testing.T) {
 	channel := createEncryptedReplayObservationChannel(t, 8714)
 	base := time.Now().UTC().Unix()

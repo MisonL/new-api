@@ -122,6 +122,7 @@ func TestPromptTokenLimitExhaustedError(t *testing.T) {
 	clientError := types.NewErrorWithStatusCode(errors.New("bad params"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)
 	err = promptTokenLimitExhaustedError("default", "mock-model", 2, clientError)
 	require.Equal(t, http.StatusBadRequest, err.StatusCode)
+	require.Zero(t, err.RetryAfterSeconds, "a non-adopted client error must not carry a Retry-After hint")
 }
 
 func TestChannelPromptTokenLimitUsesInboundBaselineAfterRepairShrink(t *testing.T) {
@@ -158,4 +159,18 @@ func TestChannelPromptTokenLimitUsesInboundBaselineAfterRepairShrink(t *testing.
 	plainInfo.SetBaselineEstimatePromptTokens(1000)
 	_, _, exceeded = channelPromptTokenLimitExceeded(plainInfo, plainChannel)
 	require.False(t, exceeded)
+}
+
+func TestWriteRelayErrorResponseEmitsRetryAfter(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	rateLimited := types.NewErrorWithStatusCode(
+		errors.New("slow down"), types.ErrorCodeBadResponse, http.StatusTooManyRequests, types.ErrOptionWithSkipRetry())
+	rateLimited.RetryAfterSeconds = 30
+
+	writeRelayErrorResponse(c, types.RelayFormatOpenAI, nil, nil, rateLimited)
+
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+	require.Equal(t, "30", recorder.Header().Get("Retry-After"))
 }

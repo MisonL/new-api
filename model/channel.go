@@ -680,6 +680,13 @@ func BatchInsertChannels(channels []Channel) (err error) {
 	if len(channels) == 0 {
 		return nil
 	}
+	// Same create-time rule as InsertChannel: a new row has no serving
+	// history, so machine observations echoed by the create payload must not
+	// be persisted. Filter the source slice before chunking; lo.Chunk hands
+	// tx.Create copies of these already-cleaned values.
+	for i := range channels {
+		forgetServerOwnedCapabilityObservations(&channels[i])
+	}
 	tx := DB.Begin()
 	if tx.Error != nil {
 		return tx.Error

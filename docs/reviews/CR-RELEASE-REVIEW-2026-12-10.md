@@ -233,16 +233,21 @@
 - 关键核对：两路均确认既有修复成立，未发现 P0/P1。修复提交 `8b2fcf389` 单独
   存在、由 `db79f9157` 收口的 `pricedGroup` 回写中间态在最终 HEAD 已无问题。
 - **新修复（本轮）**：
-  - [P2 确认] 创建/复制渠道路径绕过机器观测保护：`InsertChannel` 直接
-    `tx.Create`，复制渠道（UI 一级功能）或构造的创建请求可把
+  - [P2 确认] 创建/复制渠道路径绕过机器观测保护：两处创建 `tx.Create`
+    入口（`InsertChannel` 用于复制渠道，`BatchInsertChannels` 是
+    `POST /api/channel` 全部模式的落库函数）都会把客户端载荷中的
     `encrypted_replay{rejected,2 users}` 原样落库，新渠道出生即被判
-    "不支持回放" 24h。修复：`InsertChannel` 入口统一清除四个机器字段
-    （手动 override 保留）。用例
-    `TestInsertChannelDropsMachineObservationsKeepsManualFields`，
-    已用 `go test -overlay` 反证旧实现下变红。
-  - [P3 确认] 限额耗尽沿用 429 时未透传 `Retry-After`：属本次 429 继承行为的
-    完整性缺口，已补（采纳上游状态时同步复制 `RetryAfterSeconds`），
-    `TestPromptTokenLimitExhaustedError` 增加断言。
+    "不支持回放" 24h。修复：两处入口统一清除四个机器字段（手动 override
+    保留）。复评第一轮指出只覆盖 `InsertChannel`、漏掉主创建入口
+    `BatchInsertChannels`，已补齐。用例
+    `TestInsertChannelDropsMachineObservationsKeepsManualFields`、
+    `TestBatchInsertChannelsDropsMachineObservations`，均以
+    `go test -overlay` 反证旧实现下变红。
+  - [P3 确认] 限额耗尽沿用 429 时未透传 `Retry-After`：采纳上游状态时同步
+    复制 `RetryAfterSeconds`，并在 `writeRelayErrorResponse` 的 JSON 出口
+    写 `Retry-After` 头（此前该字段在客户端出口无消费方，复评指出后补齐）；
+    `TestPromptTokenLimitExhaustedError`（含 4xx 不泄漏断言）与
+    `TestWriteRelayErrorResponseEmitsRetryAfter`。
 - **方言实测（前两轮未覆盖维度，本轮关闭）**：真实 MySQL 8.4 与 PostgreSQL 15
   上——现有门控测试基线全绿；新增 `channel_capability_merge_dialect_test.go`
   强制非 SQLite 分支实测 `SELECT ... FOR UPDATE` 观测合并（旧表单不得抹掉

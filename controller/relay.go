@@ -583,6 +583,11 @@ func writeRelayErrorResponse(c *gin.Context, relayFormat types.RelayFormat, rela
 	// and the error goes out as an SSE event instead (handled below).
 	if !c.Writer.Written() {
 		helper.ResetEventStreamHeaders(c)
+		// Emit the upstream Retry-After hint on JSON error responses so a 429
+		// (including the synthesized prompt-limit exhaustion error) tells the
+		// client when to come back. Headers can only be set before the body is
+		// written; mid-stream SSE errors below cannot carry it.
+		copyRetryAfterHeader(c, newAPIError.RetryAfterSeconds)
 	}
 	switch relayFormat {
 	case types.RelayFormatOpenAIRealtime:
