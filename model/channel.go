@@ -757,6 +757,12 @@ func InsertChannel(channel *Channel) (err error) {
 	if channel == nil {
 		return errors.New("channel is nil")
 	}
+	// The capability observations describe the calls an existing channel has
+	// served. A new row has served none, so machine fields echoed by a crafted
+	// create request or by the clone endpoint must not start the row
+	// pre-poisoned: a copied rejection record would make routing skip the new
+	// channel for everyone until the record expires.
+	forgetServerOwnedCapabilityObservations(channel)
 	tx := DB.Begin()
 	if tx.Error != nil {
 		return tx.Error
@@ -951,6 +957,26 @@ func (channel *Channel) Update() error {
 		refreshChannelCacheAfterWrite()
 	}
 	return nil
+}
+
+// forgetServerOwnedCapabilityObservations clears the machine-written
+// observations from a channel payload that is about to become a new row. It is
+// the create-time counterpart of mergeServerOwnedCapabilityObservation: a row
+// with no serving history must not inherit evidence.
+func forgetServerOwnedCapabilityObservations(channel *Channel) {
+	if channel == nil {
+		return
+	}
+	settings := channel.GetOtherSettings()
+	registry := settings.ResponsesCapabilityRegistry
+	if registry == nil {
+		return
+	}
+	registry.EncryptedReplay = nil
+	registry.Observed = nil
+	registry.ObservedTools = nil
+	registry.Source = ""
+	channel.SetOtherSettings(settings)
 }
 
 // mergeServerOwnedCapabilityObservation keeps the machine-written capability

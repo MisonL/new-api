@@ -1172,6 +1172,7 @@ func promptTokenLimitExhaustedError(selectGroup, modelName string, skipCount int
 	message := fmt.Sprintf("分组 %s 下模型 %s 没有可承接该请求大小的渠道（%d 个渠道因最大提示词令牌限制被跳过）", selectGroup, modelName, skipCount)
 	statusCode := http.StatusBadRequest
 	errorCode := types.ErrorCodeInvalidRequest
+	adoptedUpstream := false
 	if lastErr != nil {
 		message = fmt.Sprintf("%s，上一错误：%s", message, lastErr.MaskSensitiveErrorWithStatusCode())
 		// When other candidates failed for their own reasons, size skips are
@@ -1181,14 +1182,22 @@ func promptTokenLimitExhaustedError(selectGroup, modelName string, skipCount int
 		if lastErr.StatusCode >= 500 || lastErr.StatusCode == http.StatusTooManyRequests {
 			statusCode = lastErr.StatusCode
 			errorCode = lastErr.GetErrorCode()
+			adoptedUpstream = true
 		}
 	}
-	return types.NewErrorWithStatusCode(
+	newAPIError := types.NewErrorWithStatusCode(
 		errors.New(message),
 		errorCode,
 		statusCode,
 		types.ErrOptionWithSkipRetry(),
 	)
+	// An adopted upstream status must carry its Retry-After hint as well;
+	// otherwise a 429 synthesized here reaches the client without the backoff
+	// the upstream asked for.
+	if adoptedUpstream && lastErr.RetryAfterSeconds > 0 {
+		newAPIError.RetryAfterSeconds = lastErr.RetryAfterSeconds
+	}
+	return newAPIError
 }
 
 func logChannelPromptTokenLimitSkip(c *gin.Context, channel *model.Channel, limit, estimated int) {

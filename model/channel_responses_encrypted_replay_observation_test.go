@@ -307,6 +307,49 @@ func TestChannelUpdateWithoutSettingsPayloadKeepsSettingsColumn(t *testing.T) {
 	require.Equal(t, "renamed-without-settings", persisted.Name)
 }
 
+func TestInsertChannelDropsMachineObservationsKeepsManualFields(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&Ability{}))
+	channel := &Channel{
+		Id: 8733, Name: "created-with-observations", Key: "test-key", Status: 1, Group: "default", Models: "gpt-6.1-sol",
+	}
+	manual := true
+	now := time.Now().UTC().Unix()
+	channel.SetOtherSettings(dto.ChannelOtherSettings{
+		MaxPromptTokens: 100,
+		ResponsesCapabilityRegistry: &dto.ResponsesChannelCapabilityRegistry{
+			Source:                           "observed_calls",
+			SupportsEncryptedReasoningReplay: &manual,
+			EncryptedReplay: &dto.ResponsesEncryptedReplayObservation{
+				Status:        dto.ResponsesEncryptedReplayObservationStatusRejected,
+				ObservedAt:    now,
+				EvidenceCount: dto.ResponsesEncryptedReplayRejectedEvidenceThreshold,
+				EvidenceUsers: []int{21, 22},
+			},
+			Observed:      &dto.ResponsesCapabilityObservation{ObservedAt: now, StatusCode: 413},
+			ObservedTools: &dto.ResponsesToolCapabilityObservation{ObservedAt: now, CustomToolCall: true},
+		},
+	})
+	require.NoError(t, DB.Delete(&Channel{}, channel.Id).Error)
+	t.Cleanup(func() {
+		require.NoError(t, DB.Delete(&Channel{}, channel.Id).Error)
+	})
+	require.NoError(t, InsertChannel(channel))
+
+	var persisted Channel
+	require.NoError(t, DB.First(&persisted, channel.Id).Error)
+	settings := persisted.GetOtherSettings()
+	registry := settings.ResponsesCapabilityRegistry
+	require.NotNil(t, registry)
+	require.Nil(t, registry.EncryptedReplay,
+		"a new channel row must not inherit rejection evidence from the create payload")
+	require.Nil(t, registry.Observed)
+	require.Nil(t, registry.ObservedTools)
+	require.Empty(t, registry.Source)
+	require.NotNil(t, registry.SupportsEncryptedReasoningReplay,
+		"manual registry overrides must survive creation")
+	require.Equal(t, 100, settings.MaxPromptTokens)
+}
+
 func TestClearResponsesEncryptedReplayObservation(t *testing.T) {
 	channel := createEncryptedReplayObservationChannel(t, 8714)
 	base := time.Now().UTC().Unix()

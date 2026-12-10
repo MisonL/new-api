@@ -114,8 +114,10 @@ func TestPromptTokenLimitExhaustedError(t *testing.T) {
 	require.Contains(t, err.Error(), "upstream boom")
 
 	rateLimited := types.NewErrorWithStatusCode(errors.New("slow down"), types.ErrorCodeBadResponse, http.StatusTooManyRequests)
+	rateLimited.RetryAfterSeconds = 30
 	err = promptTokenLimitExhaustedError("default", "mock-model", 2, rateLimited)
 	require.Equal(t, http.StatusTooManyRequests, err.StatusCode, "rate limits must stay retryable-later for the client")
+	require.Equal(t, 30, err.RetryAfterSeconds, "an adopted 429 must carry the upstream Retry-After hint")
 
 	clientError := types.NewErrorWithStatusCode(errors.New("bad params"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)
 	err = promptTokenLimitExhaustedError("default", "mock-model", 2, clientError)
