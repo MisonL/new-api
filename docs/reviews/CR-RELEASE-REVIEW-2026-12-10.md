@@ -248,6 +248,12 @@
     写 `Retry-After` 头（此前该字段在客户端出口无消费方，复评指出后补齐）；
     `TestPromptTokenLimitExhaustedError`（含 4xx 不泄漏断言）与
     `TestWriteRelayErrorResponseEmitsRetryAfter`。
+- **复评闭环（追加）**：F1 首轮修复（`b7b7b03a4`）经原评审员复评指出漏掉
+  主创建入口 `BatchInsertChannels`，补齐于 `d3ed8bb18`（含批量创建回归用例
+  与 overlay 反证），原评审员确认"已解决"——三个创建路径（POST /api/channel
+  全模式、复制渠道、Channel.Insert）均不再继承机器观测；Retry-After 出口
+  消费经原评审员确认无副作用（仅 JSON 出口设置头，SSE/WS 路径不受影响），
+  4xx 不泄漏断言已固化。
 - **方言实测（前两轮未覆盖维度，本轮关闭）**：真实 MySQL 8.4 与 PostgreSQL 15
   上——现有门控测试基线全绿；新增 `channel_capability_merge_dialect_test.go`
   强制非 SQLite 分支实测 `SELECT ... FOR UPDATE` 观测合并（旧表单不得抹掉
