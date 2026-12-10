@@ -323,20 +323,15 @@ func UpdateOptions(updates map[string]string) error {
 		moduleNames = append(moduleNames, name)
 	}
 	sort.Strings(moduleNames)
-	// Loading the full set mirrors InitOptionMap/LoadFromDB: a key removed from
-	// the store (or replaced outside this path) must not keep a stale in-memory
-	// value. Only the entries present in this batch are overwritten.
-	storedOptions, err := AllOption()
-	if err != nil {
-		return err
+	if len(moduleNames) > 0 {
+		common.OptionMapRWMutex.Lock()
+		for _, key := range keys {
+			if _, _, ok := splitRegisteredConfigKey(key); ok {
+				common.OptionMap[key] = normalized[key]
+			}
+		}
+		common.OptionMapRWMutex.Unlock()
 	}
-	freshOptionMap := make(map[string]string, len(storedOptions))
-	for _, option := range storedOptions {
-		freshOptionMap[option.Key] = option.Value
-	}
-	common.OptionMapRWMutex.Lock()
-	common.OptionMap = freshOptionMap
-	common.OptionMapRWMutex.Unlock()
 	for _, name := range moduleNames {
 		if err := config.GlobalConfig.Update(name, moduleSnapshots[name]); err != nil {
 			// The batch is already durable; mirror handleConfigUpdate: log and
