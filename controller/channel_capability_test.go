@@ -33,6 +33,7 @@ func TestChannelCapabilityEndpoint(t *testing.T) {
 				ObservedAt:    now - 60,
 				ExpiresAt:     now + dto.ResponsesEncryptedReplayRejectedTTLSeconds,
 				EvidenceCount: dto.ResponsesEncryptedReplayRejectedEvidenceThreshold,
+				EvidenceUsers: []int{101, 102},
 				Model:         "gpt-6.1-sol",
 			},
 		},

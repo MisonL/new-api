@@ -25,7 +25,9 @@ import (
 //     (ContextKeyResponsesEncryptedContextRetry) says the gateway masked the
 //     problem, not that the upstream chain rejects replay in principle;
 //   - only 4xx responses whose message names the encrypted content count as
-//     evidence; transport, quota, auth and generic parameter errors do not.
+//     evidence; transport, quota, auth and generic parameter errors do not;
+//   - evidence is attributed to the requesting caller, and the conclusion
+//     only flips routing once several distinct callers report it.
 func recordResponsesEncryptedReplayObservation(c *gin.Context, info *relaycommon.RelayInfo, newAPIError *types.NewAPIError) {
 	if c == nil || info == nil || info.ChannelMeta == nil || newAPIError == nil {
 		return
@@ -42,12 +44,22 @@ func recordResponsesEncryptedReplayObservation(c *gin.Context, info *relaycommon
 	if !isResponsesEncryptedReplayRejectionSignature(newAPIError) {
 		return
 	}
+	// A rejected conclusion excludes this channel for every caller, and the
+	// rejected request's encrypted content is client-controlled: one caller
+	// replaying tampered items must not be able to flip a shared channel alone.
+	// The model layer only counts the conclusion once the evidence comes from
+	// several distinct users, so record which caller produced this evidence.
+	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
+	if userID <= 0 {
+		return
+	}
 	observation := dto.ResponsesEncryptedReplayObservation{
-		Status:     dto.ResponsesEncryptedReplayObservationStatusRejected,
-		Source:     dto.ResponsesEncryptedReplayObservationSourceObservedCall,
-		ObservedAt: time.Now().UTC().Unix(),
-		Model:      info.OriginModelName,
-		Reason:     common.LocalLogPreview(newAPIError.MaskSensitiveErrorWithStatusCode()),
+		Status:        dto.ResponsesEncryptedReplayObservationStatusRejected,
+		Source:        dto.ResponsesEncryptedReplayObservationSourceObservedCall,
+		ObservedAt:    time.Now().UTC().Unix(),
+		Model:         info.OriginModelName,
+		Reason:        common.LocalLogPreview(newAPIError.MaskSensitiveErrorWithStatusCode()),
+		EvidenceUsers: []int{userID},
 	}
 	settings, err := model.MarkResponsesEncryptedReplayObservation(info.ChannelMeta.ChannelId, observation)
 	if err != nil {
@@ -94,13 +106,20 @@ func recordResponsesEncryptedReplayAcceptedObservation(c *gin.Context, info *rel
 
 // isResponsesEncryptedReplayRejectionSignature matches upstream 4xx messages
 // that attribute the rejection to the opaque encrypted content itself.
-// Rate limiting (429) is explicitly excluded: a quota message that happens to
-// echo the request body says nothing about replay capability.
+// Rate limiting is explicitly excluded: a quota message that happens to echo
+// the request body says nothing about replay capability. The upstream's
+// original status wins over a remapped one: status code mappings can turn a
+// rate-limit response into a generic 400 and must not smuggle it past the
+// exclusion.
 func isResponsesEncryptedReplayRejectionSignature(err *types.NewAPIError) bool {
 	if err == nil {
 		return false
 	}
-	if err.StatusCode < 400 || err.StatusCode >= 500 || err.StatusCode == http.StatusTooManyRequests {
+	statusCode := err.StatusCode
+	if err.OriginalStatusCode != 0 {
+		statusCode = err.OriginalStatusCode
+	}
+	if statusCode < 400 || statusCode >= 500 || statusCode == http.StatusTooManyRequests {
 		return false
 	}
 	message := strings.ToLower(err.Error())

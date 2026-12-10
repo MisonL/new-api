@@ -142,13 +142,20 @@ func (o ResponsesToolCapabilityObservation) IsFresh(now time.Time) bool {
 // whether a channel's upstream chain accepts opaque encrypted reasoning replay.
 // A single failure can be caused by a revoked credential or a model mapping
 // quirk on a multi-key channel, so a rejected conclusion needs several
-// independent failures before it participates in routing.
+// independent failures before it participates in routing. The failures must
+// also come from different callers: a rejected conclusion excludes the channel
+// for every user, so one authenticated caller sending tampered encrypted items
+// must not be able to flip it alone.
 type ResponsesEncryptedReplayObservation struct {
 	Status        string `json:"status,omitempty"` // accepted | rejected
 	Source        string `json:"source,omitempty"` // observed_calls | probe
 	ObservedAt    int64  `json:"observed_at,omitempty"`
 	ExpiresAt     int64  `json:"expires_at,omitempty"`
 	EvidenceCount int    `json:"evidence_count,omitempty"`
+	// EvidenceUsers lists the distinct API users whose requests produced the
+	// rejection evidence, in first-seen order. The list is bounded because
+	// routing only needs to tell one caller from several.
+	EvidenceUsers []int  `json:"evidence_users,omitempty"`
 	Model         string `json:"model,omitempty"`
 	Reason        string `json:"reason,omitempty"`
 }
@@ -168,6 +175,17 @@ const (
 	// independent rejection events required before the observation affects the
 	// resolved capability.
 	ResponsesEncryptedReplayRejectedEvidenceThreshold = 2
+
+	// ResponsesEncryptedReplayRejectedDistinctUserThreshold is the number of
+	// distinct API users the rejection evidence must come from before the
+	// observation affects the resolved capability. Single-caller deployments
+	// keep seeing the injected evidence in the admin capability panel and can
+	// still flip the manual override.
+	ResponsesEncryptedReplayRejectedDistinctUserThreshold = 2
+
+	// ResponsesEncryptedReplayObservationEvidenceUserCap bounds the stored
+	// caller list.
+	ResponsesEncryptedReplayObservationEvidenceUserCap = 8
 
 	// ResponsesEncryptedReplayAcceptedRefreshSeconds throttles accepted
 	// observation writes. Accepted evidence is diagnostic only and never
@@ -192,12 +210,47 @@ func (o *ResponsesEncryptedReplayObservation) IsFresh(now time.Time) bool {
 	return now.UTC().Unix() < o.ExpiresAt
 }
 
-// Rejects reports whether the observation holds enough rejection evidence to
-// count as an explicit routing rejection.
+// EvidenceUserCount returns the number of distinct callers in the evidence
+// list. Stored lists are deduplicated on write; the count dedupes defensively
+// so hand-edited or legacy JSON cannot satisfy the distinct-caller gate with
+// repeated ids.
+func (o *ResponsesEncryptedReplayObservation) EvidenceUserCount() int {
+	if o == nil || len(o.EvidenceUsers) == 0 {
+		return 0
+	}
+	seen := make(map[int]struct{}, len(o.EvidenceUsers))
+	for _, userID := range o.EvidenceUsers {
+		if userID > 0 {
+			seen[userID] = struct{}{}
+		}
+	}
+	return len(seen)
+}
+
+// MergeEvidenceUser appends userID to the evidence caller list unless it is
+// already present or the list is full.
+func (o *ResponsesEncryptedReplayObservation) MergeEvidenceUser(userID int) {
+	if o == nil || userID <= 0 {
+		return
+	}
+	for _, existing := range o.EvidenceUsers {
+		if existing == userID {
+			return
+		}
+	}
+	if len(o.EvidenceUsers) >= ResponsesEncryptedReplayObservationEvidenceUserCap {
+		return
+	}
+	o.EvidenceUsers = append(o.EvidenceUsers, userID)
+}
+
+// Rejects reports whether the observation holds enough rejection evidence from
+// enough distinct callers to count as an explicit routing rejection.
 func (o *ResponsesEncryptedReplayObservation) Rejects() bool {
 	return o != nil &&
 		o.Status == ResponsesEncryptedReplayObservationStatusRejected &&
-		o.EvidenceCount >= ResponsesEncryptedReplayRejectedEvidenceThreshold
+		o.EvidenceCount >= ResponsesEncryptedReplayRejectedEvidenceThreshold &&
+		o.EvidenceUserCount() >= ResponsesEncryptedReplayRejectedDistinctUserThreshold
 }
 
 type ResponsesChannelCapabilityRegistry struct {

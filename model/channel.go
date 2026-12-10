@@ -910,6 +910,23 @@ func (channel *Channel) Update() error {
 		}
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		// The encrypted-replay observation is machine-written routing state.
+		// Edit forms echo a settings snapshot taken when they were opened; a
+		// snapshot from before a clear (or before newer evidence) must not
+		// overwrite what the observation writers stored. Read the persisted
+		// value under the row lock and keep it authoritative; deliberate
+		// clearing goes through ClearResponsesEncryptedReplayObservation.
+		if channel.Id > 0 {
+			persisted := &Channel{}
+			query := tx.Select("id", "settings")
+			if !common.UsingSQLite {
+				query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+			}
+			if err := query.First(persisted, channel.Id).Error; err != nil {
+				return err
+			}
+			mergeServerOwnedCapabilityObservation(channel, persisted)
+		}
 		// used_quota 与 balance 由运行时累加（计费、余额查询），不是编辑表单的
 		// 可写字段：前端回传的是打开弹窗时的快照，刷新计数与提交之间可能又有
 		// 流量经过，旧值会把累计值改回去；调用方也可以伪造一个更大的值。
@@ -934,6 +951,29 @@ func (channel *Channel) Update() error {
 		refreshChannelCacheAfterWrite()
 	}
 	return nil
+}
+
+// mergeServerOwnedCapabilityObservation keeps the machine-written
+// encrypted-replay observation authoritative over a possibly stale client
+// snapshot. Manual registry fields from the payload (for example the explicit
+// support override) still win; only the observation is restored from the
+// persisted row so an edit form opened before a clear or before newer evidence
+// cannot resurrect or roll back routing state.
+func mergeServerOwnedCapabilityObservation(channel *Channel, persisted *Channel) {
+	if channel == nil || persisted == nil {
+		return
+	}
+	originRegistry := persisted.GetOtherSettings().ResponsesCapabilityRegistry
+	if originRegistry == nil {
+		// The persisted row has no registry: nothing machine-owned to protect.
+		return
+	}
+	nextSettings := channel.GetOtherSettings()
+	if nextSettings.ResponsesCapabilityRegistry == nil {
+		nextSettings.ResponsesCapabilityRegistry = &dto.ResponsesChannelCapabilityRegistry{}
+	}
+	nextSettings.ResponsesCapabilityRegistry.EncryptedReplay = originRegistry.EncryptedReplay
+	channel.SetOtherSettings(nextSettings)
 }
 
 func (channel *Channel) UpdateResponseTime(responseTime int64) {

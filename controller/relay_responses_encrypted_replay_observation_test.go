@@ -56,6 +56,28 @@ func TestIsResponsesEncryptedReplayRejectionSignature(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "429 remapped to 400 still does not count",
+			err: func() *types.NewAPIError {
+				mapped := types.NewErrorWithStatusCode(
+					errors.New("encrypted_content rejected by rate limit"),
+					types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest)
+				mapped.OriginalStatusCode = http.StatusTooManyRequests
+				return mapped
+			}(),
+			want: false,
+		},
+		{
+			name: "generic 400 remapped from an upstream 422 still counts",
+			err: func() *types.NewAPIError {
+				mapped := types.NewErrorWithStatusCode(
+					errors.New("encrypted reasoning state could not be replayed"),
+					types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest)
+				mapped.OriginalStatusCode = http.StatusUnprocessableEntity
+				return mapped
+			}(),
+			want: true,
+		},
+		{
 			name: "5xx mentioning encrypted content does not count",
 			err: types.NewErrorWithStatusCode(
 				errors.New("encrypted_content upstream exploded"),
@@ -91,15 +113,21 @@ func createEncryptedReplayCapabilityChannel(t *testing.T, id int) *model.Channel
 
 func newEncryptedReplayObservationContext(t *testing.T) *gin.Context {
 	t.Helper()
+	return newEncryptedReplayObservationContextForUser(t, 1)
+}
+
+func newEncryptedReplayObservationContextForUser(t *testing.T, userID int) *gin.Context {
+	t.Helper()
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	common.SetContextKey(c, constant.ContextKeyUserId, userID)
 	// Marking the capability decision sets the opaque replay context flag.
 	relaycommon.MarkResponsesEncryptedReasoningReplayDecision(c, dto.ResponsesEncryptedReasoningReplayCapabilityUnknown)
 	return c
 }
 
-func TestRecordResponsesEncryptedReplayObservationAccumulatesAndStopsAtThreshold(t *testing.T) {
+func TestRecordResponsesEncryptedReplayObservationAccumulatesAcrossDistinctCallers(t *testing.T) {
 	setupChannelControllerTestDB(t)
 	channel := createEncryptedReplayCapabilityChannel(t, 9002)
 	info := &relaycommon.RelayInfo{
@@ -110,8 +138,7 @@ func TestRecordResponsesEncryptedReplayObservationAccumulatesAndStopsAtThreshold
 		errors.New("Invalid 'input[3].encrypted_content': failed to decrypt"),
 		types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest)
 
-	c := newEncryptedReplayObservationContext(t)
-	recordResponsesEncryptedReplayObservation(c, info, rejection)
+	recordResponsesEncryptedReplayObservation(newEncryptedReplayObservationContextForUser(t, 11), info, rejection)
 
 	var persisted model.Channel
 	require.NoError(t, model.DB.First(&persisted, channel.Id).Error)
@@ -119,19 +146,30 @@ func TestRecordResponsesEncryptedReplayObservationAccumulatesAndStopsAtThreshold
 	require.NotNil(t, observation)
 	require.Equal(t, dto.ResponsesEncryptedReplayObservationStatusRejected, observation.Status)
 	require.Equal(t, 1, observation.EvidenceCount)
+	require.Equal(t, []int{11}, observation.EvidenceUsers)
 	require.Equal(t, "gpt-6.1-sol", observation.Model)
 
-	c = newEncryptedReplayObservationContext(t)
-	recordResponsesEncryptedReplayObservation(c, info, rejection)
+	// The same caller repeating the rejection is still one voice and must not
+	// flip the channel for everyone.
+	recordResponsesEncryptedReplayObservation(newEncryptedReplayObservationContextForUser(t, 11), info, rejection)
 	require.NoError(t, model.DB.First(&persisted, channel.Id).Error)
 	observation = persisted.GetOtherSettings().ResponsesCapabilityRegistry.EncryptedReplay
 	require.Equal(t, 2, observation.EvidenceCount)
+	require.Equal(t, []int{11}, observation.EvidenceUsers)
 	persistedSettings := persisted.GetOtherSettings()
+	require.Equal(t, dto.ResponsesEncryptedReasoningReplayCapabilityUnknown,
+		persistedSettings.ResolveResponsesEncryptedReasoningReplayCapability(persisted.Type))
+
+	// A second distinct caller trips the conclusion.
+	recordResponsesEncryptedReplayObservation(newEncryptedReplayObservationContextForUser(t, 12), info, rejection)
+	require.NoError(t, model.DB.First(&persisted, channel.Id).Error)
+	observation = persisted.GetOtherSettings().ResponsesCapabilityRegistry.EncryptedReplay
+	require.Equal(t, []int{11, 12}, observation.EvidenceUsers)
+	persistedSettings = persisted.GetOtherSettings()
 	require.Equal(t, dto.ResponsesEncryptedReasoningReplayCapabilityUnsupported,
 		persistedSettings.ResolveResponsesEncryptedReasoningReplayCapability(persisted.Type))
 
-	c = newEncryptedReplayObservationContext(t)
-	recordResponsesEncryptedReplayObservation(c, info, rejection)
+	recordResponsesEncryptedReplayObservation(newEncryptedReplayObservationContextForUser(t, 13), info, rejection)
 	require.NoError(t, model.DB.First(&persisted, channel.Id).Error)
 	observation = persisted.GetOtherSettings().ResponsesCapabilityRegistry.EncryptedReplay
 	require.Equal(t, 2, observation.EvidenceCount, "evidence beyond the threshold must not rewrite")
@@ -158,6 +196,10 @@ func TestRecordResponsesEncryptedReplayObservationExclusions(t *testing.T) {
 	c := newEncryptedReplayObservationContext(t)
 	common.SetContextKey(c, constant.ContextKeyResponsesEncryptedContextRetry, true)
 	recordResponsesEncryptedReplayObservation(c, info, rejection)
+
+	// Rejection evidence without an authenticated caller identity is refused:
+	// an anonymous or internal path must not mark a shared channel.
+	recordResponsesEncryptedReplayObservation(newEncryptedReplayObservationContextForUser(t, 0), info, rejection)
 
 	// Non-signature failures never write.
 	recordResponsesEncryptedReplayObservation(newEncryptedReplayObservationContext(t), info,
