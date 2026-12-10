@@ -224,11 +224,49 @@
   保留，作为其它内部调用路径的防御，该项以源码核对收束。
 - 第 5 项维持显式遗留（见上），待发布决策人决定是否安排专项。
 
+### 第五轮评审（2026-12-10 晚，两路全新独立只读评审 + 方言实测）
+
+- 范围：`23558b3e2..HEAD`，重点为修复提交 `9a6cb5f7c..89bd8265a`。
+- 评审方：2 路全新只读 subagent（中继/计费/错误分类；数据层/配置层/前端）。
+  第三路 Orca worker 因 Codex（2 次）与 DeepSeek（1 次）渠道传输故障未能执行，
+  按 §18 停止；该覆盖缺口以两路 subagent + 下述实测补足并如实记录。
+- 关键核对：两路均确认既有修复成立，未发现 P0/P1。修复提交 `8b2fcf389` 单独
+  存在、由 `db79f9157` 收口的 `pricedGroup` 回写中间态在最终 HEAD 已无问题。
+- **新修复（本轮）**：
+  - [P2 确认] 创建/复制渠道路径绕过机器观测保护：`InsertChannel` 直接
+    `tx.Create`，复制渠道（UI 一级功能）或构造的创建请求可把
+    `encrypted_replay{rejected,2 users}` 原样落库，新渠道出生即被判
+    "不支持回放" 24h。修复：`InsertChannel` 入口统一清除四个机器字段
+    （手动 override 保留）。用例
+    `TestInsertChannelDropsMachineObservationsKeepsManualFields`，
+    已用 `go test -overlay` 反证旧实现下变红。
+  - [P3 确认] 限额耗尽沿用 429 时未透传 `Retry-After`：属本次 429 继承行为的
+    完整性缺口，已补（采纳上游状态时同步复制 `RetryAfterSeconds`），
+    `TestPromptTokenLimitExhaustedError` 增加断言。
+- **方言实测（前两轮未覆盖维度，本轮关闭）**：真实 MySQL 8.4 与 PostgreSQL 15
+  上——现有门控测试基线全绿；新增 `channel_capability_merge_dialect_test.go`
+  强制非 SQLite 分支实测 `SELECT ... FOR UPDATE` 观测合并（旧表单不得抹掉
+  机器观测、省略 settings 不得重写列）两端通过。提交 `ff504d775`。
+- **记录为遗留（不阻塞发布）**：
+  - [P2→存量] merge 未覆盖 registry 之外的机器写入字段
+    （`request_body_limit`、`responses_compact_auto_fallback_*`、
+    `upstream_model_update_last_*`）：这些字段与全量替换语义在基线
+    `23558b3e2` 即共存，属存量契约问题，非本发布引入；按 §13 历史问题
+    不并入本次修复，记录待专项。
+  - [P3] opaque 回放传输白名单只按粗粒度错误码取舍：dial/DNS/TLS 等
+    连接前失败与 ResponseHeaderTimeout 同码，当前保守拒绝重放（与发布
+    基线持平）；后续可按错误链细分恢复连接前失败的重试。
+  - [P3] 跨组重试且 Billing 已存在时预扣 hold 不重算（结算按冻结快照，
+    多退少补，无资金错误）；`loadOptionsFromDatabase` 周期 reload 不受
+    optionWriteMutex 约束（既有竞态，自愈）；清除观测后 default 详情
+    缓存短暂停留旧值（后端合并兜底）；classic 清除逻辑无独立测试等。
+
 ### 最终结论
 
-按可复核的表面，首轮 P0×1、P1×5、P2×5 与复评新增 P1×2、P2×7 全部修复或
-按契约收束；唯一未修复项为复评第 5 项（终态错误合成），已按 §13 评审循环
-上限记为由发布决策人裁定的显式遗留（不涉及资金、数据错误，影响混合失败
-场景的客户端报错与排障信息）。未覆盖维度：真实上游、生产环境、MySQL/
-PostgreSQL 运行并发、浏览器端清除→保存全流程——发布前如需更高保证应补
-隔离环境的 MySQL/PG 演练。
+首轮 P0×1、P1×5、P2×5、复评新增 P1×2、P2×7、第五轮新增 P2×1 与 P3×1，
+均已修复或按契约收束；未修复项均记录在案：复评第 5 项
+（终态错误合成）按 §13 评审循环上限记为由发布决策人裁定的显式遗留；第五轮
+确认的 `request_body_limit` 等 registry 外机器字段回滚属基线存量契约问题，
+另开专项。MySQL/PostgreSQL 运行验证（第五轮）已覆盖观测合并的锁路径与既有
+门控测试；仍未覆盖：真实上游、生产环境、浏览器端清除→保存全流程、非
+SQLite 并发压测——发布前如需更高保证应补隔离环境的浏览器验收与并发演练。
