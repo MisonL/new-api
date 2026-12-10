@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -23,6 +25,37 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
+
+// A channel marked retryable for a credential-scoped health rejection is
+// removed from the use_channel exclusion set so the request can retry it with
+// another credential. A channel-wide exclusion (what the controller records
+// for prompt-token-cap and protocol skips) must survive that removal;
+// otherwise the selection loop could keep returning and skipping the same
+// channel forever.
+func TestChannelWideExclusionSurvivesRetryableHealthMark(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(nil)
+	const group, modelName, channelID = "coding", "gpt-5.6-luna", 4242
+	ctx.Set("use_channel", []string{strconv.Itoa(channelID)})
+
+	route := relaycommon.ChannelRouteIdentity{
+		RequestedModel:   modelName,
+		ChannelID:        channelID,
+		CredentialScoped: true,
+		Fingerprint:      "credential:1",
+	}.Normalized()
+	require.True(t, ExcludeChannelHealthSelectionForRoute(ctx, group, modelName, route))
+	MarkChannelHealthSelectionRetryableForRoute(ctx, group, modelName, route)
+
+	excluded, _ := getChannelSelectionExcludedChannels(ctx, group, modelName)
+	require.NotContains(t, excluded, channelID, "retryable mark must keep the channel selectable for a credential retry")
+
+	require.True(t, ExcludeChannelHealthSelection(ctx, group, modelName, channelID))
+
+	excluded, hasHealthExclusions := getChannelSelectionExcludedChannels(ctx, group, modelName)
+	require.True(t, hasHealthExclusions)
+	require.Contains(t, excluded, channelID, "channel-wide exclusion must survive a retryable health mark")
+}
 
 func setupChannelSelectTestDB(t *testing.T) *gorm.DB {
 	t.Helper()

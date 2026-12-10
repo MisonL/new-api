@@ -436,6 +436,11 @@ func TestIsOpaqueEncryptedReplayRetryableTransportFailure(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "pre-connection failure counts",
+			err:  types.NewErrorWithStatusCode(errors.New("dial tcp 10.0.0.8:443: connect: connection refused"), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError),
+			want: true,
+		},
+		{
 			name: "400 content rejection does not count",
 			err:  types.NewErrorWithStatusCode(errors.New("encrypted_content invalid"), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest),
 			want: false,

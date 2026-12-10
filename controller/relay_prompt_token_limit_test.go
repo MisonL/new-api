@@ -83,6 +83,21 @@ func TestLogChannelPromptTokenLimitSkipRecordsRoutingSkipOncePerRequest(t *testi
 	require.EqualValues(t, 1, counts[0].Count)
 }
 
+func TestExcludeChannelForRequestRecordsChannelWideExclusion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	const group, modelName, channelID = "default", "mock-model", 990003
+
+	excludeChannelForRequest(ctx, group, modelName, channelID)
+
+	require.Contains(t, ctx.GetStringSlice("use_channel"), "990003")
+	// The channel-wide exclusion must already be recorded: excluding the same
+	// channel again is a no-op. A channel that later becomes retryable for a
+	// credential-scoped health decision must not be selectable again solely
+	// because the skip relied on use_channel.
+	require.False(t, service.ExcludeChannelHealthSelection(ctx, group, modelName, channelID))
+}
+
 func TestPromptTokenLimitExhaustedError(t *testing.T) {
 	err := promptTokenLimitExhaustedError("default", "mock-model", 2, nil)
 	require.Equal(t, http.StatusBadRequest, err.StatusCode)
@@ -92,8 +107,44 @@ func TestPromptTokenLimitExhaustedError(t *testing.T) {
 
 	last := types.NewErrorWithStatusCode(errors.New("upstream boom"), types.ErrorCodeBadResponse, http.StatusBadGateway)
 	err = promptTokenLimitExhaustedError("default", "mock-model", 3, last)
-	require.Equal(t, http.StatusBadRequest, err.StatusCode)
+	require.Equal(t, http.StatusBadGateway, err.StatusCode, "server-side failures must not be reported as client-side invalid requests")
+	require.True(t, types.IsSkipRetryError(err))
 	require.Contains(t, err.Error(), "3 个渠道因最大提示词令牌限制被跳过")
 	require.Contains(t, err.Error(), "上一错误")
 	require.Contains(t, err.Error(), "upstream boom")
+
+	rateLimited := types.NewErrorWithStatusCode(errors.New("slow down"), types.ErrorCodeBadResponse, http.StatusTooManyRequests)
+	err = promptTokenLimitExhaustedError("default", "mock-model", 2, rateLimited)
+	require.Equal(t, http.StatusTooManyRequests, err.StatusCode, "rate limits must stay retryable-later for the client")
+
+	clientError := types.NewErrorWithStatusCode(errors.New("bad params"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)
+	err = promptTokenLimitExhaustedError("default", "mock-model", 2, clientError)
+	require.Equal(t, http.StatusBadRequest, err.StatusCode)
+}
+
+func TestChannelPromptTokenLimitUsesInboundBaselineAfterRepairShrink(t *testing.T) {
+	plainChannel := promptLimitTestChannel(600)
+	repairChannel := &model.Channel{Id: 9102, Name: "prompt-limit-repair"}
+	repairChannel.SetOtherSettings(dto.ChannelOtherSettings{MaxPromptTokens: 600})
+	repairChannel.SetSetting(dto.ChannelSettings{RepairToolHistory: true})
+
+	// A previous attempt repaired tool history and shrank the working estimate
+	// to 400. The channel under test does not repair, so the payload it would
+	// send is the inbound 1000-token request and the cap must judge that.
+	info := promptLimitTestInfo(400)
+	info.SetBaselineEstimatePromptTokens(1000)
+	info.MarkRepairEstimateOverride()
+
+	cap, exceeded := channelPromptTokenLimitExceeded(info, plainChannel)
+	require.True(t, exceeded, "a non-repairing candidate must be judged against the inbound baseline")
+	require.Equal(t, 600, cap)
+
+	_, exceeded = channelPromptTokenLimitExceeded(info, repairChannel)
+	require.False(t, exceeded, "a repairing candidate keeps judging against its repaired outbound estimate")
+
+	// Without a repair override the working estimate is the inbound estimate.
+	plainInfo := promptLimitTestInfo(400)
+	plainInfo.SetBaselineEstimatePromptTokens(1000)
+	_, exceeded = channelPromptTokenLimitExceeded(plainInfo, plainChannel)
+	require.False(t, exceeded)
 }
