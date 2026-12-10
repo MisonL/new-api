@@ -1396,6 +1396,46 @@ func TestApplyParamOverridePassHeadersSkipsMissingHeaders(t *testing.T) {
 	}
 }
 
+func TestApplyParamOverridePassHeadersWildcardForwardsLiteralWildcardRequestHeader(t *testing.T) {
+	input := []byte(`{"temperature":0.7}`)
+	override := map[string]interface{}{
+		"operations": []interface{}{
+			map[string]interface{}{
+				"mode":  "pass_headers",
+				"value": []interface{}{"X-Codex-*"},
+			},
+		},
+	}
+	// "x-codex-*" contains only RFC 7230 token characters, so a client can send
+	// a header with exactly that name. It matches the wildcard prefix and must
+	// be forwarded as one literal header; before the literal helper this name
+	// re-entered wildcard expansion and recursed until the process crashed with
+	// a stack overflow.
+	ctx := map[string]interface{}{
+		"request_headers": map[string]interface{}{
+			"x-codex-*":             "literal-star",
+			"x-codex-turn-metadata": "meta",
+		},
+	}
+
+	out, err := ApplyParamOverride(input, override, ctx)
+	if err != nil {
+		t.Fatalf("ApplyParamOverride returned error: %v", err)
+	}
+	assertJSONEqual(t, `{"temperature":0.7}`, string(out))
+
+	headers, ok := ctx["header_override"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected header_override context map")
+	}
+	if headers["x-codex-*"] != "literal-star" {
+		t.Fatalf("expected literal wildcard-named header to be passed, got: %v", headers["x-codex-*"])
+	}
+	if headers["x-codex-turn-metadata"] != "meta" {
+		t.Fatalf("expected wildcard expansion to keep forwarding matched headers, got: %v", headers["x-codex-turn-metadata"])
+	}
+}
+
 func TestApplyParamOverrideCopyHeaderSkipsMissingSource(t *testing.T) {
 	input := []byte(`{"temperature":0.7}`)
 	override := map[string]interface{}{

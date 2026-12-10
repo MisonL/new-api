@@ -1507,6 +1507,16 @@ func passRequestHeaderInContext(context map[string]interface{}, headerName strin
 	if isPassThroughPattern(headerName) {
 		return passRequestHeaderPatternInContext(context, passThroughPatternPrefix(headerName))
 	}
+	return passRequestHeaderLiteralInContext(context, headerName)
+}
+
+// passRequestHeaderLiteralInContext forwards one concrete request header.
+// Wildcard expansion must call this directly instead of re-dispatching
+// through passRequestHeaderInContext: a request header literally named like
+// the pattern (for example "x-codex-*", whose bytes are all valid RFC 7230
+// token characters) would otherwise re-enter wildcard expansion and recurse
+// until the process exhausts its stack.
+func passRequestHeaderLiteralInContext(context map[string]interface{}, headerName string) error {
 	// 客户端凭证头不得透传到上游：调用方的 Authorization 就是它自己的 new-api
 	// 令牌，api-key / x-api-key / x-goog-api-key 是 Azure、Google 一类的上游凭证。
 	// 这里显式报错而不是静默跳过，否则配置方会以为该头已按预期透传。
@@ -1539,7 +1549,7 @@ func passRequestHeaderPatternInContext(context map[string]interface{}, prefix st
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if err := passRequestHeaderInContext(context, name); err != nil {
+		if err := passRequestHeaderLiteralInContext(context, name); err != nil {
 			return err
 		}
 	}
