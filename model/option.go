@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"gorm.io/gorm"
 )
 
 type Option struct {
@@ -249,6 +251,51 @@ func UpdateOption(key string, value string) error {
 	}
 	// Update OptionMap
 	return updateOptionMap(key, normalizedValue)
+}
+
+// UpdateOptions persists several related options in one transaction and only
+// publishes them to the in-memory configuration after the commit. Writing them
+// one by one (UpdateOption) leaves mutually dependent values half-applied when
+// a later write fails, or briefly mixed for concurrent readers.
+func UpdateOptions(updates map[string]string) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(updates))
+	normalized := make(map[string]string, len(updates))
+	for key, value := range updates {
+		normalizedValue, err := normalizeOptionValueForInMemoryConfig(key, value)
+		if err != nil {
+			return err
+		}
+		if err := validateOptionValue(key, normalizedValue); err != nil {
+			return err
+		}
+		keys = append(keys, key)
+		normalized[key] = normalizedValue
+	}
+	sort.Strings(keys)
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		for _, key := range keys {
+			option := Option{Key: key}
+			if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
+				return err
+			}
+			option.Value = normalized[key]
+			if err := tx.Save(&option).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := updateOptionMap(key, normalized[key]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // pricingAffectingOptions 列出 updateOptionMap 会改动定价快照内容的配置项。

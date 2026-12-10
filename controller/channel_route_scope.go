@@ -76,11 +76,9 @@ func UpdateChannelRoutingModeSetting(c *gin.Context) {
 		"channel_routing_setting.group_modes":  groupJSON,
 		"channel_routing_setting.user_modes":   userJSON,
 	}
-	for key, value := range updates {
-		if err := model.UpdateOption(key, value); err != nil {
-			common.ApiError(c, err)
-			return
-		}
+	if err := model.UpdateOptions(updates); err != nil {
+		common.ApiError(c, err)
+		return
 	}
 	common.ApiSuccess(c, currentChannelRoutingConfig())
 }

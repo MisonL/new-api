@@ -49,9 +49,23 @@ func RecordResponsesRoutingChannelSkip(channelID int, reason string) {
 		responsesSkipCounters.buckets[key] = hours
 	}
 	hours[hour]++
-	for h := range hours {
-		if h < cutoff {
-			delete(hours, h)
+	// Reclaim expired buckets for every key, not only the one being written:
+	// channels that stop being skipped (or are deleted) would otherwise keep
+	// their keys forever.
+	pruneResponsesSkipBucketsLocked(cutoff)
+}
+
+// pruneResponsesSkipBucketsLocked drops hour buckets older than the window and
+// removes keys that no longer hold any bucket. Callers must hold the lock.
+func pruneResponsesSkipBucketsLocked(cutoff int64) {
+	for key, hours := range responsesSkipCounters.buckets {
+		for h := range hours {
+			if h < cutoff {
+				delete(hours, h)
+			}
+		}
+		if len(hours) == 0 {
+			delete(responsesSkipCounters.buckets, key)
 		}
 	}
 }
@@ -67,6 +81,9 @@ func SnapshotResponsesChannelSkipCounts(channelID int) []ResponsesChannelSkipCou
 
 	responsesSkipCounters.Lock()
 	defer responsesSkipCounters.Unlock()
+	// Reads reclaim expired state as well, so an instance that only serves
+	// capability lookups still garbage-collects stale counters.
+	pruneResponsesSkipBucketsLocked(cutoff)
 	counts := make([]ResponsesChannelSkipCount, 0, 4)
 	for key, hours := range responsesSkipCounters.buckets {
 		if key.channelID != channelID {
