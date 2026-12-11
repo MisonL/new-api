@@ -421,6 +421,13 @@ func RedisHGetObj(key string, obj interface{}) error {
 		return fmt.Errorf("key %s not found in Redis", key)
 	}
 
+	return ApplyRedisHashToStruct(result, obj)
+}
+
+// ApplyRedisHashToStruct 把一次 HGETALL 得到的哈希字段回填到结构体。
+// 字段名按 Go 字段名映射；供「校验 + 回填必须基于同一份快照」的调用方
+// （如用户缓存）复用已取回的哈希，避免二次 HGETALL。
+func ApplyRedisHashToStruct(result map[string]string, obj interface{}) error {
 	// Handle both pointer and non-pointer values
 	val := reflect.ValueOf(obj)
 	if val.Kind() != reflect.Ptr {

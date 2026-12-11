@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -307,8 +308,9 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 		return nil, fmt.Errorf("user cache is missing status")
 	}
 	var userCache UserBase
-	// Try getting from Redis first
-	err = common.RedisHGetObj(getUserCacheKey(userId), &userCache)
+	// 复用上面同一次 HGETALL 的结果回填：完整性校验与字段回填必须基于同一份
+	// 快照，二次 HGETALL 既多一次往返，也可能读到两次之间被改写的状态。
+	err = common.ApplyRedisHashToStruct(cacheFields, &userCache)
 	if err != nil {
 		return nil, err
 	}
@@ -345,11 +347,23 @@ func getUserGroupCache(userId int) (string, error) {
 }
 
 func getUserQuotaCache(userId int) (int, error) {
-	cache, err := GetUserCache(userId)
+	if !common.RedisEnabled {
+		return 0, fmt.Errorf("redis is not enabled")
+	}
+	// 定向读取单字段，不整对象回填。不变量：字段或键缺失（redis.Nil）与值
+	// 解析失败一律返回错误，由 GetUserQuota 回源数据库——禁止把缺失当 0 放行。
+	// 注意：updateUserQuotaCache 的 HSETNX 在键过期后可能重建只有 Quota 的
+	// 单字段哈希，此时其它字段缺失由同请求内 TokenAuth 的全量 GetUserCache
+	// 兜底（残缺哈希按未命中回源整对象）。
+	value, err := common.RDB.HGet(context.Background(), getUserCacheKey(userId), "Quota").Result()
 	if err != nil {
 		return 0, err
 	}
-	return cache.Quota, nil
+	quota, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("user cache quota is invalid: %w", err)
+	}
+	return quota, nil
 }
 
 func getUserStatusCache(userId int) (int, error) {
