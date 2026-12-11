@@ -2,6 +2,7 @@ package common
 
 import (
 	"bufio"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,15 @@ type TopLevelJSONStringLocation struct {
 
 // LocateTopLevelJSONString scans a JSON object without materializing nested
 // values and returns the final occurrence of a top-level string field.
+//
+// 实现基于 jsontext 流式解码（ReadToken/PeekKind/SkipValue/ReadValue），不再
+// 逐字节手写扫描；计费与回放链路要求与旧实现逐值等价（见
+// json_top_level_replay_test.go 的对照测试）。与旧实现的两处已知差异：
+//  1. 嵌套深度上限从 1000 放宽到 jsontext 默认的 10000（两者都拒绝病态深度）；
+//  2. 键比较沿用旧实现的 64KB 捕获上限语义：解码后长度超过
+//     maxTopLevelJSONStringCaptureBytes 的键按不匹配处理。
+//
+// 保留旧 jsonTopLevelScanner 供 responses_request_metadata*.go 使用。
 func LocateTopLevelJSONString(source io.ReadSeeker, field string) (TopLevelJSONStringLocation, error) {
 	if source == nil {
 		return TopLevelJSONStringLocation{}, errors.New("JSON source is required")
@@ -38,96 +48,84 @@ func LocateTopLevelJSONString(source io.ReadSeeker, field string) (TopLevelJSONS
 		_, _ = source.Seek(0, io.SeekStart)
 	}()
 
-	scanner := newJSONTopLevelScanner(source)
-	first, err := scanner.nextNonWhitespace()
+	// common.NewJsonTextDecoder 同时开启 AllowInvalidUTF8 与 AllowDuplicateNames：
+	// 前者对齐旧实现的字节级宽容，后者是下方 last-wins 键语义的前提
+	// （jsontext 默认拒绝重复键）。
+	decoder := NewJsonTextDecoder(source)
+
+	root, err := decoder.ReadToken()
 	if err != nil {
 		return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON root: %w", err)
 	}
-	if first != '{' {
+	if root.Kind() != '{' {
 		return TopLevelJSONStringLocation{}, errors.New("JSON root must be an object")
 	}
 
 	var location TopLevelJSONStringLocation
 	found := false
 	lastTargetWasNonString := false
-	afterComma := false
 	for {
-		next, err := scanner.nextNonWhitespace()
+		token, err := decoder.ReadToken()
 		if err != nil {
 			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object field: %w", err)
 		}
-		if next == '}' {
-			if afterComma {
-				return TopLevelJSONStringLocation{}, errors.New("JSON object cannot end after comma")
-			}
+		if token.Kind() == '}' {
 			break
 		}
-		if next != '"' {
+		if token.Kind() != '"' {
 			return TopLevelJSONStringLocation{}, errors.New("JSON object field name must be a string")
 		}
-		afterComma = false
-		key, captured, err := scanner.readJSONString(maxTopLevelJSONStringCaptureBytes)
-		if err != nil {
-			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object field name: %w", err)
-		}
-		next, err = scanner.nextNonWhitespace()
-		if err != nil {
-			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object separator: %w", err)
-		}
-		if next != ':' {
-			return TopLevelJSONStringLocation{}, errors.New("JSON object field is missing colon")
-		}
-		value, err := scanner.nextNonWhitespace()
-		if err != nil {
-			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object value: %w", err)
+		key := token.String()
+		matches := len(key) <= maxTopLevelJSONStringCaptureBytes && key == field
+
+		if matches && decoder.PeekKind() == '"' {
+			// ReadValue 返回输入中的精确字节（保留 \uXXXX 等转义原样）；
+			// 该切片只在下一次 Peek/Read/Skip 前有效，必须当场消费——
+			// 这里立即用 Unmarshal 解码出 Value，只保留偏移。
+			raw, err := decoder.ReadValue()
+			if err != nil {
+				return TopLevelJSONStringLocation{}, fmt.Errorf("read top-level JSON field %q: %w", field, err)
+			}
+			end := decoder.InputOffset()
+			if len(raw) > maxTopLevelJSONStringCaptureBytes+2 {
+				return TopLevelJSONStringLocation{}, fmt.Errorf("top-level JSON field %q exceeds %d bytes", field, maxTopLevelJSONStringCaptureBytes)
+			}
+			var value string
+			if err := Unmarshal(raw, &value); err != nil {
+				return TopLevelJSONStringLocation{}, fmt.Errorf("decode JSON string: %w", err)
+			}
+			location = TopLevelJSONStringLocation{
+				Start: end - int64(len(raw)),
+				End:   end,
+				Value: value,
+			}
+			found = true
+			lastTargetWasNonString = false
+			continue
 		}
 
-		if captured && key == field {
-			if value != '"' {
-				if err := scanner.skipValue(value, 1); err != nil {
-					return TopLevelJSONStringLocation{}, fmt.Errorf("skip top-level JSON field %q: %w", field, err)
-				}
-				found = false
-				lastTargetWasNonString = true
-			} else {
-				start := scanner.offset - 1
-				stringValue, valueCaptured, err := scanner.readJSONString(maxTopLevelJSONStringCaptureBytes)
-				if err != nil {
-					return TopLevelJSONStringLocation{}, fmt.Errorf("read top-level JSON field %q: %w", field, err)
-				}
-				if !valueCaptured {
-					return TopLevelJSONStringLocation{}, fmt.Errorf("top-level JSON field %q exceeds %d bytes", field, maxTopLevelJSONStringCaptureBytes)
-				}
-				location = TopLevelJSONStringLocation{
-					Start: start,
-					End:   scanner.offset,
-					Value: stringValue,
-				}
-				found = true
-				lastTargetWasNonString = false
+		if err := decoder.SkipValue(); err != nil {
+			if matches {
+				return TopLevelJSONStringLocation{}, fmt.Errorf("skip top-level JSON field %q: %w", field, err)
 			}
-		} else if err := scanner.skipValue(value, 1); err != nil {
 			return TopLevelJSONStringLocation{}, fmt.Errorf("skip JSON object field value: %w", err)
 		}
-
-		next, err = scanner.nextNonWhitespace()
-		if err != nil {
-			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object delimiter: %w", err)
-		}
-		switch next {
-		case ',':
-			afterComma = true
-			continue
-		case '}':
-			goto done
-		default:
-			return TopLevelJSONStringLocation{}, errors.New("JSON object field is missing comma")
+		if matches {
+			// 顶层目标键的最后一次出现是非字符串值：与旧实现一致，
+			// 最终报 "must be a string" 而不是 NotFound。
+			found = false
+			lastTargetWasNonString = true
 		}
 	}
 
-done:
-	if err := scanner.expectEOF(); err != nil {
-		return TopLevelJSONStringLocation{}, err
+	// 根值之后只允许空白；旧实现对任意非空白尾随字节报
+	// "JSON contains trailing content"，对 IO 错误原样包装。
+	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
+		var syntaxErr *jsontext.SyntacticError
+		if err == nil || errors.As(err, &syntaxErr) {
+			return TopLevelJSONStringLocation{}, errors.New("JSON contains trailing content")
+		}
+		return TopLevelJSONStringLocation{}, fmt.Errorf("read trailing JSON content: %w", err)
 	}
 	if lastTargetWasNonString {
 		return TopLevelJSONStringLocation{}, fmt.Errorf("top-level JSON field %q must be a string", field)
