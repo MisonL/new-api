@@ -92,3 +92,18 @@
 函数调用、thought 分区）全部通过；重试与终态错误行为正确；10 个 Agent CLI 中 8 个通过、
 2 个受阻于客户端限制。未发现网关缺陷。边界：未覆盖 →type-14 上游的成功转换（站点不可达）、
 生产环境本身与真实用户流量；这两项不因复验方式改变，发布后按既有观察流程跟进。
+
+## 6. 开发环境配置整理（复验后追加）
+
+复验中发现的两个开发库配置问题已处理：
+
+- **#243（220.167.100.159:13000）**：V2 路由字段从未配置（`route_weight_bps=0`、
+  `route_weight_bps_configured=false`），旧优先级 20 在 scope 路由下完全不生效，该渠道零流量。
+  已按 legacy priority 回填 42 行 abilities 的 `route_priority`/`route_weight_bps`（10000，
+  configured=true）；探针确认 #243 随即被正确首选，但其上游从本机不可达
+  （500 `do request failed`），随即将渠道禁用（status=2），避免每个请求白付一次失败尝试。
+- **#250（agentrouter.org）**：上游不可达（502 transport），禁用（status=2）。
+
+处理后探针：`deepseek-v4.1-flash` → #253、`gpt-6.2-sol` → #238 直连成功，
+日志中不再出现 243/250 尝试记录。`CHANNEL_CACHE_SYNC_ENABLED=false`，改库后重启容器生效。
+生产环境 `CHANNEL_ROUTING_V2_ENABLED=false`，不受上述两类问题影响。
