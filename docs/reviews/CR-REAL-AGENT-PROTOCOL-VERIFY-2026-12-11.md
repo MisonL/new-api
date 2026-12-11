@@ -119,5 +119,8 @@
   （仅重建 `new-api`，`postgres`/`redis` 容器未被重建，uptime 保持 10 天）。
 - 发布后核验：容器 healthy；容器内 `/new-api --build-info` commit == `665e2b9dd`；
   `http://127.0.0.1:13000/api/status` HTTP 200；`CHANNEL_ROUTING_V2_ENABLED=false` 保持。
+- 90 秒观察窗口：129 个请求中 128 个 200、1 个 503；期间渠道级 502
+  （#222 传输中断、#208 上游空响应，均为既有上游不稳定，记忆与历史记录中有案）
+  按既有策略重试并如实记录，非本发布引入。
 - 构建异常记录：生产镜像首次构建因 Alpine CDN SSL 中断失败（与当晚开发镜像同源抖动），重试后成功；
   发布门禁中的"镜像存在性 + build-info 一致性"校验可拦截此类失败。
