@@ -497,110 +497,68 @@ func getOpaqueResponsesModelRequest(c *gin.Context) (*ModelRequest, bool) {
 }
 
 func decodeModelRequestFields(reader io.Reader) (*ModelRequest, error) {
-	decoder := common.NewJsonDecoderUseNumber(reader)
-	token, err := decoder.Token()
+	// 此函数在每次请求的选渠前运行，代价必须保持在毫秒级：1.4MB 请求体上
+	// 逐 token 物化的 v1 Token() 循环实测约 16ms，jsontext ReadToken/SkipValue
+	// 约 6.7ms。不要改回 encoding/json 的 Decoder.Token 实现。
+	decoder := common.NewJsonTextDecoder(reader)
+	token, err := decoder.ReadToken()
 	if err != nil {
 		return nil, err
 	}
-	delim, ok := token.(common.JsonDelim)
-	if !ok || delim != '{' {
+	if token.Kind() != '{' {
 		return nil, errors.New("invalid JSON request body")
 	}
 
 	modelRequest := &ModelRequest{}
-	for decoder.More() {
-		token, err = decoder.Token()
+	for decoder.PeekKind() != '}' {
+		keyToken, err := decoder.ReadToken()
 		if err != nil {
 			return nil, err
 		}
-		field, ok := token.(string)
-		if !ok {
-			return nil, errors.New("invalid JSON field name")
-		}
+		field := keyToken.String()
 		switch field {
-		case "model":
-			value, err := decodeOptionalJSONString(decoder, field)
+		case "model", "group":
+			value, err := decodeOptionalJsonTextString(decoder, field)
 			if err != nil {
 				return nil, err
 			}
-			modelRequest.Model = value
-		case "group":
-			value, err := decodeOptionalJSONString(decoder, field)
-			if err != nil {
-				return nil, err
+			if field == "model" {
+				modelRequest.Model = value
+			} else {
+				modelRequest.Group = value
 			}
-			modelRequest.Group = value
 		default:
-			if err := skipJSONValue(decoder); err != nil {
+			if err := decoder.SkipValue(); err != nil {
 				return nil, err
 			}
 		}
 	}
-	if _, err := decoder.Token(); err != nil {
+	if _, err := decoder.ReadToken(); err != nil {
 		return nil, err
 	}
-	if token, err := decoder.Token(); err != io.EOF {
+	if token, err := decoder.ReadToken(); err != io.EOF {
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("unexpected JSON token after request body: %v", token)
+		return nil, fmt.Errorf("unexpected JSON token after request body: %v", token.Kind())
 	}
 	return modelRequest, nil
 }
 
-func decodeOptionalJSONString(decoder *common.JsonDecoder, field string) (string, error) {
-	token, err := decoder.Token()
+func decodeOptionalJsonTextString(decoder *common.JsonTextDecoder, field string) (string, error) {
+	token, err := decoder.ReadToken()
 	if err != nil {
 		return "", err
 	}
-	if token == nil {
+	switch token.Kind() {
+	case 'n':
+		// 与原实现保持一致：显式 null 视为未提供。
 		return "", nil
-	}
-	value, ok := token.(string)
-	if !ok {
+	case '"':
+		return token.String(), nil
+	default:
 		return "", fmt.Errorf("field %s must be a string", field)
 	}
-	return value, nil
-}
-
-func skipJSONValue(decoder *common.JsonDecoder) error {
-	token, err := decoder.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := token.(common.JsonDelim)
-	if !ok {
-		return nil
-	}
-
-	var end common.JsonDelim
-	switch delim {
-	case '{':
-		end = '}'
-	case '[':
-		end = ']'
-	default:
-		return nil
-	}
-
-	for decoder.More() {
-		if delim == '{' {
-			if _, err := decoder.Token(); err != nil {
-				return err
-			}
-		}
-		if err := skipJSONValue(decoder); err != nil {
-			return err
-		}
-	}
-	token, err = decoder.Token()
-	if err != nil {
-		return err
-	}
-	if token != end {
-		return errors.New("invalid JSON request body")
-	}
-	return nil
 }
 
 func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {

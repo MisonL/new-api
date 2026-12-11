@@ -32,6 +32,16 @@ type RawMessage = json.RawMessage
 type JsonDecoder = json.Decoder
 type JsonDelim = json.Delim
 type JsonNumber = json.Number
+type JsonTextDecoder = jsontext.Decoder
+type JsonTextToken = jsontext.Token
+type JsonTextKind = jsontext.Kind
+
+// NewJsonTextDecoder 返回基于 jsontext 的流式解码器，选项对齐 v1 解码的宽容语义：
+//   - AllowInvalidUTF8：v1 用替换字符继续解码，探测阶段不能因上游非法 UTF-8 报错；
+//   - AllowDuplicateNames：v1 重复键不报错（后值覆盖前值由调用方处理）。
+func NewJsonTextDecoder(reader io.Reader) *JsonTextDecoder {
+	return jsontext.NewDecoder(reader, jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
+}
 
 func Unmarshal(data []byte, v any) error {
 	return jsonv2.Unmarshal(data, v, jsonV2UnmarshalOptions...)
