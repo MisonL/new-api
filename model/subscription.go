@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -593,6 +594,12 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 	if err := tx.Create(sub).Error; err != nil {
 		return nil, err
 	}
+	// 创建写透（写透在事务提交前执行：提交前可见的方向是 stale-true，billing
+	// 回落钱包，无害；事务回滚则残留 stale-true ≤ TTL）。Redis 失败只记日志，
+	// 不得让购买失败。
+	if cacheErr := setUserSubscriptionActiveUntilCache(userId, endUnix); cacheErr != nil {
+		common.SysLog("failed to write through user subscription active cache: " + cacheErr.Error())
+	}
 	return sub, nil
 }
 
@@ -779,23 +786,96 @@ func GetAllActiveUserSubscriptions(userId int) ([]SubscriptionSummary, error) {
 
 // HasActiveUserSubscription returns whether the user has any active subscription.
 // This is a lightweight existence check to avoid heavy pre-consume transactions.
+// ---- 订阅活跃态缓存 ----
+//
+// billing 的 subscription_first 偏好每次计费会话都会调 HasActiveUserSubscription，
+// 原先每次一条 user_subscriptions SELECT。缓存值为该用户「active 订阅的最大
+// end_time」（epoch 秒，0 等价于无 active 订阅），判定 = 值 > now。
+//
+// 写协议：
+//   - 单调——所有填充（创建写透、读侧回源回填）都走 SET-if-greater，
+//     防止「读侧先读到旧快照（0）→ 写透写入新值 → 读侧迟到回填把 0 盖回去」
+//     的竞态重新引入 stale-false；
+//   - 负方向（取消/删除/过期）只 DEL；DEL 失败时残留的 stale-true 无害
+//     （billing 会拿到 ErrNoActiveSubscription 回落钱包，与真值一致）；
+//   - 到期判定用缓存值内的 end_time 与 now 比较，不依赖失效钩子；
+//   - 任何 Redis 错误一律回源 DB / 仅记日志，不产生新的失败模式。
+
+const userSubscriptionActiveCacheSetIfGreaterScript = `
+local current = tonumber(redis.call('GET', KEYS[1]) or '-1')
+if tonumber(ARGV[1]) >= current then
+	redis.call('SET', KEYS[1], ARGV[1])
+	if tonumber(ARGV[2]) > 0 then
+		redis.call('EXPIRE', KEYS[1], ARGV[2])
+	end
+	return 1
+end
+return 0
+`
+
+func userSubscriptionActiveCacheKey(userId int) string {
+	return fmt.Sprintf("user:sub_active:%d", userId)
+}
+
+// setUserSubscriptionActiveUntilCache 单调写入「active 订阅最大 end_time」。
+// 新值不小于现值（含相等时刷新 TTL）才写入。
+func setUserSubscriptionActiveUntilCache(userId int, endTime int64) error {
+	if userId <= 0 || !common.RedisEnabled {
+		return nil
+	}
+	_, err := common.RDB.Eval(context.Background(), userSubscriptionActiveCacheSetIfGreaterScript,
+		[]string{userSubscriptionActiveCacheKey(userId)},
+		endTime, common.RedisKeyCacheSeconds()).Int()
+	return err
+}
+
+// getUserSubscriptionActiveUntilCache 读取缓存值；ok=false 表示未命中
+// （键缺失或 Redis 未启用），调用方应回源数据库。
+func getUserSubscriptionActiveUntilCache(userId int) (int64, bool, error) {
+	if userId <= 0 || !common.RedisEnabled {
+		return 0, false, nil
+	}
+	endTime, err := common.RDB.Get(context.Background(), userSubscriptionActiveCacheKey(userId)).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return endTime, true, nil
+}
+
+// invalidateUserSubscriptionActiveCache 失效「active 变 false」方向的缓存。
+func invalidateUserSubscriptionActiveCache(userId int) {
+	if userId <= 0 || !common.RedisEnabled {
+		return
+	}
+	if err := common.RDB.Del(context.Background(), userSubscriptionActiveCacheKey(userId)).Err(); err != nil {
+		common.SysLog("failed to invalidate user subscription active cache: " + err.Error())
+	}
+}
+
 func HasActiveUserSubscription(userId int) (bool, error) {
 	if userId <= 0 {
 		return false, errors.New("invalid userId")
 	}
 	now := common.GetTimestamp()
-	var sub UserSubscription
-	if err := DB.Model(&UserSubscription{}).
-		Select("id").
-		Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", now).
-		Limit(1).
-		First(&sub).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
+	if endTime, ok, err := getUserSubscriptionActiveUntilCache(userId); err == nil && ok {
+		return endTime > now, nil
+	}
+	// 回源最大 end_time（不按时间过滤：MAX > now ⟺ EXISTS(end_time > now)）。
+	var maxEndTime int64
+	err := DB.Model(&UserSubscription{}).
+		Select("COALESCE(MAX(end_time), 0)").
+		Where("user_id = ? AND status = ?", userId, "active").
+		Scan(&maxEndTime).Error
+	if err != nil {
 		return false, err
 	}
-	return true, nil
+	if cacheErr := setUserSubscriptionActiveUntilCache(userId, maxEndTime); cacheErr != nil {
+		common.SysLog("failed to fill user subscription active cache: " + cacheErr.Error())
+	}
+	return maxEndTime > now, nil
 }
 
 // GetAllUserSubscriptions returns all subscriptions (active and expired) for a user.
@@ -863,6 +943,7 @@ func AdminInvalidateUserSubscription(userSubscriptionId int) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	invalidateUserSubscriptionActiveCache(userId)
 	if cacheGroup != "" && userId > 0 {
 		_ = UpdateUserGroupCache(userId, cacheGroup)
 	}
@@ -904,6 +985,7 @@ func AdminDeleteUserSubscription(userSubscriptionId int) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	invalidateUserSubscriptionActiveCache(userId)
 	if cacheGroup != "" && userId > 0 {
 		_ = UpdateUserGroupCache(userId, cacheGroup)
 	}
@@ -992,6 +1074,9 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 		if err != nil {
 			return expiredCount, err
 		}
+		// 过期把 active 集合变为空（或更小）：DEL 缓存，负方向不写透。
+		// 不能放进事务体：读侧会按未提交旧行回填旧 max（stale-true 无害但白做）。
+		invalidateUserSubscriptionActiveCache(userId)
 		if cacheGroup != "" {
 			_ = UpdateUserGroupCache(userId, cacheGroup)
 		}
