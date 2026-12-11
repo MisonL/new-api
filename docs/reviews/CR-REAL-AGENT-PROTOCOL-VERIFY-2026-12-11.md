@@ -107,3 +107,17 @@
 处理后探针：`deepseek-v4.1-flash` → #253、`gpt-6.2-sol` → #238 直连成功，
 日志中不再出现 243/250 尝试记录。`CHANNEL_CACHE_SYNC_ENABLED=false`，改库后重启容器生效。
 生产环境 `CHANNEL_ROUTING_V2_ENABLED=false`，不受上述两类问题影响。
+
+## 7. 生产升级执行记录（2026-12-11）
+
+- 发布产物：`new-api-local:prod-665e2b9dd`（内嵌 commit `665e2b9dd`，与 `git rev-parse HEAD` 一致；
+  `-dirty` 来自他人未跟踪的 `setting/sensitive_test.go`）。代码与评审提交 `d3ed8bb18` 一致，其后仅文档提交。
+- 发布前核验：compose 解析后镜像可注入、环境变量键集合（14 个）、挂载与 healthcheck 与现网容器完全一致；
+  发布差集无 gorm 变更（无需迁移）；回滚镜像 `new-api-local:prod-23558b3e2`（digest `b1d0e39f13b6`）在场；
+  `.env` 备份为 `.env.bak-20261211`。
+- 执行：`docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-file .env up -d --no-deps new-api`
+  （仅重建 `new-api`，`postgres`/`redis` 容器未被重建，uptime 保持 10 天）。
+- 发布后核验：容器 healthy；容器内 `/new-api --build-info` commit == `665e2b9dd`；
+  `http://127.0.0.1:13000/api/status` HTTP 200；`CHANNEL_ROUTING_V2_ENABLED=false` 保持。
+- 构建异常记录：生产镜像首次构建因 Alpine CDN SSL 中断失败（与当晚开发镜像同源抖动），重试后成功；
+  发布门禁中的"镜像存在性 + build-info 一致性"校验可拦截此类失败。
