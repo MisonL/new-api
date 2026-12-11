@@ -1,6 +1,7 @@
 package common
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -334,4 +335,94 @@ func TestRepairToolHistoryRespectsOriginalBatchBoundaries(t *testing.T) {
 	require.Contains(t, string(out), "first")
 	require.Equal(t, 1, stats.DroppedToolCalls)
 	require.Equal(t, 1, stats.DroppedToolMessages)
+}
+
+// ScanOutboundToolMarkers 必须在一次遍历内得出与两个旧函数逐位一致的标记，
+// 供审计挂载路径合并扫描；needClaudeBit=false 时不得触碰 content 块。
+func TestScanOutboundToolMarkersMatchesLegacy(t *testing.T) {
+	bodies := []string{
+		// OpenAI 消息级工具字段
+		`{"messages":[{"role":"assistant","tool_calls":[]}]}`,
+		`{"messages":[{"role":"tool","tool_call_id":"A"}]}`,
+		`{"messages":[{"role":"assistant","tool_calls":null}]}`,
+		`{"messages":[{"role":"tool","tool_call_id":""}]}`,
+		`{"messages":[{"role":"user","content":"hi"},{"role":"assistant","tool_calls":[{"id":"A"}]}]}`,
+		// Claude 形状：顶层 system 或 content 块类型
+		`{"system":"s","messages":[]}`,
+		`{"system":null,"messages":[]}`,
+		`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"A","content":"x"}]}]}`,
+		`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"t"},{"type":"text","text":"x"}]}]}`,
+		`{"messages":[{"role":"assistant","content":[{"type":"redacted_thinking"}]}]}`,
+		`{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"A","name":"f","input":{}}]}]}`,
+		// 无标记
+		`{"messages":[{"role":"user","content":"hi"}]}`,
+		`{"messages":[{"role":"assistant","content":"plain string"}]}`,
+		`{"messages":[]}`,
+		`{"system":"s"}`,
+		// 非对象/非数组边界
+		`{"messages":"not-an-array"}`,
+		`{"messages":[null,1,"str",{"role":"user"}]}`,
+		`{"messages":[{"content":[{"type":"text"}]}]}`,
+		`not-json`,
+		``,
+		// 两个标记同时出现
+		`{"system":"s","messages":[{"role":"assistant","tool_calls":[]},{"role":"user","content":[{"type":"tool_result"}]}]}`,
+	}
+	for _, body := range bodies {
+		wantOpenAI := HasOpenAIToolHistoryMarkers([]byte(body))
+		wantClaude := LooksLikeClaudeMessagesBody([]byte(body))
+
+		gotOpenAI, gotClaude := ScanOutboundToolMarkers([]byte(body), true)
+		require.Equal(t, wantOpenAI, gotOpenAI, "openAIMarkers body=%s", body)
+		require.Equal(t, wantClaude, gotClaude, "claudeLike body=%s", body)
+
+		gotOpenAILite, gotClaudeLite := ScanOutboundToolMarkers([]byte(body), false)
+		require.Equal(t, wantOpenAI, gotOpenAILite, "openAIMarkers(lite) body=%s", body)
+		require.False(t, gotClaudeLite, "needClaudeBit=false 时 claude 位必须恒 false body=%s", body)
+	}
+}
+
+func benchToolMarkerBody() []byte {
+	var sb strings.Builder
+	// 无 system 的纯普通 body：repair 开启时旧实现必须完整扫两遍
+	// （HasOpenAIToolHistoryMarkers 全扫 + LooksLikeClaudeMessagesBody
+	// 对每条消息的 content 块再全扫），合并版只扫一遍。带 system 的
+	// 形状会让 Claude 判定 O(1) 短路，测不出单遍收益。
+	sb.WriteString(`{"messages":[`)
+	for i := 0; i < 2000; i++ {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(`{"role":"user","content":[{"type":"text","text":"`)
+		sb.WriteString(strings.Repeat("中", 30))
+		sb.WriteString(`"}]}`)
+	}
+	sb.WriteString(`]}`)
+	return []byte(sb.String())
+}
+
+func BenchmarkScanOutboundToolMarkersLegacy(b *testing.B) {
+	body := benchToolMarkerBody()
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if HasOpenAIToolHistoryMarkers(body) {
+			b.Fatal("unexpected markers")
+		}
+		if LooksLikeClaudeMessagesBody(body) {
+			b.Fatal("unexpected claude shape")
+		}
+	}
+}
+
+func BenchmarkScanOutboundToolMarkersMerged(b *testing.B) {
+	body := benchToolMarkerBody()
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		openAI, claude := ScanOutboundToolMarkers(body, true)
+		if openAI || claude {
+			b.Fatal("unexpected result")
+		}
+	}
 }

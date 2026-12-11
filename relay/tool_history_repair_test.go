@@ -200,3 +200,40 @@ func TestInitChannelMetaRestoresBaselineAndResetsAudit(t *testing.T) {
 	require.Nil(t, info.ToolHistoryRepair)
 	require.Nil(t, info.OutboundRequestBodyForAudit, "重试不得复用上一渠道的审计 body")
 }
+
+// 挂载真值表：repair 开关 × 三种 body 形状。合并扫描后每条路径的挂载
+// 决策必须与旧实现逐位一致（开关关：仅 OpenAI 标记挂载；开关开：Claude
+// 形状与无工具字段都不挂载，其余挂载）。
+func TestMountOutboundBodyForAuditTruthTable(t *testing.T) {
+	claudeBody := []byte(`{"system":"s","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"A","name":"f","input":{}}]}]}`)
+	plainBody := []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
+	openAIBody := []byte(orphanToolHistoryBody)
+
+	cases := []struct {
+		name        string
+		repair      bool
+		body        []byte
+		wantMounted bool
+	}{
+		{"repair-off/openai-markers", false, openAIBody, true},
+		{"repair-off/claude-shape", false, claudeBody, false},
+		{"repair-off/plain", false, plainBody, false},
+		{"repair-on/openai-markers", true, openAIBody, true},
+		{"repair-on/claude-shape", true, claudeBody, false},
+		{"repair-on/plain", true, plainBody, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info := newToolRepairInfo(tc.repair)
+			mountOutboundBodyForAudit(info, tc.body)
+			if tc.wantMounted {
+				require.Equal(t, tc.body, info.OutboundRequestBodyForAudit)
+			} else {
+				require.Nil(t, info.OutboundRequestBodyForAudit)
+			}
+		})
+	}
+
+	// nil info 不得 panic。
+	mountOutboundBodyForAudit(nil, openAIBody)
+}

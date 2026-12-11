@@ -49,11 +49,15 @@ func mountOutboundBodyForAudit(info *relaycommon.RelayInfo, body []byte) {
 	if info == nil {
 		return
 	}
-	if relaycommon.HasOpenAIToolHistoryMarkers(body) {
+	// 合并单遍扫描：只有 repair 开启时才需要 Claude 形状位（与旧实现的
+	// 短路行为一致——markers 命中直接挂载，repair 关闭时不求 Claude 位）。
+	needClaudeBit := info.ChannelSetting.RepairToolHistory
+	openAIMarkers, claudeLike := relaycommon.ScanOutboundToolMarkers(body, needClaudeBit)
+	if openAIMarkers {
 		info.OutboundRequestBodyForAudit = body
 		return
 	}
-	if info.ChannelSetting.RepairToolHistory && !relaycommon.LooksLikeClaudeMessagesBody(body) {
+	if needClaudeBit && !claudeLike {
 		info.OutboundRequestBodyForAudit = body
 	}
 }

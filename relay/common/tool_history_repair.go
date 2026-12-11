@@ -91,6 +91,48 @@ func LooksLikeClaudeMessagesBody(body []byte) bool {
 	return false
 }
 
+// ScanOutboundToolMarkers 在一次 messages 遍历内同时得出两个标记位，供审计
+// 挂载路径（mountOutboundBodyForAudit）合并扫描；两个返回位与
+// HasOpenAIToolHistoryMarkers / LooksLikeClaudeMessagesBody 独立调用逐位等价
+// （见 tool_history_repair_test.go 的对照测试），后者保持原实现不动，避免
+// 让 applyToolHistoryRepair 等其它调用方变重。
+//
+// needClaudeBit 为 false 时不遍历 content 块、claudeLike 恒为 false——
+// 与旧实现的短路行为一致（markers 命中或 repair 关闭时无需 Claude 判定）。
+// 两个标记都用 Exists() 语义（tool_calls:null、system:null 也算存在）。
+func ScanOutboundToolMarkers(body []byte, needClaudeBit bool) (openAIMarkers bool, claudeLike bool) {
+	if needClaudeBit && gjson.GetBytes(body, "system").Exists() {
+		claudeLike = true
+	}
+	messages := gjson.GetBytes(body, "messages")
+	if !messages.IsArray() {
+		return openAIMarkers, claudeLike
+	}
+	for _, message := range messages.Array() {
+		if !message.IsObject() {
+			continue
+		}
+		if !openAIMarkers && (message.Get("tool_calls").Exists() || message.Get("tool_call_id").Exists()) {
+			openAIMarkers = true
+		}
+		if needClaudeBit && !claudeLike {
+			for _, block := range message.Get("content").Array() {
+				switch block.Get("type").String() {
+				case "tool_use", "tool_result", "thinking", "redacted_thinking":
+					claudeLike = true
+				}
+				if claudeLike {
+					break
+				}
+			}
+		}
+		if openAIMarkers && (!needClaudeBit || claudeLike) {
+			break
+		}
+	}
+	return openAIMarkers, claudeLike
+}
+
 type repairMessage struct {
 	raw  string // original raw JSON, byte-for-byte
 	drop bool
