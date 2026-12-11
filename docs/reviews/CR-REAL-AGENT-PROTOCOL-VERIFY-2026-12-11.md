@@ -114,7 +114,7 @@
   `-dirty` 来自他人未跟踪的 `setting/sensitive_test.go`）。代码与评审提交 `d3ed8bb18` 一致，其后仅文档提交。
 - 发布前核验：compose 解析后镜像可注入、环境变量键集合（14 个）、挂载与 healthcheck 与现网容器完全一致；
   发布差集无 gorm 变更（无需迁移）；回滚镜像 `new-api-local:prod-23558b3e2`（digest `b1d0e39f13b6`）在场；
-  `.env` 备份为 `.env.bak-20261211`。
+  `.env` 发布前备份于仓库外 `~/.new-api-env.bak-20261211`（含密钥，600 权限）。
 - 执行：`docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-file .env up -d --no-deps new-api`
   （仅重建 `new-api`，`postgres`/`redis` 容器未被重建，uptime 保持 10 天）。
 - 发布后核验：容器 healthy；容器内 `/new-api --build-info` commit == `665e2b9dd`；
