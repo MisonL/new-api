@@ -207,18 +207,24 @@ func SaveQuotaDataCacheWithContext(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// 锁只保护内存缓存的交换：待写批次整体摘出后立即释放，DB 事务在锁外
+	// 执行。此前在持锁期间跑无超时的数据库事务，DB 阻塞会让所有请求侧的
+	// LogQuotaData 排队堆积，看板聚合随请求停摆。
 	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
 	if batch := takeQuotaDataFlushBatchLocked(); batch != nil {
 		pendingQuotaDataFlushes = append(pendingQuotaDataFlushes, batch)
 	}
-	if len(pendingQuotaDataFlushes) == 0 {
+	batches := pendingQuotaDataFlushes
+	pendingQuotaDataFlushes = nil
+	CacheQuotaDataLock.Unlock()
+
+	if len(batches) == 0 {
 		return
 	}
 	savedEntries := 0
 	failedEntries := 0
-	kept := pendingQuotaDataFlushes[:0]
-	for _, batch := range pendingQuotaDataFlushes {
+	kept := make([]*quotaDataFlushBatch, 0, len(batches))
+	for _, batch := range batches {
 		if err := flushQuotaDataBatchWithContext(ctx, batch); err != nil {
 			common.SysLog(fmt.Sprintf("保存数据看板数据失败（保留待重试）: %s", err))
 			kept = append(kept, batch)
@@ -227,8 +233,14 @@ func SaveQuotaDataCacheWithContext(ctx context.Context) {
 		}
 		savedEntries += len(batch.entries)
 	}
-	pendingQuotaDataFlushes = kept
-	if len(kept) == 0 {
+	CacheQuotaDataLock.Lock()
+	// 失败的批次放回队首（保持新旧顺序），与本轮进行期间新摘出的批次合并。
+	if len(kept) > 0 {
+		pendingQuotaDataFlushes = append(kept, pendingQuotaDataFlushes...)
+	}
+	allFlushed := len(pendingQuotaDataFlushes) == 0
+	CacheQuotaDataLock.Unlock()
+	if allFlushed {
 		cleanupQuotaDataFlushBatches(ctx)
 	}
 	if failedEntries > 0 {

@@ -196,6 +196,15 @@ func setupLoginWithResult(user *model.User, c *gin.Context) (bool, string) {
 }
 
 func Logout(c *gin.Context) {
+	// 会话 cookie 是客户端签名凭证：只清浏览器里的副本无法让被窃取的
+	// cookie 失效（30 天有效期内仍可鉴权）。登出同时递增会话世代，吊销该
+	// 用户已签发的全部会话（含其它设备——与改密同一机制的既定代价）。
+	// 吊销失败只记日志：登出的第一职责是清掉本地会话，不能因此失败。
+	if userId := c.GetInt("id"); userId > 0 {
+		if err := model.BumpUserSessionEpoch(userId); err != nil {
+			common.SysLog("failed to revoke user sessions on logout: " + err.Error())
+		}
+	}
 	session := sessions.Default(c)
 	session.Clear()
 	err := session.Save()

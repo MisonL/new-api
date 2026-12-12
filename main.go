@@ -270,6 +270,16 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(fmt.Sprintf("server forced to shutdown: %v", err))
 	}
+	// 预扣退款在 gopool 上异步执行，退款会向批量队列追加增量；必须先把在途
+	// 退款排空，再停批量写入器做最终落盘，否则 SIGTERM 时退款可能未提交
+	// （用户余额丢失）。等待上限取关停预算与 15s 的较小值。
+	refundWait := shutdownTimeout
+	if refundWait > 15*time.Second {
+		refundWait = 15 * time.Second
+	}
+	if !service.WaitPendingRefunds(refundWait) {
+		common.SysError("pending refunds still running at shutdown; they may be lost")
+	}
 	// Stop the periodic batch writer and wait for any in-flight database write
 	// before flushing the final in-memory deltas and closing the pool.
 	model.StopBatchUpdater()
