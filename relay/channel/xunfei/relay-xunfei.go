@@ -342,6 +342,9 @@ func xunfeiMakeRequest(c *gin.Context, textRequest dto.GeneralOpenAIRequest, dom
 		}()
 		result := xunfeiStreamResult{}
 		for {
+			// 上游静默挂死时 ReadMessage 会永久阻塞：每次读前重置空闲截止
+			// 时间，超时按读错误收尾（随后按「未见终止帧」判上游中断）。
+			_ = conn.SetReadDeadline(time.Now().Add(helper.StreamingTimeoutDuration()))
 			_, msg, err := conn.ReadMessage()
 			if err != nil {
 				if requestContext.Err() == nil {

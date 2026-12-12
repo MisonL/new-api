@@ -58,6 +58,12 @@ func convertCf2CompletionsRequest(textRequest dto.GeneralOpenAIRequest) (*CfRequ
 }
 
 func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, *dto.Usage) {
+	// 上游发完响应头后静默挂死时，裸 scanner 会永久阻塞在 Scan，请求、
+	// 上游连接与渠道并发租约都不释放。把 body 套上空闲超时：超过
+	// StreamingTimeout 没有任何字节就关闭底层连接，扫描以错误收尾。
+	// Close 幂等，与既有的 CloseResponseBodyGracefully 并存不会双关。
+	resp.Body = helper.NewStreamIdleTimeoutBody(resp.Body, helper.StreamingTimeoutDuration())
+	defer func() { _ = resp.Body.Close() }()
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Split(bufio.ScanLines)
 	// 与共享扫描器同一行上限：裸 NewScanner 的 token 上限是 64KiB，上游一帧

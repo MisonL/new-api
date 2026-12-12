@@ -105,6 +105,12 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	createdTime := common.GetTimestamp()
 	usage := &dto.Usage{}
 	responseText := ""
+	// 上游发完响应头后静默挂死时，裸 scanner 会永久阻塞在 Scan，请求、
+	// 上游连接与渠道并发租约都不释放。把 body 套上空闲超时：超过
+	// StreamingTimeout 没有任何字节就关闭底层连接，扫描以错误收尾。
+	// Close 幂等，与既有的 CloseResponseBodyGracefully 并存不会双关。
+	resp.Body = helper.NewStreamIdleTimeoutBody(resp.Body, helper.StreamingTimeoutDuration())
+	defer func() { _ = resp.Body.Close() }()
 	scanner := bufio.NewScanner(resp.Body)
 	// 与共享扫描器同一行上限：裸 NewScanner 的 token 上限是 64KiB，上游一帧
 	// 超过它就会停在 ErrTooLong，收尾块 is_finished=true 再也读不到。
