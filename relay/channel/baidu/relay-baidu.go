@@ -1,6 +1,7 @@
 package baidu
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -232,15 +233,31 @@ func baiduEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 	return nil, &fullTextResponse.Usage
 }
 
+// baiduTokenRefreshing 记录进行中的后台刷新：过期窗口内每个请求都无条件
+// 起协程会让高流量下的刷新 POST 打向第三方堆成风暴，同一 apiKey 只保留一个。
+var baiduTokenRefreshing sync.Map // apiKey -> struct{}
+
+// startBaiduTokenRefresh 按 apiKey 去重地调度一次后台刷新。refresh 由调用方
+// 注入以便测试；生产传入 getBaiduAccessTokenHelper。
+func startBaiduTokenRefresh(apiKey string, refresh func()) {
+	if _, loaded := baiduTokenRefreshing.LoadOrStore(apiKey, struct{}{}); loaded {
+		return
+	}
+	go func() {
+		defer baiduTokenRefreshing.Delete(apiKey)
+		refresh()
+	}()
+}
+
 func getBaiduAccessToken(apiKey string) (string, error) {
 	if val, ok := baiduTokenStore.Load(apiKey); ok {
 		var accessToken BaiduAccessToken
 		if accessToken, ok = val.(BaiduAccessToken); ok {
 			// soon this will expire
 			if time.Now().Add(time.Hour).After(accessToken.ExpiresAt) {
-				go func() {
+				startBaiduTokenRefresh(apiKey, func() {
 					_, _ = getBaiduAccessTokenHelper(apiKey)
-				}()
+				})
 			}
 			return accessToken.AccessToken, nil
 		}
@@ -260,7 +277,11 @@ func getBaiduAccessTokenHelper(apiKey string) (*BaiduAccessToken, error) {
 	if len(parts) != 2 {
 		return nil, errors.New("invalid baidu apikey")
 	}
-	req, err := http.NewRequest("POST", fmt.Sprintf("https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=%s&client_secret=%s",
+	// 刷新请求必须有整体时限：共享 client 在 RELAY_TIMEOUT=0 时没有超时，
+	// 第三方端点挂住会让这次刷新（及等它的协程）无限期滞留。
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", fmt.Sprintf("https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=%s&client_secret=%s",
 		parts[0], parts[1]), nil)
 	if err != nil {
 		return nil, err
