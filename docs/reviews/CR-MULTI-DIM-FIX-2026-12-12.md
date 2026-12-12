@@ -144,3 +144,48 @@
   在核实后仅存在于理论路径。测试侧尝试用失败 writer 构造时序失败，因
   Render 吞错而不可达，已撤除该测试并记录。
 - 全仓 `go test ./...`：70 包 ok，退出码 0。
+
+## 8. 第四轮推进（同日）：收口项与生产配置
+
+- **计划缓存版本号 1 秒进程内缓存**（19e7fefd0）：版本读取在订阅扣费的每次
+  预扣路径上，直查 Redis 多一次往返；1 秒本地缓存把往返降到每实例每秒一次，
+  跨实例失效传播 ≤1 秒（旧实现为各实例 TTL，最长 300 秒），本实例 bump
+  立即覆盖本地缓存。miniredis CommandCount 断言窗口内零查询、过期后恢复。
+- **元数据扫描 64KB 缓冲池化**（ce8d88f06）：sync.Pool 复用 bufio.Reader，
+  分配 709KB/op → 177KB/op（-75%）；时间在本机噪声内无可辨差异。
+- **请求内用户快照（评估后不做，留档）**：TokenAuth 已把用户缓存快照写入
+  上下文（WriteContext），理论上预扣可复用它省 1 次 Redis HGET（~0.1-0.2ms/
+  请求）。但预扣准入的新鲜度语义会从「读时现取」放宽到「中间件时点」，
+  而钱包结算腿（WalletFunding.Settle → DecreaseUserQuota）无 SQL 守卫，
+  透支保护依赖准入的新鲜度——属计费一致性改动，收益与风险不成比例，
+  按「需独立评审」暂不实施。
+- **生产 SQL_MAX_LIFETIME=1800（已执行，用户授权）**：
+  - 注入链：`prod-env-exact.yml` 用 `environment: !override` 整体替换环境，
+    只改 `.env` 不生效，必须加进 overlay 的精确清单；已在清单内新增
+    `SQL_MAX_LIFETIME: "1800"`（带日期与理由注释）。
+  - 执行：备份 `.env` 与 overlay 到 `.deploy-backups/20261212-sql-max-lifetime/`
+    （gitignored）；按 AGENTS §7 命令 `up -d --no-deps new-api` 重建。
+  - 验证：容器 env 含 SQL_MAX_LIFETIME=1800；build-info 仍为
+    prod-665e2b9dd（镜像未重建，只有环境变量变化）；/api/status 200；
+    healthy；启动日志无 fatal/panic。
+  - 回滚：恢复 `.deploy-backups/` 中的 overlay 后用同一命令重建即可
+    （.env 未改动）。
+- 变更后 dev 全量 profile 复核与生产连接池效果抽样：见 §9。
+
+## 9. 第四轮验证记录
+
+- **生产连接池证据**（SQL_MAX_LIFETIME=1800）：容器重建 2 分钟后，
+  `pg_stat_activity` 仍有一个空闲连接存活，backend_start 为启动时刻
+  （旧行为下 60s 到期即被关闭）——回收已停止，直接见证生效。
+- **dev 变更后 profile 抽查**（镜像 19e7fefd0，暖池 60s + 混合/流式各
+  300s；上游本次依旧慢：混合 0.12 rps、流式 0.8 rps，40/291 超时）：
+  - 混合窗口样本 2.69s/0.90%：top 仍为 syscall 14.9%、UTF-8 rune 解码
+    ~18%、jsonv2 字符串解码 17.5%、EstimateToken 16.4%——与既有基线同类；
+  - 流式窗口样本 14.46s/4.82%：syscall 25.2%、futex 8.9%、AppendQuote 7.0%；
+  - 本轮改动函数份额均 ≤1%（RemoveDisabledFields 0.74%/0.97%、
+    cacheGetUserBase 1.86%/0.55%、HasActiveUserSubscription 0.37%/0.69%），
+    版本号读取与扫描器分块路径未进入 top——无新热点、无回归。
+  - 口径限制同前：上游延迟与成功率波动使绝对 CPU% 不可与历史窗口直接
+    比较，本抽查只做「无新热点/无回归」判定。
+- dev 环境已恢复标准 compose（pprof overlay 撤除、18005 关闭），临时
+  token 与 overlay 文件已删除，无残留负载进程。
