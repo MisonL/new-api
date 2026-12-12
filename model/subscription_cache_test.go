@@ -1,6 +1,8 @@
 package model
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -270,4 +272,66 @@ func requireSubscriptionActiveCacheAbsent(t *testing.T, userId int, message stri
 	_, ok, err := getUserSubscriptionActiveUntilCache(userId)
 	require.NoError(t, err)
 	require.False(t, ok, message)
+}
+
+// failSubscriptionCacheEvalHook 让下一条涉及 user:sub_active 键的 EVAL 在
+// 客户端侧失败（服务端不执行），用于模拟写透瞬时失败而后续命令恢复。
+type failSubscriptionCacheEvalHook struct {
+	fired atomic.Bool
+}
+
+func (h *failSubscriptionCacheEvalHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
+	if cmd.Name() != "eval" {
+		return ctx, nil
+	}
+	args := cmd.Args()
+	for _, arg := range args {
+		if value, ok := arg.(string); ok && strings.Contains(value, "user:sub_active") && h.fired.CompareAndSwap(false, true) {
+			return ctx, errors.New("injected write-through failure")
+		}
+	}
+	return ctx, nil
+}
+
+func (h *failSubscriptionCacheEvalHook) AfterProcess(ctx context.Context, cmd redis.Cmder) error {
+	return nil
+}
+
+func (h *failSubscriptionCacheEvalHook) BeforeProcessPipeline(ctx context.Context, cmds []redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+
+func (h *failSubscriptionCacheEvalHook) AfterProcessPipeline(ctx context.Context, cmds []redis.Cmder) error {
+	return nil
+}
+
+// 写透失败时缓存里可能残留旧的负值（无订阅用户首次计费回填的 0，带 TTL）。
+// 只记日志不清理时，购买成功后 ≤TTL 内仍会被判定无订阅（stale-false），
+// subscription_first 回落钱包 → 同一请求被钱包与已购订阅双重扣费。
+// 回归点：创建路径写透失败后必须删掉缓存，让下一次读取回源 DB。
+func TestCreateUserSubscriptionInvalidatesNegativeCacheWhenWriteThroughFails(t *testing.T) {
+	env := setupSubscriptionCacheTest(t)
+	seedCacheTestUser(t, 9411)
+	plan := &SubscriptionPlan{Id: 2, Title: "write-through-fail-plan", DurationUnit: "day", DurationValue: 1, TotalAmount: 1000, Enabled: true}
+	require.NoError(t, DB.Create(plan).Error)
+
+	// 预置读侧回填的负缓存（0 = 无订阅）。
+	require.NoError(t, setUserSubscriptionActiveUntilCache(9411, 0))
+	has, err := HasActiveUserSubscription(9411)
+	require.NoError(t, err)
+	require.False(t, has)
+
+	// 注入写透失败；随后的 DEL 兜底正常执行。
+	hook := &failSubscriptionCacheEvalHook{}
+	common.RDB.AddHook(hook)
+	_, err = CreateUserSubscriptionFromPlanTx(DB, 9411, plan, "test")
+	require.NoError(t, err, "缓存写透失败不得让购买失败")
+	require.True(t, hook.fired.Load(), "注入的写透失败必须真实触发")
+
+	// 负缓存必须已被删除：判定回源 DB 并立即看到新订阅。
+	env.resetQueryCount()
+	has, err = HasActiveUserSubscription(9411)
+	require.NoError(t, err)
+	require.True(t, has, "写透失败后不得沿用旧负值（stale-false ≤TTL）")
+	require.Positive(t, env.queryCount(), "缓存被删除后必须回源 DB")
 }

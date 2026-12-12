@@ -596,9 +596,14 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 	}
 	// 创建写透（写透在事务提交前执行：提交前可见的方向是 stale-true，billing
 	// 回落钱包，无害；事务回滚则残留 stale-true ≤ TTL）。Redis 失败只记日志，
-	// 不得让购买失败。
+	// 不得让购买失败；但失败时必须删掉可能残留的旧负值——无订阅用户首次计费
+	// 会回填一个带 TTL 的 0，若不删，购买成功后的 ≤TTL 内仍会被判定为无订阅
+	// （stale-false，有金钱后果：subscription_first 回落钱包，同一请求被钱包
+	// 与已购订阅双重扣费），且单调写协议阻止负值自愈。DEL 也失败时，读路径
+	// 的「Redis 错误回源 DB」兜底。
 	if cacheErr := setUserSubscriptionActiveUntilCache(userId, endUnix); cacheErr != nil {
 		common.SysLog("failed to write through user subscription active cache: " + cacheErr.Error())
+		invalidateUserSubscriptionActiveCache(userId)
 	}
 	return sub, nil
 }

@@ -352,9 +352,12 @@ func getUserQuotaCache(userId int) (int, error) {
 	}
 	// 定向读取单字段，不整对象回填。不变量：字段或键缺失（redis.Nil）与值
 	// 解析失败一律返回错误，由 GetUserQuota 回源数据库——禁止把缺失当 0 放行。
-	// 注意：updateUserQuotaCache 的 HSETNX 在键过期后可能重建只有 Quota 的
-	// 单字段哈希，此时其它字段缺失由同请求内 TokenAuth 的全量 GetUserCache
-	// 兜底（残缺哈希按未命中回源整对象）。
+	// 已知窗口（有界，≤ TTL）：读库回填曾用无世代校验的 HSETNX，若在失效
+	// （充值 DEL）之后迟到执行，会重建只含 Quota 的陈旧哈希并按本函数被
+	// 采信，直到 TTL 到期或下一次失效。现在回填走带世代校验的
+	// updateUserQuotaCacheAtGeneration：迟到快照会被拒绝，窗口只剩「Redis
+	// 读世代失败按 0 处理」与「回填本身失败」两种降级，前者由「真正失效过
+	// 的世代必然>0」兜住。
 	value, err := common.RDB.HGet(context.Background(), getUserCacheKey(userId), "Quota").Result()
 	if err != nil {
 		return 0, err
@@ -402,14 +405,37 @@ func updateUserStatusCache(userId int, status bool) error {
 	return common.RedisHSetField(getUserCacheKey(userId), "Status", fmt.Sprintf("%d", statusInt))
 }
 
-// updateUserQuotaCache 用读库快照建立额度基数，但只在字段缺失时写：
-// 已有值可能已被并发 HINCRBY 调整，覆盖会把已扣额度复活。
-func updateUserQuotaCache(userId int, quota int) error {
+// userQuotaCacheFillScript 在 Redis 侧先校验失效世代再建立 Quota 基数：
+// 世代不匹配说明读库与写入之间发生过失效（充值/兑换 DEL 整条哈希），
+// 旧快照不允许把陈旧额度重建回缓存；字段已存在时保持 HSETNX 语义，不覆盖
+// 并发 HINCRBY 调整过的值。
+const userQuotaCacheFillScript = `
+local expected = tonumber(ARGV[1])
+local currentGen = tonumber(redis.call('GET', KEYS[2]) or '0')
+if currentGen ~= expected then
+ return(0)
+end
+if redis.call('HEXISTS', KEYS[1], 'Quota') == 1 then
+ return(0)
+end
+redis.call('HSET', KEYS[1], 'Quota', ARGV[2])
+if tonumber(ARGV[3]) > 0 then
+ redis.call('EXPIRE', KEYS[1], ARGV[3])
+end
+return(1)
+`
+
+// updateUserQuotaCacheAtGeneration 用读库快照建立额度基数，但只在世代未变
+// 且字段缺失时写：世代由调用方在读库之前捕获（见 GetUserQuota），迟到快照
+// 在失效之后到达会被脚本拒绝，不会重建陈旧基数。
+func updateUserQuotaCacheAtGeneration(userId int, quota int, generation int64) error {
 	if !common.RedisEnabled {
 		return nil
 	}
 	ttl := time.Duration(common.RedisKeyCacheSeconds()) * time.Second
-	_, err := common.RedisHSetFieldIfAbsent(getUserCacheKey(userId), "Quota", fmt.Sprintf("%d", quota), ttl)
+	_, err := common.RDB.Eval(context.Background(), userQuotaCacheFillScript,
+		[]string{getUserCacheKey(userId), userCacheGenerationKey(userId)},
+		generation, strconv.Itoa(quota), int64(ttl/time.Second)).Int()
 	return err
 }
 

@@ -1190,11 +1190,13 @@ func ValidateAccessToken(token string) (*User, error) {
 
 // GetUserQuota gets quota from Redis first, falls back to DB if needed
 func GetUserQuota(id int, fromDB bool) (quota int, err error) {
+	var cacheGeneration int64
 	defer func() {
 		// Update Redis cache asynchronously on successful DB read
 		if shouldUpdateRedis(fromDB, err) {
+			generation := cacheGeneration
 			gopool.Go(func() {
-				if err := updateUserQuotaCache(id, quota); err != nil {
+				if err := updateUserQuotaCacheAtGeneration(id, quota, generation); err != nil {
 					common.SysLog("failed to update user quota cache: " + err.Error())
 				}
 			})
@@ -1208,6 +1210,9 @@ func GetUserQuota(id int, fromDB bool) (quota int, err error) {
 		// Don't return error - fall through to DB
 	}
 	fromDB = true
+	// 世代必须在读库之前捕获：读库之后、写入之前若发生失效（充值/兑换
+	// DEL 整条哈希），旧快照不允许把陈旧额度重建回缓存。
+	cacheGeneration = userCacheGeneration(id)
 	err = DB.Model(&User{}).Where("id = ?", id).Select("quota").Find(&quota).Error
 	if err != nil {
 		return 0, err
