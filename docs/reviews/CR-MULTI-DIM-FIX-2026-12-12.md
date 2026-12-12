@@ -231,3 +231,45 @@
     需单独立项。
 - 结论：前端侧无与后端同量级的「低风险纯收益」项，本轮不做代码改动；
   若后续做，顺序为先预压缩后入口拆分，均需独立评审。
+
+## 12. 第六轮推进（2026-12-13 凌晨）：请求体读取预分配与选渠探测跳值改造
+
+- 归因（对 after4 profile 重新挖到调用链级）：mixed 窗口 `v2.Unmarshal`
+  19.33% 全是 660 个请求体解码，其中 `jsonwire.ConsumeStringResumable`
+  17.47% 是逐 rune 的 UTF-8 校验；`CreateBodyStorageFromReader → io.ReadAll`
+  7.43%。stream 窗口 `decodeModelRequestFields → jsontext SkipValue` 4.15%，
+  同样是对被跳过内容做逐 rune 校验。
+- 引擎决策（先测后动）：中文重负载（~0.8MB ClaudeRequest）v2 4.95ms vs
+  v1 9.27ms、ASCII 2.08ms vs 2.71ms（GOMAXPROCS=1、五轮最小值）——v2 在
+  两种形状都优，解码引擎不动；常驻基准补中文语料（5f78ee224），防止后续
+  按 ASCII 口径误判。
+- W6-1 请求体读取按 Content-Length 预分配（462e739dd）：432KB body 读取
+  内核 250µs→98µs（2.5×），分配 22→4 次、字节 −53%；声明长度超 8MB 限幅
+  按未知处理（谎报不放大内存），读取上限仍由 LimitReader(maxBytes+1) 决定；
+  与旧实现逐字节对照的语料矩阵 + 两次故障注入确认能变红。实测 mixed 窗口
+  CreateBodyStorageFromReader 0.20s→0.09s（−55%）。
+- W6-2 选渠探测改字节级跳值（53c52ab92）：新增
+  common.ProbeTopLevelStringFields，与元数据扫描共用池化字节扫描器，被跳过
+  的值不做 UTF-8 校验；目标字段（model/group）仍完整解码、非法 UTF-8 照旧
+  替换为 U+FFFD；重复键/ null / 根必须为对象 / 尾随内容报错等契约不变，
+  中间件错误文案保持不变。与 jsontext 参照实现 50 形状差分矩阵（含深嵌套、
+  截断、坏转义、超长值）+ 哨兵错误 + 故障注入；两处已记录差异：跳过的内容
+  不校验 UTF-8（本意），目标值超 64KB 捕获上限显式报错（谎报防护）。实测
+  stream 窗口每请求 2.06ms→1.47ms（−29%）；mixed 窗口 wash（0.04→0.05s），
+  与微基准结论一致。
+- 总账（mixed 同 660 请求窗口）：总样本 2.69s→2.33s（−13%）；
+  scanObject 0.19→0.11s；ConsumeStringResumable 0.47→0.28s（探测侧校验
+  消失 + 运行间方差，只能归因一部分）。
+- 口径限制：两轮 stream 吞吐不可比（291 请求 + 40 超时 vs 498 请求 0 超时），
+  绝对值只做 per-request 对比；mixed 两轮请求数相同，绝对秒可对比。
+- 遗留候选（记录在案，未做）：
+  - 跳值路径的字级（SWAR）扫描：`readJSONString` flat 0.62s 已是 stream
+    跳值主成本，字级检测控制字符/反斜杠理论上还能压 2-3×，但收益 ≤3%
+    stream CPU，复杂度与回归面不成比例；
+  - gzip 在线压缩（flate.writeByte mixed 1.72%）：SSE 逐帧压缩是带宽与
+    CPU 的产品取舍，不属性能专项可单方面决定；
+  - AppendQuote（stream 4.58%，帧解码转义）：协议转换固有成本。
+- 运维备忘：手工造负载令牌时，`tokens.key` 存储形态是无 `sk-` 前缀、无
+  连字符的原始 key（TokenAuth 会去前缀并按 `-` 切段取第一段查库）；本轮
+  曾因格式不符得到 record not found，改用整行复制既有令牌的格式后冒烟
+  200 才重跑。
