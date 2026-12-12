@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -209,6 +210,9 @@ func PendingBatchUpdateCount() int64 {
 		pending += int64(len(batchUpdateStores[i]))
 		batchUpdateLocks[i].Unlock()
 	}
+	pendingCycleMu.Lock()
+	pending += pendingBatchRetry.entryCount()
+	pendingCycleMu.Unlock()
 	return pending
 }
 
@@ -219,7 +223,181 @@ func batchUpdate() {
 	batchUpdateOnce()
 }
 
+// batchUpdateCycle 是一个已从内存队列摘出的刷盘批次。批号与尝试令牌在
+// 首次提交时生成，失败重试沿用同一对值，配合标记行保证恰好应用一次。
+type batchUpdateCycle struct {
+	batchId    string
+	stores     []map[int]int
+	userDeltas map[int]userBatchDelta
+}
+
+func (c *batchUpdateCycle) entryCount() int64 {
+	if c == nil {
+		return 0
+	}
+	return int64(len(c.userDeltas)) +
+		int64(len(c.stores[BatchUpdateTypeTokenQuota])) +
+		int64(len(c.stores[BatchUpdateTypeChannelUsedQuota]))
+}
+
+var errBatchUpdateAlreadyApplied = errors.New("batch update cycle already applied")
+
+// pendingBatchRetry 是上一次刷盘失败、等待整批重试的周期。与内存队列分开
+// 保存：重新入队会丢掉批号，重试就无法分辨「已提交但回执丢失」与「未提交」。
+// 仅由 batchUpdateRunMu 的持有者修改；读取计数走 pendingCycleMu。
+var (
+	pendingCycleMu     sync.Mutex
+	pendingBatchRetry  *batchUpdateCycle
+)
+
+func pendingUserBatchDeltaTx(tx *gorm.DB, id int, delta userBatchDelta) error {
+	updates := map[string]interface{}{}
+	if delta.quota != 0 {
+		updates["quota"] = gorm.Expr("quota + ?", delta.quota)
+	}
+	if delta.usedQuota != 0 {
+		updates["used_quota"] = gorm.Expr("used_quota + ?", delta.usedQuota)
+	}
+	if delta.requestCount != 0 {
+		updates["request_count"] = gorm.Expr("request_count + ?", delta.requestCount)
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	result := tx.Model(&User{}).Where("id = ?", id).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 && !quotaTargetExistsTx(tx, &User{}, id) {
+		return fmt.Errorf("%w: user %d", ErrQuotaTargetMissing, id)
+	}
+	return nil
+}
+
+func increaseTokenQuotaTx(tx *gorm.DB, id int, quota int) error {
+	result := tx.Model(&Token{}).Where("id = ?", id).Updates(
+		map[string]interface{}{
+			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
+			"used_quota":    gorm.Expr("used_quota - ?", quota),
+			"accessed_time": common.GetTimestamp(),
+		},
+	)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 && !quotaTargetExistsTx(tx, &Token{}, id) {
+		return fmt.Errorf("%w: token %d", ErrQuotaTargetMissing, id)
+	}
+	return nil
+}
+
+func updateChannelUsedQuotaTx(tx *gorm.DB, id int, quota int) error {
+	result := tx.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 && !quotaTargetExistsTx(tx, &Channel{}, id) {
+		return fmt.Errorf("%w: channel %d", ErrQuotaTargetMissing, id)
+	}
+	return nil
+}
+
+func quotaTargetExistsTx(tx *gorm.DB, dest interface{}, id int) bool {
+	var count int64
+	if err := tx.Model(dest).Where("id = ?", id).Count(&count).Error; err != nil {
+		// 与 quotaTargetExists 同语义：探测失败按存在处理。
+		return true
+	}
+	return count > 0
+}
+
+// applyBatchUpdateCycle 把一批增量放在一个事务里应用，提交与幂等标记同生共死。
+// 提交成功但回执丢失时，用同一批号重试会读到别人的 AttemptToken，据此跳过
+// （errBatchUpdateAlreadyApplied）；事务回滚则标记行一起消失，重试正常应用。
+func applyBatchUpdateCycle(cycle *batchUpdateCycle) (missing []missingBatchTarget, err error) {
+	// 令牌每次尝试新生成：批号跨重试稳定，令牌标识「这一次尝试」。首次
+	// 提交会插入标记行；提交成功但回执丢失后的重试读到的是上一次的令牌，
+	// 据此跳过；若首次尝试回滚，标记行随事务消失，重试插入自己的令牌后
+	// 正常应用。与 QuotaDataFlushBatch 的判定方式一致。
+	attemptToken := common.GetUUID()
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		marker := &BatchUpdateFlushBatch{Id: cycle.batchId, AttemptToken: attemptToken, CreatedAt: common.GetTimestamp()}
+		if createErr := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(marker).Error; createErr != nil {
+			return createErr
+		}
+		var storedToken string
+		if readErr := tx.Model(&BatchUpdateFlushBatch{}).Where("id = ?", cycle.batchId).
+			Pluck("attempt_token", &storedToken).Error; readErr != nil {
+			return readErr
+		}
+		if storedToken != attemptToken {
+			return errBatchUpdateAlreadyApplied
+		}
+		// 历史标记清理：一小时后不再需要（同批重试窗口远小于此）。
+		_ = tx.Where("created_at < ?", common.GetTimestamp()-3600).Delete(&BatchUpdateFlushBatch{}).Error
+		for userId, delta := range cycle.userDeltas {
+			if updateErr := pendingUserBatchDeltaTx(tx, userId, delta); updateErr != nil {
+				if errors.Is(updateErr, ErrQuotaTargetMissing) {
+					missing = append(missing, missingBatchTarget{kind: "user", id: userId, delta: delta.quota, err: updateErr})
+					continue
+				}
+				return updateErr
+			}
+		}
+		for key, value := range cycle.stores[BatchUpdateTypeTokenQuota] {
+			if updateErr := increaseTokenQuotaTx(tx, key, value); updateErr != nil {
+				if errors.Is(updateErr, ErrQuotaTargetMissing) {
+					missing = append(missing, missingBatchTarget{kind: "token", id: key, delta: value, err: updateErr})
+					continue
+				}
+				return updateErr
+			}
+		}
+		for key, value := range cycle.stores[BatchUpdateTypeChannelUsedQuota] {
+			if updateErr := updateChannelUsedQuotaTx(tx, key, value); updateErr != nil {
+				if errors.Is(updateErr, ErrQuotaTargetMissing) {
+					missing = append(missing, missingBatchTarget{kind: "channel", id: key, delta: value, err: updateErr})
+					continue
+				}
+				return updateErr
+			}
+		}
+		return nil
+	})
+	return missing, err
+}
+
+type missingBatchTarget struct {
+	kind  string
+	id    int
+	delta int
+	err   error
+}
+
 func batchUpdateOnce() {
+	// 1) 先整批重试上一轮失败的周期（沿用同一批号与尝试令牌）。
+	pendingCycleMu.Lock()
+	retryCycle := pendingBatchRetry
+	pendingCycleMu.Unlock()
+	if retryCycle != nil && DB != nil {
+		missing, err := applyBatchUpdateCycle(retryCycle)
+		if err == nil || errors.Is(err, errBatchUpdateAlreadyApplied) {
+			pendingCycleMu.Lock()
+			if pendingBatchRetry == retryCycle {
+				pendingBatchRetry = nil
+			}
+			pendingCycleMu.Unlock()
+			for _, entry := range missing {
+				recordMissingTarget(entry.kind, entry.id, entry.delta, entry.err)
+			}
+			common.SysLog("batch update finished (retried cycle)")
+		} else {
+			common.SysLog("failed to retry batch update cycle: " + err.Error())
+			return // 保持待重试周期，本轮不再摘新数据
+		}
+	}
+
+	// 2) 从内存队列摘出新周期。
 	stores := make([]map[int]int, BatchUpdateTypeCount)
 	hasData := false
 	for i := 0; i < BatchUpdateTypeCount; i++ {
@@ -231,49 +409,36 @@ func batchUpdateOnce() {
 		}
 		batchUpdateLocks[i].Unlock()
 	}
-
 	if !hasData {
 		return
 	}
+
+	cycle := &batchUpdateCycle{
+		batchId:    common.GetUUID(),
+		stores:     stores,
+		userDeltas: collectUserBatchDeltas(stores),
+	}
 	if DB == nil {
-		requeueBatchUpdates(stores)
+		// 数据库未就绪：挂成待重试周期（计入 pending），不能静默丢弃。
+		pendingCycleMu.Lock()
+		pendingBatchRetry = cycle
+		pendingCycleMu.Unlock()
 		common.SysError("batch update skipped: database is not initialized")
 		return
 	}
 
-	common.SysLog("batch update started")
-
-	for userId, delta := range collectUserBatchDeltas(stores) {
-		if err := updateUserBatchDelta(userId, delta); err != nil {
-			//目标行已被硬删：重新入队会在每个刷盘周期再失败一次，永久
-			//循环。丢弃增量并留下可检索的对账日志，扣掉的额度以日志为
-			//准人工回补。真实SQL错误仍然重新入队等下次重试。
-			if errors.Is(err, ErrQuotaTargetMissing) {
-				recordMissingTarget("user", userId, delta.quota, err)
-				continue
-			}
-			requeueUserBatchDelta(userId, delta)
-			common.SysLog("failed to batch update user counters: " + err.Error())
-		}
+	missing, err := applyBatchUpdateCycle(cycle)
+	if err != nil && !errors.Is(err, errBatchUpdateAlreadyApplied) {
+		// 整个周期留待下次整批重试；不计入内存队列（避免重复应用），
+		// 计数由 PendingBatchUpdateCount 报出。
+		pendingCycleMu.Lock()
+		pendingBatchRetry = cycle
+		pendingCycleMu.Unlock()
+		common.SysLog("failed to batch update counters; cycle kept for retry: " + err.Error())
+		return
 	}
-	for key, value := range stores[BatchUpdateTypeTokenQuota] {
-		if err := increaseTokenQuota(key, value); err != nil {
-			if errors.Is(err, ErrQuotaTargetMissing) {
-				recordMissingTarget("token", key, value, err)
-				continue
-			}
-			requeueBatchDelta(BatchUpdateTypeTokenQuota, key, value)
-			common.SysLog("failed to batch update token quota: " + err.Error())
-		}
-	}
-	for key, value := range stores[BatchUpdateTypeChannelUsedQuota] {
-		if err := updateChannelUsedQuota(key, value); err != nil {
-			if errors.Is(err, ErrQuotaTargetMissing) {
-				recordMissingTarget("channel", key, value, err)
-				continue
-			}
-			requeueBatchDelta(BatchUpdateTypeChannelUsedQuota, key, value)
-		}
+	for _, entry := range missing {
+		recordMissingTarget(entry.kind, entry.id, entry.delta, entry.err)
 	}
 	common.SysLog("batch update finished")
 }
@@ -342,6 +507,57 @@ func updateUserBatchDelta(id int, delta userBatchDelta) error {
 	// 同increaseUserQuota：0行且回探不存在才是丢账。
 	if result.RowsAffected == 0 && !quotaTargetExists(&User{}, id) {
 		return fmt.Errorf("%w: user %d", ErrQuotaTargetMissing, id)
+	}
+	return nil
+}
+
+// pendingUserQuotaDelta 读取用户在批量队列里尚未落库的额度增量（只读）。
+func pendingUserQuotaDelta(userId int) int {
+	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
+	defer batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
+	return batchUpdateStores[BatchUpdateTypeUserQuota][userId]
+}
+
+// takeUserQuotaDelta 取走该用户待落盘的额度增量（swap-before-write 定向版）。
+func takeUserQuotaDelta(userId int) int {
+	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
+	defer batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
+	delta := batchUpdateStores[BatchUpdateTypeUserQuota][userId]
+	delete(batchUpdateStores[BatchUpdateTypeUserQuota], userId)
+	return delta
+}
+
+// flushUserQuotaDelta 把该用户待落盘的额度增量先写库。写失败时把增量放回
+// 队列并返回错误：调用方（守卫扣减）必须失败而不是按陈旧 DB 值继续判定。
+func flushUserQuotaDelta(userId int) error {
+	delta := takeUserQuotaDelta(userId)
+	if delta == 0 {
+		return nil
+	}
+	if err := increaseUserQuota(userId, delta); err != nil {
+		requeueBatchDelta(BatchUpdateTypeUserQuota, userId, delta)
+		return err
+	}
+	return nil
+}
+
+// takeTokenQuotaDelta / flushTokenQuotaDelta 与用户侧同构，按令牌 id 定向落盘。
+func takeTokenQuotaDelta(tokenId int) int {
+	batchUpdateLocks[BatchUpdateTypeTokenQuota].Lock()
+	defer batchUpdateLocks[BatchUpdateTypeTokenQuota].Unlock()
+	delta := batchUpdateStores[BatchUpdateTypeTokenQuota][tokenId]
+	delete(batchUpdateStores[BatchUpdateTypeTokenQuota], tokenId)
+	return delta
+}
+
+func flushTokenQuotaDelta(tokenId int) error {
+	delta := takeTokenQuotaDelta(tokenId)
+	if delta == 0 {
+		return nil
+	}
+	if err := increaseTokenQuota(tokenId, delta); err != nil {
+		requeueBatchDelta(BatchUpdateTypeTokenQuota, tokenId, delta)
+		return err
 	}
 	return nil
 }

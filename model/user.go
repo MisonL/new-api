@@ -1217,8 +1217,10 @@ func GetUserQuota(id int, fromDB bool) (quota int, err error) {
 	if err != nil {
 		return 0, err
 	}
-
-	return quota, nil
+	// 批量模式下待落盘增量只存在于内存队列，DB 值不等于逻辑余额；回源结果
+	// 必须叠加它，否则准入判定会低估余额（退款后误拒）。极小窗口：flush
+	// 刚取走增量但事务未提交时，读到的历史值不含该增量（保守方向）。
+	return quota + pendingUserQuotaDelta(id), nil
 }
 
 func GetUserUsedQuota(id int) (quota int, err error) {
@@ -1387,6 +1389,13 @@ func DecreaseUserQuotaGuarded(id int, quota int) error {
 	}
 	if quota == 0 {
 		return nil
+	}
+	// 批量模式下该用户的额度增量还在内存队列里，而守卫直查 DB：退款后立即
+	// 重试会被按旧 DB 值误拒（伪 403），在途扣减则会让守卫按虚高余额放行
+	// （flush 后余额为负）。扣减前先把该用户的待落盘增量写库；失败时放回
+	// 队列并返回错误，绝不按陈旧 DB 值继续判定。
+	if err := flushUserQuotaDelta(id); err != nil {
+		return err
 	}
 	result := DB.Model(&User{}).
 		Where("id = ? AND quota >= ?", id, quota).

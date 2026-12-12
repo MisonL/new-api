@@ -715,6 +715,7 @@ var autoMigrateModels = []interface{}{
 	&TagRequestHeaderPolicy{},
 	&RequestHeaderStrategyState{},
 	&SyntheticCompactStateRecord{},
+	&BatchUpdateFlushBatch{},
 	&UserHeaderTemplate{},
 	&Redemption{},
 	&GiftCode{},

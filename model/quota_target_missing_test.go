@@ -11,7 +11,7 @@ import (
 // 额度增量的目标行被硬删时，UPDATE命中0行且不报错：原先静默「成功」，
 // 扣掉的额度凭空消失。现在必须回探存在性并把缺失报成错误。
 func TestDecreaseUserQuotaReportsMissingTarget(t *testing.T) {
-	db := openTestDB(t, &User{}, &Log{})
+	db := openTestDB(t, &User{}, &Log{}, &BatchUpdateFlushBatch{})
 	previousDB, previousLogDB := DB, LOG_DB
 	DB, LOG_DB = db, db
 	t.Cleanup(func() { DB, LOG_DB = previousDB, previousLogDB })
@@ -47,7 +47,7 @@ func TestTokenQuotaReportsMissingTarget(t *testing.T) {
 // 再失败一次形成永久循环。丢弃增量并留下可对账的错误日志；真实SQL错误
 // 仍然重入队等下次重试。
 func TestBatchFlushDropsMissingTargetAndLogs(t *testing.T) {
-	db := openTestDB(t, &User{}, &Token{}, &Log{})
+	db := openTestDB(t, &User{}, &Token{}, &Log{}, &BatchUpdateFlushBatch{})
 	previousDB, previousLogDB := DB, LOG_DB
 	DB, LOG_DB = db, db
 	previousBatch := common.BatchUpdateEnabled
@@ -83,7 +83,7 @@ func TestBatchFlushDropsMissingTargetAndLogs(t *testing.T) {
 }
 
 func TestBatchFlushRequeuesRealSQLError(t *testing.T) {
-	db := openTestDB(t, &User{}, &Log{})
+	db := openTestDB(t, &User{}, &Log{}, &BatchUpdateFlushBatch{})
 	previousDB, previousLogDB := DB, LOG_DB
 	DB, LOG_DB = db, db
 	previousBatch := common.BatchUpdateEnabled

@@ -525,6 +525,11 @@ func DecreaseTokenQuotaGuarded(id int, key string, quota int) error {
 	if quota == 0 {
 		return nil
 	}
+	// 同 DecreaseUserQuotaGuarded：守卫直查 DB，批量模式下的在队增量会
+	// 造成伪拒绝或负余额；扣减前先把该令牌的待落盘增量写库。
+	if err := flushTokenQuotaDelta(id); err != nil {
+		return err
+	}
 	result := DB.Model(&Token{}).
 		Where("id = ? AND remain_quota >= ?", id, quota).
 		Updates(map[string]interface{}{

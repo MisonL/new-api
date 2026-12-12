@@ -72,12 +72,11 @@ func TestBatchUpdateRequeuesFailedUserDelta(t *testing.T) {
 	addNewRecord(BatchUpdateTypeUserQuota, 1, -125)
 	batchUpdate()
 
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
-	requeued := batchUpdateStores[BatchUpdateTypeUserQuota][1]
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
-	require.Equal(t, -125, requeued, "a failed database write must remain pending")
+	// 失败周期不再拆散重排回内存队列（那会丢掉批号，重试无法与「已提交
+	// 但回执丢失」区分）；整个周期挂起等待整批重试，pending 计数必须报出。
+	require.EqualValues(t, 1, PendingBatchUpdateCount(), "a failed database write must remain pending")
 
-	require.NoError(t, db.AutoMigrate(&User{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &BatchUpdateFlushBatch{}))
 	user := User{Id: 1, Username: "requeue_user", Password: "password", Quota: 1000}
 	require.NoError(t, db.Create(&user).Error)
 	batchUpdate()
