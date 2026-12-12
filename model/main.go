@@ -214,14 +214,22 @@ func ensureMySQLDialTimeout(dsn string) string {
 }
 
 // ensurePostgresConnectTimeout 为 PostgreSQL DSN 补充 connect_timeout=10
-// （秒），原因同 ensureMySQLDialTimeout。pgx 接受 URL 与 keyword=value 两种
-// 形式，这里逐种处理；已显式配置的一律不覆盖。
+// （秒），原因同 ensureMySQLDialTimeout。只处理 URL 形式（本函数的调用点
+// 只对 postgres:// 前缀生效）；按 url.Parse 组装查询参数，无查询串的 DSN
+// 不会把参数粘进库名（曾因此把库名解析成 "db&connect_timeout=10" 导致
+// 启动失败）。已显式配置的一律不覆盖。
 func ensurePostgresConnectTimeout(dsn string) string {
-	lower := strings.ToLower(dsn)
-	if strings.Contains(lower, "connect_timeout") || strings.Contains(lower, "connect timeout") {
+	parsed, err := url.Parse(dsn)
+	if err != nil {
 		return dsn
 	}
-	return dsn + "&connect_timeout=10"
+	query := parsed.Query()
+	if query.Get("connect_timeout") != "" {
+		return dsn
+	}
+	query.Set("connect_timeout", "10")
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }
 
 func chooseDB(envName string, isLog bool) (*gorm.DB, error) {

@@ -28,8 +28,12 @@ func TestEnsureMySQLDialTimeout(t *testing.T) {
 
 func TestEnsurePostgresConnectTimeout(t *testing.T) {
 	require.Equal(t,
-		"postgres://user:pass@db:5432/new-api?sslmode=disable&connect_timeout=10",
+		"postgres://user:pass@db:5432/new-api?connect_timeout=10&sslmode=disable",
 		ensurePostgresConnectTimeout("postgres://user:pass@db:5432/new-api?sslmode=disable"))
+	// 无查询串的 DSN：参数必须作为查询串追加，不能粘进库名（曾导致启动失败）。
+	require.Equal(t,
+		"postgres://user:pass@db:5432/new-api?connect_timeout=10",
+		ensurePostgresConnectTimeout("postgres://user:pass@db:5432/new-api"))
 	require.Equal(t,
 		"postgres://user:pass@db:5432/new-api?connect_timeout=3",
 		ensurePostgresConnectTimeout("postgres://user:pass@db:5432/new-api?connect_timeout=3"),
