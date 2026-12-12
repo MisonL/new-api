@@ -384,72 +384,90 @@ func (s *jsonTopLevelScanner) readJSONString(captureLimit int) (string, bool, er
 	if captured {
 		raw = append(raw, '"')
 	}
+	appendCaptured := func(b byte) {
+		if !captured {
+			return
+		}
+		if len(raw) >= captureLimit+2 {
+			captured = false
+			raw = nil
+			return
+		}
+		raw = append(raw, b)
+	}
+	// 分块扫描：ReadSlice 一次取到缓冲内的下一个引号，逐字节校验与转义处理
+	// 在块内顺序完成。除跨块边界（反斜杠恰在块尾 / \u 十六进制跨块）外
+	// 不再走 bufio.ReadByte——该函数此前占据元数据扫描 ~80% 的 CPU。
 	for {
-		b, err := s.readByte()
-		if err != nil {
-			return "", false, fmt.Errorf("read JSON string: %w", err)
-		}
-		if b < 0x20 {
-			return "", false, errors.New("JSON string contains control character")
-		}
-		if captured {
-			if len(raw) >= captureLimit+2 {
-				captured = false
-				raw = nil
+		chunk, err := s.reader.ReadSlice('"')
+		s.offset += int64(len(chunk))
+		position := 0
+		for position < len(chunk) {
+			b := chunk[position]
+			if b < 0x20 {
+				return "", false, errors.New("JSON string contains control character")
+			}
+			appendCaptured(b)
+			if b == '"' {
+				if !captured {
+					return "", false, nil
+				}
+				var value string
+				if decodeErr := Unmarshal(raw, &value); decodeErr != nil {
+					return "", false, fmt.Errorf("decode JSON string: %w", decodeErr)
+				}
+				return value, true, nil
+			}
+			if b != '\\' {
+				position++
+				continue
+			}
+			// 转义字符：优先取块内下一个字节；反斜杠恰在块尾时（仅满缓冲
+			// 可能出现）回退到 readByte。
+			var escape byte
+			if position+1 < len(chunk) {
+				escape = chunk[position+1]
+				position += 2
 			} else {
-				raw = append(raw, b)
+				readEscape, readErr := s.readByte()
+				if readErr != nil {
+					return "", false, fmt.Errorf("read JSON string escape: %w", readErr)
+				}
+				escape = readEscape
+				position = len(chunk)
+			}
+			appendCaptured(escape)
+			switch escape {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'u':
+				for index := 0; index < 4; index++ {
+					var hex byte
+					if position < len(chunk) {
+						hex = chunk[position]
+						position++
+					} else {
+						readHex, readErr := s.readByte()
+						if readErr != nil {
+							return "", false, fmt.Errorf("read JSON unicode escape: %w", readErr)
+						}
+						hex = readHex
+					}
+					if !isJSONHex(hex) {
+						return "", false, errors.New("invalid JSON unicode escape")
+					}
+					appendCaptured(hex)
+				}
+			default:
+				return "", false, errors.New("invalid JSON string escape")
 			}
 		}
-		if b == '"' {
-			break
-		}
-		if b != '\\' {
+		// 块内未遇到终止引号：满缓冲或「引号被当作转义字符消费」时继续；
+		// 其余读错误表示字符串未闭合。
+		if err == nil || err == bufio.ErrBufferFull {
 			continue
 		}
-		escape, err := s.readByte()
-		if err != nil {
-			return "", false, fmt.Errorf("read JSON string escape: %w", err)
-		}
-		if captured {
-			if len(raw) >= captureLimit+2 {
-				captured = false
-				raw = nil
-			} else {
-				raw = append(raw, escape)
-			}
-		}
-		switch escape {
-		case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
-		case 'u':
-			for index := 0; index < 4; index++ {
-				hex, err := s.readByte()
-				if err != nil {
-					return "", false, fmt.Errorf("read JSON unicode escape: %w", err)
-				}
-				if !isJSONHex(hex) {
-					return "", false, errors.New("invalid JSON unicode escape")
-				}
-				if captured {
-					if len(raw) >= captureLimit+2 {
-						captured = false
-						raw = nil
-					} else {
-						raw = append(raw, hex)
-					}
-				}
-			}
-		default:
-			return "", false, errors.New("invalid JSON string escape")
-		}
+		return "", false, fmt.Errorf("read JSON string: %w", err)
 	}
-	if !captured {
-		return "", false, nil
-	}
-	var value string
-	if err := Unmarshal(raw, &value); err != nil {
-		return "", false, fmt.Errorf("decode JSON string: %w", err)
-	}
-	return value, true, nil
 }
 
 func (s *jsonTopLevelScanner) skipValue(first byte, depth int) error {
