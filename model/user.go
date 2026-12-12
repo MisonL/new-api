@@ -1443,6 +1443,17 @@ func UpdateUserLastLoginAt(id int) {
 	}
 }
 
+// UpdateUserUsedQuota 只累加用户的已用额度，不动请求计数。用于任务退款/
+// 差额下调的统计回退：回退不是一次新请求，累加请求数的通用入口会造出
+// 幽灵计数。
+func UpdateUserUsedQuota(id int, quota int) error {
+	if common.BatchUpdateEnabled {
+		addNewRecord(BatchUpdateTypeUsedQuota, id, quota)
+		return nil
+	}
+	return updateUserUsedQuotaAndRequestCount(id, quota, 0)
+}
+
 // UpdateUserUsedQuotaAndRequestCount 累加用户的已用额度与请求数。
 // 增量更新没有可回放的来源，写入失败必须返回给调用方，才能写进消费日志
 // 并定位到具体请求；只在服务端打一行日志时无法对账。

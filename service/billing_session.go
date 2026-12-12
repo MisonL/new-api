@@ -86,13 +86,20 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	delta := actualQuota - fundingTaken
 	tokenDelta := actualQuota - tokenTaken
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
+	var fundingErr error
 	if !s.fundingSettled {
 		if delta != 0 {
 			if err := s.funding.Settle(delta); err != nil {
-				return err
+				// 订阅行可能在请求在途时被管理员硬删（NotFound），或出现瞬时
+				// 错误：来源无法落账时仍要继续结算令牌腿，此前直接返回会让
+				// 令牌的预扣与实际差额永远不调整（预扣滞留）。来源错误照常
+				// 上抛，且不标记 fundingSettled（Refund 仍可退还该腿）。
+				fundingErr = err
 			}
 		}
-		s.fundingSettled = true
+		if fundingErr == nil {
+			s.fundingSettled = true
+		}
 	}
 	// 2) 调整令牌额度
 	var tokenErr error
@@ -112,6 +119,9 @@ func (s *BillingSession) Settle(actualQuota int) error {
 			common.SysError(message)
 			model.RecordLog(s.relayInfo.UserId, model.LogTypeError, message)
 		}
+	}
+	if fundingErr != nil {
+		return fundingErr
 	}
 	// 3) 更新 relayInfo 上的订阅 PostDelta（用于日志）
 	if s.funding.Source() == BillingSourceSubscription {

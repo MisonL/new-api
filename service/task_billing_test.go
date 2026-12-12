@@ -741,3 +741,59 @@ func TestSettle_NonPerCall_AdaptorAdjustWorks(t *testing.T) {
 	require.NotNil(t, log)
 	assert.Equal(t, model.LogTypeRefund, log.Type)
 }
+
+// 任务提交时按预扣额度记过 used_quota/channel used_quota；失败退款必须
+// 对称回退（此前只退了资金与令牌，统计永远停留在预扣值，高估用量）。
+func TestRefundTaskQuotaRollsBackUsageStats(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	const userID, tokenID, channelID = 1, 1, 1
+	const preConsumed = 3000
+	seedUser(t, userID, 10000)
+	seedToken(t, tokenID, userID, "sk-test-key", 5000)
+	seedChannel(t, channelID)
+	// 模拟提交时已记的用量统计。
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).
+		Update("used_quota", preConsumed).Error)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channelID).
+		Update("used_quota", preConsumed).Error)
+
+	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
+	require.NoError(t, RefundTaskQuota(ctx, task, "task failed"))
+
+	var userUsed, channelUsed, requestCount int
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).
+		Select("used_quota").Scan(&userUsed).Error)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).
+		Select("request_count").Scan(&requestCount).Error)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channelID).
+		Select("used_quota").Scan(&channelUsed).Error)
+	require.Equal(t, 0, userUsed, "退款必须回退用户 used_quota")
+	require.Equal(t, 0, channelUsed, "退款必须回退渠道 used_quota")
+	require.Equal(t, 0, requestCount, "回退不得累加请求计数")
+}
+
+// 差额下调（actual < preConsumed）同样要回退统计；上调方向由既有用例覆盖。
+func TestRecalculateTaskQuotaDownwardAdjustsUsageStats(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	const userID, tokenID, channelID = 1, 1, 1
+	const preConsumed, actual = 3000, 1000
+	seedUser(t, userID, 10000)
+	seedToken(t, tokenID, userID, "sk-test-key", 5000)
+	seedChannel(t, channelID)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).
+		Update("used_quota", preConsumed).Error)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channelID).
+		Update("used_quota", preConsumed).Error)
+
+	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
+	require.NoError(t, RecalculateTaskQuota(ctx, task, actual, "completion ratio"))
+
+	var userUsed int
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).
+		Select("used_quota").Scan(&userUsed).Error)
+	require.Equal(t, actual, userUsed, "下调后的统计必须等于实际额度")
+}

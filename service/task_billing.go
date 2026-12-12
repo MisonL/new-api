@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -119,6 +120,19 @@ func taskRefId(task *model.Task) string {
 func taskAdjustFunding(task *model.Task, delta int, allowSubscriptionOverage bool, component string) error {
 	_, err := taskAdjustFundingApplied(task, delta, allowSubscriptionOverage, component)
 	return err
+}
+
+// rollbackTaskUsageStats 对称回退任务提交时按预扣额度记下的用量统计
+// （用户与渠道的 used_quota），不累加请求计数：退款/下调不是新请求。
+func rollbackTaskUsageStats(userId, channelId, quota int) error {
+	var errs []error
+	if err := model.UpdateUserUsedQuota(userId, -quota); err != nil {
+		errs = append(errs, fmt.Errorf("user used_quota: %w", err))
+	}
+	if err := model.UpdateChannelUsedQuota(channelId, -quota); err != nil {
+		errs = append(errs, fmt.Errorf("channel used_quota: %w", err))
+	}
+	return errors.Join(errs...)
 }
 
 // taskAdjustTokenQuota 调整任务的令牌额度，delta > 0 表示扣费，delta < 0 表示退还。
@@ -253,6 +267,13 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) error
 	// 旧条件多带了 !tokenApplied 一项，重试把令牌补成功时反而又落一行同额
 	// 退款，退款统计与对账金额翻倍。
 	if walletApplied {
+		// 提交时按预扣额度记过 used_quota/渠道统计；整笔退款必须对称回退，
+		// 否则失败任务的用量永远停留在预扣值（统计高估）。与资金层同一
+		// applied 门禁：lost-ack 重试不重复回退。
+		if statsErr := rollbackTaskUsageStats(task.UserId, task.ChannelId, quota); statsErr != nil {
+			logger.LogError(ctx, fmt.Sprintf("error rolling back task usage stats: %s (userId %d, channelId %d, quota %d)",
+				statsErr.Error(), task.UserId, task.ChannelId, -quota))
+		}
 		other := taskBillingOther(task)
 		other["task_id"] = task.TaskID
 		other["reason"] = reason
@@ -384,6 +405,9 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	var usageStatsErr error
 	if quotaDelta > 0 && fundingApplied {
 		usageStatsErr = RecordUsageStats(task.UserId, task.ChannelId, quotaDelta)
+	} else if quotaDelta < 0 && fundingApplied {
+		// 差额下调（含退款方向）只回退 used_quota，不累加请求计数。
+		usageStatsErr = rollbackTaskUsageStats(task.UserId, task.ChannelId, -quotaDelta)
 	}
 	other := taskBillingOther(task)
 	other["task_id"] = task.TaskID
