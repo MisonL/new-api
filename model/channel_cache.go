@@ -114,7 +114,15 @@ func InitChannelCache() {
 			runChannelCacheRefreshLoop(db)
 			return
 		}
+		// 等待在途刷新完成的时限：刷新卡在无 ctx 的 DB 读时不能把调用方
+		// 无限期挂住（管理接口会一并挂起）。超时后放弃等待，本次调用按
+		// 现有快照返回，下一次周期同步修正。
+		waitDeadline := time.Now().Add(10 * time.Second)
 		for channelCacheRefreshInFlight.Load() {
+			if time.Now().After(waitDeadline) {
+				common.SysError("channel cache refresh still in flight after 10s; serving current snapshot")
+				return
+			}
 			time.Sleep(10 * time.Millisecond)
 		}
 		// The in-flight refresh may have consumed the pending marker just
@@ -312,6 +320,9 @@ func SyncChannelCache(frequency int) {
 		time.Sleep(time.Duration(frequency) * time.Second)
 		common.SysLog("syncing channels from database")
 		common.RunMaintenanceTickSafely("channel cache sync", InitChannelCache)
+		// 已删除渠道的轮询锁条目没有其它调用方清理（CleanupChannelPollingLocks
+		// 生产代码零调用），随同步周期顺带回收，避免缓慢累积。
+		common.RunMaintenanceTickSafely("channel polling lock cleanup", CleanupChannelPollingLocks)
 	}
 }
 

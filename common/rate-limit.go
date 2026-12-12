@@ -66,6 +66,11 @@ func (l *InMemoryRateLimiter) clearExpiredItems() {
 			}
 		}
 		l.mutex.Unlock()
+		// 预约账本同样需要独立清扫：countAt 只在同键被再次访问时顺带清理，
+		// 不再被访问的过期条目会永久驻留。
+		if book := l.reservationBook(); book != nil {
+			book.sweep(time.Now())
+		}
 	}
 }
 
@@ -181,6 +186,18 @@ func (b *reservationBook) take(key string, now time.Time) {
 }
 
 // countAt returns the live reservations for key, dropping expired ones.
+// sweep 清掉所有键上过期/清空的预约条目：countAt 只在同键被再次访问时
+// 顺带清理，不再被访问的键会永久驻留。
+func (b *reservationBook) sweep(now time.Time) {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	for key := range b.byKey {
+		if b.retain(key, now) == 0 {
+			delete(b.byKey, key)
+		}
+	}
+}
+
 func (b *reservationBook) countAt(key string, now time.Time) int {
 	b.mutex.Lock()
 	defer b.mutex.Unlock()

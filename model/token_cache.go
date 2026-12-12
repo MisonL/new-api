@@ -192,11 +192,10 @@ func cacheSetTokenWithKeyGeneration(token Token, generation int64) error {
 
 func cacheIncrTokenQuota(key string, increment int64) error {
 	key = common.GenerateHMAC(key)
-	err := common.RedisHIncrBy(fmt.Sprintf("token:%s", key), constant.TokenFiledRemainQuota, increment)
-	if err != nil {
-		return err
-	}
-	return nil
+	// 字段缺失时跳过增量：HINCRBY 会在空哈希上写出一个只有增量、没有基数的
+	// 值（与用户缓存的既有处理一致）；下一次读取回源数据库重建基数。
+	_, err := common.RedisHIncrByIfPresent(fmt.Sprintf("token:%s", key), constant.TokenFiledRemainQuota, increment)
+	return err
 }
 
 func cacheDecrTokenQuota(key string, decrement int64) error {

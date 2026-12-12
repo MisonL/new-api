@@ -374,7 +374,11 @@ func TestScanOutboundToolMarkersMatchesLegacy(t *testing.T) {
 
 		gotOpenAI, gotClaude := ScanOutboundToolMarkers([]byte(body), true)
 		require.Equal(t, wantOpenAI, gotOpenAI, "openAIMarkers body=%s", body)
-		require.Equal(t, wantClaude, gotClaude, "claudeLike body=%s", body)
+		// claudeLike 只在 openAIMarkers 未命中时计算：命中后扫描提前退出
+		// （mount 不使用该位），旧实现的提前返回也不会调用 Claude 判定。
+		if !wantOpenAI {
+			require.Equal(t, wantClaude, gotClaude, "claudeLike body=%s", body)
+		}
 
 		gotOpenAILite, gotClaudeLite := ScanOutboundToolMarkers([]byte(body), false)
 		require.Equal(t, wantOpenAI, gotOpenAILite, "openAIMarkers(lite) body=%s", body)

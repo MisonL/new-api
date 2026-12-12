@@ -91,14 +91,15 @@ func LooksLikeClaudeMessagesBody(body []byte) bool {
 	return false
 }
 
-// ScanOutboundToolMarkers 在一次 messages 遍历内同时得出两个标记位，供审计
-// 挂载路径（mountOutboundBodyForAudit）合并扫描；两个返回位与
-// HasOpenAIToolHistoryMarkers / LooksLikeClaudeMessagesBody 独立调用逐位等价
-// （见 tool_history_repair_test.go 的对照测试），后者保持原实现不动，避免
-// 让 applyToolHistoryRepair 等其它调用方变重。
+// ScanOutboundToolMarkers 在一次 messages 遍历内得出两个标记位，供审计
+// 挂载路径（mountOutboundBodyForAudit）合并扫描。等价性契约：
+//   - openAIMarkers 与 HasOpenAIToolHistoryMarkers 逐位等价；
+//   - claudeLike 仅在 openAIMarkers == false 时与 LooksLikeClaudeMessagesBody
+//     等价——openAIMarkers 命中后立即停止扫描（claude 位不会被 mount 使用），
+//     不再计算。旧实现此时也提前返回、从不调用 Claude 判定。
 //
-// needClaudeBit 为 false 时不遍历 content 块、claudeLike 恒为 false——
-// 与旧实现的短路行为一致（markers 命中或 repair 关闭时无需 Claude 判定）。
+// 旧两函数保持原实现不动，避免让 applyToolHistoryRepair 等其它调用方变重。
+// needClaudeBit 为 false 时不遍历 content 块、claudeLike 恒为 false。
 // 两个标记都用 Exists() 语义（tool_calls:null、system:null 也算存在）。
 func ScanOutboundToolMarkers(body []byte, needClaudeBit bool) (openAIMarkers bool, claudeLike bool) {
 	if needClaudeBit && gjson.GetBytes(body, "system").Exists() {
@@ -126,7 +127,10 @@ func ScanOutboundToolMarkers(body []byte, needClaudeBit bool) (openAIMarkers boo
 				}
 			}
 		}
-		if openAIMarkers && (!needClaudeBit || claudeLike) {
+		// openAIMarkers 命中即无需继续：mount 只在 markers 为 false 时才会
+		// 使用 claudeLike（openAIMarkers=true 直接挂载返回）。此时 claudeLike
+		// 不保证与独立调用等价——这是接口契约的一部分，见函数注释。
+		if openAIMarkers {
 			break
 		}
 	}

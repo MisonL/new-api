@@ -1,14 +1,28 @@
 package perfmetrics
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 )
+
+// runFlushTickSafely 单轮 panic 不得终结刷盘循环（gopool 只保进程不崩，
+// 循环协程会静默死亡，性能指标从此不再落盘且无任何提示）。
+func runFlushTickSafely(setting perf_metrics_setting.PerfMetricsSetting) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			logger.LogError(context.Background(), fmt.Sprintf("perf metrics flush panicked: %v", recovered))
+		}
+	}()
+	flushCompletedBuckets()
+	cleanupExpiredMetrics(setting.RetentionDays)
+}
 
 func flushLoop() {
 	for {
@@ -18,8 +32,7 @@ func flushLoop() {
 		if !setting.Enabled {
 			continue
 		}
-		flushCompletedBuckets()
-		cleanupExpiredMetrics(setting.RetentionDays)
+		runFlushTickSafely(setting)
 	}
 }
 

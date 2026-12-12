@@ -14,6 +14,11 @@ var defaultTokenEncoder tokenizer.Codec
 // tokenEncoderMap is used to store token encoders for different models
 var tokenEncoderMap = make(map[string]tokenizer.Codec)
 
+// tokenEncoderCacheLimit 限制编码器缓存条数：键来自请求里的模型名，低权限
+// 调用方每次换一个 gpt-<随机串> 就能让 map 单调增长；超过上限后新模型不再
+// 缓存（仍返回可用编码器），保证进程内存有界。
+const tokenEncoderCacheLimit = 256
+
 // tokenEncoderMutex protects tokenEncoderMap for concurrent access
 var tokenEncoderMutex sync.RWMutex
 
@@ -45,12 +50,16 @@ func getTokenEncoder(model string) tokenizer.Codec {
 	modelCodec, err := tokenizer.ForModel(tokenizer.Model(model))
 	if err != nil {
 		// Cache the default encoder for this model to avoid repeated failures
-		tokenEncoderMap[model] = defaultTokenEncoder
+		if len(tokenEncoderMap) < tokenEncoderCacheLimit {
+			tokenEncoderMap[model] = defaultTokenEncoder
+		}
 		return defaultTokenEncoder
 	}
 
 	// Cache the new encoder
-	tokenEncoderMap[model] = modelCodec
+	if len(tokenEncoderMap) < tokenEncoderCacheLimit {
+		tokenEncoderMap[model] = modelCodec
+	}
 	return modelCodec
 }
 

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -49,6 +50,10 @@ const telegramUsedAuthRedisPrefix = "telegram:used_auth:"
 // telegramAuthOnce rejects a signature that was already consumed. A cleanup
 // pass runs opportunistically; correctness does not depend on it, because an
 // expired entry is rejected by the auth_date freshness check anyway.
+// telegramUsedAuthSweepCounter 每 N 次消费顺带清扫一次过期条目：map 的注释
+// 声称懒惰清理，但代码里从未实现——Redis 未启用时每次登录永久占一条。
+var telegramUsedAuthSweepCounter atomic.Int64
+
 func telegramAuthOnce(hash string) bool {
 	consumed, ok := consumeTelegramAuthOnce(hash)
 	if !ok {
@@ -60,6 +65,15 @@ func telegramAuthOnce(hash string) bool {
 	// Redis path: the SET NX is authoritative and already bounds replay across
 	// instances; the in-process map only short-circuits obvious repeats.
 	_, loaded := telegramUsedAuth.LoadOrStore(hash, time.Now())
+	if !loaded && telegramUsedAuthSweepCounter.Add(1)%64 == 0 {
+		cutoff := time.Now().Add(-telegramMaxAuthAge)
+		telegramUsedAuth.Range(func(key, value any) bool {
+			if at, ok := value.(time.Time); ok && at.Before(cutoff) {
+				telegramUsedAuth.Delete(key)
+			}
+			return true
+		})
+	}
 	return !loaded
 }
 

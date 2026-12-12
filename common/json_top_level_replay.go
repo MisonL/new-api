@@ -76,6 +76,9 @@ func LocateTopLevelJSONString(source io.ReadSeeker, field string) (TopLevelJSONS
 			return TopLevelJSONStringLocation{}, errors.New("JSON object field name must be a string")
 		}
 		key := token.String()
+		// 键长上限按「解码后长度」判定。旧实现按 raw 字节比较（转义形态的
+		// 同义键会被它拒配），这里是有意的口径差异：现调用方的目标键均为
+		// "model"，两种口径对纯 ASCII 键完全一致。
 		matches := len(key) <= maxTopLevelJSONStringCaptureBytes && key == field
 
 		if matches && decoder.PeekKind() == '"' {
