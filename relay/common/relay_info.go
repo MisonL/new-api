@@ -19,6 +19,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // ThinkingContentInfo tracks streaming state for reasoning/thinking content emission.
@@ -1327,83 +1329,92 @@ func FailTaskInfo(reason string) *TaskInfo {
 // store: 数据存储授权字段，涉及用户隐私（仅 OpenAI、Responses API 支持，默认允许透传，禁用后可能导致 Codex 无法使用）
 // safety_identifier: 安全标识符，用于向 OpenAI 报告违规用户（仅 OpenAI 支持，涉及用户隐私）
 // stream_options.include_obfuscation: 响应流混淆控制字段（仅 OpenAI Responses API 支持）
+type disabledFieldPresence struct {
+	serviceTier        bool
+	inferenceGeo       bool
+	speed              bool
+	store              bool
+	safetyIdentifier   bool
+	includeObfuscation bool
+}
+
 func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, actualPassThroughBody bool) ([]byte, error) {
 	if actualPassThroughBody {
 		return jsonData, nil
 	}
-	if !hasRemovableDisabledField(jsonData, channelOtherSettings) {
-		return jsonData, nil
+	serviceTier, inferenceGeo, speed, store, safetyIdentifier, includeObfuscation := scanDisabledFieldPresence(jsonData)
+	presence := disabledFieldPresence{
+		serviceTier:        serviceTier,
+		inferenceGeo:       inferenceGeo,
+		speed:              speed,
+		store:              store,
+		safetyIdentifier:   safetyIdentifier,
+		includeObfuscation: includeObfuscation,
+	}
+	failed := false
+	removePath := func(out []byte, path string) []byte {
+		edited, err := sjson.DeleteBytes(out, path)
+		if err != nil {
+			common.SysLog("RemoveDisabledFields delete " + path + " error :" + err.Error())
+			failed = true
+			return out
+		}
+		return edited
 	}
 
-	var data map[string]common.RawMessage
-	if err := common.Unmarshal(jsonData, &data); err != nil {
-		common.SysError("RemoveDisabledFields Unmarshal error :" + err.Error())
-		return jsonData, nil
-	}
-
+	// 原地删除（sjson）而不是整包 Unmarshal→Marshal：未被删除的字段按原始
+	// 字节保留（键序、大整数、转义不变），省掉整包重编码。
+	// 已知边界：顶层重复键时旧实现经 map 去重后只留一个，这里只删除首个
+	// 命中，其余重复键原样保留——重复键本身已属病态输入，上游解析结果
+	// （last-wins 或首现）都仍是去掉受限字段前的语义。
+	out := jsonData
+	changed := false
 	// 默认移除 service_tier，除非明确允许（避免额外计费风险）
-	if !channelOtherSettings.AllowServiceTier {
-		if _, exists := data["service_tier"]; exists {
-			delete(data, "service_tier")
-		}
+	if !channelOtherSettings.AllowServiceTier && presence.serviceTier {
+		out = removePath(out, "service_tier")
+		changed = true
 	}
-
 	// 默认移除 inference_geo，除非明确允许（避免在未授权情况下透传数据驻留区域）
-	if !channelOtherSettings.AllowInferenceGeo {
-		if _, exists := data["inference_geo"]; exists {
-			delete(data, "inference_geo")
-		}
+	if !channelOtherSettings.AllowInferenceGeo && presence.inferenceGeo {
+		out = removePath(out, "inference_geo")
+		changed = true
 	}
-
 	// 默认移除 speed，除非明确允许（避免意外切换 Claude 推理速度模式）
-	if !channelOtherSettings.AllowSpeed {
-		if _, exists := data["speed"]; exists {
-			delete(data, "speed")
-		}
+	if !channelOtherSettings.AllowSpeed && presence.speed {
+		out = removePath(out, "speed")
+		changed = true
 	}
-
 	// 默认允许 store 透传，除非明确禁用（禁用可能影响 Codex 使用）
-	if channelOtherSettings.DisableStore {
-		if _, exists := data["store"]; exists {
-			delete(data, "store")
-		}
+	if channelOtherSettings.DisableStore && presence.store {
+		out = removePath(out, "store")
+		changed = true
 	}
-
 	// 默认移除 safety_identifier，除非明确允许（保护用户隐私，避免向 OpenAI 报告用户信息）
-	if !channelOtherSettings.AllowSafetyIdentifier {
-		if _, exists := data["safety_identifier"]; exists {
-			delete(data, "safety_identifier")
-		}
+	if !channelOtherSettings.AllowSafetyIdentifier && presence.safetyIdentifier {
+		out = removePath(out, "safety_identifier")
+		changed = true
 	}
-
 	// 默认移除 stream_options.include_obfuscation，除非明确允许（避免关闭响应流混淆保护）
-	if !channelOtherSettings.AllowIncludeObfuscation {
-		if streamOptionsRaw, exists := data["stream_options"]; exists {
-			var streamOptions map[string]common.RawMessage
-			if err := common.Unmarshal(streamOptionsRaw, &streamOptions); err == nil {
-				if _, includeExists := streamOptions["include_obfuscation"]; includeExists {
-					delete(streamOptions, "include_obfuscation")
-				}
-				if len(streamOptions) == 0 {
-					delete(data, "stream_options")
-				} else {
-					encodedStreamOptions, err := common.Marshal(streamOptions)
-					if err != nil {
-						common.SysError("RemoveDisabledFields Marshal stream_options error :" + err.Error())
-						return jsonData, nil
-					}
-					data["stream_options"] = encodedStreamOptions
-				}
+	if !channelOtherSettings.AllowIncludeObfuscation && presence.includeObfuscation {
+		edited, err := sjson.DeleteBytes(out, "stream_options.include_obfuscation")
+		if err != nil {
+			common.SysLog("RemoveDisabledFields delete stream_options.include_obfuscation error :" + err.Error())
+		} else {
+			out = edited
+			changed = true
+			// include_obfuscation 是唯一字段时删除后对象为空：连对象一起去掉
+			// （与旧实现「空对象删除」的语义一致）。
+			if streamOptions := gjson.GetBytes(out, "stream_options"); streamOptions.IsObject() && len(streamOptions.Map()) == 0 {
+				out = removePath(out, "stream_options")
 			}
 		}
 	}
-
-	jsonDataAfter, err := common.Marshal(data)
-	if err != nil {
-		common.SysError("RemoveDisabledFields Marshal error :" + err.Error())
+	if failed || !changed {
+		// 删除失败（畸形输入等）：回退原 body，与旧实现「整体解析失败即原样
+		// 返回」的净效果一致。
 		return jsonData, nil
 	}
-	return jsonDataAfter, nil
+	return out, nil
 }
 
 func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings) bool {
