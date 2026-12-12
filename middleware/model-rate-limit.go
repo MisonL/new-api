@@ -27,27 +27,29 @@ const (
 //
 //	KEYS[1] 成功记录列表（最旧在尾）
 //	KEYS[2] 挂起占用哈希
-//	ARGV[1] 阈值，ARGV[2] 窗口毫秒，ARGV[3] 当前时间毫秒，ARGV[4] 占用事件时间，
+//	ARGV[1] 阈值，ARGV[2] 窗口毫秒（保留参数位，判定已改为字符串比较），
+//	ARGV[3] 窗口起点时间（UTC，含毫秒的定宽 RFC3339），ARGV[4] 占用事件时间，
 //	ARGV[5] 占用键 TTL 秒，ARGV[6] 占用成员
 //
 // 返回 1 表示已预占，0 表示达到限制。
+//
+// 窗口判定用字典序比较而不是 os.time 解析：条目与窗口起点都由本服务以
+// 同一 UTC 定宽格式写入，定宽 RFC3339（UTC）的字典序即时间序。os.time 在
+// miniredis 的 Lua 沙箱里不存在（只有 clock），此前该解析分支在测试环境
+// 必然报错——改成字符串比较后该分支第一次可以被 miniredis 覆盖。
+// 滚动升级期间旧版本写入的本地时区条目会短暂混排：本地时间通常超前
+// UTC，旧条目按「更晚」计入窗口，方向偏保守（多拒不少放），随窗口自然过期。
 var redisSuccessQuotaScript = redis.NewScript(`
 local key = KEYS[1]
 local reserveKey = KEYS[2]
 local maxCount = tonumber(ARGV[1])
-local windowMs = tonumber(ARGV[2])
-local nowMs = tonumber(ARGV[3])
+local cutoff = ARGV[3]
 local count = 0
 local length = redis.call('LLEN', key)
 if length > 0 then
   local entries = redis.call('LRANGE', key, 0, length - 1)
   for _, entry in ipairs(entries) do
-    local at = 0
-    local y, mo, d, h, mi, s, ms = string.match(entry, '^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+).(%d+)Z$')
-    if y then
-      at = os.time({year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h), min = tonumber(mi), sec = tonumber(s)}) * 1000 + tonumber(ms)
-    end
-    if nowMs - at < windowMs then
+    if entry > cutoff then
       count = count + 1
     end
   end
@@ -75,9 +77,10 @@ func reserveSuccessPermit(ctx context.Context, rdb *redis.Client, key string, re
 	if ttl := int64(common.RateLimitKeyExpirationDuration / time.Second); ttl > expireSeconds {
 		expireSeconds = ttl
 	}
-	now := time.Now()
+	now := time.Now().UTC()
+	cutoff := now.Add(-time.Duration(duration) * time.Second).Format(timeFormat)
 	result, err := redisSuccessQuotaScript.Run(ctx, rdb, []string{key, reserveKey},
-		maxCount, duration*1000, now.UnixMilli(), now.UnixMilli(), expireSeconds, token).Int()
+		maxCount, duration*1000, cutoff, now.UnixMilli(), expireSeconds, token).Int()
 	if err != nil {
 		return "", false, err
 	}
@@ -126,7 +129,7 @@ func finishSuccessPermit(ctx context.Context, rdb *redis.Client, key string, res
 		token = "unknown"
 	}
 	if err := redisSettleScript.Run(ctx, rdb, []string{key, reserveKey},
-		token, succeededFlag, time.Now().Format(timeFormat), maxCount, ttlSeconds).Err(); err != nil {
+		token, succeededFlag, time.Now().UTC().Format(timeFormat), maxCount, ttlSeconds).Err(); err != nil {
 		fmt.Println("结算成功请求名额失败:", err.Error())
 	}
 }
