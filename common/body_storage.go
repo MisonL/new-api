@@ -569,6 +569,27 @@ func CreateBodyStorage(data []byte) (BodyStorage, error) {
 	return newMemoryStorage(data), nil
 }
 
+// bodyReadPreallocCeil 是按 Content-Length 预留读取缓冲的上限，超过它一律
+// 退回倍增增长；bodyReadPreallocSlack 吸收 bytes.Buffer.ReadFrom 读完声明
+// 长度后的那次尾部读，避免恰好触发一次翻倍扩容。
+const (
+	bodyReadPreallocCeil  = 8 << 20
+	bodyReadPreallocSlack = 4096
+)
+
+// bodyReadPreallocSize 返回内存读取的预留容量，0 表示不预留（分块、未知或
+// 谎报超限）。
+func bodyReadPreallocSize(contentLength, maxBytes int64) int {
+	if contentLength <= 0 || contentLength > bodyReadPreallocCeil {
+		return 0
+	}
+	size := contentLength
+	if maxBytes+1 < size {
+		size = maxBytes + 1
+	}
+	return int(size) + bodyReadPreallocSlack
+}
+
 // CreateBodyStorageFromReader 从 Reader 创建存储（用于大请求的流式处理）
 func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes int64) (BodyStorage, error) {
 	threshold := GetDiskCacheThresholdBytes()
@@ -591,11 +612,15 @@ func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes
 		return storage, nil
 	}
 
-	// 使用内存读取
-	data, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
-	if err != nil {
+	// 使用内存读取：声明长度在限幅内时按 Content-Length 预留缓冲，避免
+	// io.ReadAll 从 512B 起倍增造成的重复拷贝与垃圾（大 body 入口实测占比
+	// 可见）。超出限幅的声明长度一律按未知处理：客户端谎报不能换来内存放大，
+	// 实际读取上限仍由 LimitReader(maxBytes+1) 决定，超限判定与旧实现一致。
+	buf := bytes.NewBuffer(make([]byte, 0, bodyReadPreallocSize(contentLength, maxBytes)))
+	if _, err := io.Copy(buf, io.LimitReader(reader, maxBytes+1)); err != nil {
 		return nil, err
 	}
+	data := buf.Bytes()
 	if int64(len(data)) > maxBytes {
 		return nil, ErrRequestBodyTooLarge
 	}
