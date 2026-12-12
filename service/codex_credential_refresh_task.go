@@ -44,9 +44,11 @@ func StartCodexCredentialAutoRefreshTask() {
 			ticker := time.NewTicker(codexCredentialRefreshTickInterval)
 			defer ticker.Stop()
 
-			runCodexCredentialAutoRefreshOnce()
+			// 单轮 panic 不得终结刷新循环：gopool 吞掉异常后循环静默死亡，
+			// 剩余天数不足阈值的 Codex 渠道直到批量过期禁用都不会自动续期。
+			common.RunMaintenanceTickSafely("codex credential auto refresh", runCodexCredentialAutoRefreshOnce)
 			for range ticker.C {
-				runCodexCredentialAutoRefreshOnce()
+				common.RunMaintenanceTickSafely("codex credential auto refresh", runCodexCredentialAutoRefreshOnce)
 			}
 		})
 	})

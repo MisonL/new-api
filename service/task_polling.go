@@ -627,73 +627,77 @@ func TaskPollingLoop() {
 	var cursor int64
 	for {
 		time.Sleep(common.TaskPollingInterval)
-		common.SysLog("任务进度轮询开始")
-		ctx := context.TODO()
-		sweepTimedOutTasks(ctx)
-		allTasks, err := model.GetUnfinishSyncTasksAfterIDWithError(cursor, constant.TaskQueryLimit)
-		if err != nil {
-			logger.LogError(ctx, fmt.Sprintf("TaskPollingLoop query/row error; continuing with valid tasks: %v", err))
-		}
-		if len(allTasks) < constant.TaskQueryLimit {
-			// 本轮取不满窗口，说明已经走到队尾；下一轮从头开始。
-			cursor = 0
-		} else {
-			cursor = allTasks[len(allTasks)-1].ID
-		}
-		if len(allTasks) == 0 {
-			continue
-		}
-		platformTask, invalidTasks := groupTasksForPolling(allTasks)
-		for _, invalid := range invalidTasks {
-			if invalid.task == nil {
-				logger.LogError(ctx, fmt.Sprintf("invalid task route snapshot: %v", invalid.err))
-				continue
+		// 单轮 panic 不得终结整个轮询循环：gopool 只会保进程不崩，循环
+		// 协程会静默死亡，异步任务结算/清扫/退款随之停摆且无告警。
+		common.RunMaintenanceTickSafely("task polling", func() {
+			common.SysLog("任务进度轮询开始")
+			ctx := context.TODO()
+			sweepTimedOutTasks(ctx)
+			allTasks, err := model.GetUnfinishSyncTasksAfterIDWithError(cursor, constant.TaskQueryLimit)
+			if err != nil {
+				logger.LogError(ctx, fmt.Sprintf("TaskPollingLoop query/row error; continuing with valid tasks: %v", err))
 			}
-			reason := fmt.Sprintf("任务路由快照无效: %v", invalid.err)
-			if err := markTaskPollingFailure(ctx, invalid.task, reason); err != nil {
-				logger.LogError(ctx, fmt.Sprintf("Fix invalid task route snapshot for %s: %v", invalid.task.TaskID, err))
+			if len(allTasks) < constant.TaskQueryLimit {
+				// 本轮取不满窗口，说明已经走到队尾；下一轮从头开始。
+				cursor = 0
+			} else {
+				cursor = allTasks[len(allTasks)-1].ID
 			}
-		}
-		for platform, tasks := range platformTask {
-			if len(tasks) == 0 {
-				continue
+			if len(allTasks) == 0 {
+				return
 			}
-			taskChannelM := make(map[int][]string)
-			// Keep task lookup scoped to a channel. Upstream task IDs are only
-			// unique within a provider credential and may collide even within one
-			// channel, so use the local database task ID as the polling reference.
-			taskMByChannel := make(map[int]map[string]*model.Task)
-			nullTasks := make([]*model.Task, 0)
-			for _, task := range tasks {
-				upstreamID := task.GetUpstreamTaskID()
-				if upstreamID == "" {
-					nullTasks = append(nullTasks, task)
+			platformTask, invalidTasks := groupTasksForPolling(allTasks)
+			for _, invalid := range invalidTasks {
+				if invalid.task == nil {
+					logger.LogError(ctx, fmt.Sprintf("invalid task route snapshot: %v", invalid.err))
 					continue
 				}
-				if taskMByChannel[task.ChannelId] == nil {
-					taskMByChannel[task.ChannelId] = make(map[string]*model.Task)
+				reason := fmt.Sprintf("任务路由快照无效: %v", invalid.err)
+				if err := markTaskPollingFailure(ctx, invalid.task, reason); err != nil {
+					logger.LogError(ctx, fmt.Sprintf("Fix invalid task route snapshot for %s: %v", invalid.task.TaskID, err))
 				}
-				ref := taskPollingRef(task)
-				taskMByChannel[task.ChannelId][ref] = task
-				taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], ref)
 			}
-			for _, task := range nullTasks {
-				if err := markTaskPollingFailure(ctx, task, "任务缺少上游任务 ID"); err != nil {
-					logger.LogError(ctx, fmt.Sprintf("Fix null task_id task error for %s: %v", task.TaskID, err))
+			for platform, tasks := range platformTask {
+				if len(tasks) == 0 {
 					continue
 				}
-				logger.LogInfo(ctx, fmt.Sprintf("Fix null task_id task success: %s", task.TaskID))
-			}
-			if len(taskChannelM) == 0 {
-				continue
-			}
+				taskChannelM := make(map[int][]string)
+				// Keep task lookup scoped to a channel. Upstream task IDs are only
+				// unique within a provider credential and may collide even within one
+				// channel, so use the local database task ID as the polling reference.
+				taskMByChannel := make(map[int]map[string]*model.Task)
+				nullTasks := make([]*model.Task, 0)
+				for _, task := range tasks {
+					upstreamID := task.GetUpstreamTaskID()
+					if upstreamID == "" {
+						nullTasks = append(nullTasks, task)
+						continue
+					}
+					if taskMByChannel[task.ChannelId] == nil {
+						taskMByChannel[task.ChannelId] = make(map[string]*model.Task)
+					}
+					ref := taskPollingRef(task)
+					taskMByChannel[task.ChannelId][ref] = task
+					taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], ref)
+				}
+				for _, task := range nullTasks {
+					if err := markTaskPollingFailure(ctx, task, "任务缺少上游任务 ID"); err != nil {
+						logger.LogError(ctx, fmt.Sprintf("Fix null task_id task error for %s: %v", task.TaskID, err))
+						continue
+					}
+					logger.LogInfo(ctx, fmt.Sprintf("Fix null task_id task success: %s", task.TaskID))
+				}
+				if len(taskChannelM) == 0 {
+					continue
+				}
 
-			for channelID, channelTaskIDs := range taskChannelM {
-				channelTaskM := map[int][]string{channelID: channelTaskIDs}
-				DispatchPlatformUpdateWithContext(ctx, platform, channelTaskM, taskMByChannel[channelID])
+				for channelID, channelTaskIDs := range taskChannelM {
+					channelTaskM := map[int][]string{channelID: channelTaskIDs}
+					DispatchPlatformUpdateWithContext(ctx, platform, channelTaskM, taskMByChannel[channelID])
+				}
 			}
-		}
-		common.SysLog("任务进度轮询完成")
+			common.SysLog("任务进度轮询完成")
+		})
 	}
 }
 

@@ -702,7 +702,9 @@ func StartChannelUpstreamModelUpdateTask() {
 
 		go func() {
 			common.SysLog(fmt.Sprintf("upstream model update task started: interval=%s", interval))
-			runChannelUpstreamModelUpdateTaskOnce()
+			// 首轮与后续轮同样要兜 panic：裸调用时任意一次巡检 panic 会按
+			// Go 语义终止整个进程（后续轮已有 RunMaintenanceTickSafely）。
+			common.RunMaintenanceTickSafely("channel upstream model update", runChannelUpstreamModelUpdateTaskOnce)
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for range ticker.C {

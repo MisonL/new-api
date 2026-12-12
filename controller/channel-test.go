@@ -1386,6 +1386,17 @@ func TestChannel(c *gin.Context) {
 var testAllChannelsLock sync.Mutex
 var testAllChannelsRunning bool = false
 
+// autoTestChannelInterval 把配置的巡检间隔钳到至少 1 分钟：配置允许小数
+// （如 0.4 或 0），math.Round 得 0 会让 Sleep(0) 退化成背靠背全量巡检
+// （每轮两次全量 DB 查询），日志与数据库被刷爆。
+func autoTestChannelInterval(frequency float64) time.Duration {
+	minutes := int(math.Round(frequency))
+	if minutes < 1 {
+		minutes = 1
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
 func testAllChannels(notify bool) error {
 	testUserID, err := resolveChannelTestUserID(nil)
 	if err != nil {
@@ -1495,7 +1506,7 @@ func AutomaticallyTestChannels() {
 			}
 			for {
 				frequency := operation_setting.MonitorSettingSnapshot().AutoTestChannelMinutes
-				time.Sleep(time.Duration(int(math.Round(frequency))) * time.Minute)
+				time.Sleep(autoTestChannelInterval(frequency))
 				common.SysLog(fmt.Sprintf("automatically test channels with interval %f minutes", frequency))
 				common.SysLog("automatically testing all channels")
 				var testErr error

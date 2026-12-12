@@ -40,114 +40,117 @@ func UpdateMidjourneyTaskBulk() {
 	var cursor int64
 	for {
 		time.Sleep(common.MidjourneyTaskPollingInterval)
-		sweepTimedOutMidjourneyTasks(ctx, time.Now())
+		// 同 TaskPollingLoop：单轮 panic 不得让轮询循环静默死亡。
+		common.RunMaintenanceTickSafely("midjourney task polling", func() {
+			sweepTimedOutMidjourneyTasks(ctx, time.Now())
 
-		tasks, queryErr := model.GetUnfinishTasksAfterIDWithError(cursor, constant.TaskQueryLimit)
-		if queryErr != nil {
-			logger.LogError(ctx, fmt.Sprintf("Midjourney polling query/row error; continuing with valid tasks: %v", queryErr))
-		}
-		if len(tasks) < constant.TaskQueryLimit {
-			cursor = 0
-		} else {
-			cursor = int64(tasks[len(tasks)-1].Id)
-		}
-		if len(tasks) == 0 {
-			continue
-		}
+			tasks, queryErr := model.GetUnfinishTasksAfterIDWithError(cursor, constant.TaskQueryLimit)
+			if queryErr != nil {
+				logger.LogError(ctx, fmt.Sprintf("Midjourney polling query/row error; continuing with valid tasks: %v", queryErr))
+			}
+			if len(tasks) < constant.TaskQueryLimit {
+				cursor = 0
+			} else {
+				cursor = int64(tasks[len(tasks)-1].Id)
+			}
+			if len(tasks) == 0 {
+				return
+			}
 
-		logger.LogInfo(ctx, fmt.Sprintf("检测到未完成的任务数有: %v", len(tasks)))
-		taskChannelM := make(map[int][]*model.Midjourney)
-		nullTasks := make([]*model.Midjourney, 0)
-		for _, task := range tasks {
-			if strings.TrimSpace(task.MjId) == "" {
-				// A task without an upstream ID cannot ever be polled. Transition it
-				// individually so the same CAS and refund semantics apply as for
-				// other locally unrecoverable failures.
-				nullTasks = append(nullTasks, task)
-				continue
-			}
-			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], task)
-		}
-		for _, task := range nullTasks {
-			if won, err := markMidjourneyTaskPollingFailure(task, "任务缺少上游任务 ID"); err != nil {
-				logger.LogError(ctx, fmt.Sprintf("Fix null mj_id task error: %v", err))
-			} else if won {
-				logger.LogInfo(ctx, fmt.Sprintf("Fix null mj_id task success: %d", task.Id))
-			}
-		}
-		if len(taskChannelM) == 0 {
-			continue
-		}
-
-		for channelId, channelTasks := range taskChannelM {
-			logger.LogInfo(ctx, fmt.Sprintf("渠道 #%d 未完成的任务有: %d", channelId, len(channelTasks)))
-			if len(channelTasks) == 0 {
-				continue
-			}
-			midjourneyChannel, err := model.CacheGetChannel(channelId)
-			if err != nil {
-				logger.LogError(ctx, fmt.Sprintf("CacheGetChannel: %v", err))
-				// Channel cache/Redis outages are transient. Keep tasks pending and
-				// let the timeout sweeper handle only genuinely expired tasks.
-				continue
-			}
-			batchesByKey := make(map[midjourneyTaskPollingBatchKey][]*model.Midjourney)
-			for _, task := range channelTasks {
-				key, keyErr := resolveMidjourneyPollingKey(midjourneyChannel, task)
-				if keyErr != nil {
-					// Credential rotation/disablement is a transient control-plane
-					// state for an in-flight task. Keep it pending so a later refresh
-					// can restore the persisted credential; the timeout sweeper is the
-					// only path that turns an unresolved task into a terminal failure.
-					logger.LogError(ctx, keyErr.Error())
+			logger.LogInfo(ctx, fmt.Sprintf("检测到未完成的任务数有: %v", len(tasks)))
+			taskChannelM := make(map[int][]*model.Midjourney)
+			nullTasks := make([]*model.Midjourney, 0)
+			for _, task := range tasks {
+				if strings.TrimSpace(task.MjId) == "" {
+					// A task without an upstream ID cannot ever be polled. Transition it
+					// individually so the same CAS and refund semantics apply as for
+					// other locally unrecoverable failures.
+					nullTasks = append(nullTasks, task)
 					continue
 				}
-				batchKey, identityErr := midjourneyTaskPollingBatchIdentity(midjourneyChannel, task, key)
-				if identityErr != nil {
-					// A route snapshot may be temporarily unavailable while channel
-					// configuration is being refreshed. Do not convert that transient
-					// read/parse failure into an irreversible task failure.
-					logger.LogError(ctx, identityErr.Error())
+				taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], task)
+			}
+			for _, task := range nullTasks {
+				if won, err := markMidjourneyTaskPollingFailure(task, "任务缺少上游任务 ID"); err != nil {
+					logger.LogError(ctx, fmt.Sprintf("Fix null mj_id task error: %v", err))
+				} else if won {
+					logger.LogInfo(ctx, fmt.Sprintf("Fix null mj_id task success: %d", task.Id))
+				}
+			}
+			if len(taskChannelM) == 0 {
+				return
+			}
+
+			for channelId, channelTasks := range taskChannelM {
+				logger.LogInfo(ctx, fmt.Sprintf("渠道 #%d 未完成的任务有: %d", channelId, len(channelTasks)))
+				if len(channelTasks) == 0 {
 					continue
 				}
-				batchesByKey[batchKey] = append(batchesByKey[batchKey], task)
-			}
-			batchKeys := make([]midjourneyTaskPollingBatchKey, 0, len(batchesByKey))
-			for batchKey := range batchesByKey {
-				batchKeys = append(batchKeys, batchKey)
-			}
-			sort.Slice(batchKeys, func(i, j int) bool { return batchKeys[i].sortKey() < batchKeys[j].sortKey() })
-			for _, batchKey := range batchKeys {
-				batchTasks := batchesByKey[batchKey]
-				grouped := groupMidjourneyPollingTasks(batchTasks)
-				for mjID, duplicates := range grouped.ambiguous {
-					localIDs := make([]string, 0, len(duplicates))
-					for _, task := range duplicates {
-						localIDs = append(localIDs, fmt.Sprintf("%d", task.Id))
+				midjourneyChannel, err := model.CacheGetChannel(channelId)
+				if err != nil {
+					logger.LogError(ctx, fmt.Sprintf("CacheGetChannel: %v", err))
+					// Channel cache/Redis outages are transient. Keep tasks pending and
+					// let the timeout sweeper handle only genuinely expired tasks.
+					continue
+				}
+				batchesByKey := make(map[midjourneyTaskPollingBatchKey][]*model.Midjourney)
+				for _, task := range channelTasks {
+					key, keyErr := resolveMidjourneyPollingKey(midjourneyChannel, task)
+					if keyErr != nil {
+						// Credential rotation/disablement is a transient control-plane
+						// state for an in-flight task. Keep it pending so a later refresh
+						// can restore the persisted credential; the timeout sweeper is the
+						// only path that turns an unresolved task into a terminal failure.
+						logger.LogError(ctx, keyErr.Error())
+						continue
 					}
-					logger.LogError(ctx, fmt.Sprintf(
-						"Midjourney polling skipped ambiguous duplicate upstream task ID %q; local task IDs=%s",
-						mjID,
-						strings.Join(localIDs, ","),
-					))
+					batchKey, identityErr := midjourneyTaskPollingBatchIdentity(midjourneyChannel, task, key)
+					if identityErr != nil {
+						// A route snapshot may be temporarily unavailable while channel
+						// configuration is being refreshed. Do not convert that transient
+						// read/parse failure into an irreversible task failure.
+						logger.LogError(ctx, identityErr.Error())
+						continue
+					}
+					batchesByKey[batchKey] = append(batchesByKey[batchKey], task)
 				}
-				if len(grouped.taskIDs) == 0 {
-					continue
+				batchKeys := make([]midjourneyTaskPollingBatchKey, 0, len(batchesByKey))
+				for batchKey := range batchesByKey {
+					batchKeys = append(batchKeys, batchKey)
 				}
-				_, _, fetchErr := fetchMidjourneyTaskBatchWithClaimsAndApply(
-					ctx,
-					midjourneyChannel,
-					batchKey.credential,
-					grouped.taskIDs,
-					grouped.unique,
-					applyMidjourneyTaskPollingResponse,
-				)
-				if fetchErr != nil {
-					logger.LogError(ctx, fetchErr.Error())
-					continue
+				sort.Slice(batchKeys, func(i, j int) bool { return batchKeys[i].sortKey() < batchKeys[j].sortKey() })
+				for _, batchKey := range batchKeys {
+					batchTasks := batchesByKey[batchKey]
+					grouped := groupMidjourneyPollingTasks(batchTasks)
+					for mjID, duplicates := range grouped.ambiguous {
+						localIDs := make([]string, 0, len(duplicates))
+						for _, task := range duplicates {
+							localIDs = append(localIDs, fmt.Sprintf("%d", task.Id))
+						}
+						logger.LogError(ctx, fmt.Sprintf(
+							"Midjourney polling skipped ambiguous duplicate upstream task ID %q; local task IDs=%s",
+							mjID,
+							strings.Join(localIDs, ","),
+						))
+					}
+					if len(grouped.taskIDs) == 0 {
+						continue
+					}
+					_, _, fetchErr := fetchMidjourneyTaskBatchWithClaimsAndApply(
+						ctx,
+						midjourneyChannel,
+						batchKey.credential,
+						grouped.taskIDs,
+						grouped.unique,
+						applyMidjourneyTaskPollingResponse,
+					)
+					if fetchErr != nil {
+						logger.LogError(ctx, fetchErr.Error())
+						continue
+					}
 				}
 			}
-		}
+		})
 	}
 }
 
