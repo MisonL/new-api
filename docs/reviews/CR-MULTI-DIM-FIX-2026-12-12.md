@@ -189,3 +189,45 @@
     比较，本抽查只做「无新热点/无回归」判定。
 - dev 环境已恢复标准 compose（pprof overlay 撤除、18005 关闭），临时
   token 与 overlay 文件已删除，无残留负载进程。
+
+## 10. 第五轮推进（同日）：EstimateToken 字节快路径实验（否决）
+
+- 背景：profile 中 UTF-8 rune 解码仍占混合窗口 ~18%（中文负载）。
+- 方案：对常见 CJK 区段做字节前缀判定（E5-E9 必在 4E00-9FFF；E4 需次字节
+  ≥B8；E3 81/82 为假名区；EA/EB/EC/ED 按韩文边界；续字节、代理区、截断
+  一律回退逐 rune 解码），先内联实现、后抽独立函数两种形态。
+- 受控测量（GOMAXPROCS=1、多轮取最小值，排除本机其它会话负载的干扰）：
+  中文形状仅 +6%，代码形状 **-37%**（非命中分支与调用开销抵不过跳过多字节
+  解码的收益）；多线程下曾出现 +1.8× 的「收益」经复测确认为环境噪声。
+- 处置：按证据否决并回退（`git checkout --` 仅回退本人本轮未提交改动，
+  归属已确认），未进入生产代码；保留新增的任意字节差分测试与参照基准
+  （195c73162）作为未来尝试的回归网。教训与既有 memory 一致：微优化
+  必须在受控条件下 A/B，跨会话噪声会伪造收益。
+
+## 11. 第五轮推进（同日）：前端包体基线测量（只读，未改代码）
+
+- 范围：两个前端各跑一次 `bun run build`（default-exit=0、classic-exit=0），
+  对 dist 产物做字节测量；不涉及源码修改。
+- web/default（Rsbuild）：dist 共 17MB；入口 `index-*.js` 2.8MB 原始
+  /783,281 B gzip；`lib-react` 213KB/68,813 B gzip；dist 内无 `.map`。
+- web/classic（Vite）：dist 共 19MB；`index` 3.2MB 原始/968,522 B gzip；
+  `semi-ui` 1.7MB/490,684 B gzip；`visactor` 2.2MB/623,003 B gzip；
+  `markdown-core` 188,205 B gzip；`Setting` 117,637 B gzip；无 `.map`。
+  index.html 预加载链（entry preload）= index + react-core + semi-ui +
+  markdown-core + toast/auth-widgets/Status，首屏 JS 合计约 1.9MB gzip；
+  `visactor` 不在预加载链——图表已由 LazyVChart 动态引入，按需加载。
+- 服务方式：两套 dist 均经 `embed.FS` 编进 Go 二进制（`ThemeAssets`），
+  `static.Serve` + `gin-contrib/gzip` 在线压缩（DefaultCompression），
+  哈希文件名 + `Cache-Control: max-age=604800`（一周），静态路径豁免
+  Web 全局限流（middleware/rate-limit.go:205）。
+- 候选优化与取舍（记录在案，未实施）：
+  - 构建期预压缩（dist 内生成 `.gz` 并让静态层按 `Accept-Encoding` 直发）：
+    省掉缓存未命中时对 1-3MB chunk 的在线压缩 CPU；但浏览器缓存一周 +
+    文件名哈希，命中率极高，收益只落在版本切换/首次访问；实现要动
+    embed 资源校验（validateFrontendReleaseAssets）与主题 FS 包装，收益
+    与改动面不成比例，暂不做。
+  - classic 入口 946KB gzip 的进一步拆分：entry 已按 vendor 分组拆分到位，
+    主 chunk 体积来自路由与页面代码本身，继续拆需要改页面加载架构，
+    需单独立项。
+- 结论：前端侧无与后端同量级的「低风险纯收益」项，本轮不做代码改动；
+  若后续做，顺序为先预压缩后入口拆分，均需独立评审。
