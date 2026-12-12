@@ -120,3 +120,27 @@
   原并发用例 `-count=5` 稳定通过。滚动升级期间旧版本本地时区条目短暂
   混排（偏保守多拒），随窗口过期。
 - 全仓 `go test ./...`：70 包 ok、22 包无测试、退出码 0。
+
+## 7. 第三轮推进（同日）
+
+- **RemoveDisabledFields 预筛单遍化**（3141b228f）：六路 `gjson.GetManyBytes`
+  各做一次顶层扫描（0.6MB 普通体 1.3-1.5ms）→ `gjson.ParseBytes().ForEach`
+  单次遍历，命中即真（重复键任一出现即算存在）。基准 0.35-0.5ms（3-4×）。
+  否决方案（如实记录）：jsontext 校验式 SkipValue 因完整语法/UTF-8 校验
+  反而更慢（1.6-3.3ms），实测后弃用。
+- **RemoveDisabledFields 删除路径改 sjson 原地编辑**（aabd322fd）：命中可删
+  字段时不再整包 Unmarshal→map→Marshal 重编码（0.86MB 体 4.4-7.4ms、1.4MB
+  分配、键序/转义/空白全被重排），改为逐字段 `sjson.DeleteBytes`，非目标
+  字节原样保留。基准 4.4-7.4ms → 1.05-1.15ms（4-6×）。`stream_options`
+  清空后连对象删除、任何删除失败整体回退原 body，与旧实现净行为一致；
+  顶层重复键只删首个命中的边界差异已在注释与本 CR 记录。畸形输入不在
+  等价契约内（全部生产调用点均为自有 Marshal 产物），单独钉「不报错
+  不 panic」。
+- **P1-1 残余核查（桥接路径）**（7e455b033）：`OaiResponsesToChatStreamHandler`
+  错误返回改为携带已观测 usage（与文本路径一致）。但如实结论：该 handler
+  的客户端写帧经 gin.Render、写错误被吞掉，usage 又只在终态事件累计，
+  现状下「usage 已观测 + 同函数内错误」无可构造路径——本项为防御性一致性，
+  不宣称修复可观测漏洞；原评审该处的「渠道侧不再丢弃累计 usage」残余
+  在核实后仅存在于理论路径。测试侧尝试用失败 writer 构造时序失败，因
+  Render 吞错而不可达，已撤除该测试并记录。
+- 全仓 `go test ./...`：70 包 ok，退出码 0。
