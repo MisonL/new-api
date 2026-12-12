@@ -72,7 +72,7 @@ func TestSubscriptionPlanCacheWritesToTheCurrentRedisClient(t *testing.T) {
 	_, err = getSubscriptionPlanByIdTx(nil, plan.Id)
 	require.NoError(t, err)
 
-	fullKey := getSubscriptionPlanCache().FullKey(subscriptionPlanCacheKey(plan.Id))
+	fullKey := getSubscriptionPlanCache().FullKey(versionedSubscriptionPlanCacheKey(plan.Id))
 	require.NotEmpty(t, fullKey)
 	stored, err := current.Get(context.Background(), fullKey).Result()
 	require.NoError(t, err,

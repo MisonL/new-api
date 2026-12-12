@@ -144,10 +144,59 @@ func subscriptionPlanCacheKey(id int) string {
 	return strconv.Itoa(id)
 }
 
+// subscriptionPlanCacheVersionRedisKey 是跨实例失效版本：失效时 INCR，读侧
+// 把版本拼进键名。L1 是进程内缓存，失效只能清本进程；其它实例凭版本变化
+// 让旧键自然 miss 并回源（L2 已被失效清掉），不再各自等待 TTL。
+const subscriptionPlanCacheVersionRedisKey = "new-api:subscription_plan_cache_ver"
+
+// subscriptionPlanCacheVersion 返回当前失效版本。Redis 未启用或读取失败
+// 按 0 处理（退化为旧的纯 TTL 语义，单实例部署不受影响）。版本必须每次
+// 读取时现取：消费方 L1 命中不经过 Redis，进程内缓存版本会让失效延迟。
+func subscriptionPlanCacheVersion() int64 {
+	if !common.RedisEnabled || common.RDB == nil {
+		return 0
+	}
+	version, err := common.RDB.Get(context.Background(), subscriptionPlanCacheVersionRedisKey).Int64()
+	if err != nil {
+		return 0
+	}
+	return version
+}
+
+func bumpSubscriptionPlanCacheVersion() {
+	if !common.RedisEnabled || common.RDB == nil {
+		return
+	}
+	if err := common.RDB.Incr(context.Background(), subscriptionPlanCacheVersionRedisKey).Err(); err != nil {
+		common.SysLog("failed to bump subscription plan cache version: " + err.Error())
+	}
+}
+
+func versionedSubscriptionPlanCacheKey(planId int) string {
+	key := subscriptionPlanCacheKey(planId)
+	if key == "" {
+		return ""
+	}
+	if version := subscriptionPlanCacheVersion(); version > 0 {
+		return key + ":v" + strconv.FormatInt(version, 10)
+	}
+	return key
+}
+
+func versionedSubscriptionPlanInfoCacheKey(userSubscriptionId int) string {
+	key := fmt.Sprintf("sub:%d", userSubscriptionId)
+	if version := subscriptionPlanCacheVersion(); version > 0 {
+		return key + ":v" + strconv.FormatInt(version, 10)
+	}
+	return key
+}
+
 func InvalidateSubscriptionPlanCache(planId int) {
 	if planId <= 0 {
 		return
 	}
+	// 先推进版本再清本进程缓存：别的实例的 L1 旧键从此不再命中。
+	bumpSubscriptionPlanCacheVersion()
 	cache := getSubscriptionPlanCache()
 	_, _ = cache.DeleteMany([]string{subscriptionPlanCacheKey(planId)})
 	infoCache := getSubscriptionPlanInfoCache()
@@ -407,7 +456,7 @@ func getSubscriptionPlanByIdTx(tx *gorm.DB, id int) (*SubscriptionPlan, error) {
 	if id <= 0 {
 		return nil, errors.New("invalid plan id")
 	}
-	key := subscriptionPlanCacheKey(id)
+	key := versionedSubscriptionPlanCacheKey(id)
 	if key != "" {
 		if cached, found, err := getSubscriptionPlanCache().Get(key); err == nil && found {
 			return &cached, nil
@@ -1432,7 +1481,7 @@ func GetSubscriptionPlanInfoByUserSubscriptionId(userSubscriptionId int) (*Subsc
 	if userSubscriptionId <= 0 {
 		return nil, errors.New("invalid userSubscriptionId")
 	}
-	cacheKey := fmt.Sprintf("sub:%d", userSubscriptionId)
+	cacheKey := versionedSubscriptionPlanInfoCacheKey(userSubscriptionId)
 	if cached, found, err := getSubscriptionPlanInfoCache().Get(cacheKey); err == nil && found {
 		return &cached, nil
 	}
