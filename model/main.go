@@ -198,6 +198,32 @@ func newGormConfig() *gorm.Config {
 	}
 }
 
+// ensureMySQLDialTimeout 为 MySQL DSN 补充拨号超时（仅在调用方未显式设置
+// timeout 时）。驱动默认不打超时：数据库网络黑洞时每个连接建立都无界挂起，
+// 请求在等连接槽处堆积且客户端断开无法取消。只加拨号超时——read/write 超时
+// 会误伤长查询与大导出，不在默认值里加。
+func ensureMySQLDialTimeout(dsn string) string {
+	if strings.Contains(dsn, "timeout=") {
+		return dsn
+	}
+	// go-sql-driver 以最后一个 '?' 分隔参数区（前面可能出现在密码里的 '?'）。
+	if strings.LastIndex(dsn, "?") < 0 {
+		return dsn + "?timeout=10s"
+	}
+	return dsn + "&timeout=10s"
+}
+
+// ensurePostgresConnectTimeout 为 PostgreSQL DSN 补充 connect_timeout=10
+// （秒），原因同 ensureMySQLDialTimeout。pgx 接受 URL 与 keyword=value 两种
+// 形式，这里逐种处理；已显式配置的一律不覆盖。
+func ensurePostgresConnectTimeout(dsn string) string {
+	lower := strings.ToLower(dsn)
+	if strings.Contains(lower, "connect_timeout") || strings.Contains(lower, "connect timeout") {
+		return dsn
+	}
+	return dsn + "&connect_timeout=10"
+}
+
 func chooseDB(envName string, isLog bool) (*gorm.DB, error) {
 	defer func() {
 		initCol()
@@ -207,6 +233,7 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, error) {
 		if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 			// Use PostgreSQL
 			common.SysLog("using PostgreSQL as database")
+			dsn = ensurePostgresConnectTimeout(dsn)
 			if !isLog {
 				common.UsingPostgreSQL = true
 			} else {
@@ -228,6 +255,7 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, error) {
 		}
 		// Use MySQL
 		common.SysLog("using MySQL as database")
+		dsn = ensureMySQLDialTimeout(dsn)
 		// check parseTime
 		if !strings.Contains(dsn, "parseTime") {
 			if strings.Contains(dsn, "?") {
