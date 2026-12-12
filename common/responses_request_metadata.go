@@ -203,6 +203,7 @@ func ScanResponsesRequestMetadata(source io.ReadSeeker, bodySize int64) (Respons
 
 	metadata := ResponsesRequestMetadata{BodySize: bodySize}
 	scanner := newJSONTopLevelScanner(source)
+	defer scanner.release()
 	first, err := scanner.nextNonWhitespace()
 	if err != nil {
 		return ResponsesRequestMetadata{}, fmt.Errorf("read Responses JSON root: %w", err)

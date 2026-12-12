@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"sync"
 )
 
 const maxTopLevelJSONStringCaptureBytes = 64 * 1024
@@ -331,8 +332,28 @@ type jsonTopLevelScanner struct {
 	offset int64
 }
 
+// jsonTopLevelReaderPool 复用 64KB 的 bufio 缓冲：扫描器每次调用新建缓冲是
+// 元数据扫描里最大的一笔常驻分配（~54KB/请求）。池化只服务生产路径
+// （ScanResponsesRequestMetadata 完成后 release），测试里的扫描器不归还，
+// 由 GC 正常回收，不影响正确性。
+var jsonTopLevelReaderPool = sync.Pool{
+	New: func() any { return bufio.NewReaderSize(nil, 64*1024) },
+}
+
 func newJSONTopLevelScanner(source io.Reader) *jsonTopLevelScanner {
-	return &jsonTopLevelScanner{reader: bufio.NewReaderSize(source, 64*1024)}
+	reader := jsonTopLevelReaderPool.Get().(*bufio.Reader)
+	reader.Reset(source)
+	return &jsonTopLevelScanner{reader: reader}
+}
+
+// release 归还池化缓冲；调用后 scanner 不可再使用。
+func (s *jsonTopLevelScanner) release() {
+	if s.reader == nil {
+		return
+	}
+	s.reader.Reset(nil)
+	jsonTopLevelReaderPool.Put(s.reader)
+	s.reader = nil
 }
 
 func (s *jsonTopLevelScanner) readByte() (byte, error) {
