@@ -1118,10 +1118,14 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	})
 
 	if streamErr != nil {
-		return nil, streamErr
+		// 已累计的 usage 随错误上抛：外层（chatCompletionsViaResponses →
+		// ClaudeHelper）按已观测 usage 结算。本函数的写路径经 gin.Render，
+		// 写错误会被吞掉、marshal 失败才会置 streamErr——此传播主要面向
+		// 未来格式变更的防御，现状下与旧行为无可观测差异。
+		return relaycommon.ObservedUsageOrNil(usage), streamErr
 	}
 	if newAPIError := retryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
-		return nil, newAPIError
+		return relaycommon.ObservedUsageOrNil(usage), newAPIError
 	}
 	if info != nil && info.StreamStatus != nil &&
 		info.StreamStatus.EndReason == relaycommon.StreamEndReasonUpstreamInterrupted {
@@ -1129,7 +1133,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
-		return nil, types.NewOpenAIError(
+		return relaycommon.ObservedUsageOrNil(usage), types.NewOpenAIError(
 			err,
 			types.ErrorCodeUpstreamTransportInterrupted,
 			http.StatusBadGateway,
@@ -1137,7 +1141,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		)
 	}
 	if !completed {
-		return nil, types.NewOpenAIError(
+		return relaycommon.ObservedUsageOrNil(usage), types.NewOpenAIError(
 			fmt.Errorf("upstream responses stream ended before response.completed"),
 			types.ErrorCodeBadResponseBody,
 			http.StatusBadGateway,
@@ -1150,7 +1154,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 	if !sentStart {
 		if !sendChatChunk(helper.GenerateStartEmptyResponse(responseId, createAt, model, nil)) {
-			return nil, streamErr
+			return relaycommon.ObservedUsageOrNil(usage), streamErr
 		}
 	}
 	if !sentStop {
@@ -1160,12 +1164,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		finishReason := responsesChatFinishReason(nil, sawToolCall)
 		stop := helper.GenerateStopResponse(responseId, createAt, model, finishReason)
 		if !sendChatChunk(stop) {
-			return nil, streamErr
+			return relaycommon.ObservedUsageOrNil(usage), streamErr
 		}
 	}
 	if info.RelayFormat == types.RelayFormatOpenAI && info.ShouldIncludeUsage && usage != nil {
 		if err := helper.ObjectData(c, helper.GenerateFinalUsageResponse(responseId, createAt, model, *usage)); err != nil {
-			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			return relaycommon.ObservedUsageOrNil(usage), types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 		}
 	}
 
