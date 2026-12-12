@@ -82,7 +82,7 @@ func isWaffoPancakeWebhookEnabled() bool {
 }
 
 func isEpayTopUpEnabled() bool {
-	return isEpayWebhookConfigured() && len(operation_setting.PayMethods) > 0
+	return isEpayWebhookConfigured() && len(operation_setting.PayMethodsSnapshot()) > 0
 }
 
 func isEpayWebhookConfigured() bool {

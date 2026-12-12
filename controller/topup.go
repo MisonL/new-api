@@ -26,8 +26,11 @@ import (
 )
 
 func GetTopUpInfo(c *gin.Context) {
-	// 获取支付方式
-	payMethods := operation_setting.PayMethods
+	// 获取支付方式快照；追加开关项前先复制，快照的底层数组归全局所有，
+	// append 在容量有余时会直接写进去，污染其它请求读到的列表。
+	baseMethods := operation_setting.PayMethodsSnapshot()
+	payMethods := make([]map[string]string, len(baseMethods), len(baseMethods)+3)
+	copy(payMethods, baseMethods)
 
 	// 如果启用了 Stripe 支付，添加到支付方法列表
 	if isStripeTopUpEnabled() {

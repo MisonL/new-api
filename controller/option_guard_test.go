@@ -123,18 +123,18 @@ func TestUpdateOptionGuardsCoverEveryProvider(t *testing.T) {
 		"TurnstileSiteKey":    common.TurnstileSiteKey,
 		"TelegramBotToken":    common.TelegramBotToken,
 	}
-	savedWhitelist := common.EmailDomainWhitelist
 	discordSettings := system_setting.GetDiscordSettings()
 	savedDiscordClientId := discordSettings.ClientId
 	oidcSettings := system_setting.GetOIDCSettings()
 	savedOIDCClientId := oidcSettings.ClientId
+	savedWhitelist := common.EmailDomainWhitelistSnapshot()
 	t.Cleanup(func() {
 		common.GitHubClientId = saved["GitHubClientId"]
 		common.LinuxDOClientId = saved["LinuxDOClientId"]
 		common.WeChatServerAddress = saved["WeChatServerAddress"]
 		common.TurnstileSiteKey = saved["TurnstileSiteKey"]
 		common.TelegramBotToken = saved["TelegramBotToken"]
-		common.EmailDomainWhitelist = savedWhitelist
+		common.SetEmailDomainWhitelist(savedWhitelist)
 		discordSettings.ClientId = savedDiscordClientId
 		oidcSettings.ClientId = savedOIDCClientId
 		db.Exec("DELETE FROM options")
@@ -145,7 +145,7 @@ func TestUpdateOptionGuardsCoverEveryProvider(t *testing.T) {
 	common.WeChatServerAddress = ""
 	common.TurnstileSiteKey = ""
 	common.TelegramBotToken = ""
-	common.EmailDomainWhitelist = nil
+	common.SetEmailDomainWhitelist(nil)
 	discordSettings.ClientId = ""
 	oidcSettings.ClientId = ""
 

@@ -261,7 +261,7 @@ func GetStatus(c *gin.Context) {
 		"data_export_default_time":      common.DataExportDefaultTime,
 		"default_collapse_sidebar":      common.DefaultCollapseSidebar,
 		"mj_notify_enabled":             setting.MjNotifyEnabled,
-		"chats":                         setting.Chats,
+		"chats":                         setting.ChatsSnapshot(),
 		"demo_site_enabled":             operation_setting.DemoSiteEnabled,
 		"self_use_mode_enabled":         operation_setting.SelfUseModeEnabled,
 		"register_enabled":              common.RegisterEnabled,
@@ -408,7 +408,7 @@ func SendEmailVerification(c *gin.Context) {
 	domainPart := parts[1]
 	if common.EmailDomainRestrictionEnabled {
 		allowed := false
-		for _, domain := range common.EmailDomainWhitelist {
+		for _, domain := range common.EmailDomainWhitelistSnapshot() {
 			if domainPart == domain {
 				allowed = true
 				break
