@@ -221,7 +221,8 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return openaiErr
 	}
 
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	textUsage, _ := usage.(*dto.Usage)
+	service.PostTextConsumeQuota(c, info, textUsage, nil)
 	return nil
 }
 
@@ -298,10 +299,13 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 
 	usage, openaiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
 	if openaiErr != nil {
+		// 已观测 usage 随错误返回时先结算，避免整笔预扣被退还。
+		settleUsageAfterResponseError(c, info, usage)
 		service.ResetStatusCode(openaiErr, statusCodeMappingStr)
 		return openaiErr
 	}
 
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	textUsage, _ := usage.(*dto.Usage)
+	service.PostTextConsumeQuota(c, info, textUsage, nil)
 	return nil
 }

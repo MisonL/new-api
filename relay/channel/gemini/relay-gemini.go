@@ -1689,24 +1689,24 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	// 上游在首个内容分片之前断流时，此前直接按成功返回空回复。与 OpenAI /
 	// Claude 侧一致：尚未提交内容就报可重试错误，让控制器换渠道。
 	if newAPIError := relaycommon.RetryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
-		return nil, newAPIError
+		return relaycommon.ObservedUsageOrNil(usage), newAPIError
 	}
 	// 回调里 Stop 的致命错误（例如 promptFeedback 审核拒绝）以 HandlerStop
 	// 记录在 StreamStatus 上；必须原样返回，否则会被当成成功空回复、按估算
 	// 用量计费，或者被误判成传输中断。
 	if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonHandlerStop {
 		if endErr, ok := info.StreamStatus.EndError.(*types.NewAPIError); ok && endErr != nil {
-			return nil, endErr
+			return relaycommon.ObservedUsageOrNil(usage), endErr
 		}
 		if info.StreamStatus.EndError != nil {
-			return nil, types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			return relaycommon.ObservedUsageOrNil(usage), types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
 	}
 
 	// 内容已下发后上游截断（未见 finishReason）：与自管扫描器渠道一致，
 	// 返回不可重试 502，不能按成功结算。
 	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
-		return nil, newAPIError
+		return relaycommon.ObservedUsageOrNil(usage), newAPIError
 	}
 
 	if imageCount != 0 {

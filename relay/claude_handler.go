@@ -142,6 +142,9 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, openAIRequest)
 		if newApiErr != nil {
+			// 桥接路径内部已把部分可观测 usage 随错误返回；与 OpenAI 文本
+			// 路径同一口径：先按已观测 usage 结算，再由控制器决定退款/重试。
+			settleUsageAfterResponseError(c, info, usage)
 			return newApiErr
 		}
 
@@ -220,11 +223,18 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	//log.Printf("usage: %v", usage)
 	if newAPIError != nil {
+		// 上游已回报 usage 后失败（流中断、终止帧缺失、写客户端失败等）：
+		// 先按已观测 usage 结算；否则控制器错误 defer 会把整笔预扣退还，
+		// 上游消耗与已交付内容变成免费。与 OpenAI 文本路径同一门禁语义。
+		settleUsageAfterResponseError(c, info, usage)
 		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return newAPIError
 	}
 
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	// 成功响应也可能没有 usage（例如部分渠道流式缺少终止事件），
+	// PostTextConsumeQuota 的 nil 分支会按估算 token 计费；这里不能解引用。
+	textUsage, _ := usage.(*dto.Usage)
+	service.PostTextConsumeQuota(c, info, textUsage, nil)
 	return nil
 }

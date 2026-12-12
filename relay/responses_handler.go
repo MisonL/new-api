@@ -1627,13 +1627,16 @@ func doOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adapt
 
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
+		// 上游已回报 usage 后失败时先结算，避免整笔预扣被退还。
+		settleUsageAfterResponseError(c, info, usage)
 		if !skipStatusCodeMapping {
 			resetResponsesStatusCode(c, newAPIError)
 		}
 		return nil, newAPIError
 	}
 
-	usageDto := usage.(*dto.Usage)
+	// 成功响应允许 usage 缺失：结算侧（PostTextConsumeQuota 系）有 nil 分支。
+	usageDto, _ := usage.(*dto.Usage)
 	return usageDto, nil
 }
 

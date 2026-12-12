@@ -264,24 +264,24 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		// 唯一例外是内容策略/安全拒绝，由请求内容本身决定，换渠道必然同样被拒；
 		// 该判定放 controller.isDeterministicContentPolicyRefusalError，对所有协议
 		// 统一生效（非流式与 Responses 事件路径同样需要它），不在本 handler 里重复。
-		return nil, types.WithOpenAIError(*streamFrameError, statusCode)
+		return relaycommon.ObservedUsageOrNil(usage), types.WithOpenAIError(*streamFrameError, statusCode)
 	}
 
 	// [DONE]可能先于 data handler 的 Stop 写入 EndReason，不能只靠
 	// EndReason == HandlerStop 判定失败：留在本地变量里的转换错误
 	// 必须同样抢先返回错误，否则截断流会按成功结算。
 	if streamFormatErr != nil {
-		return nil, types.NewOpenAIError(streamFormatErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		return relaycommon.ObservedUsageOrNil(usage), types.NewOpenAIError(streamFormatErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
 	if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonHandlerStop && info.StreamStatus.EndError != nil {
-		return nil, types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		return relaycommon.ObservedUsageOrNil(usage), types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
 
 	// 最后一帧在扫描期间不会经过 HandleStreamFormat（它被压后到流结束才
 	// 下发），这里补一次提交判定：末帧带内容时，中断就不能再重试。
 	trackStreamPreludeCommit(c, lastStreamData)
 	if newAPIError := retryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
-		return nil, newAPIError
+		return relaycommon.ObservedUsageOrNil(usage), newAPIError
 	}
 
 	// 对音频模型，从倒数第二个stream data中提取usage信息

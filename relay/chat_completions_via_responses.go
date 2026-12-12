@@ -178,7 +178,8 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 		usage, newApiErr := openaichannel.OaiResponsesToChatStreamHandler(c, info, httpResp)
 		if newApiErr != nil {
 			service.ResetStatusCode(newApiErr, statusCodeMappingStr)
-			return nil, newApiErr
+			// 部分 usage 随错误上抛，由外层（ClaudeHelper）按已观测 usage 结算。
+			return usage, newApiErr
 		}
 		return usage, nil
 	}
@@ -186,7 +187,7 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 	usage, newApiErr := openaichannel.OaiResponsesToChatHandler(c, info, httpResp)
 	if newApiErr != nil {
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
-		return nil, newApiErr
+		return usage, newApiErr
 	}
 	return usage, nil
 }
