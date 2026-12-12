@@ -610,7 +610,11 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdate {
 					if realtimeEvent.Session != nil {
 						if realtimeEvent.Session.Tools != nil {
+							// 令牌计数（两条读协程）会读 RealtimeTools：与用量
+							// 累加共用同一把锁，避免切片头撕裂读。
+							usageMu.Lock()
 							info.RealtimeTools = realtimeEvent.Session.Tools
+							usageMu.Unlock()
 						}
 					}
 				}
@@ -724,18 +728,25 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				} else if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdated || realtimeEvent.Type == dto.RealtimeEventTypeSessionCreated {
 					realtimeSession := realtimeEvent.Session
 					if realtimeSession != nil {
-						// update audio format
+						// 音频格式被两条协程的 CountTokenRealtime 读取：
+						// 写侧必须同样持 usageMu。
+						usageMu.Lock()
 						info.InputAudioFormat = common.GetStringIfEmpty(realtimeSession.InputAudioFormat, info.InputAudioFormat)
 						info.OutputAudioFormat = common.GetStringIfEmpty(realtimeSession.OutputAudioFormat, info.OutputAudioFormat)
+						usageMu.Unlock()
 					}
 				} else {
+					// 计数会读 IsFirstRequest/RealtimeTools/音频格式，而这些字段
+					// 由两条协程写：计数与累加必须在同一临界区内（与 client 侧
+					// 的用法一致）。
+					usageMu.Lock()
 					textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
 					if err != nil {
+						usageMu.Unlock()
 						errChan <- fmt.Errorf("error counting text token: %v", err)
 						return
 					}
 					logger.LogInfo(c, fmt.Sprintf("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-					usageMu.Lock()
 					localUsage.TotalTokens += textToken + audioToken
 					localUsage.OutputTokens += textToken + audioToken
 					localUsage.OutputTokenDetails.TextTokens += textToken
