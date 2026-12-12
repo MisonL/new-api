@@ -416,6 +416,17 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 
 	// ---- 2) 预扣资金来源 ----
 	if err := s.funding.PreConsume(effectiveQuota); err != nil {
+		// 确定性失败（余额不足/无订阅）说明扣减未发生，直接失败即可；
+		// 其它错误（数据库连接类）的结果不确定：提交回执可能在扣减提交后
+		// 丢失。不能盲目补退（未扣时补退等于凭空发钱），落一条带 requestId
+		// 的持久化对账记录供人工核对。完整的幂等账本会给每个请求增加一次
+		// 事务写，与热路径成本冲突，按此折中处理（CR P3-9 记录）。
+		ambiguous := !errors.Is(err, model.ErrUserQuotaInsufficient) &&
+			!errors.Is(err, model.ErrNoActiveSubscription) &&
+			!errors.Is(err, model.ErrSubscriptionQuotaInsufficient)
+		if ambiguous && effectiveQuota > 0 {
+			recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "preconsume_ambiguous:"+s.funding.Source(), effectiveQuota, s.relayInfo.TokenId, err)
+		}
 		// 预扣费失败，回滚令牌额度
 		if s.tokenConsumed > 0 && !s.relayInfo.IsPlayground {
 			if rollbackErr := model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, s.tokenConsumed); rollbackErr != nil {
