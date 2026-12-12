@@ -3,8 +3,11 @@ package model
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	miniredis "github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,4 +61,34 @@ func TestSubscriptionPlanCacheInvalidationBumpsCrossInstanceVersion(t *testing.T
 	// Redis 未启用时代际版本恒为 0（旧的纯 TTL 语义）。
 	common.RedisEnabled = false
 	require.Zero(t, subscriptionPlanCacheVersion())
+}
+
+// 版本号在进程内缓存 1 秒：订阅扣费的每次预扣都读版本，直查 Redis 会多一次
+// 往返。窗口内重复读取不得再打 Redis；本实例的失效（bump）必须立即可见。
+func TestSubscriptionPlanCacheVersionCachesLocallyForOneSecond(t *testing.T) {
+	server, err := miniredis.Run()
+	require.NoError(t, err)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	previousEnabled, previousRDB := common.RedisEnabled, common.RDB
+	common.RedisEnabled, common.RDB = true, client
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB = previousEnabled, previousRDB
+		_ = client.Close()
+		server.Close()
+	})
+
+	InvalidateSubscriptionPlanCache(91012) // 推进版本并写入本地缓存
+	require.EqualValues(t, 1, subscriptionPlanCacheVersion())
+
+	before := server.CommandCount()
+	require.EqualValues(t, 1, subscriptionPlanCacheVersion())
+	require.EqualValues(t, 1, subscriptionPlanCacheVersion())
+	require.EqualValues(t, before, server.CommandCount(), "1 秒窗口内的重复读取不得再查 Redis")
+
+	// 模拟本地缓存过期（其它实例不共享本缓存）。
+	subscriptionPlanVersionCache.mu.Lock()
+	subscriptionPlanVersionCache.expires = time.Time{}
+	subscriptionPlanVersionCache.mu.Unlock()
+	require.EqualValues(t, 1, subscriptionPlanCacheVersion())
+	require.Greater(t, server.CommandCount(), before, "窗口过期后必须重新查 Redis")
 }

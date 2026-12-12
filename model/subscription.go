@@ -152,14 +152,39 @@ const subscriptionPlanCacheVersionRedisKey = "new-api:subscription_plan_cache_ve
 // subscriptionPlanCacheVersion 返回当前失效版本。Redis 未启用或读取失败
 // 按 0 处理（退化为旧的纯 TTL 语义，单实例部署不受影响）。版本必须每次
 // 读取时现取：消费方 L1 命中不经过 Redis，进程内缓存版本会让失效延迟。
+// subscriptionPlanVersionCacheTTL 是版本号的进程内缓存时长：版本读取在
+// 订阅扣费的每次预扣路径上（SubscriptionFunding.PreConsume），每次直查
+// Redis 会多一次往返。1 秒的本地缓存把往返降到每实例每秒一次，跨实例
+// 失效传播放宽到 ≤1 秒（旧实现是各实例等各自 TTL，最长 300 秒）。
+const subscriptionPlanVersionCacheTTL = time.Second
+
+var subscriptionPlanVersionCache struct {
+	mu      sync.Mutex
+	value   int64
+	expires time.Time
+}
+
 func subscriptionPlanCacheVersion() int64 {
 	if !common.RedisEnabled || common.RDB == nil {
 		return 0
 	}
+	now := time.Now()
+	subscriptionPlanVersionCache.mu.Lock()
+	if now.Before(subscriptionPlanVersionCache.expires) {
+		version := subscriptionPlanVersionCache.value
+		subscriptionPlanVersionCache.mu.Unlock()
+		return version
+	}
+	subscriptionPlanVersionCache.mu.Unlock()
+
 	version, err := common.RDB.Get(context.Background(), subscriptionPlanCacheVersionRedisKey).Int64()
 	if err != nil {
 		return 0
 	}
+	subscriptionPlanVersionCache.mu.Lock()
+	subscriptionPlanVersionCache.value = version
+	subscriptionPlanVersionCache.expires = now.Add(subscriptionPlanVersionCacheTTL)
+	subscriptionPlanVersionCache.mu.Unlock()
 	return version
 }
 
@@ -167,9 +192,16 @@ func bumpSubscriptionPlanCacheVersion() {
 	if !common.RedisEnabled || common.RDB == nil {
 		return
 	}
-	if err := common.RDB.Incr(context.Background(), subscriptionPlanCacheVersionRedisKey).Err(); err != nil {
+	// 本实例的失效必须立即生效：INCR 后直接覆盖本地缓存，不等秒级窗口。
+	version, err := common.RDB.Incr(context.Background(), subscriptionPlanCacheVersionRedisKey).Result()
+	if err != nil {
 		common.SysLog("failed to bump subscription plan cache version: " + err.Error())
+		return
 	}
+	subscriptionPlanVersionCache.mu.Lock()
+	subscriptionPlanVersionCache.value = version
+	subscriptionPlanVersionCache.expires = time.Now().Add(subscriptionPlanVersionCacheTTL)
+	subscriptionPlanVersionCache.mu.Unlock()
 }
 
 func versionedSubscriptionPlanCacheKey(planId int) string {
