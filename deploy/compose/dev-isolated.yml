@@ -38,6 +38,9 @@ services:
       # 日志文件保留天数：启动时清理超过该天数的轮转 oneapi-*.log；0 或未设表示不清理
       - LOG_RETENTION_DAYS=${DEV_LOG_RETENTION_DAYS:-7}
       - BATCH_UPDATE_ENABLED=${DEV_BATCH_UPDATE_ENABLED:-true}
+      # 与生产一致：PG 连接池空闲回收 1800s（默认 60s 会每分钟重建全部连接，
+      # 每连接 SCRAM ≈5ms，是突发首请求的尾延迟来源；生产 2026-12-12 已生效）
+      - SQL_MAX_LIFETIME=${DEV_SQL_MAX_LIFETIME:-1800}
       # 全局限流阈值（仅环境变量生效，后台设置页无对应选项）。
       # 默认值与正式环境一致，便于在隔离环境复现限流与豁免行为。
       - GLOBAL_API_RATE_LIMIT=${DEV_GLOBAL_API_RATE_LIMIT:-180}

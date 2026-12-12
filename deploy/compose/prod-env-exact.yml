@@ -22,6 +22,10 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       ERROR_LOG_ENABLED: ${ERROR_LOG_ENABLED:-true}
       BATCH_UPDATE_ENABLED: ${BATCH_UPDATE_ENABLED:-true}
+      # 2026-12-12 按性能专项 Task 1 显式设置：默认 60s 会每分钟回收全部
+      # PG 连接，每连接 SCRAM ≈5ms，是每波突发首请求的尾延迟来源；
+      # 1800s 让空闲连接跨突发保留。
+      SQL_MAX_LIFETIME: "1800"
       NODE_NAME: ""
       CHANNEL_CONCURRENCY_LEASE_TTL_SECONDS: "30"
       CHANNEL_CONCURRENCY_RESELECT_LIMIT: "5"
