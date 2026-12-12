@@ -23,3 +23,16 @@ func BenchmarkEstimateToken(b *testing.B) {
 		})
 	}
 }
+
+// 同进程 A/B：estimateTokenReference 是快路径改造前的逐 rune 实现。
+func BenchmarkEstimateTokenReference(b *testing.B) {
+	for name, text := range estimateBenchInputs() {
+		b.Run(name, func(b *testing.B) {
+			b.SetBytes(int64(len(text)))
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_ = estimateTokenReference(OpenAI, text)
+			}
+		})
+	}
+}

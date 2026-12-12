@@ -169,3 +169,28 @@ func TestEstimateTokenMatchesReferenceImplementationRandomized(t *testing.T) {
 		}
 	}
 }
+
+// 任意字节差分：随机生成偏向多字节/非法 UTF-8 的字节串，快路径必须与逐
+// rune 参照实现逐值一致（截断续字节、代理区、越界回退等边界全部覆盖）。
+func TestEstimateTokenMatchesReferenceOnArbitraryBytes(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261212))
+	for i := 0; i < 500; i++ {
+		n := rng.Intn(200)
+		buf := make([]byte, n)
+		for j := range buf {
+			switch rng.Intn(4) {
+			case 0:
+				buf[j] = byte(rng.Intn(0x80))
+			case 1:
+				buf[j] = byte(0x80 + rng.Intn(0x40))
+			default:
+				buf[j] = byte(0xC0 + rng.Intn(0x40))
+			}
+		}
+		text := string(buf)
+		for _, provider := range []Provider{OpenAI, Claude, Gemini} {
+			require.Equal(t, estimateTokenReference(provider, text), EstimateToken(provider, text),
+				"iteration=%d provider=%s text=%q", i, provider, text)
+		}
+	}
+}
