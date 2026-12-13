@@ -22,6 +22,9 @@ services:
     container_name: ${NEW_API_CONTAINER_NAME:-new-api}
     init: true
     restart: always
+    # 关停预算 120s（main.go 的 shutdown 流程：HTTP 排空、等待退款、批量更新落库）。
+    # Docker 默认 10s 就 SIGKILL，排空与落库流程跑不完。
+    stop_grace_period: 135s
     logging:
       driver: json-file
       options:

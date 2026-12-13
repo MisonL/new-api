@@ -162,11 +162,18 @@ func main() {
 	}
 
 	if os.Getenv("ENABLE_PPROF") == "true" {
+		// 默认只监听回环：pprof 无鉴权，绑 0.0.0.0 会让同网段直接读到堆栈与
+		// 内存转储。需要跨机采样时显式设置 PPROF_LISTEN_ADDR，由部署方自行
+		// 控制网络边界。
+		pprofAddr := os.Getenv("PPROF_LISTEN_ADDR")
+		if pprofAddr == "" {
+			pprofAddr = "127.0.0.1:8005"
+		}
 		gopool.Go(func() {
-			log.Println(http.ListenAndServe("0.0.0.0:8005", nil))
+			log.Println(http.ListenAndServe(pprofAddr, nil))
 		})
 		go common.Monitor()
-		common.SysLog("pprof enabled")
+		common.SysLog("pprof enabled on " + pprofAddr)
 	}
 
 	err = common.StartPyroScope()

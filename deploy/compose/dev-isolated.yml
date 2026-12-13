@@ -13,6 +13,8 @@ services:
           cpus: "2.0"
           memory: 2g
     restart: always
+    # 与正式编排一致：关停预算 120s，Docker 默认 10s 后 SIGKILL 会打断排空。
+    stop_grace_period: 135s
     logging:
       driver: json-file
       options:
