@@ -68,3 +68,23 @@ func TestDecodeModelRequestFieldsFoldsCaseVariantNames(t *testing.T) {
 	require.Equal(t, "gpt-5", probed.Model)
 	require.Equal(t, "svip", probed.Group)
 }
+
+// 令牌后缀回归：管理员用 sk-<key>-<channelId> 指定渠道，解析必须保留第二段；
+// 无后缀时 parts 只有一段（普通用户请求不得出现"指定渠道"判定）。
+func TestSplitTokenKeyKeepsSpecificChannelSuffix(t *testing.T) {
+	key, parts := splitTokenKey("sk-abc-42")
+	require.Equal(t, "abc", key)
+	require.Equal(t, []string{"abc", "42"}, parts)
+
+	key, parts = splitTokenKey("sk-abc-42-99")
+	require.Equal(t, "abc", key)
+	require.Equal(t, []string{"abc", "42"}, parts, "只取前两段，多余后缀忽略")
+
+	key, parts = splitTokenKey("abc")
+	require.Equal(t, "abc", key)
+	require.Len(t, parts, 1)
+
+	key, parts = splitTokenKey("")
+	require.Equal(t, "", key)
+	require.Len(t, parts, 1)
+}

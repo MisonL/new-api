@@ -414,10 +414,6 @@ func batchUpdateOnce() {
 		return
 	}
 
-	// 冲刷去重记录一小时后不再需要（重试窗口远小于此），随周期顺带清理。
-	_ = DB.Where("scope = ? AND created_at < ?", batchFlushScope, common.GetTimestamp()-3600).
-		Delete(&QuotaRefundRecord{}).Error
-
 	cycle := &batchUpdateCycle{
 		batchId:    common.GetUUID(),
 		stores:     stores,
@@ -439,6 +435,11 @@ func batchUpdateOnce() {
 		common.SysError("batch update skipped: database is not initialized")
 		return
 	}
+
+	// 冲刷去重记录一小时后不再需要（重试窗口远小于此），随周期顺带清理。
+	// 必须放在 DB==nil 保护之后：DB 未就绪时调用会解引用空句柄。
+	_ = DB.Where("scope = ? AND created_at < ?", batchFlushScope, common.GetTimestamp()-3600).
+		Delete(&QuotaRefundRecord{}).Error
 
 	missing, err := applyBatchUpdateCycle(cycle)
 	if err != nil && !errors.Is(err, errBatchUpdateAlreadyApplied) {

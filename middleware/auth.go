@@ -475,7 +475,7 @@ func TokenAuth() func(c *gin.Context) {
 			}
 		}
 		key := c.Request.Header.Get("Authorization")
-		parts := make([]string, 0)
+		parts := []string{}
 		if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
 			key = strings.TrimSpace(key[7:])
 		}
@@ -484,15 +484,9 @@ func TokenAuth() func(c *gin.Context) {
 			if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
 				key = strings.TrimSpace(key[7:])
 			}
-			key = strings.TrimPrefix(key, "sk-")
-			if idx := strings.IndexByte(key, '-'); idx >= 0 {
-				key = key[:idx]
-			}
+			key, parts = splitTokenKey(key)
 		} else {
-			key = strings.TrimPrefix(key, "sk-")
-			if idx := strings.IndexByte(key, '-'); idx >= 0 {
-				key = key[:idx]
-			}
+			key, parts = splitTokenKey(key)
 		}
 		token, err := model.ValidateUserToken(key)
 		if token != nil {
@@ -572,6 +566,22 @@ func TokenAuth() func(c *gin.Context) {
 		}
 		c.Next()
 	}
+}
+
+// splitTokenKey 解析 "sk-<key>[-<specific_channel_id>]"：返回 key 与至多两段，
+// 第二段供管理员指定渠道（SetupContextForToken 用 parts[1]）。手写 IndexByte
+// 而不是 strings.Split：Authorization 头可达 1MB，只需前两段即可。
+func splitTokenKey(raw string) (string, []string) {
+	key := strings.TrimPrefix(raw, "sk-")
+	first := strings.IndexByte(key, '-')
+	if first < 0 {
+		return key, []string{key}
+	}
+	rest := key[first+1:]
+	if second := strings.IndexByte(rest, '-'); second >= 0 {
+		rest = rest[:second]
+	}
+	return key[:first], []string{key[:first], rest}
 }
 
 func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) error {
