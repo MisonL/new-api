@@ -28,8 +28,10 @@ jobs:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
       - name: Determine Version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          TAG_NAME="${{ github.event.inputs.tag }}"
+          TAG_NAME="$INPUT_TAG"
           if ! git rev-parse "refs/tags/$TAG_NAME" >/dev/null 2>&1; then
             echo "Tag '$TAG_NAME' does not exist"
             exit 1
@@ -105,8 +107,10 @@ jobs:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
       - name: Determine Version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          TAG_NAME="${{ github.event.inputs.tag }}"
+          TAG_NAME="$INPUT_TAG"
           if ! git rev-parse "refs/tags/$TAG_NAME" >/dev/null 2>&1; then
             echo "Tag '$TAG_NAME' does not exist"
             exit 1
@@ -186,8 +190,10 @@ jobs:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
       - name: Determine Version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          TAG_NAME="${{ github.event.inputs.tag }}"
+          TAG_NAME="$INPUT_TAG"
           if ! git rev-parse "refs/tags/$TAG_NAME" >/dev/null 2>&1; then
             echo "Tag '$TAG_NAME' does not exist"
             exit 1

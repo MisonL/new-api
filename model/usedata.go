@@ -146,9 +146,43 @@ const (
 )
 
 var (
-	pendingQuotaDataFlushes      []*quotaDataFlushBatch
+	pendingQuotaDataFlushes        []*quotaDataFlushBatch
 	lastQuotaDataFlushBatchCleanup time.Time
+	quotaDataFlushBatchCleanupMu   sync.Mutex
 )
+
+// quotaDataPendingBatchLimit 是待重试批次数上限。数据库长时间不可用时批次
+// 按轮累积，超过上限合并成一批，内存占用收敛到「不同桶的数量」。
+const quotaDataPendingBatchLimit = 8
+
+// mergeQuotaDataFlushBatches 把多个待重试批次合并成一批（按桶求和），使用
+// 新批号。取舍说明：批号去重能保护 lost-ack 重试不重复累加，合并会丢掉
+// 旧批号——若某个被合并的批次其实已在服务端提交且回执丢失，其条目会被
+// 再累加一次。看板统计因此可能偏高一次；对比之下，不合并会让内存随失败
+// 轮数无界增长直至进程 OOM，统计路径接受前者。
+func mergeQuotaDataFlushBatches(batches []*quotaDataFlushBatch) *quotaDataFlushBatch {
+	merged := &quotaDataFlushBatch{id: common.GetUUID(), entries: make(map[quotaDataBucketKey]*QuotaData)}
+	for _, batch := range batches {
+		if batch == nil {
+			continue
+		}
+		for key, entry := range batch.entries {
+			if entry == nil {
+				continue
+			}
+			existing, ok := merged.entries[key]
+			if !ok {
+				copied := *entry
+				merged.entries[key] = &copied
+				continue
+			}
+			existing.TokenUsed += entry.TokenUsed
+			existing.Count += entry.Count
+			existing.Quota += entry.Quota
+		}
+	}
+	return merged
+}
 
 // quotaDataBucketKey 用小时桶的四个维度直接做 map key。此前用连字符拼成
 // 字符串：用户 foo-bar 的模型 baz 与用户 foo 的模型 bar-baz 生成同一个键，
@@ -237,6 +271,11 @@ func SaveQuotaDataCacheWithContext(ctx context.Context) {
 	// 失败的批次放回队首（保持新旧顺序），与本轮进行期间新摘出的批次合并。
 	if len(kept) > 0 {
 		pendingQuotaDataFlushes = append(kept, pendingQuotaDataFlushes...)
+		// 数据库长时间不可用时批次线性累积：超过上限就合并成一批（按桶
+		// 求和），内存占用收敛到「不同桶的数量」而不是「失败的轮数」。
+		if len(pendingQuotaDataFlushes) > quotaDataPendingBatchLimit {
+			pendingQuotaDataFlushes = []*quotaDataFlushBatch{mergeQuotaDataFlushBatches(pendingQuotaDataFlushes)}
+		}
 	}
 	allFlushed := len(pendingQuotaDataFlushes) == 0
 	CacheQuotaDataLock.Unlock()
@@ -305,10 +344,15 @@ func flushQuotaDataBatchWithContext(ctx context.Context, batch *quotaDataFlushBa
 // 内有用；保留期远大于任何在途重试。调用方持有缓存锁，多实例各自清理
 // 自己的批号行不会互相影响。
 func cleanupQuotaDataFlushBatches(ctx context.Context) {
+	// 并发冲刷都可能在 allFlushed 后进入这里：检查与推进时间戳必须互斥，
+	// 否则两个 goroutine 同时通过检查、同时删。
+	quotaDataFlushBatchCleanupMu.Lock()
 	if !lastQuotaDataFlushBatchCleanup.IsZero() && time.Since(lastQuotaDataFlushBatchCleanup) < quotaDataFlushBatchCleanupInterval {
+		quotaDataFlushBatchCleanupMu.Unlock()
 		return
 	}
 	lastQuotaDataFlushBatchCleanup = time.Now()
+	quotaDataFlushBatchCleanupMu.Unlock()
 	cutoff := time.Now().Add(-quotaDataFlushBatchRetention).Unix()
 	db := DB
 	if ctx != nil {

@@ -43,8 +43,10 @@ jobs:
           fetch-depth: 0
 
       - name: Resolve tag and validate VERSION
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          TAG_NAME="${{ github.event.inputs.tag }}"
+          TAG_NAME="$INPUT_TAG"
           git fetch --tags --force
           if ! git rev-parse "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
             echo "Tag '${TAG_NAME}' does not exist"
@@ -142,8 +144,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Resolve tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          TAG_NAME="${{ github.event.inputs.tag }}"
+          TAG_NAME="$INPUT_TAG"
           VERSION_NO_V="${TAG_NAME#v}"
           echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
           echo "VERSION_NO_V=$VERSION_NO_V" >> "$GITHUB_ENV"

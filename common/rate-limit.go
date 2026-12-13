@@ -12,6 +12,11 @@ type InMemoryRateLimiter struct {
 	cleanupStarted     bool
 	// reservations 记录 AllowForRecord 占下、尚未落账的名额及其占用时刻。
 	reservations *reservationBook
+	// reservationsInit 保证预约簿的懒初始化只执行一次：RecordReserved /
+	// ReleaseReserved 在 l.mutex 之外调用 reservationBook()，两个 goroutine
+	// 同时看到 nil 会各自建一本，后写者覆盖前者，先建的簿连同其中的预约
+	// 一起丢失。
+	reservationsInit sync.Once
 }
 
 // reservationBook tracks permits taken by AllowForRecord before the request
@@ -173,9 +178,11 @@ func (l *InMemoryRateLimiter) storeQueue(key string) []int64 {
 }
 
 func (l *InMemoryRateLimiter) reservationBook() *reservationBook {
-	if l.reservations == nil {
-		l.reservations = &reservationBook{byKey: make(map[string][]time.Time)}
-	}
+	l.reservationsInit.Do(func() {
+		if l.reservations == nil {
+			l.reservations = &reservationBook{byKey: make(map[string][]time.Time)}
+		}
+	})
 	return l.reservations
 }
 

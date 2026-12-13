@@ -425,9 +425,17 @@ func batchUpdateOnce() {
 	}
 	if DB == nil {
 		// 数据库未就绪：挂成待重试周期（计入 pending），不能静默丢弃。
+		// 已有一个挂起周期时不能覆盖它（会静默丢掉上一批）：把本批并回内存
+		// 队列，等数据库就绪后统一摘取。
 		pendingCycleMu.Lock()
-		pendingBatchRetry = cycle
+		existing := pendingBatchRetry
+		if existing == nil {
+			pendingBatchRetry = cycle
+		}
 		pendingCycleMu.Unlock()
+		if existing != nil {
+			requeueBatchUpdates(stores)
+		}
 		common.SysError("batch update skipped: database is not initialized")
 		return
 	}
@@ -516,11 +524,21 @@ func updateUserBatchDelta(id int, delta userBatchDelta) error {
 	return nil
 }
 
-// pendingUserQuotaDelta 读取用户在批量队列里尚未落库的额度增量（只读）。
+// pendingUserQuotaDelta 读取用户尚未落库的额度增量（只读）：内存队列 +
+// 上一轮失败后挂起的待重试周期。漏掉后者时，DB 写入失败期间额度展示与
+// 预留判定会暂时看不到这批增量。
 func pendingUserQuotaDelta(userId int) int {
 	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
-	defer batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
-	return batchUpdateStores[BatchUpdateTypeUserQuota][userId]
+	delta := batchUpdateStores[BatchUpdateTypeUserQuota][userId]
+	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
+	pendingCycleMu.Lock()
+	cycle := pendingBatchRetry
+	pendingCycleMu.Unlock()
+	if cycle != nil {
+		// 挂起周期在摘下后不再被写入，读其 stores 无需队列锁。
+		delta += cycle.stores[BatchUpdateTypeUserQuota][userId]
+	}
+	return delta
 }
 
 // takeUserQuotaDelta 取走该用户待落盘的额度增量（swap-before-write 定向版）。
