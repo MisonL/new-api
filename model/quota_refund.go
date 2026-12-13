@@ -59,6 +59,14 @@ func ClaimBillingComponentOnce(scope, refId, component string) (bool, error) {
 	return won, err
 }
 
+// CleanupQuotaRefundRecords 删除超过保留期的额度去重/预留记录。这些行只
+// 服务于请求重试窗口（分钟级）与预留账本的读改写；保留 7 天给予充足余量。
+// 调用方负责节流。
+func CleanupQuotaRefundRecords(olderThan time.Time) (int64, error) {
+	result := DB.Where("created_at < ?", olderThan.Unix()).Delete(&QuotaRefundRecord{})
+	return result.RowsAffected, result.Error
+}
+
 func newRefundRecord(scope, refId, component string, quota int) *QuotaRefundRecord {
 	return &QuotaRefundRecord{
 		Scope:        scope,

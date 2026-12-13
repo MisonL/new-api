@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -622,6 +623,31 @@ func sweepTimedOutTasks(ctx context.Context) {
 // 时，一批卡在非终态的行会长期占满窗口，id 更大的任务直到那批超时都轮不
 // 到。这里维护一个进程内游标：每轮从上一轮最后一条之后继续，取不满窗口就
 // 回到开头，让所有未完成任务在若干轮内都被看到。
+// lastQuotaRefundRecordCleanup 是额度去重记录清理的节流时间戳（Unix 秒）。
+var lastQuotaRefundRecordCleanup atomic.Int64
+
+// quotaRefundRecordCleanupTick 每小时清理一次过期的额度去重/预留记录：
+// 任务结算/退款的「恰好一次」标记与预留账本状态行都会持续写入，
+// 不清理会随任务量无限增长；7 天后它们不再被任何路径引用。
+func quotaRefundRecordCleanupTick(ctx context.Context) {
+	now := time.Now().Unix()
+	last := lastQuotaRefundRecordCleanup.Load()
+	if now-last < 3600 {
+		return
+	}
+	if !lastQuotaRefundRecordCleanup.CompareAndSwap(last, now) {
+		return
+	}
+	deleted, err := model.CleanupQuotaRefundRecords(time.Now().Add(-7 * 24 * time.Hour))
+	if err != nil {
+		logger.LogError(ctx, fmt.Sprintf("cleanup quota refund records failed: %v", err))
+		return
+	}
+	if deleted > 0 {
+		logger.LogInfo(ctx, fmt.Sprintf("cleaned %d quota refund records", deleted))
+	}
+}
+
 func TaskPollingLoop() {
 	common.SleepBeforeMaintenanceLoop(common.TaskPollingInitialDelay)
 	var cursor int64
@@ -632,6 +658,7 @@ func TaskPollingLoop() {
 		common.RunMaintenanceTickSafely("task polling", func() {
 			common.SysLog("任务进度轮询开始")
 			ctx := context.TODO()
+			quotaRefundRecordCleanupTick(ctx)
 			sweepTimedOutTasks(ctx)
 			allTasks, err := model.GetUnfinishSyncTasksAfterIDWithError(cursor, constant.TaskQueryLimit)
 			if err != nil {

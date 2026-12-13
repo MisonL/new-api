@@ -325,6 +325,13 @@ func (s *BillingSession) Refund(c *gin.Context) {
 				common.SysLog("error refunding token quota: " + err.Error())
 				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "token", tokenBase, s.relayInfo.TokenId, err)
 			}
+		} else if tokenBase < 0 && !isPlayground {
+			// 额外预留大于最终用量时，直接退还额为负：后面的账本归零会释放
+			// 比实际用量更多的额度，必须先扣回差额，净额才等于实际用量。
+			if err := model.DecreaseTokenQuota(tokenId, tokenKey, -tokenBase); err != nil {
+				common.SysLog("error compensating negative token refund: " + err.Error())
+				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "token_compensation", -tokenBase, s.relayInfo.TokenId, err)
+			}
 		}
 		if tokenNetErr == nil && tokenNet > 0 && !isPlayground {
 			if _, _, err := model.ApplyReserveTokenToTarget(billingReserveScope, attemptKey, tokenId, tokenKey, 0, false); err != nil {
