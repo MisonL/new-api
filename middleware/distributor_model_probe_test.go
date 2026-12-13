@@ -30,13 +30,29 @@ func TestDecodeModelRequestFieldsDecodesEscapedString(t *testing.T) {
 	require.Equal(t, "g/1", got.Group)
 }
 
-func TestDecodeModelRequestFieldsKeepsFinalOccurrence(t *testing.T) {
-	got, err := decodeModelRequestFields(strings.NewReader(`{"model":"stale","input":[],"model":"fresh"}`))
-	require.NoError(t, err)
-	require.Equal(t, "fresh", got.Model)
+// 契约变更：顶层重复的目标键过去按 last-wins 取值，现在显式拒绝。
+//
+// 理由不是探测与解码会分叉（折叠大小写后两者同口径），而是转发完整性：
+// Responses 透传体重写按定位到的字节区间替换单个模型令牌，若请求里同时存在
+// "model" 与 "Model"，被改写的只有其中一处，另一处原样送往上游；上游按自己的
+// 大小写口径取值，实际模型与计费依据就此分叉。歧义请求对网关无法安全择一，
+// 因此 fail-closed。纯重复键（同大小写）同样拒绝，避免为两类形状维护不同口径。
+func TestDecodeModelRequestFieldsRejectsDuplicateTargetFields(t *testing.T) {
+	for _, body := range []string{
+		`{"model":"stale","input":[],"model":"fresh"}`,
+		`{"model":"stale","model":null,"group":"g"}`,
+		`{"model":"m","Model":"M"}`,
+		`{"group":"g","GROUP":"G"}`,
+	} {
+		_, err := decodeModelRequestFields(strings.NewReader(body))
+		require.Error(t, err, "body=%s", body)
+		require.Contains(t, err.Error(), "duplicate top-level field", "body=%s", body)
+	}
+}
 
-	// null 视为未提供，但重复键仍以最后一次为准（与原 v1 探测行为一致）。
-	got, err = decodeModelRequestFields(strings.NewReader(`{"model":"stale","model":null,"group":"g"}`))
+// 单次出现的 null 仍按「未提供」处理，不受上面的收紧影响。
+func TestDecodeModelRequestFieldsTreatsNullAsAbsent(t *testing.T) {
+	got, err := decodeModelRequestFields(strings.NewReader(`{"model":null,"group":"g"}`))
 	require.NoError(t, err)
 	require.Equal(t, "", got.Model)
 	require.Equal(t, "g", got.Group)

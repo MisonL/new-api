@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
@@ -273,10 +274,35 @@ complete:
 	return metadata, nil
 }
 
-func scanResponsesTopLevelField(scanner *jsonTopLevelScanner, field string, first byte, metadata *ResponsesRequestMetadata) error {
+// responsesTopLevelKnownFields 是元数据扫描认识的顶层键，全部为结构体 tag 的
+// 规范拼写。顺序即折叠比较的顺序，数量固定，热路径开销可忽略。
+var responsesTopLevelKnownFields = []string{
+	"model", "group", "previous_response_id", "stream", "max_output_tokens",
+	"input", "tools", "reasoning", "include", "tool_choice",
+	"parallel_tool_calls", "store",
+}
+
+// canonicalResponsesTopLevelField 把顶层键名折叠到元数据使用的规范拼写。
+//
+// 必须与结构化解码同口径：jsonv2 开启了 MatchCaseInsensitiveNames
+// （见 common/json.go），"Model" 与 "model" 会被同一个字段接收、后出现的生效。
+// 元数据扫描原先只认精确小写，于是 {"model":"cheap","Model":"gpt-5"} 这类请求
+// 会让元数据记录的模型名/分组与真正生效的值分叉——选渠、计价与透传重写都按
+// 元数据决策，分叉即越权与计费错配。
+func canonicalResponsesTopLevelField(field string) string {
+	for _, known := range responsesTopLevelKnownFields {
+		if strings.EqualFold(field, known) {
+			return known
+		}
+	}
+	return field
+}
+
+func scanResponsesTopLevelField(scanner *jsonTopLevelScanner, rawField string, first byte, metadata *ResponsesRequestMetadata) error {
 	if scanner == nil || metadata == nil {
 		return errors.New("Responses metadata scanner is required")
 	}
+	field := canonicalResponsesTopLevelField(rawField)
 	switch field {
 	case "model":
 		metadata.ModelPresent = true

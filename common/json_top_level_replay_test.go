@@ -744,3 +744,26 @@ func TestTopLevelJSONStringReplacementReaderRejectsInvalidLocation(t *testing.T)
 	require.Error(t, err)
 	require.False(t, errors.Is(err, ErrTopLevelJSONStringNotFound))
 }
+
+// 透传体重写按定位到的字节区间替换模型名。若定位只认精确小写键，
+// {"model":"cheap","Model":"gpt-5"} 会被定位到 cheap 并改写它，而结构化解码
+// 生效的是 gpt-5，改写后送往上游的仍是 cheap —— 上游模型名与计费依据分叉。
+func TestLocateTopLevelJSONStringFoldsFieldNameCase(t *testing.T) {
+	storage := strings.NewReader(`{"input":"x","model":"cheap","Model":"gpt-5"}`)
+	location, err := LocateTopLevelJSONString(storage, "model")
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5", location.Value)
+	require.Equal(t, []byte(`"gpt-5"`), []byte(`{"input":"x","model":"cheap","Model":"gpt-5"}`)[location.Start:location.End])
+
+	// 仅有大小写变体时也要能定位，与解码一样认它。
+	onlyVariant := strings.NewReader(`{"MODEL":"gpt-5"}`)
+	location, err = LocateTopLevelJSONString(onlyVariant, "model")
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5", location.Value)
+
+	var decoded struct {
+		Model string `json:"model"`
+	}
+	require.NoError(t, Unmarshal([]byte(`{"MODEL":"gpt-5"}`), &decoded))
+	require.Equal(t, decoded.Model, location.Value)
+}

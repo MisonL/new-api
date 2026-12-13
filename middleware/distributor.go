@@ -511,6 +511,10 @@ func decodeModelRequestFields(reader io.Reader) (*ModelRequest, error) {
 			return nil, errors.New("invalid JSON request body")
 		case errors.Is(err, common.ErrTopLevelProbeTrailingContent):
 			return nil, errors.New("unexpected JSON token after request body")
+		case errors.Is(err, common.ErrTopLevelProbeAmbiguousField):
+			// model/group 决定选渠、分组鉴权与计价，重复出现时客户端意图不可判
+			// 定；显式拒绝，不挑一次当成生效值。
+			return nil, errors.New("duplicate top-level field in JSON request body")
 		default:
 			return nil, err
 		}

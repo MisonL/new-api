@@ -77,10 +77,13 @@ func LocateTopLevelJSONString(source io.ReadSeeker, field string) (TopLevelJSONS
 			return TopLevelJSONStringLocation{}, errors.New("JSON object field name must be a string")
 		}
 		key := token.String()
-		// 键长上限按「解码后长度」判定。旧实现按 raw 字节比较（转义形态的
-		// 同义键会被它拒配），这里是有意的口径差异：现调用方的目标键均为
-		// "model"，两种口径对纯 ASCII 键完全一致。
-		matches := len(key) <= maxTopLevelJSONStringCaptureBytes && key == field
+		// 键名必须与结构化解码同口径（大小写折叠）：jsonv2 开着
+		// MatchCaseInsensitiveNames，"Model" 同样会被 model 字段接收，
+		// 这里若只认精确大小写，定位到的就不是真正生效的那个值，
+		// 透传体重写会改错位置，上游拿到的模型名与计费依据分叉。
+		// 键长上限仍按「解码后长度」判定，与旧实现的 raw 字节口径只对
+		// 转义形态的同义键有差异。
+		matches := len(key) <= maxTopLevelJSONStringCaptureBytes && strings.EqualFold(key, field)
 
 		if matches && decoder.PeekKind() == '"' {
 			// ReadValue 返回输入中的精确字节（保留 \uXXXX 等转义原样）；
