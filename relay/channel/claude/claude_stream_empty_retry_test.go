@@ -67,7 +67,11 @@ func TestClaudeStreamInterruptedAfterContentIsNotRetryable(t *testing.T) {
 
 	_, apiErr := ClaudeStreamHandler(c, claudeStreamResponse(claudeStreamBody(false)), info)
 
-	require.Nil(t, apiErr, "内容已下发后断流不能再重试，保持原行为")
+	// 契约变更：内容已下发后的断流此前返回 nil（补 message_stop 伪装成功），
+	// 现在返回不可重试 502——截断流不能按成功收尾，客户端应感知 incomplete。
+	require.NotNil(t, apiErr, "内容已下发后断流必须报错")
+	require.Equal(t, types.ErrorCodeUpstreamTransportInterrupted, apiErr.GetErrorCode())
+	require.True(t, types.IsSkipRetryError(apiErr), "内容已下发后断流不可重试")
 	require.False(t, common.GetContextKeyBool(c, constant.ContextKeyResponsesStreamPreludeRetrySafe),
 		"内容帧到达后必须清掉 prelude 重试标记")
 }

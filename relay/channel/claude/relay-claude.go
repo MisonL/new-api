@@ -1552,9 +1552,10 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	}
 
 	// 上游在首个内容帧之前断流（GOAWAY / unexpected EOF）时，此前只会
-	// 静默补一个 message_stop，客户端拿到空回复却按成功计费。这里改成
-	// 可重试错误：客户端尚未收到任何内容，换渠道重放是安全的。
-	if newAPIError := relaycommon.RetryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
+	// 静默补一个 message_stop，客户端拿到空回复却按成功计费。这里按完整版
+	// 判定：首帧前可安全换渠道重放；内容已下发后的中断（含空闲超时、扫描
+	// 错误）返回不可重试 502，不能补 message_stop 伪装成功。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
 		return nil, newAPIError
 	}
 

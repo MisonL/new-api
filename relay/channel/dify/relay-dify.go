@@ -435,6 +435,11 @@ func difyStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 	if streamErr != nil {
 		return usage, types.NewOpenAIError(streamErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
+	// 未收到 message_end 已单独报错；这里覆盖扫描器的空闲超时/扫描错误，
+	// 避免把截断流按成功收尾。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		return usage, newAPIError
+	}
 	return usage, nil
 }
 

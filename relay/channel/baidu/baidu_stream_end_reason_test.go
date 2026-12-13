@@ -30,7 +30,7 @@ func baiduChunk(result string, isEnd bool, usage string) string {
 	return "data: " + chunk + "}\n\n"
 }
 
-func runBaiduStream(t *testing.T, body string) (*relaycommon.RelayInfo, *http.Response) {
+func runBaiduStream(t *testing.T, body string) (*relaycommon.RelayInfo, *http.Response, *types.NewAPIError) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
@@ -49,8 +49,7 @@ func runBaiduStream(t *testing.T, body string) (*relaycommon.RelayInfo, *http.Re
 		ChannelMeta:  &relaycommon.ChannelMeta{UpstreamModelName: "ernie-4.0"},
 	}
 	apiErr, _ := baiduStreamHandler(c, info, resp)
-	require.Nil(t, apiErr, "健康的文心流不得返回错误")
-	return info, resp
+	return info, resp, apiErr
 }
 
 // TestBaiduStreamWithIsEndEndsNormally 是回归：is_end=true 收尾的流必须记为正常结束。
@@ -58,7 +57,8 @@ func TestBaiduStreamWithIsEndEndsNormally(t *testing.T) {
 	body := baiduChunk("he", false, "") +
 		baiduChunk("llo", true, `{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}`)
 
-	info, _ := runBaiduStream(t, body)
+	info, _, apiErr := runBaiduStream(t, body)
+	require.Nil(t, apiErr, "健康的文心流不得返回错误")
 
 	require.True(t, info.StreamStatus.IsNormalEnd(),
 		"is_end 收尾的文心流必须记为正常结束，实际 EndReason=%q end_error=%v",
@@ -72,9 +72,12 @@ func TestBaiduStreamWithIsEndEndsNormally(t *testing.T) {
 func TestBaiduStreamWithoutIsEndStaysInterrupted(t *testing.T) {
 	body := baiduChunk("he", false, "")
 
-	info, _ := runBaiduStream(t, body)
+	info, _, apiErr := runBaiduStream(t, body)
 
 	require.False(t, info.StreamStatus.IsNormalEnd(),
 		"缺少 is_end 的文心流必须仍记为中断，实际 EndReason=%q", info.StreamStatus.EndReason)
 	require.Equal(t, relaycommon.StreamEndReasonUpstreamInterrupted, info.StreamStatus.EndReason)
+	require.NotNil(t, apiErr, "内容已下发后中断必须报错")
+	require.Equal(t, types.ErrorCodeUpstreamTransportInterrupted, apiErr.GetErrorCode())
+	require.True(t, types.IsSkipRetryError(apiErr), "内容已下发后中断不可重试")
 }

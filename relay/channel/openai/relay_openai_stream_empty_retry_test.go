@@ -63,7 +63,11 @@ func TestOpenAIStreamInterruptedAfterContentIsNotRetryable(t *testing.T) {
 
 	_, apiErr := OaiStreamHandler(c, info, openAIStreamResponse(body))
 
-	require.Nil(t, apiErr, "内容已下发后断流保持原行为，不能重放")
+	// 契约变更：内容已下发后的断流此前返回 nil（补 [DONE] 伪装成功），现在
+	// 返回不可重试 502——截断流不能按成功收尾。
+	require.NotNil(t, apiErr, "内容已下发后断流必须报错")
+	require.Equal(t, types.ErrorCodeUpstreamTransportInterrupted, apiErr.GetErrorCode())
+	require.True(t, types.IsSkipRetryError(apiErr), "内容已下发后断流不可重试")
 }
 
 func TestOpenAIStreamHealthyContentIsNotTreatedAsEmpty(t *testing.T) {

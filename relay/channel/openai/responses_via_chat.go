@@ -2,7 +2,6 @@ package openai
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -1039,21 +1038,7 @@ func responsesViaChatStreamErrorStatus(upstreamStatus int, openAIError *types.Op
 }
 
 func responsesViaChatStreamInterruptedError(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	if retryable := retryableUpstreamStreamInterruptedError(c, info); retryable != nil {
-		return retryable
-	}
-	if info == nil || info.StreamStatus == nil ||
-		info.StreamStatus.EndReason != relaycommon.StreamEndReasonUpstreamInterrupted {
-		return nil
-	}
-	err := info.StreamStatus.EndError
-	if err == nil {
-		err = io.ErrUnexpectedEOF
-	}
-	return types.NewOpenAIError(
-		err,
-		types.ErrorCodeUpstreamTransportInterrupted,
-		http.StatusBadGateway,
-		types.ErrOptionWithSkipRetry(),
-	)
+	// 与其它渠道共用同一判定：传输中断、空闲超时、扫描错误同口径，
+	// 内容已下发后不可重试。
+	return relaycommon.UpstreamStreamInterruptedError(c, info)
 }

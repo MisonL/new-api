@@ -3,7 +3,6 @@ package openai
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -1416,21 +1415,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return nil, types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponse, http.StatusBadGateway)
 		}
 	}
-	if newAPIError := retryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
+	// 传输中断、空闲超时、扫描错误同口径：首帧前可重试，内容已下发后返回
+	// 不可重试 502，不能把截断流按成功收尾。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
 		return nil, newAPIError
-	}
-	if info != nil && info.StreamStatus != nil &&
-		info.StreamStatus.EndReason == relaycommon.StreamEndReasonUpstreamInterrupted {
-		err := info.StreamStatus.EndError
-		if err == nil {
-			err = io.ErrUnexpectedEOF
-		}
-		return nil, types.NewOpenAIError(
-			err,
-			types.ErrorCodeUpstreamTransportInterrupted,
-			http.StatusBadGateway,
-			types.ErrOptionWithSkipRetry(),
-		)
 	}
 
 	shouldEstimateCompletionTokens := usage.CompletionTokens == 0 &&

@@ -280,7 +280,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// 最后一帧在扫描期间不会经过 HandleStreamFormat（它被压后到流结束才
 	// 下发），这里补一次提交判定：末帧带内容时，中断就不能再重试。
 	trackStreamPreludeCommit(c, lastStreamData)
-	if newAPIError := retryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
+	// 完整版：首帧前的中断可重试；内容已下发后的中断（含空闲超时、扫描错误）
+	// 返回不可重试 502，不能再按成功收尾补发 [DONE]。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
 		return relaycommon.ObservedUsageOrNil(usage), newAPIError
 	}
 

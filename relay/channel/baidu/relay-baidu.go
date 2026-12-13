@@ -180,6 +180,11 @@ func baiduStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	if streamErr != nil {
 		return streamErr, usage
 	}
+	// 自管扫描器的空闲超时/扫描错误此前不产生错误：截断流被成功收尾，
+	// 客户端拿到半截回复。与其它渠道同口径返回中继错误。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		return newAPIError, usage
+	}
 	return nil, usage
 }
 

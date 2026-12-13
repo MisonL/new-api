@@ -45,7 +45,11 @@ func TestClaudeStreamInterruptedAfterContentIsNotRetryableForOpenAIClient(t *tes
 
 	_, apiErr := ClaudeStreamHandler(c, claudeStreamResponse(claudeStreamBody(false)), info)
 
-	require.Nil(t, apiErr, "内容已下发后断流不能再重试")
+	// 契约变更：内容已下发后的断流此前返回 nil（补 message_stop 伪装成功），
+	// 现在返回不可重试 502；OpenAI 客户端与 Claude 客户端同口径。
+	require.NotNil(t, apiErr, "内容已下发后断流必须报错")
+	require.Equal(t, types.ErrorCodeUpstreamTransportInterrupted, apiErr.GetErrorCode())
+	require.True(t, types.IsSkipRetryError(apiErr), "内容已下发后断流不可重试")
 	require.False(t, common.GetContextKeyBool(c, constant.ContextKeyResponsesStreamPreludeRetrySafe))
 }
 

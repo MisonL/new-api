@@ -33,7 +33,7 @@ func claudeStreamBody(withMessageStop bool) string {
 	return body.String()
 }
 
-func runClaudeStream(t *testing.T, body string) *relaycommon.RelayInfo {
+func runClaudeStream(t *testing.T, body string) (*relaycommon.RelayInfo, *types.NewAPIError) {
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
@@ -53,14 +53,14 @@ func runClaudeStream(t *testing.T, body string) *relaycommon.RelayInfo {
 	}
 
 	_, apiErr := ClaudeStreamHandler(c, resp, info)
-	require.Nil(t, apiErr, "健康的 Claude 流不得返回错误")
-	return info
+	return info, apiErr
 }
 
 // TestClaudeStreamWithMessageStopEndsNormally 是回归：以 message_stop 正常收尾的
 // 流必须被判定为正常结束。
 func TestClaudeStreamWithMessageStopEndsNormally(t *testing.T) {
-	info := runClaudeStream(t, claudeStreamBody(true))
+	info, apiErr := runClaudeStream(t, claudeStreamBody(true))
+	require.Nil(t, apiErr, "健康的 Claude 流不得返回错误")
 
 	require.True(t, info.StreamStatus.IsNormalEnd(),
 		"message_stop 收尾的 Claude 流必须记为正常结束，实际 EndReason=%q end_error=%v",
@@ -71,12 +71,16 @@ func TestClaudeStreamWithMessageStopEndsNormally(t *testing.T) {
 
 // TestClaudeStreamWithoutMessageStopStaysInterrupted 是反向对照：缺少
 // message_stop 的流（上游中途断开）必须仍被判定为中断，修复不得把
-// 「任何 EOF」都当成正常结束。
+// 「任何 EOF」都当成正常结束。内容已下发后中断必须返回不可重试错误，
+// 不能补一个 message_stop 把截断流伪装成正常完成。
 func TestClaudeStreamWithoutMessageStopStaysInterrupted(t *testing.T) {
-	info := runClaudeStream(t, claudeStreamBody(false))
+	info, apiErr := runClaudeStream(t, claudeStreamBody(false))
 
 	require.False(t, info.StreamStatus.IsNormalEnd(),
 		"缺少 message_stop 的 Claude 流必须仍记为中断，实际 EndReason=%q",
 		info.StreamStatus.EndReason)
 	require.Equal(t, relaycommon.StreamEndReasonUpstreamInterrupted, info.StreamStatus.EndReason)
+	require.NotNil(t, apiErr, "内容已下发后中断必须报错")
+	require.Equal(t, types.ErrorCodeUpstreamTransportInterrupted, apiErr.GetErrorCode())
+	require.True(t, types.IsSkipRetryError(apiErr), "内容已下发后中断不可重试")
 }
