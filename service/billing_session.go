@@ -41,7 +41,13 @@ type BillingSession struct {
 	settled        bool // Settle 全部完成（资金 + 令牌）
 	settledQuota   int  // Settle 落定的实际额度（0 表示整笔预扣已退还）
 	refunded       bool // Refund 已调用
-	mu             sync.Mutex
+	// 令牌腿的结算进度。资金腿失败时 Settle 仍会调整令牌额度（预扣不能滞留），
+	// 但会话保持未结算，以便 Refund 或换渠道重放；这两条后续路径都必须知道
+	// 令牌腿已经应用了多少，否则同一份用量会被二次扣减（重放）或漏退（退款）。
+	tokenLegSettled   bool // 令牌腿已按实际用量调整
+	tokenLegSettledAt int  // 令牌腿最近一次调整到的额度基线（续算增量用）
+	tokenLegDelta     int  // 令牌腿已应用的累计调整量（退款补偿用）
+	mu                sync.Mutex
 }
 
 // Settle 根据实际消耗额度进行结算。
@@ -84,7 +90,6 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		tokenTaken = s.preConsumedQuota
 	}
 	delta := actualQuota - fundingTaken
-	tokenDelta := actualQuota - tokenTaken
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
 	var fundingErr error
 	if !s.fundingSettled {
@@ -102,22 +107,43 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		}
 	}
 	// 2) 调整令牌额度
+	//
+	// 增量以上次结算到的基线为准：资金腿失败时本次仍会调整令牌腿（预扣不能
+	// 滞留），随后换渠道重放会再次进入 Settle（会话未结算）；若每次都按账本
+	// 重算，同一份已应用的用量会被再扣一次。基线取 tokenLegSettledAt 时只补
+	// 「新实际额度 - 旧基线」。
 	var tokenErr error
-	if !s.relayInfo.IsPlayground && tokenDelta != 0 {
-		if tokenDelta > 0 {
-			tokenErr = model.DecreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, tokenDelta)
-		} else {
-			tokenErr = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -tokenDelta)
+	if !s.relayInfo.IsPlayground {
+		tokenBase := tokenTaken
+		if s.tokenLegSettled {
+			tokenBase = s.tokenLegSettledAt
 		}
-		if tokenErr != nil {
-			//资金来源已提交，令牌调整失败只能记录；标记 settled防止 Refund误退
-			//资金。这会让该令牌的剩余额度多记 delta（可超出配额使用），必须带
-			// requestId落一条持久化错误日志便于对账：SysError只进 stderr，
-			//进程重启后连这条缺口都查不到。
-			message := fmt.Sprintf("token quota adjust failed after funding settled, token quota now over-credited by %d (userId=%d, tokenId=%d, requestId=%s): %s",
-				tokenDelta, s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.RequestId, tokenErr.Error())
-			common.SysError(message)
-			model.RecordLog(s.relayInfo.UserId, model.LogTypeError, message)
+		tokenDelta := actualQuota - tokenBase
+		if tokenDelta != 0 {
+			if tokenDelta > 0 {
+				tokenErr = model.DecreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, tokenDelta)
+			} else {
+				tokenErr = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -tokenDelta)
+			}
+			if tokenErr != nil {
+				//资金来源已提交，令牌调整失败只能记录；标记 settled防止 Refund误退
+				//资金。这会让该令牌的剩余额度多记 delta（可超出配额使用），必须带
+				// requestId落一条持久化错误日志便于对账：SysError只进 stderr，
+				//进程重启后连这条缺口都查不到。
+				message := fmt.Sprintf("token quota adjust failed after funding settled, token quota now over-credited by %d (userId=%d, tokenId=%d, requestId=%s): %s",
+					tokenDelta, s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.RequestId, tokenErr.Error())
+				common.SysError(message)
+				model.RecordLog(s.relayInfo.UserId, model.LogTypeError, message)
+			} else {
+				s.tokenLegDelta += tokenDelta
+				s.tokenLegSettled = true
+				s.tokenLegSettledAt = actualQuota
+			}
+		} else {
+			// 增量恰为 0：令牌腿已停在目标额度上，同样记为已结算，避免重放时
+			// 按账本重算出一个并不存在的增量。
+			s.tokenLegSettled = true
+			s.tokenLegSettledAt = actualQuota
 		}
 	}
 	if fundingErr != nil {
@@ -209,6 +235,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		return
 	}
 	s.refunded = true
+	tokenLegDelta := s.tokenLegDelta
 	s.mu.Unlock()
 
 	logger.LogInfo(c, fmt.Sprintf("用户 %d 请求失败, 返还预扣费（token_quota=%s, funding=%s）",
@@ -226,6 +253,10 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		// 与 Settle 相同的回退：手工构造的会话没有经历 preConsume。
 		tokenBase = s.preConsumedQuota
 	}
+	// 令牌腿若已在资金腿失败前按实际用量调整过，这笔已应用的差额必须随预扣
+	// 一起退还：只退 reserveBase 会把净额停在「实际用量 - 预扣」，用户既没有
+	// 被完整退款，也没有按实际用量计费。
+	tokenBase += tokenLegDelta
 	fundingNet, fundingNetErr := ledgerFundingNet, ledgerFundingErr
 	tokenNet, tokenNetErr := ledgerTokenNet, ledgerTokenErr
 	if fundingNetErr != nil {
@@ -339,6 +370,11 @@ func (s *BillingSession) needsRefundLocked() bool {
 	if s.settled || s.refunded || s.fundingSettled {
 		// fundingSettled 时资金来源已提交结算，不能再退预扣费
 		return false
+	}
+	// 令牌腿已应用过调整（资金腿失败场景）：无论当初是否预扣（信任旁路
+	// tokenConsumed 为 0），都有净额需要退还。
+	if s.tokenLegDelta != 0 {
+		return true
 	}
 	if s.tokenConsumed > 0 {
 		return true
