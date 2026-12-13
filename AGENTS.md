@@ -214,7 +214,7 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
   - `docs/reviews/CR-ENCRYPTED-REPLAY-CAPABILITY-OBSERVATION-RETRY-2026-12-08.md`（加密推理回放能力观测、诊断接口与传输级重试白名单）
   - `docs/reviews/CR-CHANNEL-PROMPT-TOKEN-LIMIT-AND-CLASSIC-PARITY-2026-12-09.md`（渠道级 max_prompt_tokens 与 classic 功能补齐）
   - `docs/reviews/CR-RELEASE-REVIEW-2026-12-10.md`（发布差集多路评审：通配递归 P0、选路循环、计价绑定、观测归因与两轮复评收口）
-  - `docs/reviews/CR-REVIEW-AND-FIX-2026-12-13.md`（第八轮全量复审与修复、第九轮 CodeRabbit 区间复审：P1/P2/P3 收口记录与刻意保留项）
+  - `docs/reviews/CR-REVIEW-AND-FIX-2026-12-13.md`（第八/九轮复审修复收口与精炼经验）
   - `docs/reviews/CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md`（升级后真实渠道真实 Agent 复验：两模型 × 四协议 × type 1/14 上游，10 个 Agent CLI）
   - `docs/reviews/CR-AUDIT-FIXES-PACK-2026-10-27.md`
   - `docs/reviews/CR-UPSTREAM-FIXES-PACK-2026-10-24.md`
