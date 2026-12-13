@@ -98,6 +98,8 @@ func TestUserUpdateWritesPostUpdateStateToCache(t *testing.T) {
 
 	var loaded User
 	require.NoError(t, DB.First(&loaded, 702).Error)
+	// 更新路径只刷新已存在的缓存槽（不重建失效后的空槽），先预热。
+	require.NoError(t, backfillUserCacheSnapshot(loaded))
 	loaded.Username = "after"
 	loaded.Group = "vip"
 	require.NoError(t, loaded.Update(false))
@@ -122,6 +124,9 @@ func TestUserEditWritesPostEditStateToCache(t *testing.T) {
 	}
 	require.NoError(t, DB.Create(&seed).Error)
 
+	// 更新路径只刷新已存在的缓存槽，不再重建：先按生产路径预热（回填）。
+	require.NoError(t, backfillUserCacheSnapshot(seed))
+
 	var loaded User
 	require.NoError(t, DB.First(&loaded, 703).Error)
 	loaded.Username = "edit-after"
@@ -132,4 +137,35 @@ func TestUserEditWritesPostEditStateToCache(t *testing.T) {
 	cached := readCachedUserBase(t, 703)
 	require.Equal(t, "edit-after", cached.Username)
 	require.Equal(t, "svip", cached.Group)
+}
+
+// 失效（禁用/删除）会先删哈希再推进世代。更新路径若在失效之后把手上这份
+// 过期快照写回，已删除/禁用的用户会在 TTL 内复活：缓存鉴权只读哈希。
+// 修复后更新路径要求哈希已存在，缺失时原子跳过，不重建缓存槽。
+func TestUserCacheUpdateDoesNotResurrectInvalidatedHash(t *testing.T) {
+	setupUserUpdateCacheTest(t)
+
+	seed := User{
+		Id:       704,
+		Username: "resurrect-guard",
+		Status:   common.UserStatusEnabled,
+		Role:     common.RoleCommonUser,
+		Quota:    100,
+	}
+	require.NoError(t, DB.Create(&seed).Error)
+	require.NoError(t, backfillUserCacheSnapshot(seed))
+
+	require.NoError(t, InvalidateUserCache(704))
+
+	// 模拟并发更新路径：手上是失效之前读到的快照。
+	require.NoError(t, updateUserCache(seed))
+
+	var cached UserBase
+	require.Error(t, common.RedisHGetObj("user:704", &cached),
+		"失效后的更新不得把缓存哈希重建出来")
+
+	// 空槽回源数据库仍能加载正确状态，不影响正常读取。
+	require.NoError(t, backfillUserCacheSnapshot(seed))
+	require.NoError(t, common.RedisHGetObj("user:704", &cached))
+	require.Equal(t, common.UserStatusEnabled, cached.Status)
 }

@@ -16,6 +16,11 @@ import (
 var RDB *redis.Client
 var RedisEnabled = true
 
+// ErrRedisHSetSkipped 表示整对象写入因「哈希键不存在」被原子跳过（由调用方
+// 要求 requireExists 时产生）。调用方据此区分「写失败」与「有意不重建」：
+// 缓存槽已被失效删除时，更新路径不能把它重建出来。
+var ErrRedisHSetSkipped = errors.New("redis hash write skipped: key does not exist")
+
 func RedisKeyCacheSeconds() int {
 	return SyncFrequency
 }
@@ -77,14 +82,14 @@ func RedisHSetObj(key string, obj interface{}, expiration time.Duration) error {
 // 用于把“只能增量维护”的字段（例如用户额度）从整对象回写里排除，
 // 避免旧快照覆盖并发 HINCRBY 的结果。
 func RedisHSetObjSkippingFields(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}) error {
-	return redisHSetObj(key, obj, expiration, skip, false, false, false)
+	return redisHSetObj(key, obj, expiration, skip, false, false, false, "")
 }
 
 // RedisHSetObjUpdateOnly 与 RedisHSetObjSkippingFields 相同，但只在哈希已存在时
 // 写入。用于「读库后回填」路径：哈希已被权威写入（管理员禁用/重新启用、吊销
 // 会话）建立时，回填携带的是可能更早的数据库快照，不能把任何字段改回去。
 func RedisHSetObjUpdateOnly(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}) error {
-	return redisHSetObj(key, obj, expiration, skip, true, false, false)
+	return redisHSetObj(key, obj, expiration, skip, true, false, false, "")
 }
 
 // RedisHSetObjSkippingFieldsSeedingAbsent 整对象写入（跳过 skip），seeds 中的
@@ -123,14 +128,19 @@ func RedisHSetObjSkippingFieldsSeedingAbsent(key string, obj interface{}, expira
 //     原子地把哈希的 SchemaVersion 提升到该值；
 //   - requireGreaterSchemaVersion：只有哈希不存在，或哈希里的 SchemaVersion
 //     严格小于写入值时，才整体写入；否则只补写缺失字段。
+//   - invalidationGateKey：失效门禁键（用户缓存传世代键）。哈希不存在但
+//     门禁键存在时，原子跳过写入并返回 ErrRedisHSetSkipped——失效（删除/
+//     禁用）会先删哈希并写入门禁键，此时旧快照若把哈希重建出来，已删除/
+//     禁用用户会在 TTL 内复活。门禁键不存在（从未失效，只是自然过期）时
+//     允许重建，避免每次状态变更后更新路径都被跳过。
 //
 // 需要保护时，对象必须携带 int64 类型的 SchemaVersion 字段；两条命令都会把
 // 它从整对象写入里排除，统一由脚本更新。
-func RedisHSetObjV2(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}, writeSchemaVersion bool, requireGreaterSchemaVersion bool) error {
+func RedisHSetObjV2(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}, writeSchemaVersion bool, requireGreaterSchemaVersion bool, invalidationGateKey string) error {
 	if !writeSchemaVersion && !requireGreaterSchemaVersion {
-		return redisHSetObj(key, obj, expiration, skip, false, false, false)
+		return redisHSetObj(key, obj, expiration, skip, false, false, false, "")
 	}
-	return redisHSetObj(key, obj, expiration, skip, true, writeSchemaVersion, requireGreaterSchemaVersion)
+	return redisHSetObj(key, obj, expiration, skip, true, writeSchemaVersion, requireGreaterSchemaVersion, invalidationGateKey)
 }
 
 // objectHashData 把结构体展开成哈希字段。字段名使用 Go 字段名，与
@@ -179,7 +189,7 @@ func objectHashData(obj interface{}, skip map[string]struct{}) map[string]interf
 	return data
 }
 
-func redisHSetObj(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}, updateOnly bool, writeSchemaVersion bool, requireGreaterSchemaVersion bool) error {
+func redisHSetObj(key string, obj interface{}, expiration time.Duration, skip map[string]struct{}, updateOnly bool, writeSchemaVersion bool, requireGreaterSchemaVersion bool, invalidationGateKey string) error {
 	if DebugEnabled {
 		// 缓存对象里可能有凭据（UserBase.Setting 的 webhook_secret/gotify_token
 		// 等），DEBUG 日志不能原样落盘。
@@ -201,10 +211,16 @@ func redisHSetObj(key string, obj interface{}, expiration time.Duration, skip ma
 	}
 
 	txn := RDB.TxPipeline()
+	var gateCmd *redis.Cmd
+	requireExists := invalidationGateKey != ""
 	if requireGreaterSchemaVersion {
-		args := []interface{}{"EVAL", hSetObjIfNotOlderSchemaVersionScriptSource, 1, key, writeBoolFlag(writeSchemaVersion), strconv.FormatInt(schemaVersion, 10)}
+		gateKey := invalidationGateKey
+		if gateKey == "" {
+			gateKey = key // 未启用门禁时占位，脚本不会读取 KEYS[2]
+		}
+		args := []interface{}{"EVAL", hSetObjIfNotOlderSchemaVersionScriptSource, 2, key, gateKey, writeBoolFlag(requireExists), writeBoolFlag(writeSchemaVersion), strconv.FormatInt(schemaVersion, 10)}
 		args = append(args, hSetObjArgs(data, expiration)...)
-		txn.Do(ctx, args...)
+		gateCmd = txn.Do(ctx, args...)
 	} else if writeSchemaVersion {
 		args := []interface{}{"EVAL", hSetObjWithSchemaVersionScriptSource, 1, key, strconv.FormatInt(schemaVersion, 10)}
 		args = append(args, hSetObjArgs(data, expiration)...)
@@ -228,6 +244,11 @@ func redisHSetObj(key string, obj interface{}, expiration time.Duration, skip ma
 	_, err := txn.Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to execute transaction: %w", err)
+	}
+	if gateCmd != nil && requireExists {
+		if skipped, err := gateCmd.Int(); err == nil && skipped == 0 {
+			return ErrRedisHSetSkipped
+		}
 	}
 	return nil
 }
@@ -260,22 +281,26 @@ return 1
 //
 // 所有路径都不回退版本号：能否重建由读库时那一行的版本决定。
 const hSetObjIfNotOlderSchemaVersionScriptSource = `
+local requireExists = tonumber(ARGV[1])
+local writeVersion = tonumber(ARGV[2])
+local version = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[#ARGV])
+local lastFieldIndex = #ARGV - 2
+if requireExists == 1 and redis.call('EXISTS', KEYS[1]) == 0 and redis.call('EXISTS', KEYS[2]) == 1 then
+  return 0
+end
 local raw = redis.call('HGET', KEYS[1], 'SchemaVersion')
 local current = 0
 if raw then current = tonumber(raw) end
-local version = tonumber(ARGV[2])
-local writeVersion = tonumber(ARGV[1])
-local ttl = tonumber(ARGV[#ARGV])
-local lastFieldIndex = #ARGV - 2
 if version >= current then
-  for i = 3, lastFieldIndex, 2 do
+  for i = 4, lastFieldIndex, 2 do
     redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
   end
   if writeVersion == 1 and version > current then
-    redis.call('HSET', KEYS[1], 'SchemaVersion', ARGV[2])
+    redis.call('HSET', KEYS[1], 'SchemaVersion', ARGV[3])
   end
 else
-  for i = 3, lastFieldIndex, 2 do
+  for i = 4, lastFieldIndex, 2 do
     if redis.call('HEXISTS', KEYS[1], ARGV[i]) == 0 then
       redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
     end

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -207,7 +208,15 @@ func writeUserCacheSnapshot(user User) error {
 	// Quota 与 SessionEpoch 由下面的增量写入负责，整对象写入必须跳过它们：
 	// 否则旧快照会直接覆盖这两列，Lua 比较根本轮不到。
 	skip := map[string]struct{}{"Quota": {}, "SessionEpoch": {}}
-	if err := common.RedisHSetObjV2(getUserCacheKey(user.Id), base, ttl, skip, true, true); err != nil {
+	if err := common.RedisHSetObjV2(getUserCacheKey(user.Id), base, ttl, skip, true, true, userCacheGenerationKey(user.Id)); err != nil {
+		if errors.Is(err, common.ErrRedisHSetSkipped) {
+			// 哈希不存在 = 缓存槽已被失效删除或过期。更新路径不得重建它：
+			// 失效方先删哈希再推进世代，若这里把手上这份可能过期的快照写
+			// 回去，已删除/禁用用户会在 TTL 内复活。跳过之后读者回源数据
+			// 库，由带世代校验的回填路径重建。Quota 的增量写入同样跳过，
+			// 避免留下只含 Quota 的残缺哈希。
+			return nil
+		}
 		return err
 	}
 	return writeUserCacheVolatileFields(user, ttl)

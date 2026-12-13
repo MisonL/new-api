@@ -38,18 +38,18 @@ func TestRedisHSetObjV2AdvancesSchemaVersionOnRewrite(t *testing.T) {
 	client := useSchemaVersionProbeRedis(t)
 	ctx := context.Background()
 
-	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "first", SchemaVersion: 1}, time.Minute, nil, true, true))
+	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "first", SchemaVersion: 1}, time.Minute, nil, true, true, ""))
 	stored, err := client.HGet(ctx, "probe", "SchemaVersion").Result()
 	require.NoError(t, err)
 	require.Equal(t, "1", stored)
 
-	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "second", SchemaVersion: 2}, time.Minute, nil, true, true))
+	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "second", SchemaVersion: 2}, time.Minute, nil, true, true, ""))
 	stored, err = client.HGet(ctx, "probe", "SchemaVersion").Result()
 	require.NoError(t, err)
 	require.Equal(t, "2", stored, "the rewrite must carry its own schema version")
 
 	// 同版本的再次写入同样必须保留该版本（回填读库与建缓存之间没有权威写入）。
-	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "third", SchemaVersion: 2}, time.Minute, nil, true, true))
+	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "third", SchemaVersion: 2}, time.Minute, nil, true, true, ""))
 	stored, err = client.HGet(ctx, "probe", "SchemaVersion").Result()
 	require.NoError(t, err)
 	require.Equal(t, "2", stored)
@@ -60,8 +60,8 @@ func TestRedisHSetObjV2OlderSnapshotDoesNotOverwrite(t *testing.T) {
 	client := useSchemaVersionProbeRedis(t)
 	ctx := context.Background()
 
-	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "new", SchemaVersion: 3}, time.Minute, nil, true, true))
-	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "old", SchemaVersion: 1}, time.Minute, nil, true, true))
+	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "new", SchemaVersion: 3}, time.Minute, nil, true, true, ""))
+	require.NoError(t, RedisHSetObjV2("probe", &schemaVersionProbe{Id: 1, Name: "old", SchemaVersion: 1}, time.Minute, nil, true, true, ""))
 
 	name, err := client.HGet(ctx, "probe", "Name").Result()
 	require.NoError(t, err)
