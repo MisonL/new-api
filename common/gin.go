@@ -102,6 +102,16 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 
 	contentLength := c.Request.ContentLength
 
+	// 请求体读取必须有截止时间：http.Server 的 ReadHeaderTimeout 只管头部、
+	// IdleTimeout 只管请求之间，读完头部后不发送正文的认证连接会一直挂着，
+	// 而本路径按 Content-Length 预分配最多 8MiB。超时后读取失败，按普通
+	// 请求体错误返回；读完立即清除截止时间，避免影响同连接的下一个请求。
+	if bodyReadTimeout := time.Duration(GetEnvOrDefault("REQUEST_BODY_READ_TIMEOUT_SECONDS", 120)) * time.Second; bodyReadTimeout > 0 {
+		responseController := http.NewResponseController(c.Writer)
+		_ = responseController.SetReadDeadline(time.Now().Add(bodyReadTimeout))
+		defer func() { _ = responseController.SetReadDeadline(time.Time{}) }()
+	}
+
 	// 使用新的存储系统
 	storage, err := CreateBodyStorageFromReader(c.Request.Body, contentLength, maxBytes)
 	_ = c.Request.Body.Close()
