@@ -200,12 +200,16 @@ func Logout(c *gin.Context) {
 	// cookie 失效（30 天有效期内仍可鉴权）。登出同时递增会话世代，吊销该
 	// 用户已签发的全部会话（含其它设备——与改密同一机制的既定代价）。
 	// 吊销失败只记日志：登出的第一职责是清掉本地会话，不能因此失败。
-	if userId := c.GetInt("id"); userId > 0 {
+	//
+	// 身份只能从会话本身取：本路由不能挂 UserAuth（登出必须对未登录访客幂等
+	// 返回 200），所以 gin context 里从来没有 "id"。会话值只有在 cookie 通过
+	// SESSION_SECRET 验签后才可读，未验签通过的请求没有可信身份，不吊销任何人。
+	session := sessions.Default(c)
+	if userId, ok := session.Get("id").(int); ok && userId > 0 {
 		if err := model.BumpUserSessionEpoch(userId); err != nil {
 			common.SysLog("failed to revoke user sessions on logout: " + err.Error())
 		}
 	}
-	session := sessions.Default(c)
 	session.Clear()
 	err := session.Save()
 	if err != nil {

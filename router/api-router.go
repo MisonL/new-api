@@ -100,7 +100,10 @@ func SetApiRouter(router *gin.Engine) {
 			userRoute.POST("/passkey/login/begin", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.PasskeyLoginBegin)
 			userRoute.POST("/passkey/login/finish", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.PasskeyLoginFinish)
 			//userRoute.POST("/tokenlog", middleware.CriticalRateLimit(), controller.TokenLog)
-			userRoute.GET("/logout", controller.Logout)
+			// DisableCache 必须排在 Logout 之前：登出响应会下发清空的会话 cookie，
+			// 可缓存即可能被重放。不能挂 UserAuth——登出要对未登录访客幂等返回
+			// 200，身份由 Logout 自己从已验签的会话里取。
+			userRoute.GET("/logout", middleware.DisableCache(), controller.Logout)
 			userRoute.POST("/epay/notify", anonymousRequestBodyLimit, controller.EpayNotify)
 			userRoute.GET("/epay/notify", controller.EpayNotify)
 			userRoute.GET("/groups", middleware.TryUserAuth(), controller.GetUserGroups)
