@@ -470,7 +470,7 @@ func updateOptionMap(key string, value string) (err error) {
 		case "CheckSensitiveOnPromptEnabled":
 			setting.CheckSensitiveOnPromptEnabled = boolValue
 		case "ModelRequestRateLimitEnabled":
-			setting.ModelRequestRateLimitEnabled = boolValue
+			setting.SetModelRequestRateLimitEnabled(boolValue)
 		case "GlobalRateLimitAdminExemptEnabled":
 			operation_setting.SetRateLimitAdminExempt(boolValue)
 		case "StopOnSensitiveEnabled":
@@ -644,11 +644,14 @@ func updateOptionMap(key string, value string) (err error) {
 	case "PreConsumedQuota":
 		common.PreConsumedQuota, _ = strconv.Atoi(value)
 	case "ModelRequestRateLimitCount":
-		setting.ModelRequestRateLimitCount, _ = strconv.Atoi(value)
+		intValue, _ := strconv.Atoi(value)
+		setting.SetModelRequestRateLimitScalars(nil, &intValue, nil)
 	case "ModelRequestRateLimitDurationMinutes":
-		setting.ModelRequestRateLimitDurationMinutes, _ = strconv.Atoi(value)
+		intValue, _ := strconv.Atoi(value)
+		setting.SetModelRequestRateLimitScalars(&intValue, nil, nil)
 	case "ModelRequestRateLimitSuccessCount":
-		setting.ModelRequestRateLimitSuccessCount, _ = strconv.Atoi(value)
+		intValue, _ := strconv.Atoi(value)
+		setting.SetModelRequestRateLimitScalars(nil, nil, &intValue)
 	case "ModelRequestRateLimitGroup":
 		err = setting.UpdateModelRequestRateLimitGroupByJSONString(value)
 	case "RetryTimes":

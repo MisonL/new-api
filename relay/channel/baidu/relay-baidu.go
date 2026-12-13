@@ -254,6 +254,38 @@ func startBaiduTokenRefresh(apiKey string, refresh func()) {
 	}()
 }
 
+// baiduTokenColdInit 对「缓存未命中」的首次取 token 做单飞：N 个并发冷启动
+// 请求只向第三方发一次授权请求，其余等待同一结果。后台刷新去重由
+// baiduTokenRefreshing 负责，这条路径此前没有去重。
+var baiduTokenColdInit sync.Map // apiKey -> *baiduTokenColdEntry
+
+type baiduTokenColdEntry struct {
+	once  sync.Once
+	token string
+	err   error
+}
+
+// baiduColdFetch 供测试注入。
+var baiduColdFetch = getBaiduAccessTokenHelper
+
+func fetchBaiduAccessTokenCold(apiKey string) (string, error) {
+	value, _ := baiduTokenColdInit.LoadOrStore(apiKey, &baiduTokenColdEntry{})
+	entry := value.(*baiduTokenColdEntry)
+	entry.once.Do(func() {
+		accessToken, err := baiduColdFetch(apiKey)
+		switch {
+		case err != nil:
+			entry.err = err
+		case accessToken == nil:
+			entry.err = errors.New("getBaiduAccessToken return a nil token")
+		default:
+			entry.token = accessToken.AccessToken
+		}
+		baiduTokenColdInit.Delete(apiKey)
+	})
+	return entry.token, entry.err
+}
+
 func getBaiduAccessToken(apiKey string) (string, error) {
 	if val, ok := baiduTokenStore.Load(apiKey); ok {
 		var accessToken BaiduAccessToken
@@ -267,14 +299,7 @@ func getBaiduAccessToken(apiKey string) (string, error) {
 			return accessToken.AccessToken, nil
 		}
 	}
-	accessToken, err := getBaiduAccessTokenHelper(apiKey)
-	if err != nil {
-		return "", err
-	}
-	if accessToken == nil {
-		return "", errors.New("getBaiduAccessToken return a nil token")
-	}
-	return (*accessToken).AccessToken, nil
+	return fetchBaiduAccessTokenCold(apiKey)
 }
 
 func getBaiduAccessTokenHelper(apiKey string) (*BaiduAccessToken, error) {

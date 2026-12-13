@@ -1,8 +1,10 @@
 package service
 
 import (
+	"fmt"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -95,8 +97,11 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 	s.preConsumed = res.PreConsumed
 	s.AmountTotal = res.AmountTotal
 	s.AmountUsedAfter = res.AmountUsedAfter
-	// 获取订阅计划信息
-	if planInfo, err := model.GetSubscriptionPlanInfoByUserSubscriptionId(res.UserSubscriptionId); err == nil && planInfo != nil {
+	// 获取订阅计划信息。查询失败不能让预扣失败，但必须留痕：静默忽略会让
+	// 结算与消费日志里的计划归因永远为空。
+	if planInfo, planErr := model.GetSubscriptionPlanInfoByUserSubscriptionId(res.UserSubscriptionId); planErr != nil {
+		common.SysLog(fmt.Sprintf("load subscription plan info failed (userSubscriptionId=%d): %s", res.UserSubscriptionId, planErr.Error()))
+	} else if planInfo != nil {
 		s.PlanId = planInfo.PlanId
 		s.PlanTitle = planInfo.PlanTitle
 	}

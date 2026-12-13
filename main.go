@@ -290,6 +290,12 @@ func main() {
 	// Stop the periodic batch writer and wait for any in-flight database write
 	// before flushing the final in-memory deltas and closing the pool.
 	model.StopBatchUpdater()
+	// Shutdown 超时返回时仍可能有 handler 在收尾，它们随后注册的退款会越过
+	// 上一个等待窗口。周期写入器已停，再观察一小段把新注册的退款排空；
+	// 它们追加的额度增量由下面的最终落盘一起写库。
+	if !service.WaitPendingRefunds(5 * time.Second) {
+		common.SysError("pending refunds still running after batch updater stop; they may be lost")
+	}
 	// Quota charged during the last batch interval is still in memory at this
 	// point. Flushing after Shutdown drains the request path first, so no new
 	// deltas are produced while this write runs. A SIGKILL skips this entirely.

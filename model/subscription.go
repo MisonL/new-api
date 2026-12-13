@@ -182,7 +182,9 @@ func subscriptionPlanCacheVersion() int64 {
 		return 0
 	}
 	subscriptionPlanVersionCache.mu.Lock()
-	subscriptionPlanVersionCache.value = version
+	if version > subscriptionPlanVersionCache.value {
+		subscriptionPlanVersionCache.value = version
+	}
 	subscriptionPlanVersionCache.expires = now.Add(subscriptionPlanVersionCacheTTL)
 	subscriptionPlanVersionCache.mu.Unlock()
 	return version
@@ -196,10 +198,18 @@ func bumpSubscriptionPlanCacheVersion() {
 	version, err := common.RDB.Incr(context.Background(), subscriptionPlanCacheVersionRedisKey).Result()
 	if err != nil {
 		common.SysLog("failed to bump subscription plan cache version: " + err.Error())
+		// Redis 写失败时本实例仍必须失效：清掉两层缓存，宁可多一次回源，
+		// 也不继续供应计划管理页刚改掉的旧计划。
+		_ = getSubscriptionPlanInfoCache().Purge()
+		_ = getSubscriptionPlanCache().Purge()
 		return
 	}
+	// 版本只升不降：两个并发失效各自的 INCR 回执可能乱序到达，旧版本号
+	// 覆盖新值会让本实例回头读取已弃用的版本键。
 	subscriptionPlanVersionCache.mu.Lock()
-	subscriptionPlanVersionCache.value = version
+	if version > subscriptionPlanVersionCache.value {
+		subscriptionPlanVersionCache.value = version
+	}
 	subscriptionPlanVersionCache.expires = time.Now().Add(subscriptionPlanVersionCacheTTL)
 	subscriptionPlanVersionCache.mu.Unlock()
 }

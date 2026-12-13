@@ -117,7 +117,8 @@ func finishSuccessPermit(ctx context.Context, rdb *redis.Client, key string, res
 	if maxCount == 0 {
 		return
 	}
-	ttlSeconds := int64(setting.ModelRequestRateLimitDurationMinutes * 60)
+	_, durationMinutes, _, _ := setting.SnapshotModelRequestRateLimit()
+	ttlSeconds := int64(durationMinutes * 60)
 	if ttl := int64(common.RateLimitKeyExpirationDuration / time.Second); ttl > ttlSeconds {
 		ttlSeconds = ttl
 	}
@@ -152,7 +153,7 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 			return
 		}
 		if !allowed {
-			abortWithOpenAiMessage(c, http.StatusTooManyRequests, fmt.Sprintf("您已达到请求数限制：%d分钟内最多请求%d次", setting.ModelRequestRateLimitDurationMinutes, successMaxCount))
+			abortWithOpenAiMessage(c, http.StatusTooManyRequests, fmt.Sprintf("您已达到请求数限制：%d分钟内最多请求%d次", duration/60, successMaxCount))
 			return
 		}
 		// 从这里开始持有一个挂起占用；无论中间哪个检查失败、是否进入处理，
@@ -188,7 +189,7 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 			}
 
 			if !allowed {
-				abortWithOpenAiMessage(c, http.StatusTooManyRequests, fmt.Sprintf("您已达到总请求数限制：%d分钟内最多请求%d次，包括失败次数，请检查您的请求是否正确", setting.ModelRequestRateLimitDurationMinutes, totalMaxCount))
+				abortWithOpenAiMessage(c, http.StatusTooManyRequests, fmt.Sprintf("您已达到总请求数限制：%d分钟内最多请求%d次，包括失败次数，请检查您的请求是否正确", duration/60, totalMaxCount))
 			}
 		}
 
@@ -202,7 +203,8 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 
 // 内存限流处理器
 func memoryRateLimitHandler(subject string, duration int64, totalMaxCount, successMaxCount int) gin.HandlerFunc {
-	inMemoryRateLimiter.Init(time.Duration(setting.ModelRequestRateLimitDurationMinutes) * time.Minute)
+	_, durationMinutes, _, _ := setting.SnapshotModelRequestRateLimit()
+	inMemoryRateLimiter.Init(time.Duration(durationMinutes) * time.Minute)
 
 	return func(c *gin.Context) {
 		totalKey := ModelRequestRateLimitCountMark + subject
@@ -254,16 +256,15 @@ func memoryRateLimitHandler(subject string, duration int64, totalMaxCount, succe
 // ModelRequestRateLimit 模型请求限流中间件
 func ModelRequestRateLimit() func(c *gin.Context) {
 	return func(c *gin.Context) {
-		// 在每个请求时检查是否启用限流
-		if !setting.ModelRequestRateLimitEnabled {
+		// 在每个请求时检查是否启用限流；四个标量在锁内一次性快照，
+		// 避免与选项保存并发时的数据竞态。
+		enabled, durationMinutes, totalMaxCount, successMaxCount := setting.SnapshotModelRequestRateLimit()
+		if !enabled {
 			c.Next()
 			return
 		}
 
-		// 计算限流参数
-		duration := int64(setting.ModelRequestRateLimitDurationMinutes * 60)
-		totalMaxCount := setting.ModelRequestRateLimitCount
-		successMaxCount := setting.ModelRequestRateLimitSuccessCount
+		duration := int64(durationMinutes * 60)
 
 		// 获取分组
 		group := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)

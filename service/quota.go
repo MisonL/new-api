@@ -439,6 +439,11 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent string) {
+	// 错误路径上调用方可能没有 usage：与文本路径的 nil 语义保持一致，
+	// 按零用量结算（差额结算会把整笔预扣退回），而不是空指针崩溃。
+	if usage == nil {
+		usage = &dto.Usage{}
+	}
 	var tieredUsedVars map[string]bool
 	if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 		tieredUsedVars = billingexpr.UsedVars(snap.ExprString)

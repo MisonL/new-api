@@ -41,6 +41,36 @@ func UpdateModelRequestRateLimitGroupByJSONString(jsonStr string) error {
 	return nil
 }
 
+// SetModelRequestRateLimitEnabled 在写锁内更新启用开关：该值在请求路径上
+// 被高频读取，与选项保存并发时必须走同一把锁。
+func SetModelRequestRateLimitEnabled(enabled bool) {
+	ModelRequestRateLimitMutex.Lock()
+	ModelRequestRateLimitEnabled = enabled
+	ModelRequestRateLimitMutex.Unlock()
+}
+
+// SetModelRequestRateLimitScalars 在写锁内更新限流标量；传 nil 表示不改。
+func SetModelRequestRateLimitScalars(durationMinutes, totalCount, successCount *int) {
+	ModelRequestRateLimitMutex.Lock()
+	defer ModelRequestRateLimitMutex.Unlock()
+	if durationMinutes != nil {
+		ModelRequestRateLimitDurationMinutes = *durationMinutes
+	}
+	if totalCount != nil {
+		ModelRequestRateLimitCount = *totalCount
+	}
+	if successCount != nil {
+		ModelRequestRateLimitSuccessCount = *successCount
+	}
+}
+
+// SnapshotModelRequestRateLimit 在锁内一次性读取四个限流标量，供请求路径使用。
+func SnapshotModelRequestRateLimit() (enabled bool, durationMinutes, totalCount, successCount int) {
+	ModelRequestRateLimitMutex.RLock()
+	defer ModelRequestRateLimitMutex.RUnlock()
+	return ModelRequestRateLimitEnabled, ModelRequestRateLimitDurationMinutes, ModelRequestRateLimitCount, ModelRequestRateLimitSuccessCount
+}
+
 func GetGroupRateLimit(group string) (totalCount, successCount int, found bool) {
 	ModelRequestRateLimitMutex.RLock()
 	defer ModelRequestRateLimitMutex.RUnlock()
