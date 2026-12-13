@@ -41,6 +41,24 @@ func insertRefundRecordOnce(tx *gorm.DB, rec *QuotaRefundRecord) (bool, error) {
 	return storedToken == rec.AttemptToken, nil
 }
 
+// ClaimBillingComponentOnce 以 (scope, refId, component) 幂等登记一个「已处理」
+// 标记，返回本次是否首次登记。用于金额之外、但仍须恰好一次的副作用（例如
+// 任务结算的用量统计）：与资金/令牌增量共用同一张去重记录表，lost-ack 重试
+// 不会重复执行。标记与副作用不在同一事务，崩溃窗口内可能丢一次副作用——这与
+// 现状同级；但不再出现「资金幂等跳过导致统计永远缺失」的确定性路径。
+func ClaimBillingComponentOnce(scope, refId, component string) (bool, error) {
+	var won bool
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		ok, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, component+":claim", 0))
+		if err != nil {
+			return err
+		}
+		won = ok
+		return nil
+	})
+	return won, err
+}
+
 func newRefundRecord(scope, refId, component string, quota int) *QuotaRefundRecord {
 	return &QuotaRefundRecord{
 		Scope:        scope,
@@ -242,6 +260,9 @@ func ReserveLegNet(scope, refId, leg string) (int64, error) {
 // 并对用户额度施加差额。previous 是推进前的净额，调用方在后续步骤失败时
 // 用它回滚。target < previous 表示退还。
 func ApplyReserveWalletToTarget(scope, refId string, userId int, target int64) (previous int64, gap int64, err error) {
+	// 批量更新器尚未落库的增量必须计入可用额度：quota 列可能还没反映最近的
+	// 扣减（待落库增量为负时），只看 DB 会让预留守卫放行一个实际会透支的预留。
+	pendingQuota := int64(pendingUserQuotaDelta(userId))
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		current, err := readReserveStateForUpdate(tx, scope, refId, ReserveLegWallet)
 		if err != nil {
@@ -253,7 +274,11 @@ func ApplyReserveWalletToTarget(scope, refId string, userId int, target int64) (
 			return nil
 		}
 		if gap > 0 {
-			result := tx.Model(&User{}).Where("id = ? AND quota >= ?", userId, gap).
+			requiredQuota := gap - pendingQuota
+			if requiredQuota < 0 {
+				requiredQuota = 0
+			}
+			result := tx.Model(&User{}).Where("id = ? AND quota >= ?", userId, requiredQuota).
 				Update("quota", gorm.Expr("quota - ?", gap))
 			if result.Error != nil {
 				return result.Error

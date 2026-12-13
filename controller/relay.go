@@ -4414,7 +4414,18 @@ func RelayTask(c *gin.Context) {
 				// leave an explicit operator-visible error in the log.
 				var settleErr error
 				if settleErr = service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
-					common.SysError("settle task billing error after durable insert: " + settleErr.Error())
+					// SysError 只进 stderr，重启即丢。结算失败时实际收取额度
+					// （预扣）与任务额度可能不一致，必须留可检索的对账线索：
+					// 后续任务失败退款按任务额度退还，资金层只收到预扣部分时
+					// 会多退差额。
+					preConsumed := 0
+					if relayInfo.Billing != nil {
+						preConsumed = relayInfo.Billing.GetPreConsumedQuota()
+					}
+					message := fmt.Sprintf("settle task billing error after durable insert: %s (userId=%d, channelId=%d, tokenId=%d, requestId=%s, taskQuota=%d, preConsumedQuota=%d)",
+						settleErr.Error(), relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, relayInfo.RequestId, result.Quota, preConsumed)
+					common.SysError(message)
+					model.RecordLog(relayInfo.UserId, model.LogTypeError, message)
 				}
 				service.LogTaskConsumption(c, relayInfo, settleErr)
 				if result.Response != nil {

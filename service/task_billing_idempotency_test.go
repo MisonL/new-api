@@ -156,3 +156,47 @@ func TestRefundTaskQuotaTokenFailureRetriesOnlyTokenLayer(t *testing.T) {
 	require.Equal(t, preConsumed, token.RemainQuota)
 	require.Zero(t, token.UsedQuota)
 }
+
+// 统计的「恰好一次」不能挂在资金层的 applied 上：令牌层失败会让调用方回退
+// 重试，而重试时资金层按幂等记录跳过（fundingApplied=false），旧实现据此
+// 跳过 used_quota 调整，统计永远停在预扣值。修复后统计用独立 once 标记，
+// 重试必须恰好补记一次。
+func TestRecalculateTaskQuotaRecordsStatsOnceAfterTokenLegRetry(t *testing.T) {
+	truncate(t)
+	model.KeyColumn()
+
+	const userId, tokenId, channelId = 83, 83, 83
+	const preConsumed = 100
+	const actualQuota = 60
+	seedUser(t, userId, 1000)
+	seedToken(t, tokenId, userId, "task-stats-retry-key", 1100)
+	// 提交阶段已按预扣额度记过统计。
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userId).
+		Update("used_quota", preConsumed).Error)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenId).
+		Update("used_quota", preConsumed).Error)
+	seedChannel(t, channelId)
+
+	task := makeTask(userId, channelId, preConsumed, tokenId, BillingSourceWallet, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+
+	// 第一次结算：令牌行缺失 → 令牌层失败；资金层已应用。
+	require.NoError(t, model.DB.Unscoped().Delete(&model.Token{}, tokenId).Error)
+	require.Error(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe settle"))
+
+	// 恢复令牌行后重试：资金层按幂等记录跳过，令牌层与统计必须补做。
+	seedToken(t, tokenId, userId, "task-stats-retry-key", 1100)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenId).
+		Update("used_quota", preConsumed).Error)
+	require.NoError(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe settle"))
+
+	var user model.User
+	require.NoError(t, model.DB.First(&user, userId).Error)
+	require.Equal(t, 1040, user.Quota, "差额退还只应用一次")
+	require.Equal(t, actualQuota, user.UsedQuota, "used_quota 必须补记差额（100 → 60），不能停在预扣值")
+
+	// 再重试一次：不允许统计二次回退。
+	require.NoError(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe settle"))
+	require.NoError(t, model.DB.First(&user, userId).Error)
+	require.Equal(t, actualQuota, user.UsedQuota)
+}

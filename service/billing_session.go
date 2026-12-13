@@ -302,8 +302,21 @@ func (s *BillingSession) Refund(c *gin.Context) {
 				}
 			}
 		} else if s.extraReserved > 0 {
-			// 账本读失败时退回会话字段，宁可多退一次也不静默不退。
-			recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "reserve_ledger_unreadable", s.extraReserved, s.relayInfo.TokenId, fundingNetErr)
+			// 账本净额读取失败不能只留一条记录：会话字段是此时唯一可用的下限。
+			// 再尝试一次幂等的账本归零（applier 在事务内重读净额，成功即到账，
+			// 差额为 0 时天然无操作）；只有这次也失败才落对账记录。
+			var refundErr error
+			switch funding.Source() {
+			case BillingSourceSubscription:
+				if subscriptionId > 0 {
+					_, _, refundErr = model.ApplyReserveSubscriptionToTarget(billingReserveScope, attemptKey, attemptKey, subscriptionId, 0)
+				}
+			case BillingSourceWallet:
+				_, _, refundErr = model.ApplyReserveWalletToTarget(billingReserveScope, attemptKey, userId, 0)
+			}
+			if refundErr != nil {
+				recordRefundFailure(s.relayInfo.UserId, s.relayInfo.RequestId, "reserve_ledger_unreadable", s.extraReserved, s.relayInfo.TokenId, refundErr)
+			}
 		}
 		// 3) 退还令牌：初始预扣走非幂等退还（失败留对账记录），补充预扣
 		// 按账本归零（幂等）。

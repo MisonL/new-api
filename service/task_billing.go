@@ -266,14 +266,19 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) error
 	// 令牌层（无论成败）时，首次调用已经写过这笔退款（带或不带失败标记）；
 	// 旧条件多带了 !tokenApplied 一项，重试把令牌补成功时反而又落一行同额
 	// 退款，退款统计与对账金额翻倍。
-	if walletApplied {
-		// 提交时按预扣额度记过 used_quota/渠道统计；整笔退款必须对称回退，
-		// 否则失败任务的用量永远停留在预扣值（统计高估）。与资金层同一
-		// applied 门禁：lost-ack 重试不重复回退。
+	// 提交时按预扣额度记过 used_quota/渠道统计；整笔退款必须对称回退，
+	// 否则失败任务的用量永远停留在预扣值（统计高估）。回退用独立 once 标记：
+	// 资金层 lost-ack 重试时 walletApplied=false，旧门禁会跳过统计回退。
+	if statsClaimed, statsClaimErr := model.ClaimBillingComponentOnce(taskBillingScope, taskRefId(task), "refund"); statsClaimErr != nil {
+		logger.LogError(ctx, fmt.Sprintf("error claiming task usage stats rollback: %s (userId %d, channelId %d, quota %d)",
+			statsClaimErr.Error(), task.UserId, task.ChannelId, -quota))
+	} else if statsClaimed {
 		if statsErr := rollbackTaskUsageStats(task.UserId, task.ChannelId, quota); statsErr != nil {
 			logger.LogError(ctx, fmt.Sprintf("error rolling back task usage stats: %s (userId %d, channelId %d, quota %d)",
 				statsErr.Error(), task.UserId, task.ChannelId, -quota))
 		}
+	}
+	if walletApplied {
 		other := taskBillingOther(task)
 		other["task_id"] = task.TaskID
 		other["reason"] = reason
@@ -402,12 +407,20 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		}
 	}
 
+	// 统计的「恰好一次」用独立标记，不再挂在 fundingApplied 上：令牌层失败
+	// 回退重试时资金层按幂等记录跳过（fundingApplied=false），旧条件会让
+	// 统计永远补不上，used_quota 停在预扣值。
 	var usageStatsErr error
-	if quotaDelta > 0 && fundingApplied {
-		usageStatsErr = RecordUsageStats(task.UserId, task.ChannelId, quotaDelta)
-	} else if quotaDelta < 0 && fundingApplied {
-		// 差额下调（含退款方向）只回退 used_quota，不累加请求计数。
-		usageStatsErr = rollbackTaskUsageStats(task.UserId, task.ChannelId, -quotaDelta)
+	statsClaimed, statsClaimErr := model.ClaimBillingComponentOnce(taskBillingScope, taskRefId(task), settleComponent)
+	if statsClaimErr != nil {
+		usageStatsErr = statsClaimErr
+	} else if statsClaimed {
+		if quotaDelta > 0 {
+			usageStatsErr = RecordUsageStats(task.UserId, task.ChannelId, quotaDelta)
+		} else {
+			// 差额下调（含退款方向）只回退 used_quota，不累加请求计数。
+			usageStatsErr = rollbackTaskUsageStats(task.UserId, task.ChannelId, -quotaDelta)
+		}
 	}
 	other := taskBillingOther(task)
 	other["task_id"] = task.TaskID
