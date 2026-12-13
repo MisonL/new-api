@@ -365,11 +365,18 @@ func CountTokenInput(input any, model string) int {
 	case string:
 		return CountTextToken(v, model)
 	case []string:
-		text := ""
+		// text += s 对每段都复制已拼接的全部内容，长工具参数（数千段文本）
+		// 实测 0.4MB 输入产生 353MB 分配；Builder 一次预留总长，语义不变。
+		var text strings.Builder
+		total := 0
 		for _, s := range v {
-			text += s
+			total += len(s)
 		}
-		return CountTextToken(text, model)
+		text.Grow(total)
+		for _, s := range v {
+			text.WriteString(s)
+		}
+		return CountTextToken(text.String(), model)
 	case []interface{}:
 		text := ""
 		for _, item := range v {
