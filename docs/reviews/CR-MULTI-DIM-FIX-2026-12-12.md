@@ -273,3 +273,29 @@
   连字符的原始 key（TokenAuth 会去前缀并按 `-` 切段取第一段查库）；本轮
   曾因格式不符得到 record not found，改用整行复制既有令牌的格式后冒烟
   200 才重跑。
+
+## 13. 第七轮推进（2026-12-13）：微优化候选的受控否决与一项确定的 O(n²) 修复
+
+- 方法：不再按 profile 份额猜优化对象；每个候选先写可复现微基准/差分测试，
+  确认能变红、量出收益，再决定动不动。所有被否决的候选都没有进入代码。
+- 否决 1（SWAR 跳值）：readJSONString 的全部调用只占 stream CPU 2.61%
+  （0.72s/23.78s），其中 95.83% 来自 skipValue。为 ≤3% 的 CPU 上限引入
+  字级扫描的差分风险不成比例，不做。
+- 否决 2（单键形状 map）：`mergeResponsesShapeCountMap(&m, map[string]int{k:1})`
+  每 item 构造临时 map；改成专用 increment 函数后 1.4MB Codex 体的
+  4767 allocs 只降到 4765，收益在噪声内，实验已完整还原。
+- 否决 3（用户设置反序列化）：UserBase.WriteContext 每请求解析 Setting JSON，
+  实测 2µs/864B/7 allocs；660 请求窗口合计 1.3ms，不值得增加缓存层与失效
+  复杂度，不做。
+- 否决 4（解码引擎再评估）：中文 v2 4.95ms vs v1 9.27ms（第五/六轮测量），
+  已锁定，无新证据不重开。
+- 采纳（6b28f3801）：`service.CountTokenInput` 的 `[]string` 分支用
+  `text += s` 循环拼接——2000 段中文（0.4MB）产生 353MB 分配 / 161ms，
+  典型 O(n²)。改为 strings.Builder 一次预留总长后 37ms / 10.4MB
+  （3.7× 加速、分配字节 −97%），拼接字节完全一致。等价性测试对照逐段 +=
+  的旧实现；故障注入（跳过任一段写入）确认测试会变红。
+- 沿用既有基准基准口径（GOMAXPROCS=1、多轮，关注最小值），不使用本机
+  多线程的波动数字；主回归测试集（controller/model/relay/common/relay/helper/
+  service）全绿。
+- 临时 heap 剖面采集因上游极慢、warmup 窗口被拖长，未完成；本轮结论不依赖
+  它，所有采纳/否决项都有独立微基准证据。
