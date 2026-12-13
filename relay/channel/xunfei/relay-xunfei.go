@@ -195,7 +195,22 @@ func xunfeiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, textReques
 				}
 				return false
 			}
-			helper.RecordStreamEnd(c, info, res.endedNormally)
+			if !res.endedNormally {
+				// 同上：读错误/空闲超时且未见终止帧。内容已下发时用 SSE
+				// 错误帧告知客户端，且不能用 [DONE] 伪装成正常完成。
+				apiErr = types.NewOpenAIError(
+					fmt.Errorf("xunfei upstream stream ended before terminal frame"),
+					types.ErrorCodeUpstreamTransportInterrupted,
+					http.StatusBadGateway,
+					types.ErrOptionWithSkipRetry(),
+				)
+				helper.RecordStreamEnd(c, info, false)
+				if sawData {
+					_ = helper.OpenAIChatErrorEvent(c, apiErr.ToOpenAIError())
+				}
+				return false
+			}
+			helper.RecordStreamEnd(c, info, true)
 			c.Render(-1, &common.CustomEvent{Data: "data: [DONE]"})
 			return false
 		case <-relaycommon.GinRequestContext(c).Done():
@@ -239,6 +254,16 @@ func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId s
 			// 这条路径会返回 200 空回复，调用方无从得知失败。
 			if res.upstreamCode != 0 {
 				return nil, xunfeiUpstreamError(res.upstreamCode, res.upstreamMessage)
+			}
+			if !res.endedNormally {
+				// 读错误、空闲超时或连接中断，且未见 payload.status==2 的
+				// 终止帧：截断流不能按成功返回 200 半截正文。
+				return nil, types.NewOpenAIError(
+					fmt.Errorf("xunfei upstream stream ended before terminal frame"),
+					types.ErrorCodeUpstreamTransportInterrupted,
+					http.StatusBadGateway,
+					types.ErrOptionWithSkipRetry(),
+				)
 			}
 			stop = true
 		case <-relaycommon.GinRequestContext(c).Done():

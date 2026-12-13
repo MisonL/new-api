@@ -184,7 +184,11 @@ func RepairOpenAIToolHistory(body []byte) ([]byte, ToolHistoryRepairStats, bool,
 		}
 
 		toolCallsField := message.Get("tool_calls")
-		if toolCallsField.Exists() && role.String() != "assistant" {
+		// JSON null 也算 Exists：{"tool_calls":null} 在非 assistant 消息上是
+		// 无害的空值，parseRepairToolCalls 同样把 null 当「没有调用」。
+		// 只有真正携带调用（非 null）时才要求 assistant 角色，否则一个
+		// 无意义的 null 会把整个请求打成 400。
+		if toolCallsField.Exists() && toolCallsField.Type != gjson.Null && role.String() != "assistant" {
 			return body, stats, false, fmt.Errorf("messages[%d] carries tool_calls but role is %q", i, role.String())
 		}
 

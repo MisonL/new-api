@@ -114,6 +114,10 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		}
 		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
+			// 与兄弟路径同一门禁：上游已回报 usage 后失败（流中断、转换
+			// 错误等），先按已观测 usage 结算，否则错误 defer 会把整笔
+			// 预扣退还，已交付的内容变成免费。
+			settleUsageAfterResponseError(c, info, usage)
 			return newApiErr
 		}
 

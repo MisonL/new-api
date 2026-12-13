@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/types"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -34,7 +35,7 @@ type closeNotifyRecorder struct {
 
 func (r *closeNotifyRecorder) CloseNotify() <-chan bool { return r.closeChan }
 
-func runXunfeiStreamWithFrames(t *testing.T, frames []wsFrame) *relaycommon.RelayInfo {
+func runXunfeiStreamWithFrames(t *testing.T, frames []wsFrame) (*relaycommon.RelayInfo, *types.NewAPIError) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -74,9 +75,9 @@ func runXunfeiStreamWithFrames(t *testing.T, frames []wsFrame) *relaycommon.Rela
 	}
 
 	request := dto.GeneralOpenAIRequest{Model: "spark-lite"}
-	_, apiErr := xunfeiStreamHandler(c, info, request, "app-id", "api-secret", authURL)
-	require.Nil(t, apiErr, "健康的讯飞流不得返回错误")
-	return info
+	usage, apiErr := xunfeiStreamHandler(c, info, request, "app-id", "api-secret", authURL)
+	_ = usage
+	return info, apiErr
 }
 
 func xunfeiTextFrame(content string) wsFrame {
@@ -90,7 +91,8 @@ func xunfeiTerminalFrame() wsFrame {
 // TestXunfeiStreamWithTerminalStatusEndsNormally 是回归：以 status=2 终止帧收尾的
 // 流必须被判定为正常结束。
 func TestXunfeiStreamWithTerminalStatusEndsNormally(t *testing.T) {
-	info := runXunfeiStreamWithFrames(t, []wsFrame{xunfeiTextFrame("hi"), xunfeiTerminalFrame()})
+	info, apiErr := runXunfeiStreamWithFrames(t, []wsFrame{xunfeiTextFrame("hi"), xunfeiTerminalFrame()})
+	require.Nil(t, apiErr, "健康的讯飞流不得返回错误")
 
 	require.True(t, info.StreamStatus.IsNormalEnd(),
 		"终止帧收尾的讯飞流必须记为正常结束，实际 EndReason=%q end_error=%v",
@@ -102,10 +104,14 @@ func TestXunfeiStreamWithTerminalStatusEndsNormally(t *testing.T) {
 // TestXunfeiStreamWithoutTerminalStatusStaysInterrupted 是反向对照：连接在没有
 // 终止帧的情况下断开（上游截断）必须仍被判定为中断，修复不得把任何收尾都当正常结束。
 func TestXunfeiStreamWithoutTerminalStatusStaysInterrupted(t *testing.T) {
-	info := runXunfeiStreamWithFrames(t, []wsFrame{xunfeiTextFrame("hi"), {Done: true}})
+	info, apiErr := runXunfeiStreamWithFrames(t, []wsFrame{xunfeiTextFrame("hi"), {Done: true}})
 
 	require.False(t, info.StreamStatus.IsNormalEnd(),
 		"缺少终止帧的讯飞流必须仍记为中断，实际 EndReason=%q",
 		info.StreamStatus.EndReason)
 	require.Equal(t, relaycommon.StreamEndReasonUpstreamInterrupted, info.StreamStatus.EndReason)
+	// 契约变更：截断流此前补发 [DONE] 并按成功返回，现在返回不可重试 502。
+	require.NotNil(t, apiErr, "缺少终止帧的讯飞流必须报错")
+	require.Equal(t, types.ErrorCodeUpstreamTransportInterrupted, apiErr.GetErrorCode())
+	require.True(t, types.IsSkipRetryError(apiErr))
 }

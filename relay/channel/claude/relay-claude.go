@@ -1548,7 +1548,10 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 	})
 	if err != nil {
-		return nil, err
+		// 已观测的 usage 必须随错误上抛：外层按它结算，nil 会让整笔预扣
+		// 全额退还，上游已消耗的 tokens 由平台承担。OpenAI/Gemini 路径
+		// 同样用 ObservedUsageOrNil。
+		return relaycommon.ObservedUsageOrNil(claudeInfo.Usage), err
 	}
 
 	// 上游在首个内容帧之前断流（GOAWAY / unexpected EOF）时，此前只会
