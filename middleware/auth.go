@@ -359,8 +359,11 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			key = strings.TrimSpace(key[7:])
 		}
 		key = strings.TrimPrefix(key, "sk-")
-		parts := strings.Split(key, "-")
-		key = parts[0]
+		// 只取第一个 "-" 之前的部分。Split 会把整个头拆成切片：Authorization
+		// 头上限可达 1MB，超大头部为取首段白白放大分配。
+		if idx := strings.IndexByte(key, '-'); idx >= 0 {
+			key = key[:idx]
+		}
 
 		token, err := model.GetTokenByKey(key, false)
 		if err != nil {
@@ -482,12 +485,14 @@ func TokenAuth() func(c *gin.Context) {
 				key = strings.TrimSpace(key[7:])
 			}
 			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
+			if idx := strings.IndexByte(key, '-'); idx >= 0 {
+				key = key[:idx]
+			}
 		} else {
 			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
+			if idx := strings.IndexByte(key, '-'); idx >= 0 {
+				key = key[:idx]
+			}
 		}
 		token, err := model.ValidateUserToken(key)
 		if token != nil {
