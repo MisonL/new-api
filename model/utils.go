@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -246,8 +247,8 @@ var errBatchUpdateAlreadyApplied = errors.New("batch update cycle already applie
 // 保存：重新入队会丢掉批号，重试就无法分辨「已提交但回执丢失」与「未提交」。
 // 仅由 batchUpdateRunMu 的持有者修改；读取计数走 pendingCycleMu。
 var (
-	pendingCycleMu     sync.Mutex
-	pendingBatchRetry  *batchUpdateCycle
+	pendingCycleMu    sync.Mutex
+	pendingBatchRetry *batchUpdateCycle
 )
 
 func pendingUserBatchDeltaTx(tx *gorm.DB, id int, delta userBatchDelta) error {
@@ -413,6 +414,10 @@ func batchUpdateOnce() {
 		return
 	}
 
+	// 冲刷去重记录一小时后不再需要（重试窗口远小于此），随周期顺带清理。
+	_ = DB.Where("scope = ? AND created_at < ?", batchFlushScope, common.GetTimestamp()-3600).
+		Delete(&QuotaRefundRecord{}).Error
+
 	cycle := &batchUpdateCycle{
 		batchId:    common.GetUUID(),
 		stores:     stores,
@@ -527,14 +532,102 @@ func takeUserQuotaDelta(userId int) int {
 	return delta
 }
 
-// flushUserQuotaDelta 把该用户待落盘的额度增量先写库。写失败时把增量放回
-// 队列并返回错误：调用方（守卫扣减）必须失败而不是按陈旧 DB 值继续判定。
-func flushUserQuotaDelta(userId int) error {
-	delta := takeUserQuotaDelta(userId)
+// batchFlushScope 是定向冲刷幂等记录的 scope：一次性增量与去重记录同事务
+// 提交，lost-ack 后带同一尝试令牌重试只应用一次。
+const batchFlushScope = "batch-flush"
+
+var (
+	batchFlushTokenMu sync.Mutex
+	batchFlushTokens  = map[int]map[int]string{} // type -> id -> 上次失败尝试的令牌
+)
+
+func batchFlushToken(type_ int, id int) string {
+	batchFlushTokenMu.Lock()
+	defer batchFlushTokenMu.Unlock()
+	return batchFlushTokens[type_][id]
+}
+
+func setBatchFlushToken(type_ int, id int, token string) {
+	batchFlushTokenMu.Lock()
+	defer batchFlushTokenMu.Unlock()
+	if batchFlushTokens[type_] == nil {
+		batchFlushTokens[type_] = map[int]string{}
+	}
+	batchFlushTokens[type_][id] = token
+}
+
+func clearBatchFlushToken(type_ int, id int) {
+	batchFlushTokenMu.Lock()
+	defer batchFlushTokenMu.Unlock()
+	if batchFlushTokens[type_] != nil {
+		delete(batchFlushTokens[type_], id)
+	}
+}
+
+// applyBatchFlushDeltaOnce 以 (type, id, token) 为幂等键把一笔冲刷增量写入
+// DB，增量与去重记录在同一事务提交。普通重试与 lost-ack 重试走同一路径：
+// 记录已存在说明上次已提交，直接视为成功，不会把同一笔增量扣两次。
+func applyBatchFlushDeltaOnce(type_ int, id int, delta int, token string) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		won, err := insertRefundRecordOnce(tx, newRefundRecord(batchFlushScope, strconv.Itoa(id), "flush:"+token, delta))
+		if err != nil {
+			return err
+		}
+		if !won {
+			return nil
+		}
+		switch type_ {
+		case BatchUpdateTypeUserQuota:
+			result := tx.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", delta))
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 && !quotaTargetExistsTx(tx, &User{}, id) {
+				return fmt.Errorf("%w: user %d", ErrQuotaTargetMissing, id)
+			}
+		case BatchUpdateTypeTokenQuota:
+			result := tx.Model(&Token{}).Where("id = ?", id).Updates(map[string]interface{}{
+				"remain_quota":  gorm.Expr("remain_quota + ?", delta),
+				"used_quota":    gorm.Expr("used_quota - ?", delta),
+				"accessed_time": common.GetTimestamp(),
+			})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 && !quotaTargetExistsTx(tx, &Token{}, id) {
+				return fmt.Errorf("%w: token %d", ErrQuotaTargetMissing, id)
+			}
+		}
+		return nil
+	})
+}
+
+// flushBatchDeltaOnce 带尝试令牌地冲刷一笔增量：首个尝试生成令牌；失败时
+// 先保存令牌再返回，下一次冲刷（可能来自另一个并发请求）用同一令牌重试，
+// 已提交的 lost-ack 写入因去重记录存在而只补做标记、不重复扣减。
+func flushBatchDeltaOnce(type_ int, id int, delta int) error {
 	if delta == 0 {
+		clearBatchFlushToken(type_, id)
 		return nil
 	}
-	if err := increaseUserQuota(userId, delta); err != nil {
+	token := batchFlushToken(type_, id)
+	if token == "" {
+		token = common.GetUUID()
+	}
+	if err := applyBatchFlushDeltaOnce(type_, id, delta, token); err != nil {
+		setBatchFlushToken(type_, id, token)
+		return err
+	}
+	clearBatchFlushToken(type_, id)
+	return nil
+}
+
+// flushUserQuotaDelta 把该用户待落盘的额度增量先写库。写失败时把增量放回
+// 队列并返回错误：调用方（守卫扣减）必须失败而不是按陈旧 DB 值继续判定。
+// 重试与首次写入同样幂等（见 flushBatchDeltaOnce）。
+func flushUserQuotaDelta(userId int) error {
+	delta := takeUserQuotaDelta(userId)
+	if err := flushBatchDeltaOnce(BatchUpdateTypeUserQuota, userId, delta); err != nil {
 		requeueBatchDelta(BatchUpdateTypeUserQuota, userId, delta)
 		return err
 	}
@@ -552,10 +645,7 @@ func takeTokenQuotaDelta(tokenId int) int {
 
 func flushTokenQuotaDelta(tokenId int) error {
 	delta := takeTokenQuotaDelta(tokenId)
-	if delta == 0 {
-		return nil
-	}
-	if err := increaseTokenQuota(tokenId, delta); err != nil {
+	if err := flushBatchDeltaOnce(BatchUpdateTypeTokenQuota, tokenId, delta); err != nil {
 		requeueBatchDelta(BatchUpdateTypeTokenQuota, tokenId, delta)
 		return err
 	}

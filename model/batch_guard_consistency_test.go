@@ -17,7 +17,7 @@ import (
 // 读库回源叠加在队增量给出逻辑余额。回归点：两处都曾忽视内存队列。
 func setupBatchGuardTest(t *testing.T) {
 	t.Helper()
-	db := openTestDB(t, &User{}, &Token{})
+	db := openTestDB(t, &User{}, &Token{}, &QuotaRefundRecord{})
 
 	previousDB, previousLogDB := DB, LOG_DB
 	previousBatchEnabled := common.BatchUpdateEnabled
