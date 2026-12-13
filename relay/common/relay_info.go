@@ -1399,6 +1399,7 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 		edited, err := sjson.DeleteBytes(out, "stream_options.include_obfuscation")
 		if err != nil {
 			common.SysLog("RemoveDisabledFields delete stream_options.include_obfuscation error :" + err.Error())
+			failed = true
 		} else {
 			out = edited
 			changed = true
@@ -1409,9 +1410,12 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 			}
 		}
 	}
-	if failed || !changed {
-		// 删除失败（畸形输入等）：回退原 body，与旧实现「整体解析失败即原样
-		// 返回」的净效果一致。
+	if failed {
+		// 受限字段删除失败（病态输入）时继续转发会把本应过滤的字段原样透传
+		// 给上游（可能造成额外计费或隐私外泄），宁可显式失败让调用方拒掉。
+		return nil, fmt.Errorf("remove disabled fields: failed to delete restricted field from request body")
+	}
+	if !changed {
 		return jsonData, nil
 	}
 	return out, nil
