@@ -251,16 +251,28 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) error
 	if quota == 0 {
 		return nil
 	}
+	// 提交结算失败时资金/令牌两条腿实际收取的额度可能小于任务额度（资金只
+	// 收了预扣；令牌腿也可能没调整成功）。提交侧把实际收取额记在计费上下文
+	// 里，退款按实际收取额退，避免多退。
+	fundingQuota, tokenQuota := quota, quota
+	if billingContext := task.PrivateData.BillingContext; billingContext != nil {
+		if billingContext.FundingCollectedQuota != nil {
+			fundingQuota = *billingContext.FundingCollectedQuota
+		}
+		if billingContext.TokenCollectedQuota != nil {
+			tokenQuota = *billingContext.TokenCollectedQuota
+		}
+	}
 
 	// 1. 退还资金来源（钱包或订阅）
-	walletApplied, err := taskAdjustFundingApplied(task, -quota, false, "refund")
+	walletApplied, err := taskAdjustFundingApplied(task, -fundingQuota, false, "refund")
 	if err != nil {
 		logger.LogWarn(ctx, fmt.Sprintf("退还资金来源失败 task %s: %s", task.TaskID, err.Error()))
 		return err
 	}
 
 	// 2. 退还令牌额度
-	_, tokenQuotaErr := taskAdjustTokenQuota(ctx, task, -quota, "refund")
+	_, tokenQuotaErr := taskAdjustTokenQuota(ctx, task, -tokenQuota, "refund")
 
 	// 3. 记录日志：只在资金来源层本次真正到账时记一笔。lost-ack 重试补做
 	// 令牌层（无论成败）时，首次调用已经写过这笔退款（带或不带失败标记）；

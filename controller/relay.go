@@ -4422,6 +4422,21 @@ func RelayTask(c *gin.Context) {
 					if relayInfo.Billing != nil {
 						preConsumed = relayInfo.Billing.GetPreConsumedQuota()
 					}
+					// 把两条腿实际收取的额度记入任务计费上下文：后续任务失败
+					// 退款按它退，避免资金层只收过预扣、退款却按任务额度多退。
+					if relayInfo.Billing != nil && !relayInfo.Billing.IsSettled() &&
+						task.PrivateData.BillingContext != nil {
+						collectedFunding := preConsumed
+						collectedToken := preConsumed
+						if settledTokenQuota, ok := relayInfo.Billing.SettledTokenQuota(); ok {
+							collectedToken = settledTokenQuota
+						}
+						task.PrivateData.BillingContext.FundingCollectedQuota = &collectedFunding
+						task.PrivateData.BillingContext.TokenCollectedQuota = &collectedToken
+						if persistErr := model.UpdateTaskPrivateData(task); persistErr != nil {
+							common.SysError(fmt.Sprintf("persist task collected quota failed task=%s: %s", task.TaskID, persistErr.Error()))
+						}
+					}
 					message := fmt.Sprintf("settle task billing error after durable insert: %s (userId=%d, channelId=%d, tokenId=%d, requestId=%s, taskQuota=%d, preConsumedQuota=%d)",
 						settleErr.Error(), relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, relayInfo.RequestId, result.Quota, preConsumed)
 					common.SysError(message)

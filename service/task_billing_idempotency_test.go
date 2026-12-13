@@ -200,3 +200,42 @@ func TestRecalculateTaskQuotaRecordsStatsOnceAfterTokenLegRetry(t *testing.T) {
 	require.NoError(t, model.DB.First(&user, userId).Error)
 	require.Equal(t, actualQuota, user.UsedQuota)
 }
+
+// 提交结算失败时资金层只收了预扣额度：退款必须按实际收取额退，而不是按
+// 任务额度。此前按任务额度退，资金层会多退「任务额度 - 预扣」。
+func TestRefundTaskQuotaUsesCollectedAmountsAfterSettleFailure(t *testing.T) {
+	truncate(t)
+	model.KeyColumn()
+
+	const userId, tokenId, channelId = 84, 84, 84
+	const taskQuota = 800
+	const fundingCollected = 300
+	const tokenCollected = 650
+	seedUser(t, userId, 0)
+	seedToken(t, tokenId, userId, "task-collected-refund-key", 0)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userId).
+		Update("used_quota", taskQuota).Error)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenId).
+		Update("used_quota", taskQuota).Error)
+	seedChannel(t, channelId)
+
+	task := makeTask(userId, channelId, taskQuota, tokenId, BillingSourceWallet, 0)
+	funding := fundingCollected
+	token := tokenCollected
+	task.PrivateData.BillingContext = &model.TaskBillingContext{
+		FundingCollectedQuota: &funding,
+		TokenCollectedQuota:   &token,
+	}
+	require.NoError(t, model.DB.Create(task).Error)
+
+	require.NoError(t, RefundTaskQuota(context.Background(), task, "probe settle failure refund"))
+	require.NoError(t, RefundTaskQuota(context.Background(), task, "probe settle failure refund"))
+
+	var user model.User
+	require.NoError(t, model.DB.First(&user, userId).Error)
+	require.Equal(t, fundingCollected, user.Quota, "资金腿只收过预扣 300，不得按任务额度 800 退")
+
+	var tokenRow model.Token
+	require.NoError(t, model.DB.First(&tokenRow, tokenId).Error)
+	require.Equal(t, tokenCollected, tokenRow.RemainQuota, "令牌腿按实际收取 650 退")
+}

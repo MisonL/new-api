@@ -364,6 +364,14 @@ func (s *BillingSession) NeedsRefund() bool {
 	return false
 }
 
+// SettledTokenQuota 返回令牌腿已结算到的额度基线，以及令牌腿是否已经调整。
+// 资金腿失败而令牌腿已调整时，提交侧据此记录令牌轴实际收取额，退款按它退。
+func (s *BillingSession) SettledTokenQuota() (int, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tokenLegSettledAt, s.tokenLegSettled
+}
+
 // IsSettled 返回会话是否已按实际用量结算（含 delta 为 0 的直接结算）。
 func (s *BillingSession) IsSettled() bool {
 	s.mu.Lock()

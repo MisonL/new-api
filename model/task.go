@@ -667,6 +667,11 @@ type TaskBillingContext struct {
 	// RequestId 是提交请求的幂等键，用于关联 SubscriptionPreConsumeRecord。
 	// 轮询阶段的差额结算与失败退款靠它判断预扣是否属于已被周期重置的旧周期。
 	RequestId string `json:"request_id,omitempty"`
+	// FundingCollectedQuota / TokenCollectedQuota 记录提交结算失败时两条腿
+	// 实际收取的额度。nil 表示结算正常，退款按任务额度退还；非 nil 时退款
+	// 只退实际收取额，避免「按任务额度退、资金层只收过预扣」的多退。
+	FundingCollectedQuota *int `json:"funding_collected_quota,omitempty"`
+	TokenCollectedQuota   *int `json:"token_collected_quota,omitempty"`
 }
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
@@ -1419,6 +1424,15 @@ func (t *Task) RestoreSnapshot(fromStatus TaskStatus, snap TaskSnapshot) (bool, 
 		return false, result.Error
 	}
 	return result.RowsAffected > 0, nil
+}
+
+// UpdateTaskPrivateData 只回写 private_data 列（提交侧在结算失败后记录两条腿
+// 实际收取的额度），不触碰状态列，避免与轮询任务的并发更新互相覆盖。
+func UpdateTaskPrivateData(task *Task) error {
+	if task == nil || task.ID <= 0 {
+		return errors.New("task or task id is invalid")
+	}
+	return DB.Model(&Task{}).Where("id = ?", task.ID).Update("private_data", task.PrivateData).Error
 }
 
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
