@@ -460,6 +460,13 @@ func executeOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 		if newAPIError == nil {
 			return usage, nil
 		}
+		// 与控制器 shouldRetry 同门口径：更早的尝试已经按观测 usage 结算
+		// （金额非零）时，任何形式的重放——包括下面的 413 压缩恢复路径——
+		// 都会让同一份上游调用再发一次，且成功那次因会话已结算不再计费。
+		if common.GetContextKeyBool(c, appconstant.ContextKeyUsageSettledBeforeRelayError) {
+			resetResponsesStatusCode(c, newAPIError)
+			return nil, newAPIError
+		}
 		if retryState.codexLocalCompaction413Attempted && isUpstreamRequestTooLargeError(newAPIError) {
 			if retryState.codexLocalCompaction413Stage == service.CodexLocalCompaction413RecoveryStageRichVisible {
 				if c != nil && c.Writer != nil && c.Writer.Written() {
@@ -546,13 +553,6 @@ func executeOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 		}
 		if c.Writer.Written() && !common.GetContextKeyBool(c, appconstant.ContextKeyResponsesStreamPreludeRetrySafe) {
 			markResponsesEncryptedContextRetryBlockedAfterStreamEvent(c, info, newAPIError)
-			resetResponsesStatusCode(c, newAPIError)
-			return nil, newAPIError
-		}
-		// 与控制器 shouldRetry 同门口径：更早的尝试已经按观测 usage 结算
-		// （金额非零）时，内部重放会把同一份上游调用再发一次，而成功那次
-		// 因会话已结算不再计费——账单与上游用量分叉。禁止重放。
-		if common.GetContextKeyBool(c, appconstant.ContextKeyUsageSettledBeforeRelayError) {
 			resetResponsesStatusCode(c, newAPIError)
 			return nil, newAPIError
 		}

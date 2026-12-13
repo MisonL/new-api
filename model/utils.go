@@ -557,30 +557,35 @@ const batchFlushScope = "batch-flush"
 
 var (
 	batchFlushTokenMu sync.Mutex
-	batchFlushTokens  = map[int]map[int]string{} // type -> id -> 上次失败尝试的令牌
+	batchFlushOps = map[int]map[int]batchFlushOp{} // type -> id -> 未结操作
 )
 
-func batchFlushToken(type_ int, id int) string {
-	batchFlushTokenMu.Lock()
-	defer batchFlushTokenMu.Unlock()
-	return batchFlushTokens[type_][id]
+// batchFlushOp 是一次失败冲刷留下的不可变重试操作：令牌与它对应的增量。
+// 令牌只能与原始增量绑定——若下一次冲刷把期间新增的增量并入旧令牌整体
+// 去重，旧事务已提交（lost-ack）时新增部分会被一并跳过，形成少扣。
+type batchFlushOp struct {
+	token string
+	delta int
 }
 
-func setBatchFlushToken(type_ int, id int, token string) {
+// takeBatchFlushOp 取出未结操作；调用方必须先结清它再处理新增量。
+func takeBatchFlushOp(type_ int, id int) (batchFlushOp, bool) {
 	batchFlushTokenMu.Lock()
 	defer batchFlushTokenMu.Unlock()
-	if batchFlushTokens[type_] == nil {
-		batchFlushTokens[type_] = map[int]string{}
+	op, ok := batchFlushOps[type_][id]
+	if ok {
+		delete(batchFlushOps[type_], id)
 	}
-	batchFlushTokens[type_][id] = token
+	return op, ok
 }
 
-func clearBatchFlushToken(type_ int, id int) {
+func putBatchFlushOp(type_ int, id int, op batchFlushOp) {
 	batchFlushTokenMu.Lock()
 	defer batchFlushTokenMu.Unlock()
-	if batchFlushTokens[type_] != nil {
-		delete(batchFlushTokens[type_], id)
+	if batchFlushOps[type_] == nil {
+		batchFlushOps[type_] = map[int]batchFlushOp{}
 	}
+	batchFlushOps[type_][id] = op
 }
 
 // applyBatchFlushDeltaOnce 以 (type, id, token) 为幂等键把一笔冲刷增量写入
@@ -621,24 +626,28 @@ func applyBatchFlushDeltaOnce(type_ int, id int, delta int, token string) error 
 	})
 }
 
-// flushBatchDeltaOnce 带尝试令牌地冲刷一笔增量：首个尝试生成令牌；失败时
-// 先保存令牌再返回，下一次冲刷（可能来自另一个并发请求）用同一令牌重试，
-// 已提交的 lost-ack 写入因去重记录存在而只补做标记、不重复扣减。
-func flushBatchDeltaOnce(type_ int, id int, delta int) error {
+// flushBatchDeltaOnce 冲刷一笔增量，返回仍未落库、需要放回队列的额度。
+// 上次失败的操作先按它自己的令牌结清（lost-ack 时去重记录让这次调用变成
+// 空操作），本次新摘出的部分再用新令牌单独结清：旧令牌永远不会覆盖期间
+// 新增的增量。任何一步失败时，未结清部分保存为不可变操作并作为 remaining
+// 返回，调用方把它放回队列，维持「操作增量 ⊆ 队列总额」的不变量。
+func flushBatchDeltaOnce(type_ int, id int, delta int) (int, error) {
+	if op, ok := takeBatchFlushOp(type_, id); ok {
+		if err := applyBatchFlushDeltaOnce(type_, id, op.delta, op.token); err != nil {
+			putBatchFlushOp(type_, id, op)
+			return delta, err
+		}
+		delta -= op.delta
+	}
 	if delta == 0 {
-		clearBatchFlushToken(type_, id)
-		return nil
+		return 0, nil
 	}
-	token := batchFlushToken(type_, id)
-	if token == "" {
-		token = common.GetUUID()
-	}
+	token := common.GetUUID()
 	if err := applyBatchFlushDeltaOnce(type_, id, delta, token); err != nil {
-		setBatchFlushToken(type_, id, token)
-		return err
+		putBatchFlushOp(type_, id, batchFlushOp{token: token, delta: delta})
+		return delta, err
 	}
-	clearBatchFlushToken(type_, id)
-	return nil
+	return 0, nil
 }
 
 // flushUserQuotaDelta 把该用户待落盘的额度增量先写库。写失败时把增量放回
@@ -646,11 +655,11 @@ func flushBatchDeltaOnce(type_ int, id int, delta int) error {
 // 重试与首次写入同样幂等（见 flushBatchDeltaOnce）。
 func flushUserQuotaDelta(userId int) error {
 	delta := takeUserQuotaDelta(userId)
-	if err := flushBatchDeltaOnce(BatchUpdateTypeUserQuota, userId, delta); err != nil {
-		requeueBatchDelta(BatchUpdateTypeUserQuota, userId, delta)
-		return err
+	remaining, err := flushBatchDeltaOnce(BatchUpdateTypeUserQuota, userId, delta)
+	if remaining != 0 {
+		requeueBatchDelta(BatchUpdateTypeUserQuota, userId, remaining)
 	}
-	return nil
+	return err
 }
 
 // takeTokenQuotaDelta / flushTokenQuotaDelta 与用户侧同构，按令牌 id 定向落盘。
@@ -664,11 +673,11 @@ func takeTokenQuotaDelta(tokenId int) int {
 
 func flushTokenQuotaDelta(tokenId int) error {
 	delta := takeTokenQuotaDelta(tokenId)
-	if err := flushBatchDeltaOnce(BatchUpdateTypeTokenQuota, tokenId, delta); err != nil {
-		requeueBatchDelta(BatchUpdateTypeTokenQuota, tokenId, delta)
-		return err
+	remaining, err := flushBatchDeltaOnce(BatchUpdateTypeTokenQuota, tokenId, delta)
+	if remaining != 0 {
+		requeueBatchDelta(BatchUpdateTypeTokenQuota, tokenId, remaining)
 	}
-	return nil
+	return err
 }
 
 func RecordExist(err error) (bool, error) {

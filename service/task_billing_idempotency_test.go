@@ -239,3 +239,50 @@ func TestRefundTaskQuotaUsesCollectedAmountsAfterSettleFailure(t *testing.T) {
 	require.NoError(t, model.DB.First(&tokenRow, tokenId).Error)
 	require.Equal(t, tokenCollected, tokenRow.RemainQuota, "令牌腿按实际收取 650 退")
 }
+
+// 差额结算后，提交时记录的两条腿实际收取额必须同步推进同一差额，否则后续
+// 退款按陈旧基准退：先按 60 结算（已收 60），退款又按 100 退，多退 40。
+func TestRecalculateTaskQuotaAdvancesCollectedBasis(t *testing.T) {
+	truncate(t)
+	model.KeyColumn()
+
+	const userId, tokenId, channelId = 85, 85, 85
+	const preConsumed = 100
+	const actualQuota = 60
+	const fundingCollected = 40 // 提交结算失败时资金腿只收了 40
+	const tokenCollected = 100  // 令牌腿已结算到 100
+	seedUser(t, userId, 1000)
+	seedToken(t, tokenId, userId, "task-recalc-collected-key", 1000)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenId).
+		Update("used_quota", preConsumed).Error)
+	seedChannel(t, channelId)
+
+	task := makeTask(userId, channelId, preConsumed, tokenId, BillingSourceWallet, 0)
+	funding := fundingCollected
+	token := tokenCollected
+	task.PrivateData.BillingContext = &model.TaskBillingContext{
+		FundingCollectedQuota: &funding,
+		TokenCollectedQuota:   &token,
+	}
+	require.NoError(t, model.DB.Create(task).Error)
+
+	require.NoError(t, RecalculateTaskQuota(context.Background(), task, actualQuota, "probe recalc"))
+
+	// 收取基准随差额 -40 推进：资金 40→0，令牌 100→60。
+	var persisted model.Task
+	require.NoError(t, model.DB.First(&persisted, task.ID).Error)
+	require.NotNil(t, persisted.PrivateData.BillingContext)
+	require.NotNil(t, persisted.PrivateData.BillingContext.FundingCollectedQuota)
+	require.Equal(t, 0, *persisted.PrivateData.BillingContext.FundingCollectedQuota)
+	require.NotNil(t, persisted.PrivateData.BillingContext.TokenCollectedQuota)
+	require.Equal(t, actualQuota, *persisted.PrivateData.BillingContext.TokenCollectedQuota)
+
+	// 随后退款只按推进后的基准退：资金 0、令牌 60。
+	require.NoError(t, RefundTaskQuota(context.Background(), &persisted, "probe refund after recalc"))
+	var user model.User
+	require.NoError(t, model.DB.First(&user, userId).Error)
+	require.Equal(t, 1040, user.Quota, "资金腿：结算退款 40 + 退款基准 0")
+	var tokenRow model.Token
+	require.NoError(t, model.DB.First(&tokenRow, tokenId).Error)
+	require.Equal(t, 1100, tokenRow.RemainQuota, "令牌腿：结算退还 40 + 退款 60（预扣 100）")
+}

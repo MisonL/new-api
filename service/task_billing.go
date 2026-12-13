@@ -407,6 +407,27 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		return tokenQuotaErr
 	}
 
+	// 统计的「恰好一次」用独立标记，不再挂在 fundingApplied 上：令牌层失败
+	// 回退重试时资金层按幂等记录跳过（fundingApplied=false），旧条件会让
+	// 统计永远补不上，used_quota 停在预扣值。
+	//
+	// 领取必须在回写任务额度之前：领取失败要能以原 delta 重试；一旦先回写
+	// 新额度，重试会因 delta==0 早退，统计永久缺失。资金与令牌腿本身按
+	// 组成键幂等，重试安全。
+	statsClaimed, statsClaimErr := model.ClaimBillingComponentOnce(taskBillingScope, taskRefId(task), settleComponent)
+	if statsClaimErr != nil {
+		return statsClaimErr
+	}
+	var usageStatsErr error
+	if statsClaimed {
+		if quotaDelta > 0 {
+			usageStatsErr = RecordUsageStats(task.UserId, task.ChannelId, quotaDelta)
+		} else {
+			// 差额下调（含退款方向）只回退 used_quota，不累加请求计数。
+			usageStatsErr = rollbackTaskUsageStats(task.UserId, task.ChannelId, -quotaDelta)
+		}
+	}
+
 	// 结算额度必须落库：任务列表读的是库里的 quota，只改内存会让用户看到的
 	// 扣费停留在预扣值，任何按行内 quota 计算的后续动作也会拿到旧值。
 	// lost-ack 重试时也照常回写：额度更新是幂等覆盖，补做一次不会重复扣费。
@@ -419,19 +440,25 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		}
 	}
 
-	// 统计的「恰好一次」用独立标记，不再挂在 fundingApplied 上：令牌层失败
-	// 回退重试时资金层按幂等记录跳过（fundingApplied=false），旧条件会让
-	// 统计永远补不上，used_quota 停在预扣值。
-	var usageStatsErr error
-	statsClaimed, statsClaimErr := model.ClaimBillingComponentOnce(taskBillingScope, taskRefId(task), settleComponent)
-	if statsClaimErr != nil {
-		usageStatsErr = statsClaimErr
-	} else if statsClaimed {
-		if quotaDelta > 0 {
-			usageStatsErr = RecordUsageStats(task.UserId, task.ChannelId, quotaDelta)
-		} else {
-			// 差额下调（含退款方向）只回退 used_quota，不累加请求计数。
-			usageStatsErr = rollbackTaskUsageStats(task.UserId, task.ChannelId, -quotaDelta)
+	// 提交结算失败时记录的两条腿「实际收取额」也必须同步推进同一差额：
+	// 否则后续退款按陈旧收取基准退，会把差额结算已经收/退过的部分再算一次。
+	if billingContext := task.PrivateData.BillingContext; billingContext != nil &&
+		(billingContext.FundingCollectedQuota != nil || billingContext.TokenCollectedQuota != nil) {
+		advance := func(collected *int) *int {
+			updated := *collected + quotaDelta
+			if updated < 0 {
+				updated = 0
+			}
+			return &updated
+		}
+		if billingContext.FundingCollectedQuota != nil {
+			billingContext.FundingCollectedQuota = advance(billingContext.FundingCollectedQuota)
+		}
+		if billingContext.TokenCollectedQuota != nil {
+			billingContext.TokenCollectedQuota = advance(billingContext.TokenCollectedQuota)
+		}
+		if persistErr := model.UpdateTaskPrivateData(task); persistErr != nil {
+			logger.LogError(ctx, fmt.Sprintf("persist task collected quota failed task %s: %s", task.TaskID, persistErr.Error()))
 		}
 	}
 	other := taskBillingOther(task)
