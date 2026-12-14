@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-14
+
 ### Added
 
 - 增加渠道级与标签级请求头策略能力：
@@ -172,6 +174,7 @@
 - 解耦 `Responses` 首包恢复逻辑与共享渠道 DTO，降低通道适配耦合风险
 - 收敛若干已在本仓库持续维护的稳定性修复，包括分发缓存反同步、负延迟保护等
 
-[Unreleased]: https://github.com/MisonL/new-api/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/MisonL/new-api/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/MisonL/new-api/tree/v1.2.0
 [1.1.0]: https://github.com/MisonL/new-api/tree/v1.1.0
 [1.0.0]: https://github.com/MisonL/new-api/tree/v1.0.0
