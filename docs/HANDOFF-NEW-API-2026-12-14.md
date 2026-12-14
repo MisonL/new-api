@@ -2,6 +2,15 @@
 
 本文件记录当前仓库状态、本阶段完成的工作、发布操作注意事项与待决策事项。更早的历史请从 [文档索引](README.md) 与 `docs/reviews/` 进入；本文件只保证记录 2026-12-14 的现场。
 
+## 2026-12-15 更新
+
+- `v1.2.1` 已发布：补齐 macOS Intel 与 Windows ARM64 后端产物，Release 共 17 个资产，GHCR 多架构镜像同步。
+- `dev` 已通过 PR #9 合回 `main`（`01d390321`）；默认分支具备版本/CHANGELOG 门禁。
+- 隔离开发环境已按 `v1.2.1` 重建并完成全维度评审；正式环境已从 `v1.1.0` 升级到 `v1.2.1`，镜像按 digest 固定为 `ghcr.io/misonl/new-api:v1.2.1@sha256:3bc46d1b...`。
+- 生产升级前已做 373MB 逻辑备份并完成隔离库抽样恢复；上一镜像与 `.env` 快照保留，可回滚。
+- 桌面端 MyGo 迁移已落地 `desktop/mygo-app` 的阶段 A（Task 1-5）与阶段 B 的 Task 6-9；Task 10-16、三平台 GUI 验证矩阵与更新密钥仍未完成，`desktop/tauri-app` 保持不动。
+- 详细证据见 [CR-RELEASE-REVIEW-2026-12-15](reviews/CR-RELEASE-REVIEW-2026-12-15.md)。
+
 ## 当前状态
 
 | 项目 | 状态 |
