@@ -109,7 +109,6 @@ func TestUpsertQuotaDataIsAdditive(t *testing.T) {
 	require.Equal(t, 2, row.TokenUsed)
 }
 
-var _ = gorm.ErrRecordNotFound
 
 // MySQL 的 ON DUPLICATE KEY UPDATE 语义与 SQLite/PG 的 ON CONFLICT 不同，
 // 唯一索引与 upsert 都必须在真实 MySQL 上验证。

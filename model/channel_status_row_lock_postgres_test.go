@@ -8,7 +8,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -36,12 +35,12 @@ func TestUpdateChannelStatusWaitsForRowLockOnPostgres(t *testing.T) {
 	require.NoError(t, testDB.AutoMigrate(&Channel{}, &Ability{}))
 
 	channel := &Channel{
-		Id:      90801,
-		Name:    "row-lock-probe",
-		Key:     "key-a\nkey-b\n",
-		Status:  common.ChannelStatusEnabled,
-		Models:  "row-lock-model",
-		Group:   "default",
+		Id:     90801,
+		Name:   "row-lock-probe",
+		Key:    "key-a\nkey-b\n",
+		Status: common.ChannelStatusEnabled,
+		Models: "row-lock-model",
+		Group:  "default",
 		ChannelInfo: ChannelInfo{
 			IsMultiKey:   true,
 			MultiKeySize: 2,
@@ -105,12 +104,12 @@ func TestUpdateChannelStatusAccumulatesMultiKeyDisables(t *testing.T) {
 	initCol()
 
 	channel := &Channel{
-		Id:      90802,
-		Name:    "accumulate-probe",
-		Key:     "key-a\nkey-b\n",
-		Status:  common.ChannelStatusEnabled,
-		Models:  "accumulate-model",
-		Group:   "default",
+		Id:     90802,
+		Name:   "accumulate-probe",
+		Key:    "key-a\nkey-b\n",
+		Status: common.ChannelStatusEnabled,
+		Models: "accumulate-model",
+		Group:  "default",
 		ChannelInfo: ChannelInfo{
 			IsMultiKey:   true,
 			MultiKeySize: 2,
@@ -127,5 +126,3 @@ func TestUpdateChannelStatusAccumulatesMultiKeyDisables(t *testing.T) {
 	require.Equal(t, common.ChannelStatusManuallyDisabled, stored.ChannelInfo.MultiKeyStatusList[1])
 	require.Equal(t, common.ChannelStatusAutoDisabled, stored.Status, "全部 key 禁用后渠道整体禁用")
 }
-
-var _ = gorm.ErrRecordNotFound

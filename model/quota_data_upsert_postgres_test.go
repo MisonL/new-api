@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 // PostgreSQL 的 ON CONFLICT DO UPDATE 里，SET 右侧的裸列名 count 会与 INSERT
@@ -44,5 +43,3 @@ func TestQuotaDataUpsertOnPostgres(t *testing.T) {
 	require.Equal(t, 20, row.Quota)
 	require.Equal(t, 2, row.TokenUsed)
 }
-
-var _ = gorm.ErrRecordNotFound

@@ -1,15 +1,12 @@
 package claude
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
-	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -74,7 +71,3 @@ func TestClaudeStreamPreludeRetrySafeAfterPingBeforeAnyData(t *testing.T) {
 	require.True(t, common.GetContextKeyBool(c, constant.ContextKeyResponsesStreamPreludeRetrySafe),
 		"只写出过 ping 时重试仍然安全，标记必须为真供控制器判断")
 }
-
-var _ = httptest.NewRecorder
-var _ = http.MethodPost
-var _ = gin.TestMode

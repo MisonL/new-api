@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,5 +108,3 @@ func (a *succeedingTaskAdaptor) FetchTaskWithContext(_ context.Context, _ string
 var _ TaskPollingAdaptor = (*stallingTaskAdaptor)(nil)
 var _ TaskPollingAdaptor = (*blockingBodyAdaptor)(nil)
 var _ TaskPollingAdaptor = (*succeedingTaskAdaptor)(nil)
-var _ = model.Task{}
-var _ = relaycommon.TaskInfo{}
