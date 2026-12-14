@@ -78,6 +78,14 @@ git push origin v1.2.0
 
 然后在 Actions 手动触发以下工作流，tag 输入 `v1.2.0`：
 
+```bash
+# --ref 必须指向待发布的 tag：workflow_dispatch 默认读取默认分支上的
+# 工作流定义，默认分支落后时新门禁与 Release 说明生成不会生效。
+gh workflow run release.yml --ref v1.2.0 -f tag=v1.2.0
+gh workflow run tauri-release.yml --ref v1.2.0 -f tag=v1.2.0
+gh workflow run docker-build.yml --ref v1.2.0 -f tag=v1.2.0
+```
+
 | 工作流 | 产物 |
 | --- | --- |
 | `Release (Linux, macOS, Windows)` | 后端二进制与校验和 |
