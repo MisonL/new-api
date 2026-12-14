@@ -2,7 +2,7 @@ FRONTEND_DIR = ./web/default
 FRONTEND_CLASSIC_DIR = ./web/classic
 BACKEND_DIR = .
 
-.PHONY: all build-frontend build-frontend-classic build-all-frontends start-backend dev dev-api dev-web dev-web-classic
+.PHONY: all build-frontend build-frontend-classic build-all-frontends start-backend dev dev-api dev-web dev-web-classic version-check version-sync changelog-check release-notes verify-versioning
 
 all: build-all-frontends start-backend
 
@@ -48,3 +48,19 @@ dev-web-classic:
 	@cd $(FRONTEND_CLASSIC_DIR) && bun install && bun run dev
 
 dev: dev-api dev-web
+
+version-check:
+	@node scripts/version.mjs check
+
+version-sync:
+	@node scripts/version.mjs sync
+
+changelog-check:
+	@node scripts/changelog.mjs check
+
+# 发布说明取自 CHANGELOG 里与 VERSION 对应的章节；tag 与 VERSION 一致时
+# 输出可直接用作 GitHub Release 正文。
+release-notes:
+	@node scripts/changelog.mjs notes "$$(cat VERSION)"
+
+verify-versioning: version-check changelog-check

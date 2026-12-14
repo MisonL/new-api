@@ -27,6 +27,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
+      # Determine Version 用 node 校验版本与 CHANGELOG；固定版本而不是依赖
+      # runner 预装的 node，发布链路的工具链必须可复现。
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
       - name: Determine Version
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -46,6 +52,10 @@ jobs:
             echo "Tag '$TAG_NAME' is not a stable semver tag (expected: vMAJOR.MINOR.PATCH)"
             exit 1
           fi
+          # 发布的 tag 必须已经切好 CHANGELOG 章节（VERSION 与最新已发布章节一致），
+          # 否则 Release 说明无从生成；notes 的输出就是 GitHub Release 正文。
+          node scripts/changelog.mjs check
+          node scripts/changelog.mjs notes "$VERSION" > release-notes.md
           VERSION_NO_V="${VERSION#v}"
           {
             echo "VERSION=$VERSION"
@@ -89,6 +99,7 @@ jobs:
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2
         with:
           tag_name: ${{ env.TAG_NAME }}
+          body_path: release-notes.md
           files: |
             ${{ env.OUTPUT_LINUX_AMD64 }}
             ${{ env.OUTPUT_LINUX_ARM64 }}
@@ -106,6 +117,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
+      # Determine Version 用 node 校验版本与 CHANGELOG；固定版本而不是依赖
+      # runner 预装的 node，发布链路的工具链必须可复现。
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
       - name: Determine Version
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -125,6 +142,10 @@ jobs:
             echo "Tag '$TAG_NAME' is not a stable semver tag (expected: vMAJOR.MINOR.PATCH)"
             exit 1
           fi
+          # 发布的 tag 必须已经切好 CHANGELOG 章节（VERSION 与最新已发布章节一致），
+          # 否则 Release 说明无从生成；notes 的输出就是 GitHub Release 正文。
+          node scripts/changelog.mjs check
+          node scripts/changelog.mjs notes "$VERSION" > release-notes.md
           VERSION_NO_V="${VERSION#v}"
           {
             echo "VERSION=$VERSION"
@@ -145,33 +166,33 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: '1.27.5'
-      - name: Build Backend
+      - name: Build Backend (amd64)
         run: |
           go mod download
-          HOST_ARCH="$(uname -m)"
-          case "$HOST_ARCH" in
-            x86_64) TARGET_ARCH="amd64" ;;
-            arm64|aarch64) TARGET_ARCH="arm64" ;;
-            *)
-              echo "Unsupported macOS host arch: $HOST_ARCH"
-              exit 1
-              ;;
-          esac
-          OUTPUT_FILE="new-api_${VERSION_NO_V}_macos_${TARGET_ARCH}"
-          GOOS=darwin GOARCH="$TARGET_ARCH" go build -ldflags "-X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/common.BuildCommit=$(git rev-parse HEAD)' -X 'github.com/QuantumNous/new-api/common.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)' -X 'github.com/QuantumNous/new-api/common.BuildSource=$BUILD_SOURCE'" -o "$OUTPUT_FILE"
-          echo "OUTPUT_MACOS=$OUTPUT_FILE" >> "$GITHUB_ENV"
+          OUTPUT_FILE="new-api_${VERSION_NO_V}_macos_amd64"
+          # Intel 产物用纯 Go 构建：runner 是 arm64，交叉 cgo 需要额外
+          # 的 -arch 工具链约定；生产 Docker 镜像同样使用 CGO_ENABLED=0。
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "-X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/common.BuildCommit=$(git rev-parse HEAD)' -X 'github.com/QuantumNous/new-api/common.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)' -X 'github.com/QuantumNous/new-api/common.BuildSource=$BUILD_SOURCE'" -o "$OUTPUT_FILE"
+          echo "OUTPUT_MACOS_AMD64=$OUTPUT_FILE" >> "$GITHUB_ENV"
+      - name: Build Backend (arm64)
+        run: |
+          OUTPUT_FILE="new-api_${VERSION_NO_V}_macos_arm64"
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -ldflags "-X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/common.BuildCommit=$(git rev-parse HEAD)' -X 'github.com/QuantumNous/new-api/common.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)' -X 'github.com/QuantumNous/new-api/common.BuildSource=$BUILD_SOURCE'" -o "$OUTPUT_FILE"
+          echo "OUTPUT_MACOS_ARM64=$OUTPUT_FILE" >> "$GITHUB_ENV"
       - name: Generate checksums
         run: |
           CHECKSUM_FILE="new-api_${VERSION_NO_V}_checksums_macos.txt"
-          shasum -a 256 "$OUTPUT_MACOS" > "$CHECKSUM_FILE"
+          shasum -a 256 "$OUTPUT_MACOS_AMD64" "$OUTPUT_MACOS_ARM64" > "$CHECKSUM_FILE"
           echo "CHECKSUM_FILE=$CHECKSUM_FILE" >> "$GITHUB_ENV"
 
       - name: Release
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2
         with:
           tag_name: ${{ env.TAG_NAME }}
+          body_path: release-notes.md
           files: |
-            ${{ env.OUTPUT_MACOS }}
+            ${{ env.OUTPUT_MACOS_AMD64 }}
+            ${{ env.OUTPUT_MACOS_ARM64 }}
             ${{ env.CHECKSUM_FILE }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -189,6 +210,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
+      # Determine Version 用 node 校验版本与 CHANGELOG；固定版本而不是依赖
+      # runner 预装的 node，发布链路的工具链必须可复现。
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
       - name: Determine Version
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -208,6 +235,10 @@ jobs:
             echo "Tag '$TAG_NAME' is not a stable semver tag (expected: vMAJOR.MINOR.PATCH)"
             exit 1
           fi
+          # 发布的 tag 必须已经切好 CHANGELOG 章节（VERSION 与最新已发布章节一致），
+          # 否则 Release 说明无从生成；notes 的输出就是 GitHub Release 正文。
+          node scripts/changelog.mjs check
+          node scripts/changelog.mjs notes "$VERSION" > release-notes.md
           VERSION_NO_V="${VERSION#v}"
           {
             echo "VERSION=$VERSION"
@@ -228,24 +259,31 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: '1.27.5'
-      - name: Build Backend
+      - name: Build Backend (amd64)
         run: |
           go mod download
           OUTPUT_FILE="new-api_${VERSION_NO_V}_windows_amd64.exe"
-          GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/common.BuildCommit=$(git rev-parse HEAD)' -X 'github.com/QuantumNous/new-api/common.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)' -X 'github.com/QuantumNous/new-api/common.BuildSource=$BUILD_SOURCE'" -o "$OUTPUT_FILE"
-          echo "OUTPUT_WINDOWS=$OUTPUT_FILE" >> "$GITHUB_ENV"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/common.BuildCommit=$(git rev-parse HEAD)' -X 'github.com/QuantumNous/new-api/common.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)' -X 'github.com/QuantumNous/new-api/common.BuildSource=$BUILD_SOURCE'" -o "$OUTPUT_FILE"
+          echo "OUTPUT_WINDOWS_AMD64=$OUTPUT_FILE" >> "$GITHUB_ENV"
+      - name: Build Backend (arm64)
+        run: |
+          OUTPUT_FILE="new-api_${VERSION_NO_V}_windows_arm64.exe"
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$VERSION' -X 'github.com/QuantumNous/new-api/common.BuildCommit=$(git rev-parse HEAD)' -X 'github.com/QuantumNous/new-api/common.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)' -X 'github.com/QuantumNous/new-api/common.BuildSource=$BUILD_SOURCE'" -o "$OUTPUT_FILE"
+          echo "OUTPUT_WINDOWS_ARM64=$OUTPUT_FILE" >> "$GITHUB_ENV"
       - name: Generate checksums
         run: |
           CHECKSUM_FILE="new-api_${VERSION_NO_V}_checksums_windows.txt"
-          sha256sum "$OUTPUT_WINDOWS" > "$CHECKSUM_FILE"
+          sha256sum "$OUTPUT_WINDOWS_AMD64" "$OUTPUT_WINDOWS_ARM64" > "$CHECKSUM_FILE"
           echo "CHECKSUM_FILE=$CHECKSUM_FILE" >> "$GITHUB_ENV"
 
       - name: Release
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2
         with:
           tag_name: ${{ env.TAG_NAME }}
+          body_path: release-notes.md
           files: |
-            ${{ env.OUTPUT_WINDOWS }}
+            ${{ env.OUTPUT_WINDOWS_AMD64 }}
+            ${{ env.OUTPUT_WINDOWS_ARM64 }}
             ${{ env.CHECKSUM_FILE }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

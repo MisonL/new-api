@@ -155,6 +155,22 @@ jobs:
       - name: verify bundled dependency versions
         run: bun scripts/frontend-bundle-versions.mjs
 
+  # 版本号单一源与 CHANGELOG 结构门禁。VERSION 是唯一事实来源，前端清单、
+  # Tauri 配置和 CHANGELOG 的最新已发布章节都必须跟它一致；发布工作流另外
+  # 会在切分章节后复核（changelog.mjs check --release）。
+  version-changelog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # 门禁脚本自身的回归测试：判据被改坏时这里先红，而不是等到发布。
+      - name: version and changelog tool tests
+        run: node --test scripts/version.test.mjs scripts/changelog.test.mjs
+      - name: VERSION matches every manifest
+        run: node scripts/version.mjs check
+      - name: CHANGELOG structure
+        run: node scripts/changelog.mjs check
+
   relaykit-gates:
     runs-on: ubuntu-latest
     timeout-minutes: 15

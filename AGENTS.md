@@ -233,6 +233,7 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
 ## 10. 提交和收尾
 
 - 每个原子任务单独提交，提交信息说明改动内容。
+- 涉及版本号、随包清单或 `CHANGELOG.md` 的改动，提交前跑 `make verify-versioning`；发布步骤见 `docs/operations/release-process.md`。
 - 提交前运行 `git diff --name-only`，确认只包含任务边界内文件。
 - 默认不提交临时文件、日志目录、编辑器缓存、个人配置文件，除非任务明确要求。
 - 共享工作区可能有并行会话与后台构建：提交按路径带上本次文件；禁止用 `git reset --hard`、`git checkout --`、`git clean` 清理工作区，需要回滚先确认改动归属。

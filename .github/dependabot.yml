@@ -1,0 +1,108 @@
+# 依赖更新由 Dependabot 统一发起，避免各会话手工升级导致 lockfile 互相覆盖。
+# 小版本与补丁按生态合并成一个 PR，大版本单独提，便于逐个评审与回滚。
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:11"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 4
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      go-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: gomod
+    directory: "/tools/relaykit-dto-compat"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:11"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: chore(deps)
+
+  - package-ecosystem: npm
+    directory: "/web/default"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:11"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 4
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      web-default-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: npm
+    directory: "/web/classic"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:11"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 4
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      web-classic-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: npm
+    directory: "/desktop/tauri-app"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:11"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(deps)
+
+  - package-ecosystem: cargo
+    directory: "/desktop/tauri-app/src-tauri"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:11"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(deps)
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:11"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:11"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: chore(deps)
