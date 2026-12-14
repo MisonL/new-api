@@ -1,0 +1,63 @@
+package desktop
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/egoist/mygo"
+)
+
+type TrayCallbacks struct {
+	ShowWindow        func()
+	ServiceManagement func()
+	OpenDataDir       func()
+	OpenLogDir        func()
+	Quit              func()
+}
+
+func loadTrayIcon() ([]byte, error) {
+	resources, err := mygo.App.Path(mygo.PathResources)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve resources directory: %w", err)
+	}
+	icon, err := os.ReadFile(filepath.Join(resources, "tray.png"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read tray icon: %w", err)
+	}
+	return icon, nil
+}
+
+func trayMenuItems(labels trayLabels, callbacks TrayCallbacks) []*mygo.MenuItem {
+	return []*mygo.MenuItem{
+		{Label: labels.ShowWindow, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.ShowWindow() }},
+		{Label: labels.ServiceManagement, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.ServiceManagement() }},
+		mygo.Separator(),
+		{Label: labels.OpenDataDir, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.OpenDataDir() }},
+		{Label: labels.OpenLogDir, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.OpenLogDir() }},
+		mygo.Separator(),
+		{Label: labels.Quit, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.Quit() }},
+	}
+}
+
+func createTray(language string, callbacks TrayCallbacks) (*mygo.Tray, error) {
+	icon, err := loadTrayIcon()
+	if err != nil {
+		return nil, err
+	}
+	return mygo.NewTray(mygo.TrayOptions{
+		ID:             "main-tray",
+		Icon:           icon,
+		IconIsTemplate: true,
+		ToolTip:        "New API",
+		Menu:           mygo.NewMenu(trayMenuItems(labelsForLanguage(language), callbacks)),
+	})
+}
+
+func setDockVisible(visible bool) {
+	if visible {
+		mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
+		return
+	}
+	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+}
