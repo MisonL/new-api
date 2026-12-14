@@ -11,6 +11,13 @@
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-14
+
+### Changed
+
+- 发布矩阵补齐 macOS Intel（darwin/amd64）与 Windows ARM64 后端二进制，校验和文件包含全部产物
+- Windows 后端构建显式关闭 cgo，macOS Intel 产物使用纯 Go 构建，构建配置与 Docker 镜像保持一致
+
 ## [1.2.0] - 2026-12-14
 
 ### Added
@@ -174,7 +181,8 @@
 - 解耦 `Responses` 首包恢复逻辑与共享渠道 DTO，降低通道适配耦合风险
 - 收敛若干已在本仓库持续维护的稳定性修复，包括分发缓存反同步、负延迟保护等
 
-[Unreleased]: https://github.com/MisonL/new-api/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/MisonL/new-api/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/MisonL/new-api/tree/v1.2.1
 [1.2.0]: https://github.com/MisonL/new-api/tree/v1.2.0
 [1.1.0]: https://github.com/MisonL/new-api/tree/v1.1.0
 [1.0.0]: https://github.com/MisonL/new-api/tree/v1.0.0
