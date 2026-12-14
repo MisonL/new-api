@@ -156,11 +156,18 @@ func executeLogRetention(ctx context.Context, preview bool, setting log_retentio
 		}
 		item.Matched = count
 		if !preview && count > 0 {
+			started := time.Now()
 			deleted, err := model.DeleteLogsByFilterBatches(ctx, filter, batchSize, maxBatches)
 			if err != nil {
 				return result, err
 			}
 			item.Deleted = deleted
+			// 批量删除的逐条 SQL 已关闭慢日志（单条可达几十 KB），这里汇总
+			// 匹配数、删除数与耗时，保留清理任务的可见性。
+			common.SysLog(fmt.Sprintf(
+				"log retention: %s matched=%d deleted=%d elapsed=%s",
+				policy.name, count, deleted, time.Since(started).Round(time.Millisecond),
+			))
 		}
 		result.DatabaseLogs = append(result.DatabaseLogs, item)
 	}
