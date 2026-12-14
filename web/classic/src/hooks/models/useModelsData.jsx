@@ -436,7 +436,6 @@ export const useModelsData = () => {
     (async () => {
       await loadVendors();
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return {

@@ -100,6 +100,8 @@ export function LegacyHeaderTemplateManagerDialog(
   }, [t])
 
   useEffect(() => {
+    // loadTemplates 会先同步置 loading：打开弹窗时加载态需立即反馈。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (props.open) void loadTemplates()
   }, [loadTemplates, props.open])
 

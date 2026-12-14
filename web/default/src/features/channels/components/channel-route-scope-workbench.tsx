@@ -89,26 +89,39 @@ export function ChannelRouteScopeWorkbench() {
   }, [groupFilter, modelFilter, t])
 
   useEffect(() => {
+    // loadScopes 会先同步置 loading：数据加载的加载态需要立即反馈，
+    // 改为渲染期派生反而会把请求触发塞进渲染路径。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadScopes()
   }, [loadScopes])
 
-  useEffect(() => {
+  // 选中范围变化时在渲染期重置编辑态（React 官方推荐的 props 联动写法），
+  // 避免 effect 内同步 setState；指标请求仍放在 effect 里。
+  const [prevScope, setPrevScope] = useState<ChannelRouteScope | undefined>(
+    selectedScope
+  )
+  if (prevScope !== selectedScope) {
+    setPrevScope(selectedScope)
     if (!selectedScope) {
       setWeightInputs({})
       setPriority('')
-      return
-    }
-    setWeightInputs(
-      Object.fromEntries(
-        selectedScope.items.map((item) => [
-          item.channel_id,
-          formatRouteWeightPercent(item.route_weight_bps),
-        ])
+    } else {
+      setWeightInputs(
+        Object.fromEntries(
+          selectedScope.items.map((item) => [
+            item.channel_id,
+            formatRouteWeightPercent(item.route_weight_bps),
+          ])
+        )
       )
-    )
-    setPriority(String(selectedScope.route_priority))
-    setLocked({})
-    setMetrics(null)
+      setPriority(String(selectedScope.route_priority))
+      setLocked({})
+      setMetrics(null)
+    }
+  }
+
+  useEffect(() => {
+    if (!selectedScope) return
     void getChannelRouteScopeMetrics(selectedScope.id)
       .then((response) => {
         if (response.success) setMetrics(response.data ?? null)

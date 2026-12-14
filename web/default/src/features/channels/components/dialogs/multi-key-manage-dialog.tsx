@@ -119,15 +119,26 @@ export function MultiKeyManageDialog({
     }
   }
 
-  // Reset and load data when dialog opens
+  // 打开或切换渠道时在渲染期复位分页与筛选，避免 effect 内同步 setState。
+  const [prevResetKey, setPrevResetKey] = useState<string | null>(null)
+  const resetKey = open && currentRow ? String(currentRow.id) : null
+  if (resetKey !== null && resetKey !== prevResetKey) {
+    setPrevResetKey(resetKey)
+    setCurrentPage(1)
+    setStatusFilter(null)
+  } else if (resetKey === null && prevResetKey !== null) {
+    setPrevResetKey(null)
+  }
+
+  /* eslint-disable react-hooks/set-state-in-effect -- loadKeyStatus 会先同步置 loading：
+     打开弹窗时加载态需立即反馈，数据请求本身已在异步路径。 */
   useEffect(() => {
     if (open && currentRow) {
-      setCurrentPage(1)
-      setStatusFilter(null)
       loadKeyStatus(1, pageSize, null)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, currentRow?.id])
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   const handleStatusFilterChange = (value: string) => {
     const newFilter = value === 'all' ? null : parseInt(value)

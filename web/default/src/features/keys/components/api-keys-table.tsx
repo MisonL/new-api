@@ -224,9 +224,13 @@ export function ApiKeysTable() {
   const [tokenFilterInput, setTokenFilterInput] = useState(tokenFilterFromUrl)
   const debouncedTokenFilter = useDebounce(tokenFilterInput, 500)
 
-  useEffect(() => {
+  // URL 变化（前进/后退）时在渲染期同步输入草稿，避免 effect 内同步 setState。
+  const [prevTokenFilterFromUrl, setPrevTokenFilterFromUrl] =
+    useState(tokenFilterFromUrl)
+  if (prevTokenFilterFromUrl !== tokenFilterFromUrl) {
+    setPrevTokenFilterFromUrl(tokenFilterFromUrl)
     setTokenFilterInput(tokenFilterFromUrl)
-  }, [tokenFilterFromUrl])
+  }
 
   useEffect(() => {
     if (debouncedTokenFilter !== tokenFilterFromUrl) {

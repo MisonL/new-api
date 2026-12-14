@@ -207,7 +207,6 @@ const ExtendDurationModal = ({
     if (!visible) {
       resetState();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, deployment?.id]);
 
   useEffect(() => {
@@ -218,7 +217,6 @@ const ExtendDurationModal = ({
       return;
     }
     calculatePrice(durationHours, deploymentDetails);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [durationHours, deploymentDetails, visible]);
 
   const handleExtend = async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -80,23 +80,30 @@ export function ChannelSelectorDialog({
   const [search, setSearch] = useState('')
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
 
-  useEffect(() => {
+  // 选中渠道或可用渠道列表变化时在渲染期重算勾选，避免 effect 内同步 setState。
+  const [prevSelectionSource, setPrevSelectionSource] = useState<{
+    ids: typeof selectedChannelIds
+    channels: typeof channels
+  } | null>(null)
+  if (
+    !prevSelectionSource ||
+    prevSelectionSource.ids !== selectedChannelIds ||
+    prevSelectionSource.channels !== channels
+  ) {
+    setPrevSelectionSource({ ids: selectedChannelIds, channels })
     if (!selectedChannelIds.length) {
       setRowSelection({})
-      return
+    } else {
+      const availableChannelIds = new Set(channels.map((channel) => channel.id))
+      const newSelection: RowSelectionState = {}
+      selectedChannelIds.forEach((id) => {
+        if (availableChannelIds.has(id)) {
+          newSelection[id.toString()] = true
+        }
+      })
+      setRowSelection(newSelection)
     }
-
-    const availableChannelIds = new Set(channels.map((channel) => channel.id))
-    const newSelection: RowSelectionState = {}
-
-    selectedChannelIds.forEach((id) => {
-      if (availableChannelIds.has(id)) {
-        newSelection[id.toString()] = true
-      }
-    })
-
-    setRowSelection(newSelection)
-  }, [selectedChannelIds, channels])
+  }
 
   const updateEndpoint = useCallback(
     (channelId: number, endpoint: string) => {

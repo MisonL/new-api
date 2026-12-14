@@ -283,7 +283,6 @@ function TokensPage() {
     if (fluentNoticeOpen) {
       openFluentNotification();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelOptions, selectedModel, tokensData.t, fluentNoticeOpen]);
 
   useEffect(() => {

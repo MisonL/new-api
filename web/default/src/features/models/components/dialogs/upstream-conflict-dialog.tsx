@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from 'react'
+import { useMemo, useState, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   Search,
@@ -120,13 +120,16 @@ export function UpstreamConflictDialog({
   const [pageSize, setPageSize] = useState(10)
   const [pageIndex, setPageIndex] = useState(0)
 
-  useEffect(() => {
-    if (open) {
-      setRowSelection({})
-      setSearch('')
-      setPageIndex(0)
-    }
-  }, [open, upstreamConflicts])
+  // 打开或冲突列表更新时在渲染期复位选择与搜索，避免 effect 内同步 setState。
+  const [prevResetSource, setPrevResetSource] = useState<unknown>(null)
+  if (open && upstreamConflicts !== prevResetSource) {
+    setPrevResetSource(upstreamConflicts)
+    setRowSelection({})
+    setSearch('')
+    setPageIndex(0)
+  } else if (!open && prevResetSource !== null) {
+    setPrevResetSource(null)
+  }
 
   const conflictRows = useMemo<ConflictFieldRow[]>(() => {
     return upstreamConflicts.flatMap((conflict) => {
@@ -353,9 +356,12 @@ export function UpstreamConflictDialog({
   const totalPages =
     totalFilteredFields === 0 ? 1 : Math.ceil(totalFilteredFields / pageSize)
 
-  useEffect(() => {
+  // 总页数减少时在渲染期把页码钳到有效范围，避免 effect 内同步 setState。
+  const [prevTotalPages, setPrevTotalPages] = useState(totalPages)
+  if (prevTotalPages !== totalPages) {
+    setPrevTotalPages(totalPages)
     setPageIndex((prev) => Math.min(prev, Math.max(0, totalPages - 1)))
-  }, [totalPages])
+  }
 
   const pageStart = pageIndex * pageSize
   const paginatedRows = filteredRows.slice(pageStart, pageStart + pageSize)

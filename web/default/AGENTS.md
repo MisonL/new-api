@@ -59,7 +59,7 @@
 - **页面文本**：所有面向用户的文案均需支持 i18n，使用 `useTranslation()` 的 `t()` 进行翻译。
 - **使用场景**
   - **React 组件**：必须使用 `const { t } = useTranslation()`，以保证语言切换时组件会重新渲染。
-  - **非 React 环境**（工具函数、常量、类方法）：可使用 `import { t } from 'i18next'`；此类用法不会随语言切换自动更新，仅在不依赖响应式更新的场景使用。
+  - **非 React 环境**（工具函数、常量、类方法）：使用默认实例并绑定 t，例如 `import i18next from 'i18next'; const t = i18next.t.bind(i18next)`。不要写 `import { t } from 'i18next'`：i18next 的 ESM 构建没有具名导出 t（只有 CJS 构建有），bundler 的 interop 会掩盖，`bun test` 的严格 ESM 解析会直接报 "Export named 't' not found"。此类用法不会随语言切换自动更新，仅在不依赖响应式更新的场景使用。
   - 即使父组件已使用 `useTranslation()`，子组件仍应自行使用，以保证独立性。
 - **专有名词**：品牌、产品、技术术语等可保留英文（如 API、React、TypeScript）；若有约定俗成的译法则使用翻译。
 - **翻译键**：使用有层级、语义清晰的键名，如 `dashboard.overview.title`，并保持命名一致。

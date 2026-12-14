@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Loader2, Settings } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -128,19 +128,21 @@ export function ChannelTestDialog({
     setPagination({ pageIndex: 0, pageSize: 10 })
   }, [])
 
-  useEffect(() => {
-    if (open && currentRow) {
-      resetState()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, currentRow?.id, resetState])
+  // 打开或切换渠道时在渲染期复位测试状态（React 官方推荐的 props 联动写法），
+  // 关闭时清空快照，保证同一行再次打开也会复位。
+  const [prevResetKey, setPrevResetKey] = useState<string | null>(null)
+  const resetKey = open && currentRow ? String(currentRow.id) : null
+  if (resetKey !== null && resetKey !== prevResetKey) {
+    setPrevResetKey(resetKey)
+    resetState()
+  } else if (resetKey === null && prevResetKey !== null) {
+    setPrevResetKey(null)
+  }
 
   const streamDisabled = STREAM_INCOMPATIBLE_ENDPOINTS.has(endpointType)
-  useEffect(() => {
-    if (streamDisabled) {
-      setIsStreamTest(false)
-    }
-  }, [streamDisabled])
+  if (streamDisabled && isStreamTest) {
+    setIsStreamTest(false)
+  }
 
   const modelsValue = currentRow?.models ?? ''
   const defaultTestModel = currentRow?.test_model?.trim()
@@ -159,9 +161,18 @@ export function ChannelTestDialog({
     return models.filter((model) => model.toLowerCase().includes(keyword))
   }, [models, searchTerm])
 
-  useEffect(() => {
+  // 关键词或模型列表变化时把分页拉回第一页；在渲染期调整避免 effect 级联渲染。
+  const [prevPageResetInputs, setPrevPageResetInputs] = useState({
+    searchTerm,
+    modelsValue,
+  })
+  if (
+    prevPageResetInputs.searchTerm !== searchTerm ||
+    prevPageResetInputs.modelsValue !== modelsValue
+  ) {
+    setPrevPageResetInputs({ searchTerm, modelsValue })
     setPagination((prev) => ({ ...prev, pageIndex: 0 }))
-  }, [searchTerm, modelsValue])
+  }
 
   const tableData = useMemo<ModelRow[]>(
     () => filteredModels.map((model) => ({ model })),
