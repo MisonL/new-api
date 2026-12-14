@@ -27,6 +27,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
+      # Determine Version 用 node 校验版本与 CHANGELOG；固定版本而不是依赖
+      # runner 预装的 node，发布链路的工具链必须可复现。
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
       - name: Determine Version
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -46,6 +52,10 @@ jobs:
             echo "Tag '$TAG_NAME' is not a stable semver tag (expected: vMAJOR.MINOR.PATCH)"
             exit 1
           fi
+          # 发布的 tag 必须已经切好 CHANGELOG 章节（VERSION 与最新已发布章节一致），
+          # 否则 Release 说明无从生成；notes 的输出就是 GitHub Release 正文。
+          node scripts/changelog.mjs check
+          node scripts/changelog.mjs notes "$VERSION" > release-notes.md
           VERSION_NO_V="${VERSION#v}"
           {
             echo "VERSION=$VERSION"
@@ -89,6 +99,7 @@ jobs:
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2
         with:
           tag_name: ${{ env.TAG_NAME }}
+          body_path: release-notes.md
           files: |
             ${{ env.OUTPUT_LINUX_AMD64 }}
             ${{ env.OUTPUT_LINUX_ARM64 }}
@@ -106,6 +117,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
+      # Determine Version 用 node 校验版本与 CHANGELOG；固定版本而不是依赖
+      # runner 预装的 node，发布链路的工具链必须可复现。
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
       - name: Determine Version
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -125,6 +142,10 @@ jobs:
             echo "Tag '$TAG_NAME' is not a stable semver tag (expected: vMAJOR.MINOR.PATCH)"
             exit 1
           fi
+          # 发布的 tag 必须已经切好 CHANGELOG 章节（VERSION 与最新已发布章节一致），
+          # 否则 Release 说明无从生成；notes 的输出就是 GitHub Release 正文。
+          node scripts/changelog.mjs check
+          node scripts/changelog.mjs notes "$VERSION" > release-notes.md
           VERSION_NO_V="${VERSION#v}"
           {
             echo "VERSION=$VERSION"
@@ -170,6 +191,7 @@ jobs:
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2
         with:
           tag_name: ${{ env.TAG_NAME }}
+          body_path: release-notes.md
           files: |
             ${{ env.OUTPUT_MACOS }}
             ${{ env.CHECKSUM_FILE }}
@@ -189,6 +211,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
+      # Determine Version 用 node 校验版本与 CHANGELOG；固定版本而不是依赖
+      # runner 预装的 node，发布链路的工具链必须可复现。
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
       - name: Determine Version
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -208,6 +236,10 @@ jobs:
             echo "Tag '$TAG_NAME' is not a stable semver tag (expected: vMAJOR.MINOR.PATCH)"
             exit 1
           fi
+          # 发布的 tag 必须已经切好 CHANGELOG 章节（VERSION 与最新已发布章节一致），
+          # 否则 Release 说明无从生成；notes 的输出就是 GitHub Release 正文。
+          node scripts/changelog.mjs check
+          node scripts/changelog.mjs notes "$VERSION" > release-notes.md
           VERSION_NO_V="${VERSION#v}"
           {
             echo "VERSION=$VERSION"
@@ -244,6 +276,7 @@ jobs:
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2
         with:
           tag_name: ${{ env.TAG_NAME }}
+          body_path: release-notes.md
           files: |
             ${{ env.OUTPUT_WINDOWS }}
             ${{ env.CHECKSUM_FILE }}

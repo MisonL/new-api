@@ -39,6 +39,11 @@ jobs:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.tag }}
 
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+
       - name: Resolve tag & validate VERSION
         id: version
         env:
@@ -59,6 +64,8 @@ jobs:
             echo "Error: tag '$TAG' is not a stable semver tag (expected: vMAJOR.MINOR.PATCH)"
             exit 1
           fi
+          # 发布的 tag 必须已经切好 CHANGELOG 章节，保证 Release 说明可生成。
+          node scripts/changelog.mjs check
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"

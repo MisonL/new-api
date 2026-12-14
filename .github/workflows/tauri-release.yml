@@ -64,6 +64,8 @@ jobs:
             exit 1
           fi
 
+          node scripts/changelog.mjs check
+
           VERSION_NO_V="${VERSION#v}"
           echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
@@ -152,6 +154,18 @@ jobs:
           echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
           echo "VERSION_NO_V=$VERSION_NO_V" >> "$GITHUB_ENV"
 
+      # Release 正文取自 tag 上的 CHANGELOG 章节；本 job 不构建，单独取一次仓库。
+      # checkout 必须排在 download-artifact 之前：它默认会清理仓库目录里的
+      # 未跟踪文件，否则会把刚下载的产物删掉。
+      - name: Checkout tag for release notes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ github.event.inputs.tag }}
+          fetch-depth: 1
+
+      - name: Generate release notes from CHANGELOG
+        run: node scripts/changelog.mjs notes "$TAG_NAME" > release-notes.md
+
       - name: Download all artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
 
@@ -222,6 +236,7 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ env.TAG_NAME }}
+          body_path: release-notes.md
           files: |
             release-assets/*
           fail_on_unmatched_files: true

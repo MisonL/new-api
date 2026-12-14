@@ -18,6 +18,7 @@
 
 - [ ] 我已核对本 PR 的代码与说明一致
 - [ ] 我已完成最小必要验证
+- [ ] 若改动涉及版本号、随包清单或 `CHANGELOG.md`，我已运行 `make verify-versioning`
 - [ ] 我确认本 PR 的目标仓库是本仓库自己，而不是上游仓库
 - [ ] 我已查看 CodeRabbit review 结果，或确认本次未触发 CodeRabbit
 - [ ] 若后续发现问题，我会继续跟进修复

@@ -10,3 +10,6 @@
 /docker-compose.dev.yml @MisonL
 /go.mod @MisonL
 /go.sum @MisonL
+# 版本与发布记录决定所有产物的标识，改动同样由维护者审阅。
+/VERSION @MisonL
+/CHANGELOG.md @MisonL
