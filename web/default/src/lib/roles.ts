@@ -1,4 +1,8 @@
-import { t } from 'i18next'
+import i18next from 'i18next'
+
+// i18next 的 ESM 构建没有具名导出 t（只有 CJS 构建有）：bundler 能做 interop，
+// bun test 的严格 ESM 解析会直接报 "Export named 't' not found"。绑定实例方法。
+const t = i18next.t.bind(i18next)
 
 export const ROLE = {
   GUEST: 0, // 后续如果需要用到这个角色那就再加，同语先留一下
