@@ -20,6 +20,7 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 type Log struct {
@@ -1208,8 +1209,19 @@ func sumUsedTokenQuery(db *gorm.DB, startTimestamp int64, endTimestamp int64, mo
 	return tx.Where("type = ?", LogTypeConsume)
 }
 
+// cleanupDB 返回用于批量清理的会话，关闭逐语句慢 SQL 日志。
+//
+// 保留策略一次删除上千行，`id IN (?)` 会展开成上千个占位符，GORM 的慢 SQL
+// 日志（200ms 阈值）把整条语句打印出来，单行可达几十 KB，清理一轮就能刷满
+// 容器日志。清理是后台任务，结果由调用方汇总记录（匹配数、删除数、耗时），
+// 真正的错误仍通过返回值上报，这里丢弃 Trace 输出。
+func cleanupDB(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{Logger: gormlogger.Discard})
+}
+
 func DeleteOldLog(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
 	var total int64 = 0
+	db := cleanupDB(LOG_DB)
 
 	// SQLite does not accept DELETE ... LIMIT, and gorm silently drops the
 	// Limit clause when the dialect cannot render it, so a single statement
@@ -1222,7 +1234,7 @@ func DeleteOldLog(ctx context.Context, targetTimestamp int64, limit int) (int64,
 		}
 
 		var batchIds []int64
-		if err := LOG_DB.Model(&Log{}).
+		if err := db.Model(&Log{}).
 			Where("created_at < ?", targetTimestamp).
 			Order("id").
 			Limit(limit).
@@ -1233,7 +1245,7 @@ func DeleteOldLog(ctx context.Context, targetTimestamp int64, limit int) (int64,
 			break
 		}
 
-		result := LOG_DB.Where("id IN ?", batchIds).Delete(&Log{})
+		result := db.Where("id IN ?", batchIds).Delete(&Log{})
 		if nil != result.Error {
 			return total, result.Error
 		}
@@ -1321,7 +1333,7 @@ func DeleteLogsByFilterBatches(ctx context.Context, filter LogFilter, batchSize 
 			return total, err
 		}
 
-		scopedDB := LOG_DB.WithContext(ctx)
+		scopedDB := cleanupDB(LOG_DB.WithContext(ctx))
 		tx, err := applyLogFilters(scopedDB.Model(&Log{}), filter)
 		if err != nil {
 			return total, err
