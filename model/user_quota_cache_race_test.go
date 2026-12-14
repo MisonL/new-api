@@ -64,7 +64,6 @@ func TestUserQuotaCacheEstablishesBaseWhenAbsent(t *testing.T) {
 	require.Zero(t, exists, "字段缺失时增量不能凭空创建余额")
 }
 
-
 // 读库之后、回填之前发生失效（充值/兑换 DEL 整条哈希 + INCR 世代）时，
 // 迟到的 HSETNX 快照不允许把陈旧额度重建回缓存；否则定向读会采信到 TTL。
 // 回归点：回填曾是无世代校验的裸 HSETNX，充值成功后 ≤TTL 内被误判额度不足。

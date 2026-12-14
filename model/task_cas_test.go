@@ -252,9 +252,9 @@ func TestUpdateWithStatus_Lose(t *testing.T) {
 	assert.EqualValues(t, TaskStatusFailure, reloaded.Status) // unchanged
 }
 
-// 旧数据行可能带 NULL status（扫描为 ""）。CAS 若只写 `status = ''`，
+// 旧数据行可能带 NULL status（扫描为 ""）。CAS 若只写 `status = ”`，
 // NULL 行永远不匹配：轮询终态、超时清理、本地失败标记都会一直「输掉」，
-// 任务永远不结算也不退款。空串前置状态必须同时匹配 NULL 与 ''。
+// 任务永远不结算也不退款。空串前置状态必须同时匹配 NULL 与 ”。
 func TestUpdateWithStatusWinsOnLegacyNullStatusRow(t *testing.T) {
 	truncateTables(t)
 

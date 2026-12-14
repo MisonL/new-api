@@ -65,4 +65,3 @@ func TestDeleteLogsByFilterHonorsCancelledContext(t *testing.T) {
 	require.NoError(t, db.Model(&Log{}).Where("type = ?", 2).Count(&remaining).Error)
 	require.Equal(t, int64(1), remaining)
 }
-

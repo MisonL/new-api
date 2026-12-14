@@ -14,10 +14,12 @@ import (
 
 type ambiguousPreConsumeFunding struct{}
 
-func (f *ambiguousPreConsumeFunding) Source() string       { return BillingSourceWallet }
-func (f *ambiguousPreConsumeFunding) PreConsume(int) error { return errors.New("driver: bad connection") }
-func (f *ambiguousPreConsumeFunding) Settle(int) error     { return nil }
-func (f *ambiguousPreConsumeFunding) Refund() error        { return nil }
+func (f *ambiguousPreConsumeFunding) Source() string { return BillingSourceWallet }
+func (f *ambiguousPreConsumeFunding) PreConsume(int) error {
+	return errors.New("driver: bad connection")
+}
+func (f *ambiguousPreConsumeFunding) Settle(int) error { return nil }
+func (f *ambiguousPreConsumeFunding) Refund() error    { return nil }
 
 // 钱包初始预扣没有幂等账本：连接类错误的结果不确定（提交回执可能丢失），
 // 不能盲目补退，此时必须落一条带 requestId 的持久化对账记录。

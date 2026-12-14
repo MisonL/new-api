@@ -85,13 +85,13 @@ func TestDistributeStillFailsWhenNoChannelHasEnabledKey(t *testing.T) {
 	db := setupDistributorBootstrapTestDB(t)
 
 	broken := &model.Channel{
-		Id:       2411,
-		Type:     constant.ChannelTypeOpenAI,
-		Key:      "only-broken-key",
-		Status:   common.ChannelStatusEnabled,
-		Name:     "only-broken-channel",
-		Models:   "gpt-5.5",
-		Group:    "default",
+		Id:     2411,
+		Type:   constant.ChannelTypeOpenAI,
+		Key:    "only-broken-key",
+		Status: common.ChannelStatusEnabled,
+		Name:   "only-broken-channel",
+		Models: "gpt-5.5",
+		Group:  "default",
 		ChannelInfo: model.ChannelInfo{
 			IsMultiKey:   true,
 			MultiKeySize: 1,

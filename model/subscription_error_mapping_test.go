@@ -47,11 +47,11 @@ func TestSubscriptionQuotaInsufficientUsesSentinel(t *testing.T) {
 
 	now := common.GetTimestamp()
 	plan := SubscriptionPlan{
-		Id:                9203,
-		Title:             "limited",
-		TotalAmount:       10,
-		QuotaResetPeriod:  SubscriptionResetNever,
-		UpgradeGroup:      "",
+		Id:               9203,
+		Title:            "limited",
+		TotalAmount:      10,
+		QuotaResetPeriod: SubscriptionResetNever,
+		UpgradeGroup:     "",
 	}
 	require.NoError(t, db.Create(&plan).Error)
 	require.NoError(t, db.Create(&UserSubscription{

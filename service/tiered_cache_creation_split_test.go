@@ -13,7 +13,7 @@ import (
 // cc1h 恒 0，表达式里的 1h 价格永远不生效。
 func TestBuildTieredTokenParamsPricesSplitCacheCreationUnderOpenAISemantic(t *testing.T) {
 	usage := &dto.Usage{
-		PromptTokens: 1000,
+		PromptTokens:  1000,
 		UsageSemantic: "openai",
 		PromptTokensDetails: dto.InputTokenDetails{
 			CachedCreationTokens: 100,
@@ -32,7 +32,7 @@ func TestBuildTieredTokenParamsPricesSplitCacheCreationUnderOpenAISemantic(t *te
 // 无拆分时维持旧口径：整笔 cache creation 进 cc，cc1h 为 0。
 func TestBuildTieredTokenParamsKeepsAggregateWhenNoSplit(t *testing.T) {
 	usage := &dto.Usage{
-		PromptTokens: 1000,
+		PromptTokens:  1000,
 		UsageSemantic: "openai",
 		PromptTokensDetails: dto.InputTokenDetails{
 			CachedCreationTokens: 100,
@@ -50,7 +50,7 @@ func TestBuildTieredTokenParamsKeepsAggregateWhenNoSplit(t *testing.T) {
 // 不能因为拆分存在就从 p 里扣掉而造成漏计。
 func TestBuildTieredTokenParamsKeepsAggregateWhenExprHasNoCC1h(t *testing.T) {
 	usage := &dto.Usage{
-		PromptTokens: 1000,
+		PromptTokens:  1000,
 		UsageSemantic: "openai",
 		PromptTokensDetails: dto.InputTokenDetails{
 			CachedCreationTokens: 100,

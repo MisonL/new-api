@@ -139,6 +139,7 @@ func TestRefundComponentsAreIdempotentIndependently(t *testing.T) {
 	require.Equal(t, 80, token.RemainQuota)
 	require.Zero(t, token.UsedQuota)
 }
+
 // 目标行已不存在（并发硬删）时更新 0 行、err 为 nil。不能把「没有退到钱」
 // 记成已完成：去重记录必须随事务回滚，让调用方按失败处理并受重试上限约束。
 func TestRefundUserQuotaOnceFailsWhenTargetRowMissing(t *testing.T) {

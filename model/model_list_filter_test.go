@@ -22,10 +22,10 @@ func TestModelListFiltersAreApplied(t *testing.T) {
 		{ModelName: "beta-disabled-local", Status: 0, SyncOfficial: 0},
 	}
 	wanted := map[string][2]int{
-		"alpha-enabled-synced":   {1, 1},
-		"alpha-disabled-synced":  {0, 1},
-		"alpha-enabled-local":    {1, 0},
-		"beta-disabled-local":    {0, 0},
+		"alpha-enabled-synced":  {1, 1},
+		"alpha-disabled-synced": {0, 1},
+		"alpha-enabled-local":   {1, 0},
+		"beta-disabled-local":   {0, 0},
 	}
 	for _, row := range rows {
 		require.NoError(t, DB.Create(row).Error)

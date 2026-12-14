@@ -557,7 +557,7 @@ const batchFlushScope = "batch-flush"
 
 var (
 	batchFlushTokenMu sync.Mutex
-	batchFlushOps = map[int]map[int]batchFlushOp{} // type -> id -> 未结操作
+	batchFlushOps     = map[int]map[int]batchFlushOp{} // type -> id -> 未结操作
 )
 
 // batchFlushOp 是一次失败冲刷留下的不可变重试操作：令牌与它对应的增量。
