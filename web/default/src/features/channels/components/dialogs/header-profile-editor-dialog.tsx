@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -112,22 +112,39 @@ export function HeaderProfileEditorDialog(
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
-    if (!props.open) return
-    if (props.profile) {
-      setDraft(draftFromProfile(props.profile))
-      return
+  // 打开或源数据变化时在渲染期初始化草稿（React 官方推荐的 props 联动写法），
+  // 避免在 effect 里同步 setState。
+  const [prevInit, setPrevInit] = useState<{
+    open: boolean
+    profile?: HeaderProfile | null
+    initialHeaders?: Record<string, string>
+  } | null>(null)
+  const initSnapshot = {
+    open: props.open,
+    profile: props.profile,
+    initialHeaders: props.initialHeaders,
+  }
+  if (
+    !prevInit ||
+    prevInit.open !== initSnapshot.open ||
+    prevInit.profile !== initSnapshot.profile ||
+    prevInit.initialHeaders !== initSnapshot.initialHeaders
+  ) {
+    setPrevInit(initSnapshot)
+    if (props.open) {
+      if (props.profile) {
+        setDraft(draftFromProfile(props.profile))
+      } else if (props.initialHeaders) {
+        setDraft({
+          ...EMPTY_DRAFT,
+          name: 'Legacy Header Override',
+          headers: JSON.stringify(props.initialHeaders, null, 2),
+        })
+      } else {
+        setDraft(EMPTY_DRAFT)
+      }
     }
-    if (props.initialHeaders) {
-      setDraft({
-        ...EMPTY_DRAFT,
-        name: 'Legacy Header Override',
-        headers: JSON.stringify(props.initialHeaders, null, 2),
-      })
-      return
-    }
-    setDraft(EMPTY_DRAFT)
-  }, [props.open, props.profile, props.initialHeaders])
+  }
 
   const title = props.importDraft
     ? t('Import legacy request headers')

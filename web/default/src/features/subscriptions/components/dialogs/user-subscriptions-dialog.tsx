@@ -117,12 +117,24 @@ export function UserSubscriptionsDialog(props: Props) {
     }
   }, [userId, t])
 
+  // 打开或切换用户时在渲染期清空已选套餐，避免 effect 内同步 setState。
+  const [prevResetKey, setPrevResetKey] = useState<string | null>(null)
+  const resetKey = props.open && userId ? String(userId) : null
+  if (resetKey !== null && resetKey !== prevResetKey) {
+    setPrevResetKey(resetKey)
+    setSelectedPlanId('')
+  } else if (resetKey === null && prevResetKey !== null) {
+    setPrevResetKey(null)
+  }
+
+  /* eslint-disable react-hooks/set-state-in-effect -- loadData 会先同步置 loading：
+     打开弹窗时加载态需立即反馈，数据请求本身已在异步路径。 */
   useEffect(() => {
     if (props.open && userId) {
-      setSelectedPlanId('')
       loadData()
     }
   }, [props.open, userId, loadData])
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   const handleCreate = async () => {
     if (!userId || !selectedPlanId) {

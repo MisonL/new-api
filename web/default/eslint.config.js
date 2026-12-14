@@ -27,10 +27,11 @@ export default defineConfig(
       ...reactHooks.configs.recommended.rules,
       'react-hooks/incompatible-library': 'off',
       // react-hooks 7.x 起把 React Compiler 的 set-state-in-effect 并入
-      // recommended（error）。仓库里 21 处是「弹窗 open/依赖变化时在 effect
-      // 里重置 state」的既有惯用法，逐处改派生状态是独立的行为重构，
-      // 不与本次依赖升级混做，先降级为 warn 保留可见性。
-      'react-hooks/set-state-in-effect': 'warn',
+      // recommended（error）。原有「弹窗打开/依赖变化时在 effect 里重置 state」
+      // 的既有惯用法已逐处改为渲染期调整（React 官方推荐写法）；仅数据加载
+      // （loading 需立即反馈）与 form.reset 初始化这类无法在渲染路径完成的位置
+      // 保留局部 eslint-disable 并注明原因，基线为 0，因此保持 error 防止回归。
+      'react-hooks/set-state-in-effect': 'error',
       'react-refresh/only-export-components': [
         'warn',
         { allowConstantExport: true },

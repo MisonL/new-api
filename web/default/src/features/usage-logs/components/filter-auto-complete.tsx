@@ -31,6 +31,9 @@ export function FilterAutoComplete(props: FilterAutoCompleteProps) {
   const requestSequenceRef = useRef(0)
   const containerRef = useRef<HTMLDivElement>(null)
 
+  /* eslint-disable react-hooks/set-state-in-effect -- 候选列表与展开状态直接由输入派生：
+     禁用、过短、缓存命中都必须同一帧反映到输入框，网络请求本身已在异步回调里完成。
+     拆成渲染期调整会让缓存判定的逻辑分散，收益不足。 */
   useEffect(() => {
     if (!enabled) {
       setOptions([])
@@ -102,6 +105,7 @@ export function FilterAutoComplete(props: FilterAutoCompleteProps) {
       controller.abort()
     }
   }, [buildParams, endpoint, enabled, field, limit, minLength, value])
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
     if (!open) return

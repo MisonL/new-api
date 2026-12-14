@@ -102,6 +102,8 @@ export function GiftCodeCard(props: GiftCodeCardProps) {
   )
 
   useEffect(() => {
+    // loadCodes 会先同步置 loading：列表加载的加载态需立即反馈。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadCodes()
   }, [loadCodes])
 

@@ -137,10 +137,14 @@ export function ChannelsTable() {
   const [modelFilterInput, setModelFilterInput] = useState(modelFilterFromUrl)
   const debouncedModelFilter = useDebounce(modelFilterInput, 500)
 
-  // Sync local input with URL when URL changes (e.g., from back/forward navigation)
-  useEffect(() => {
+  // Sync local input with URL when URL changes (e.g., from back/forward
+  // navigation). 渲染期调整代替 effect 同步 setState。
+  const [prevModelFilterFromUrl, setPrevModelFilterFromUrl] =
+    useState(modelFilterFromUrl)
+  if (prevModelFilterFromUrl !== modelFilterFromUrl) {
+    setPrevModelFilterFromUrl(modelFilterFromUrl)
     setModelFilterInput(modelFilterFromUrl)
-  }, [modelFilterFromUrl])
+  }
 
   // Update URL when debounced value changes
   useEffect(() => {

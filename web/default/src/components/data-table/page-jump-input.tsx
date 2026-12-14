@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
@@ -23,10 +23,13 @@ export function PageJumpInput({
 }: PageJumpInputProps) {
   const { t } = useTranslation()
   const [pageInput, setPageInput] = useState(`${currentPage}`)
-
-  useEffect(() => {
+  // 页码变化时在渲染期调整输入草稿（React 官方推荐的 props 联动写法），
+  // 避免在 effect 里同步 setState 触发级联渲染。
+  const [prevCurrentPage, setPrevCurrentPage] = useState(currentPage)
+  if (prevCurrentPage !== currentPage) {
+    setPrevCurrentPage(currentPage)
     setPageInput(`${currentPage}`)
-  }, [currentPage])
+  }
 
   const commitPageInput = () => {
     const targetPage = getPaginationTargetPage(pageInput, totalPages)

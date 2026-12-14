@@ -189,16 +189,29 @@ export function UserBindingDialog(props: Props) {
     }
   }, [props.userId, t])
 
-  useEffect(() => {
-    if (props.open && props.userId) {
+  // 打开/关闭或切换用户时在渲染期调整展示状态（React 官方推荐的 props 联动写法），
+  // 避免 effect 内同步 setState；数据加载仍由下面的 effect 触发。
+  const bindingKey = props.open && props.userId ? String(props.userId) : null
+  const [prevBindingKey, setPrevBindingKey] = useState<string | null>(null)
+  if (bindingKey !== prevBindingKey) {
+    setPrevBindingKey(bindingKey)
+    if (bindingKey !== null) {
       setShowBoundOnly(true)
-      fetchData()
     } else {
       setUser(null)
       setOauthBindings([])
       setStatusInfo({})
     }
+  }
+
+  /* eslint-disable react-hooks/set-state-in-effect -- fetchData 会先同步置 loading：
+     打开弹窗时加载态需立即反馈，数据请求本身已在异步路径。 */
+  useEffect(() => {
+    if (props.open && props.userId) {
+      fetchData()
+    }
   }, [props.open, props.userId, fetchData])
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   const allBindings = useMemo<BindingItem[]>(() => {
     const items: BindingItem[] = []

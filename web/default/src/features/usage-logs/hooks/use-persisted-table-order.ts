@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -53,29 +54,58 @@ export function usePersistedTableOrder(
     [legacyStorageKeysKey]
   )
   const mapLegacyOrder = options.mapLegacyOrder
-  const [storedOrder, setStoredOrder] = useState<string[]>(() =>
-    readStoredOrder(
+  // 存储键或列定义变化时在渲染期重读本地存储（React 官方推荐的派生写法），
+  // 避免 effect 内同步 setState。读取函数返回新数组，因此以输入快照做比较，
+  // 不比较数组内容本身。
+  const [orderState, setOrderState] = useState(() => ({
+    source: {
+      storageKey,
+      defaults: stableDefaults,
+      legacyKeys: stableLegacyStorageKeys,
+      mapLegacyOrder,
+    },
+    order: readStoredOrder(
       storageKey,
       stableDefaults,
       stableLegacyStorageKeys,
       mapLegacyOrder
-    )
+    ),
+  }))
+  if (
+    orderState.source.storageKey !== storageKey ||
+    orderState.source.defaults !== stableDefaults ||
+    orderState.source.legacyKeys !== stableLegacyStorageKeys ||
+    orderState.source.mapLegacyOrder !== mapLegacyOrder
+  ) {
+    setOrderState({
+      source: {
+        storageKey,
+        defaults: stableDefaults,
+        legacyKeys: stableLegacyStorageKeys,
+        mapLegacyOrder,
+      },
+      order: readStoredOrder(
+        storageKey,
+        stableDefaults,
+        stableLegacyStorageKeys,
+        mapLegacyOrder
+      ),
+    })
+  }
+  const storedOrder = orderState.order
+  const setStoredOrder: Dispatch<SetStateAction<string[]>> = useCallback(
+    (action) => {
+      setOrderState((prev) => ({
+        ...prev,
+        order: typeof action === 'function' ? action(prev.order) : action,
+      }))
+    },
+    []
   )
   const normalizedOrder = useMemo(
     () => normalizeColumnOrder(storedOrder, stableDefaults),
     [storedOrder, stableDefaults]
   )
-
-  useEffect(() => {
-    setStoredOrder(
-      readStoredOrder(
-        storageKey,
-        stableDefaults,
-        stableLegacyStorageKeys,
-        mapLegacyOrder
-      )
-    )
-  }, [mapLegacyOrder, stableDefaults, stableLegacyStorageKeys, storageKey])
 
   useEffect(() => {
     try {

@@ -227,6 +227,9 @@ export function ModelMutateDrawer({
   }
 
   // Load model data for editing and ratio configuration
+  /* eslint-disable react-hooks/set-state-in-effect -- 表单初始化（form.reset 与配套定价状态）
+     是一个整体事务，必须随抽屉打开在同一 effect 内完成；form.reset 不能在渲染路径调用，
+     渲染期调整不适用。 */
   useEffect(() => {
     if (open && isEditing && modelData?.data) {
       const model = modelData.data
@@ -358,6 +361,7 @@ export function ModelMutateDrawer({
       })
     }
   }, [open, isEditing, modelData, currentRow, form, modelSettings])
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   const onSubmit = useCallback(
     async (values: ExtendedModelFormValues): Promise<void> => {
