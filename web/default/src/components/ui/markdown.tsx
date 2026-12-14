@@ -1,6 +1,8 @@
 import ReactMarkdown from 'react-markdown'
 import rehypeRaw from 'rehype-raw'
+import rehypeSanitize from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
+import { sanitizeSchema } from '@/lib/sanitize-schema'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
@@ -31,7 +33,10 @@ export function Markdown({ children, className }: MarkdownProps) {
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeRaw]}
+        // rehypeRaw 会把内容里的原始 HTML 解构进 React 树；不叠加净化时，
+        // <img onerror> 之类的属性事件向量会随管理员配置的富文本（首页、
+        // 公告、关于、法律条款）进入页面。白名单见 lib/sanitize-schema.ts。
+        rehypePlugins={[rehypeRaw, [rehypeSanitize, sanitizeSchema]]}
         components={{
           // 自定义组件渲染（可选）
           a: ({ node, ...props }) => (

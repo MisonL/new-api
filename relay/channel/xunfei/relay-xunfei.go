@@ -4,7 +4,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +14,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relay/channel"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
@@ -27,14 +28,36 @@ import (
 // https://console.xfyun.cn/services/cbm
 // https://www.xfyun.cn/doc/spark/Web.html
 
-func requestOpenAI2Xunfei(request dto.GeneralOpenAIRequest, xunfeiAppId string, domain string) *XunfeiChatRequest {
+func requestOpenAI2Xunfei(request dto.GeneralOpenAIRequest, xunfeiAppId string, domain string) (*XunfeiChatRequest, error) {
+	if err := channel.RejectUnsupportedTextRequestFields(request, "讯飞 Spark"); err != nil {
+		return nil, err
+	}
+	if request.TopP != nil || request.FrequencyPenalty != nil || request.PresencePenalty != nil || request.Stop != nil ||
+		request.N != nil || request.StreamOptions != nil || len(request.ExtraBody) > 0 || len(request.WebSearch) > 0 ||
+		len(request.EnableSearch) > 0 {
+		return nil, fmt.Errorf("request contains sampling or stop options that are not supported by 讯飞 Spark")
+	}
 	messages := make([]XunfeiMessage, 0, len(request.Messages))
 	shouldCovertSystemMessage := !strings.HasSuffix(request.Model, "3.5")
-	for _, message := range request.Messages {
-		if message.Role == "system" && shouldCovertSystemMessage {
+	roles := map[string]string{
+		"system":    "system",
+		"developer": "system",
+		"user":      "user",
+		"assistant": "assistant",
+	}
+	seenConversation := false
+	for messageIndex, message := range request.Messages {
+		role, text, err := channel.OpenAIMessageRoleText(message, "讯飞 Spark", roles)
+		if err != nil {
+			return nil, fmt.Errorf("messages[%d]: %w", messageIndex, err)
+		}
+		if role == "system" && seenConversation {
+			return nil, fmt.Errorf("messages[%d]: system/developer messages must be first for 讯飞 Spark", messageIndex)
+		}
+		if role == "system" && shouldCovertSystemMessage {
 			messages = append(messages, XunfeiMessage{
 				Role:    "user",
-				Content: message.StringContent(),
+				Content: text,
 			})
 			messages = append(messages, XunfeiMessage{
 				Role:    "assistant",
@@ -42,19 +65,22 @@ func requestOpenAI2Xunfei(request dto.GeneralOpenAIRequest, xunfeiAppId string, 
 			})
 		} else {
 			messages = append(messages, XunfeiMessage{
-				Role:    message.Role,
-				Content: message.StringContent(),
+				Role:    role,
+				Content: text,
 			})
+		}
+		if role != "system" {
+			seenConversation = true
 		}
 	}
 	xunfeiRequest := XunfeiChatRequest{}
 	xunfeiRequest.Header.AppId = xunfeiAppId
 	xunfeiRequest.Parameter.Chat.Domain = domain
 	xunfeiRequest.Parameter.Chat.Temperature = request.Temperature
-	xunfeiRequest.Parameter.Chat.TopK = lo.FromPtrOr(request.N, 0)
+	xunfeiRequest.Parameter.Chat.TopK = lo.FromPtrOr(request.TopK, 0)
 	xunfeiRequest.Parameter.Chat.MaxTokens = request.GetMaxTokens()
 	xunfeiRequest.Payload.Message.Text = messages
-	return &xunfeiRequest
+	return &xunfeiRequest, nil
 }
 
 func responseXunfei2OpenAI(response *XunfeiChatResponse) *dto.OpenAITextResponse {
@@ -130,14 +156,18 @@ func buildXunfeiAuthUrl(hostUrl string, apiKey, apiSecret string) string {
 	return callUrl
 }
 
-func xunfeiStreamHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
-	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
+// xunfeiStreamHandler 的 domain/authUrl 由调用方预先构建：handler 需要 info 来把
+// 终止原因写入 StreamStatus，而测试需要用本地 WebSocket 上游替换
+// wss://spark-api.xf-yun.com，两者都要求这两个参数外显而不是在 handler 内重建。
+func xunfeiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, appId string, domain string, authUrl string) (*dto.Usage, *types.NewAPIError) {
 	dataChan, stopChan, requestErr := xunfeiMakeRequest(c, textRequest, domain, authUrl, appId)
 	if requestErr != nil {
 		return nil, requestErr
 	}
 	helper.SetEventStreamHeaders(c)
 	var usage dto.Usage
+	var apiErr *types.NewAPIError
+	sawData := false
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case xunfeiResponse := <-dataChan:
@@ -145,23 +175,62 @@ func xunfeiStreamHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, a
 			usage.CompletionTokens += xunfeiResponse.Payload.Usage.Text.CompletionTokens
 			usage.TotalTokens += xunfeiResponse.Payload.Usage.Text.TotalTokens
 			response := streamResponseXunfei2OpenAI(&xunfeiResponse)
-			jsonResponse, err := json.Marshal(response)
+			jsonResponse, err := common.Marshal(response)
 			if err != nil {
 				common.SysLog("error marshalling stream response: " + err.Error())
 				return true
 			}
+			sawData = true
 			c.Render(-1, &common.CustomEvent{Data: "data: " + string(jsonResponse)})
+			helper.RecordStreamFrame(info)
 			return true
-		case <-stopChan:
+		case res := <-stopChan:
+			if res.upstreamCode != 0 {
+				apiErr = xunfeiUpstreamError(res.upstreamCode, res.upstreamMessage)
+				helper.RecordStreamEnd(c, info, false)
+				if sawData {
+					// 已经下发过内容：协议要求以 SSE 错误帧告知客户端，
+					// 且不能用 [DONE] 伪装成正常完成。
+					_ = helper.OpenAIChatErrorEvent(c, apiErr.ToOpenAIError())
+				}
+				return false
+			}
+			if !res.endedNormally {
+				// 同上：读错误/空闲超时且未见终止帧。内容已下发时用 SSE
+				// 错误帧告知客户端，且不能用 [DONE] 伪装成正常完成。
+				apiErr = types.NewOpenAIError(
+					fmt.Errorf("xunfei upstream stream ended before terminal frame"),
+					types.ErrorCodeUpstreamTransportInterrupted,
+					http.StatusBadGateway,
+					types.ErrOptionWithSkipRetry(),
+				)
+				helper.RecordStreamEnd(c, info, false)
+				if sawData {
+					_ = helper.OpenAIChatErrorEvent(c, apiErr.ToOpenAIError())
+				}
+				return false
+			}
+			helper.RecordStreamEnd(c, info, true)
 			c.Render(-1, &common.CustomEvent{Data: "data: [DONE]"})
+			return false
+		case <-relaycommon.GinRequestContext(c).Done():
 			return false
 		}
 	})
-	return &usage, nil
+	return &usage, apiErr
 }
 
-func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
-	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
+func xunfeiUpstreamError(code int, message string) *types.NewAPIError {
+	if message == "" {
+		message = "upstream returned an error frame"
+	}
+	return types.NewError(
+		fmt.Errorf("xunfei upstream error %d: %s", code, message),
+		types.ErrorCodeBadResponseBody,
+	)
+}
+
+func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId string, domain string, authUrl string) (*dto.Usage, *types.NewAPIError) {
 	dataChan, stopChan, requestErr := xunfeiMakeRequest(c, textRequest, domain, authUrl, appId)
 	if requestErr != nil {
 		return nil, requestErr
@@ -180,7 +249,25 @@ func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId s
 			usage.PromptTokens += xunfeiResponse.Payload.Usage.Text.PromptTokens
 			usage.CompletionTokens += xunfeiResponse.Payload.Usage.Text.CompletionTokens
 			usage.TotalTokens += xunfeiResponse.Payload.Usage.Text.TotalTokens
-		case stop = <-stopChan:
+		case res := <-stopChan:
+			// 讯飞把鉴权/限流/余额错误放在 header.code 里；不转成错误，
+			// 这条路径会返回 200 空回复，调用方无从得知失败。
+			if res.upstreamCode != 0 {
+				return nil, xunfeiUpstreamError(res.upstreamCode, res.upstreamMessage)
+			}
+			if !res.endedNormally {
+				// 读错误、空闲超时或连接中断，且未见 payload.status==2 的
+				// 终止帧：截断流不能按成功返回 200 半截正文。
+				return nil, types.NewOpenAIError(
+					fmt.Errorf("xunfei upstream stream ended before terminal frame"),
+					types.ErrorCodeUpstreamTransportInterrupted,
+					http.StatusBadGateway,
+					types.ErrOptionWithSkipRetry(),
+				)
+			}
+			stop = true
+		case <-relaycommon.GinRequestContext(c).Done():
+			stop = true
 		}
 	}
 	if len(xunfeiResponse.Payload.Choices.Text) == 0 {
@@ -193,7 +280,7 @@ func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId s
 	xunfeiResponse.Payload.Choices.Text[0].Content = content
 
 	response := responseXunfei2OpenAI(&xunfeiResponse)
-	jsonResponse, err := json.Marshal(response)
+	jsonResponse, err := common.Marshal(response)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
@@ -202,14 +289,34 @@ func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId s
 	return &usage, nil
 }
 
-func xunfeiMakeRequest(c *gin.Context, textRequest dto.GeneralOpenAIRequest, domain, authUrl, appId string) (chan XunfeiChatResponse, chan bool, *types.NewAPIError) {
+// xunfeiStreamResult 是 reader goroutine 的一次性收尾信号：endedNormally 表示
+// 收到 payload.status==2 的终止帧后才关闭连接，直接断开（读错误、无终止帧）为 false。
+// 消费者收到该信号时才写 StreamStatus；发送发生在写入之后，构成 happens-before。
+type xunfeiStreamResult struct {
+	endedNormally bool
+	// upstreamCode/upstreamMessage 来自 header.code 非 0 的错误帧：讯飞把鉴权
+	// 失败、限流、余额不足等放在这里然后关闭连接，payload 为空。不读取它，
+	// 错误帧会被当成一个空内容数据帧，调用方看到"成功但空"。
+	upstreamCode    int
+	upstreamMessage string
+}
+
+func xunfeiMakeRequest(c *gin.Context, textRequest dto.GeneralOpenAIRequest, domain, authUrl, appId string) (chan XunfeiChatResponse, chan xunfeiStreamResult, *types.NewAPIError) {
+	data, conversionErr := requestOpenAI2Xunfei(textRequest, appId, domain)
+	if conversionErr != nil {
+		return nil, nil, types.NewError(conversionErr, types.ErrorCodeInvalidRequest)
+	}
+
 	d := websocket.Dialer{
 		HandshakeTimeout: 5 * time.Second,
 	}
 	if !service.StartUpstreamRateLimitRetryFollowup(c) {
 		return nil, nil, service.NewUpstreamRateLimitRetryExhaustedError()
 	}
-	conn, resp, err := d.Dial(authUrl, nil)
+	header := http.Header{}
+	service.ApplyDefaultUserAgentHeader(header)
+	requestContext := relaycommon.GinRequestContext(c)
+	conn, resp, err := d.DialContext(requestContext, authUrl, header)
 	if err != nil {
 		if resp != nil {
 			if resp.Body != nil {
@@ -237,39 +344,68 @@ func xunfeiMakeRequest(c *gin.Context, textRequest dto.GeneralOpenAIRequest, dom
 		)
 	}
 
-	data := requestOpenAI2Xunfei(textRequest, appId, domain)
 	err = conn.WriteJSON(data)
 	if err != nil {
+		_ = conn.Close()
 		return nil, nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
 	}
 
 	dataChan := make(chan XunfeiChatResponse)
-	stopChan := make(chan bool)
+	stopChan := make(chan xunfeiStreamResult, 1)
+	stopOnCancel := make(chan struct{})
 	go func() {
+		select {
+		case <-requestContext.Done():
+			_ = conn.Close()
+		case <-stopOnCancel:
+		}
+	}()
+	go func() {
+		defer close(stopOnCancel)
 		defer func() {
 			conn.Close()
 		}()
+		result := xunfeiStreamResult{}
 		for {
+			// 上游静默挂死时 ReadMessage 会永久阻塞：每次读前重置空闲截止
+			// 时间，超时按读错误收尾（随后按「未见终止帧」判上游中断）。
+			_ = conn.SetReadDeadline(time.Now().Add(helper.StreamingTimeoutDuration()))
 			_, msg, err := conn.ReadMessage()
 			if err != nil {
-				common.SysLog("error reading stream response: " + err.Error())
+				if requestContext.Err() == nil {
+					common.SysLog("error reading stream response: " + err.Error())
+				}
 				break
 			}
 			var response XunfeiChatResponse
-			err = json.Unmarshal(msg, &response)
+			err = common.Unmarshal(msg, &response)
 			if err != nil {
 				common.SysLog("error unmarshalling stream response: " + err.Error())
 				break
 			}
-			dataChan <- response
+			if response.Header.Code != 0 {
+				common.SysLog(fmt.Sprintf("xunfei upstream error frame: code=%d message=%s sid=%s",
+					response.Header.Code, response.Header.Message, response.Header.Sid))
+				result.upstreamCode = response.Header.Code
+				result.upstreamMessage = response.Header.Message
+				break
+			}
+			select {
+			case dataChan <- response:
+			case <-requestContext.Done():
+				return
+			}
 			if response.Payload.Choices.Status == 2 {
-				if err != nil {
-					common.SysLog("error closing websocket connection: " + err.Error())
-				}
+				// 讯飞协议的终止帧：payload.status==2 是「正常收尾」的唯一信号，
+				// 与读错误区分开，否则健康流会被记成上游中断。
+				result.endedNormally = true
 				break
 			}
 		}
-		stopChan <- true
+		select {
+		case stopChan <- result:
+		default:
+		}
 	}()
 
 	return dataChan, stopChan, nil

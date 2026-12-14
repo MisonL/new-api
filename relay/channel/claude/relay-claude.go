@@ -1,10 +1,11 @@
 package claude
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,25 @@ func stopReasonClaude2OpenAI(reason string) string {
 	return reasonmap.ClaudeStopReasonToOpenAIFinishReason(reason)
 }
 
+func stopReasonClaude2OpenAIStrict(reason string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(reason))
+	switch normalized {
+	case "":
+		return "stop", nil
+	case "end_turn", "stop_sequence", "max_tokens", "tool_use", "refusal":
+		return reasonmap.ClaudeStopReasonToOpenAIFinishReason(normalized), nil
+	case "pause_turn":
+		// Anthropic uses pause_turn for a resumable agent turn. Chat Completions
+		// has no equivalent lifecycle state; stop is the least lossy terminal
+		// representation and lets the client decide whether to continue.
+		return constant.FinishReasonStop, nil
+	case "model_context_window_exceeded":
+		return constant.FinishReasonLength, nil
+	default:
+		return "", fmt.Errorf("Claude stop_reason %q is not supported by OpenAI Chat Completions", reason)
+	}
+}
+
 func maybeMarkClaudeRefusal(c *gin.Context, stopReason string) {
 	if c == nil {
 		return
@@ -51,32 +71,19 @@ func buildClaudeMediaMessageFromFile(
 	mediaMessage dto.MediaContent,
 ) (*dto.ClaudeMediaMessage, bool, error) {
 	file := mediaMessage.GetFile()
-	if file == nil || file.FileData == "" {
-		return nil, false, nil
+	if file == nil {
+		return nil, true, errors.New("Claude file content is missing file metadata")
 	}
-
-	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(file.FileName)), ".")
-	mimeType := ""
-	if ext != "" {
-		mimeType = service.GetMimeTypeByExtension(ext)
-	}
-	if mimeType == "" {
-		return nil, false, nil
-	}
-	if mimeType == "application/octet-stream" {
-		return nil, true, nil
-	}
-
-	if strings.HasPrefix(mimeType, "text/") {
-		decoded, err := base64.StdEncoding.DecodeString(file.FileData)
-		if err != nil {
-			return nil, true, fmt.Errorf("decode text file failed: %w", err)
+	if file.FileData == "" {
+		if file.FileId == "" && file.FileUrl == "" {
+			return nil, true, errors.New("Claude file content requires file_data, file_id, or file_url")
 		}
-		text := string(decoded)
-		return &dto.ClaudeMediaMessage{
-			Type: "text",
-			Text: common.GetPointer[string](text),
-		}, true, nil
+		return nil, false, nil
+	}
+
+	mimeType, err := resolveClaudeFileMimeType(file)
+	if err != nil {
+		return nil, true, err
 	}
 
 	source := types.NewFileSourceFromData(file.FileData, mimeType)
@@ -87,6 +94,22 @@ func buildClaudeMediaMessageFromFile(
 	)
 	if err != nil {
 		return nil, true, fmt.Errorf("get file data failed: %w", err)
+	}
+	normalizedMimeType = normalizeClaudeMimeType(normalizedMimeType)
+	if normalizedMimeType == "" || normalizedMimeType == "application/octet-stream" {
+		return nil, true, fmt.Errorf("cannot determine MIME type for Claude file %q", file.FileName)
+	}
+
+	if strings.HasPrefix(normalizedMimeType, "text/") {
+		decoded, err := base64.StdEncoding.DecodeString(base64Data)
+		if err != nil {
+			return nil, true, fmt.Errorf("decode text file failed: %w", err)
+		}
+		text := string(decoded)
+		return &dto.ClaudeMediaMessage{
+			Type: "text",
+			Text: common.GetPointer[string](text),
+		}, true, nil
 	}
 
 	claudeMediaMessage := &dto.ClaudeMediaMessage{
@@ -105,36 +128,311 @@ func buildClaudeMediaMessageFromFile(
 		return claudeMediaMessage, true, nil
 	}
 
-	return nil, true, nil
+	return nil, true, fmt.Errorf("Claude does not support file MIME type %q", normalizedMimeType)
+}
+
+func resolveClaudeFileMimeType(file *dto.MessageFile) (string, error) {
+	if file == nil {
+		return "", errors.New("Claude file content is missing file metadata")
+	}
+	if mimeType := normalizeClaudeMimeType(file.MimeType); mimeType != "" && mimeType != "application/octet-stream" {
+		return mimeType, nil
+	}
+
+	if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(file.FileName)), "."); ext != "" {
+		if mimeType := normalizeClaudeMimeType(service.GetMimeTypeByExtension(ext)); mimeType != "" && mimeType != "application/octet-stream" {
+			return mimeType, nil
+		}
+	}
+
+	if file.FileData != "" {
+		encoded := file.FileData
+		if comma := strings.Index(encoded, ","); comma >= 0 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(encoded[:comma])), "data:") {
+			encoded = encoded[comma+1:]
+		}
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return "", fmt.Errorf("decode Claude file data for MIME detection failed: %w", err)
+		}
+		if mimeType := normalizeClaudeMimeType(http.DetectContentType(decoded)); mimeType != "" && mimeType != "application/octet-stream" {
+			return mimeType, nil
+		}
+	}
+
+	return "", fmt.Errorf("cannot determine MIME type for Claude file %q", file.FileName)
+}
+
+func normalizeClaudeMimeType(mimeType string) string {
+	if index := strings.Index(mimeType, ";"); index >= 0 {
+		mimeType = mimeType[:index]
+	}
+	return strings.ToLower(strings.TrimSpace(mimeType))
+}
+
+func buildClaudeMediaMessageFromSource(c *gin.Context, source types.FileSource, context string) (*dto.ClaudeMediaMessage, error) {
+	if source == nil {
+		return nil, fmt.Errorf("%s has no file source", context)
+	}
+	base64Data, mimeType, err := service.GetBase64Data(c, source, context)
+	if err != nil {
+		return nil, fmt.Errorf("get file data failed: %w", err)
+	}
+	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
+	if mimeType == "" {
+		return nil, fmt.Errorf("%s has no MIME type", context)
+	}
+	if strings.HasPrefix(mimeType, "text/") {
+		decoded, err := base64.StdEncoding.DecodeString(base64Data)
+		if err != nil {
+			return nil, fmt.Errorf("decode text file failed: %w", err)
+		}
+		return &dto.ClaudeMediaMessage{Type: "text", Text: common.GetPointer[string](string(decoded))}, nil
+	}
+	if strings.HasPrefix(mimeType, "image/") {
+		return &dto.ClaudeMediaMessage{
+			Type:   "image",
+			Source: &dto.ClaudeMessageSource{Type: "base64", MediaType: mimeType, Data: base64Data},
+		}, nil
+	}
+	if mimeType == "application/pdf" {
+		return &dto.ClaudeMediaMessage{
+			Type:   "document",
+			Source: &dto.ClaudeMessageSource{Type: "base64", MediaType: mimeType, Data: base64Data},
+		}, nil
+	}
+	return nil, fmt.Errorf("Claude does not support MIME type %q", mimeType)
 }
 
 func hasNonEmptyToolCalls(message dto.Message) bool {
-	return len(message.ParseToolCalls()) > 0
+	toolCalls, err := message.ParseToolCallsStrict()
+	return err == nil && len(toolCalls) > 0
+}
+
+func claudeUserContentBlocks(content any) ([]dto.ClaudeMediaMessage, error) {
+	switch value := content.(type) {
+	case nil:
+		return make([]dto.ClaudeMediaMessage, 0), nil
+	case string:
+		return []dto.ClaudeMediaMessage{{
+			Type: "text",
+			Text: common.GetPointer(value),
+		}}, nil
+	case []dto.ClaudeMediaMessage:
+		return append([]dto.ClaudeMediaMessage(nil), value...), nil
+	case []any:
+		blocks, err := common.Any2Type[[]dto.ClaudeMediaMessage](value)
+		if err != nil {
+			return nil, err
+		}
+		return blocks, nil
+	default:
+		return nil, fmt.Errorf("unsupported content type %T", content)
+	}
+}
+
+// normalizeClaudeInputSchema 把工具参数规范成可直接下发上游的 JSON Schema。
+// 返回值是原始字节而非 map：JSON 编码 map 会按字典序重排 properties，而
+// structured output 按 schema 里列出的顺序填充字段，重排会改变模型行为。
+func normalizeClaudeInputSchema(parameters any, toolName string) (json.RawMessage, error) {
+	if parameters == nil {
+		return json.RawMessage(`{"type":"object"}`), nil
+	}
+
+	var raw json.RawMessage
+	switch typed := parameters.(type) {
+	case json.RawMessage:
+		raw = typed
+	case []byte:
+		raw = typed
+	default:
+		encoded, err := common.Marshal(parameters)
+		if err != nil {
+			return nil, fmt.Errorf("tool %s parameters must be a JSON object: %w", toolName, err)
+		}
+		raw = encoded
+	}
+
+	if common.GetJsonType(raw) != "object" {
+		return nil, fmt.Errorf("tool %s parameters must be a JSON object", toolName)
+	}
+
+	// 只在完全缺少 type 时补 "type":"object"。已有 type 必须原样是字符串
+	// "object"：null 或 array/string 之类既不是合法的工具参数 schema，也不能
+	// 靠文本拼接"覆盖"——拼出来的 {"type":"object","type":null,...} 是重复键，
+	// JSON 解码取后者，客户端显式写的值反而胜出。
+	var probe struct {
+		Type json.RawMessage `json:"type"`
+	}
+	if err := common.Unmarshal(raw, &probe); err != nil {
+		return nil, fmt.Errorf("tool %s parameters must be a JSON object: %w", toolName, err)
+	}
+	if duplicates, err := countTopLevelKey(raw, "type"); err != nil {
+		return nil, fmt.Errorf("tool %s parameters must be a JSON object: %w", toolName, err)
+	} else if duplicates > 1 {
+		return nil, fmt.Errorf("tool %s parameters.type must appear exactly once", toolName)
+	}
+	if len(probe.Type) == 0 {
+		return injectSchemaObjectType(raw, toolName)
+	}
+	if common.GetJsonType(probe.Type) != "string" {
+		return nil, fmt.Errorf("tool %s parameters.type must be a string, got %s",
+			toolName, common.GetJsonType(probe.Type))
+	}
+	var typeName string
+	if err := common.Unmarshal(probe.Type, &typeName); err != nil {
+		return nil, fmt.Errorf("tool %s parameters.type must be a string: %w", toolName, err)
+	}
+	if typeName != "object" {
+		return nil, fmt.Errorf("tool %s parameters.type must be \"object\", got %q", toolName, typeName)
+	}
+	return raw, nil
+}
+
+// countTopLevelKey 统计 JSON 对象顶层出现指定键的次数。重复键本身就让文档
+// 有歧义（不同解析器取首次或末次），所以补 type 前后都要能发现它。
+func countTopLevelKey(raw json.RawMessage, key string) (int, error) {
+	decoder := common.NewJsonDecoderUseNumber(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil {
+		return 0, err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return 0, errors.New("schema must be a JSON object")
+	}
+	count := 0
+	depth := 0
+	for decoder.More() || depth > 0 {
+		token, err := decoder.Token()
+		if err != nil {
+			return 0, err
+		}
+		switch value := token.(type) {
+		case json.Delim:
+			if value == '{' || value == '[' {
+				depth++
+			} else {
+				depth--
+			}
+		case string:
+			if depth == 0 && value == key {
+				count++
+				// 跳过该键的值，避免把值里的同名键也数进来。
+				var skip json.RawMessage
+				if err := decoder.Decode(&skip); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
+	return count, nil
+}
+
+// injectSchemaObjectType 在保留原始字节顺序的前提下，向 schema 对象头部插入
+// "type":"object"。走 map 再编码会丢失 properties 顺序，这里只做文本拼接；
+// 调用方已确认原文没有 type 键，因此拼出来的文档不会出现重复键。
+func injectSchemaObjectType(raw json.RawMessage, toolName string) (json.RawMessage, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "{}" {
+		return json.RawMessage(`{"type":"object"}`), nil
+	}
+	if !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
+		return nil, fmt.Errorf("tool %s parameters must be a JSON object", toolName)
+	}
+	body := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+	if body == "" {
+		return json.RawMessage(`{"type":"object"}`), nil
+	}
+	return json.RawMessage(`{"type":"object",` + body + `}`), nil
+}
+
+// claudeOutputFormatFromResponseFormat maps an OpenAI response_format onto the
+// Claude equivalent: output_config.format, whose schema is the raw JSON Schema.
+// Claude has no OpenAI-style name/strict envelope, so the wrapper is unwrapped
+// rather than forwarded. A text format produces no constraint at all.
+func claudeOutputFormatFromResponseFormat(format *dto.ResponseFormat) (map[string]any, error) {
+	formatType := strings.ToLower(strings.TrimSpace(format.Type))
+	switch formatType {
+	case "", "text":
+		return nil, nil
+	case "json_object":
+		// Claude has no schema-free JSON mode, so accept any JSON object.
+		return map[string]any{
+			"type":   "json_schema",
+			"schema": map[string]any{"type": "object"},
+		}, nil
+	case "json_schema":
+		if len(format.JsonSchema) == 0 {
+			return nil, errors.New("response_format.json_schema is required")
+		}
+		var wrapper dto.FormatJsonSchema
+		if err := common.Unmarshal(format.JsonSchema, &wrapper); err != nil {
+			return nil, fmt.Errorf("response_format.json_schema is invalid: %w", err)
+		}
+		schema, err := normalizeClaudeInputSchema(wrapper.Schema, "response_format.json_schema")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"type":   "json_schema",
+			"schema": schema,
+		}, nil
+	default:
+		return nil, fmt.Errorf("response_format.type %q is not supported by Claude", format.Type)
+	}
+}
+
+// mergeClaudeOutputConfig folds a format into the existing output_config so it
+// survives alongside the reasoning effort, which is written to the same object.
+func mergeClaudeOutputConfig(existing json.RawMessage, format map[string]any) (json.RawMessage, error) {
+	if format == nil {
+		return existing, nil
+	}
+	merged := map[string]any{}
+	if len(existing) > 0 {
+		if err := common.Unmarshal(existing, &merged); err != nil {
+			return nil, fmt.Errorf("output_config is invalid: %w", err)
+		}
+	}
+	merged["format"] = format
+	encoded, err := common.Marshal(merged)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(encoded), nil
 }
 
 func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRequest) (*dto.ClaudeRequest, error) {
+	// The Claude Messages API returns exactly one completion. Dropping n>1
+	// silently made the gateway answer with a single choice for a request that
+	// asked for several, so the mismatch is reported instead. Other adaptors
+	// that cannot represent multiple choices reject it the same way.
+	if textRequest.N != nil && *textRequest.N > 1 {
+		return nil, fmt.Errorf("n>1 is not supported by the Claude Messages API")
+	}
+
 	claudeTools := make([]any, 0, len(textRequest.Tools))
 
+	// 一次转换取一份配置快照，避免 max_tokens 与 thinking 预算读到两代配置。
+	claudeSettings := model_setting.ClaudeSettingsSnapshot()
+
 	for _, tool := range textRequest.Tools {
-		if params, ok := tool.Function.Parameters.(map[string]any); ok {
-			claudeTool := dto.Tool{
-				Name:        tool.Function.Name,
-				Description: tool.Function.Description,
-			}
-			claudeTool.InputSchema = make(map[string]interface{})
-			if params["type"] != nil {
-				claudeTool.InputSchema["type"] = params["type"].(string)
-			}
-			claudeTool.InputSchema["properties"] = params["properties"]
-			claudeTool.InputSchema["required"] = params["required"]
-			for s, a := range params {
-				if s == "type" || s == "properties" || s == "required" {
-					continue
-				}
-				claudeTool.InputSchema[s] = a
-			}
-			claudeTools = append(claudeTools, &claudeTool)
+		toolType := strings.TrimSpace(tool.Type)
+		if toolType != "" && toolType != "function" {
+			return nil, fmt.Errorf("tool type %q is not supported by Claude", tool.Type)
 		}
+		toolName := strings.TrimSpace(tool.Function.Name)
+		if toolName == "" {
+			return nil, errors.New("tool name is required")
+		}
+		inputSchema, err := normalizeClaudeInputSchema(tool.Function.Parameters, toolName)
+		if err != nil {
+			return nil, err
+		}
+		claudeTools = append(claudeTools, &dto.Tool{
+			Name:        toolName,
+			Description: tool.Function.Description,
+			InputSchema: inputSchema,
+		})
 	}
 
 	// Web search tool
@@ -153,21 +451,22 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 
 			// 解析 UserLocation JSON
 			var userLocationMap map[string]interface{}
-			if err := common.Unmarshal(textRequest.WebSearchOptions.UserLocation, &userLocationMap); err == nil {
-				// 检查是否有 approximate 字段
-				if approximateData, ok := userLocationMap["approximate"].(map[string]interface{}); ok {
-					if timezone, ok := approximateData["timezone"].(string); ok && timezone != "" {
-						anthropicUserLocation.Timezone = timezone
-					}
-					if country, ok := approximateData["country"].(string); ok && country != "" {
-						anthropicUserLocation.Country = country
-					}
-					if region, ok := approximateData["region"].(string); ok && region != "" {
-						anthropicUserLocation.Region = region
-					}
-					if city, ok := approximateData["city"].(string); ok && city != "" {
-						anthropicUserLocation.City = city
-					}
+			if err := common.Unmarshal(textRequest.WebSearchOptions.UserLocation, &userLocationMap); err != nil {
+				return nil, fmt.Errorf("web_search_options.user_location must be a JSON object: %w", err)
+			}
+			// 检查是否有 approximate 字段
+			if approximateData, ok := userLocationMap["approximate"].(map[string]interface{}); ok {
+				if timezone, ok := approximateData["timezone"].(string); ok && timezone != "" {
+					anthropicUserLocation.Timezone = timezone
+				}
+				if country, ok := approximateData["country"].(string); ok && country != "" {
+					anthropicUserLocation.Country = country
+				}
+				if region, ok := approximateData["region"].(string); ok && region != "" {
+					anthropicUserLocation.Region = region
+				}
+				if city, ok := approximateData["city"].(string); ok && city != "" {
+					anthropicUserLocation.City = city
 				}
 			}
 
@@ -210,14 +509,17 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 
 	// 处理 tool_choice 和 parallel_tool_calls
 	if textRequest.ToolChoice != nil || textRequest.ParallelTooCalls != nil {
-		claudeToolChoice := mapToolChoice(textRequest.ToolChoice, textRequest.ParallelTooCalls)
+		claudeToolChoice, choiceErr := mapToolChoice(textRequest.ToolChoice, textRequest.ParallelTooCalls)
+		if choiceErr != nil {
+			return nil, choiceErr
+		}
 		if claudeToolChoice != nil {
 			claudeRequest.ToolChoice = claudeToolChoice
 		}
 	}
 
 	if claudeRequest.MaxTokens == nil || *claudeRequest.MaxTokens == 0 {
-		defaultMaxTokens := uint(model_setting.GetClaudeSettings().GetDefaultMaxTokens(textRequest.Model))
+		defaultMaxTokens := uint(claudeSettings.GetDefaultMaxTokens(textRequest.Model))
 		claudeRequest.MaxTokens = &defaultMaxTokens
 	}
 
@@ -239,7 +541,7 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 			claudeRequest.TopP = nil
 			claudeRequest.Temperature = common.GetPointer[float64](1.0)
 		}
-	} else if model_setting.GetClaudeSettings().ThinkingAdapterEnabled &&
+	} else if claudeSettings.ThinkingAdapterEnabled &&
 		strings.HasSuffix(textRequest.Model, "-thinking") {
 
 		trimmedModel := strings.TrimSuffix(textRequest.Model, "-thinking")
@@ -259,7 +561,7 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 			// BudgetTokens 为 max_tokens 的 80%
 			claudeRequest.Thinking = &dto.Thinking{
 				Type:         "enabled",
-				BudgetTokens: common.GetPointer[int](int(float64(*claudeRequest.MaxTokens) * model_setting.GetClaudeSettings().ThinkingAdapterBudgetTokensPercentage)),
+				BudgetTokens: common.GetPointer[int](int(float64(*claudeRequest.MaxTokens) * claudeSettings.ThinkingAdapterBudgetTokensPercentage)),
 			}
 			// Extended thinking requires default sampling knobs except temperature=1.0.
 			// See Anthropic extended-thinking important considerations.
@@ -272,21 +574,35 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 	}
 
 	if textRequest.ReasoningEffort != "" {
-		switch textRequest.ReasoningEffort {
-		case "low":
-			claudeRequest.Thinking = &dto.Thinking{
-				Type:         "enabled",
-				BudgetTokens: common.GetPointer[int](1280),
-			}
-		case "medium":
-			claudeRequest.Thinking = &dto.Thinking{
-				Type:         "enabled",
-				BudgetTokens: common.GetPointer[int](2048),
-			}
-		case "high":
-			claudeRequest.Thinking = &dto.Thinking{
-				Type:         "enabled",
-				BudgetTokens: common.GetPointer[int](4096),
+		switch strings.ToLower(strings.TrimSpace(textRequest.ReasoningEffort)) {
+		case "low", "medium", "high":
+		default:
+			return nil, fmt.Errorf("reasoning_effort %q is not supported by Claude", textRequest.ReasoningEffort)
+		}
+		if strings.HasPrefix(claudeRequest.Model, "claude-opus-4-7") {
+			// Opus 4.7 拒绝 thinking.type="enabled"，只能 adaptive + output_config.effort。
+			claudeRequest.Thinking = &dto.Thinking{Type: "adaptive", Display: "summarized"}
+			claudeRequest.OutputConfig = json.RawMessage(fmt.Sprintf(`{"effort":"%s"}`, strings.ToLower(strings.TrimSpace(textRequest.ReasoningEffort))))
+			claudeRequest.Temperature = nil
+			claudeRequest.TopP = nil
+			claudeRequest.TopK = nil
+		} else {
+			switch strings.ToLower(strings.TrimSpace(textRequest.ReasoningEffort)) {
+			case "low":
+				claudeRequest.Thinking = &dto.Thinking{
+					Type:         "enabled",
+					BudgetTokens: common.GetPointer[int](1280),
+				}
+			case "medium":
+				claudeRequest.Thinking = &dto.Thinking{
+					Type:         "enabled",
+					BudgetTokens: common.GetPointer[int](2048),
+				}
+			case "high":
+				claudeRequest.Thinking = &dto.Thinking{
+					Type:         "enabled",
+					BudgetTokens: common.GetPointer[int](4096),
+				}
 			}
 		}
 	}
@@ -300,24 +616,47 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 
 		budgetTokens := reasoning.MaxTokens
 		if budgetTokens > 0 {
-			claudeRequest.Thinking = &dto.Thinking{
-				Type:         "enabled",
-				BudgetTokens: &budgetTokens,
+			if strings.HasPrefix(claudeRequest.Model, "claude-opus-4-7") {
+				// Opus 4.7 不支持 budget_tokens；按预算大小折算 effort 档位。
+				effort := "high"
+				if budgetTokens < 1536 {
+					effort = "low"
+				} else if budgetTokens < 3072 {
+					effort = "medium"
+				}
+				claudeRequest.Thinking = &dto.Thinking{Type: "adaptive", Display: "summarized"}
+				claudeRequest.OutputConfig = json.RawMessage(fmt.Sprintf(`{"effort":"%s"}`, effort))
+				claudeRequest.Temperature = nil
+				claudeRequest.TopP = nil
+				claudeRequest.TopK = nil
+			} else {
+				claudeRequest.Thinking = &dto.Thinking{
+					Type:         "enabled",
+					BudgetTokens: &budgetTokens,
+				}
 			}
 		}
 	}
 
 	if textRequest.Stop != nil {
 		// stop maybe string/array string, convert to array string
-		switch textRequest.Stop.(type) {
+		switch stop := textRequest.Stop.(type) {
 		case string:
-			claudeRequest.StopSequences = []string{textRequest.Stop.(string)}
+			claudeRequest.StopSequences = []string{stop}
+		case []string:
+			claudeRequest.StopSequences = append([]string(nil), stop...)
 		case []interface{}:
-			stopSequences := make([]string, 0)
-			for _, stop := range textRequest.Stop.([]interface{}) {
-				stopSequences = append(stopSequences, stop.(string))
+			stopSequences := make([]string, 0, len(stop))
+			for index, item := range stop {
+				value, ok := item.(string)
+				if !ok {
+					return nil, fmt.Errorf("stop[%d] must be a string", index)
+				}
+				stopSequences = append(stopSequences, value)
 			}
 			claudeRequest.StopSequences = stopSequences
+		default:
+			return nil, fmt.Errorf("stop must be a string or an array of strings")
 		}
 	}
 	formatMessages := make([]dto.Message, 0)
@@ -325,13 +664,25 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 		Role: "tool",
 	}
 	for i, message := range textRequest.Messages {
+		if _, err := message.ParseToolCallsStrict(); err != nil {
+			return nil, fmt.Errorf("messages[%d]: %w", i, err)
+		}
 		if message.Role == "" {
 			textRequest.Messages[i].Role = "user"
+			message.Role = "user"
+		}
+		if message.Role == "function" {
+			message.Role = "tool"
+		}
+		if message.Role != "system" && message.Role != "developer" &&
+			message.Role != "user" && message.Role != "assistant" && message.Role != "tool" {
+			return nil, fmt.Errorf("message role %q is not supported by Claude", message.Role)
 		}
 		fmtMessage := dto.Message{
 			Role:             message.Role,
 			Content:          message.Content,
 			ReasoningContent: message.ReasoningContent,
+			ThinkingContent:  message.ThinkingContent,
 			Reasoning:        message.Reasoning,
 		}
 		if message.Role == "tool" {
@@ -349,7 +700,9 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 			!hasReasoningOrToolCalls &&
 			!lastHasReasoningOrToolCalls {
 			if lastMessage.IsStringContent() && message.IsStringContent() {
-				fmtMessage.SetStringContent(strings.Trim(fmt.Sprintf("%s %s", lastMessage.StringContent(), message.StringContent()), "\""))
+				// 只做拼接，不修剪任何字符：Trim(..., "\"") 会吞掉正文首尾的
+				// 引号（引用语、代码片段），改写指令语义。
+				fmtMessage.SetStringContent(fmt.Sprintf("%s %s", lastMessage.StringContent(), message.StringContent()))
 				// delete last message
 				formatMessages = formatMessages[:len(formatMessages)-1]
 			}
@@ -368,7 +721,7 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 	var systemMessages []dto.ClaudeMediaMessage
 
 	for _, message := range formatMessages {
-		if message.Role == "system" {
+		if message.Role == "system" || message.Role == "developer" {
 			// 根据Claude API规范，system字段使用数组格式更有通用性
 			if message.IsStringContent() {
 				if text := message.StringContent(); text != "" {
@@ -378,15 +731,22 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 					})
 				}
 			} else {
-				// 支持复合内容的system消息（虽然不常见，但需要考虑完整性）
-				for _, ctx := range message.ParseContent() {
-					if ctx.Type == "text" && ctx.Text != "" {
+				// Claude system blocks are text-only. Do not silently drop media.
+				content, err := message.ParseContentStrict()
+				if err != nil {
+					return nil, fmt.Errorf("Claude system content: %w", err)
+				}
+				for _, ctx := range content {
+					if ctx.Type != dto.ContentTypeText {
+						return nil, fmt.Errorf("Claude system content type %q is not supported", ctx.Type)
+					}
+					if ctx.Text != "" {
 						systemMessages = append(systemMessages, dto.ClaudeMediaMessage{
-							Type: "text",
-							Text: common.GetPointer[string](ctx.Text),
+							Type:         "text",
+							Text:         common.GetPointer[string](ctx.Text),
+							CacheControl: ctx.CacheControl,
 						})
 					}
-					// 未来可以在这里扩展对图片等其他类型的支持
 				}
 			}
 		} else {
@@ -411,17 +771,16 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 			}
 			hasAssistantReasoning := message.Role == "assistant" && message.GetReasoningContent() != ""
 			if message.Role == "tool" {
+				if strings.TrimSpace(message.ToolCallId) == "" {
+					return nil, errors.New("tool message requires tool_call_id")
+				}
 				if len(claudeMessages) > 0 && claudeMessages[len(claudeMessages)-1].Role == "user" {
 					lastMessage := claudeMessages[len(claudeMessages)-1]
-					if content, ok := lastMessage.Content.(string); ok {
-						lastMessage.Content = []dto.ClaudeMediaMessage{
-							{
-								Type: "text",
-								Text: common.GetPointer[string](content),
-							},
-						}
+					lastContent, err := claudeUserContentBlocks(lastMessage.Content)
+					if err != nil {
+						return nil, fmt.Errorf("cannot append tool result to previous user message: %w", err)
 					}
-					lastMessage.Content = append(lastMessage.Content.([]dto.ClaudeMediaMessage), dto.ClaudeMediaMessage{
+					lastMessage.Content = append(lastContent, dto.ClaudeMediaMessage{
 						Type:      "tool_result",
 						ToolUseId: message.ToolCallId,
 						Content:   message.Content,
@@ -448,19 +807,39 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 				claudeMediaMessages := make([]dto.ClaudeMediaMessage, 0)
 				if message.Role == "assistant" {
 					if reasoningContent := message.GetReasoningContent(); reasoningContent != "" {
+						// OpenAI 协议没有 thinking 签名字段：走到这里的推理文本
+						// 已经丢掉了原始 signature，转换只能产出无签名块，且不得
+						// 伪造 signature。真实 Anthropic 上游是否接受无签名块
+						// 尚无实测证据（见 docs/reviews/
+						// CR-CHANNEL-THINKING-SIGNATURE-ROUNDTRIP-2026-11-26.md）；
+						// 若上游强制签名，请求会在上游被拒（fail-closed），而不是
+						// 被网关静默当作成功。
 						claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
 							Type:     "thinking",
 							Thinking: common.GetPointer[string](reasoningContent),
 						})
+					} else if hasNonEmptyToolCalls(message) && service.IsDeepSeekModelName(textRequest.Model) {
+						// OpenAI 协议客户端（Codex 等）的工具循环历史不带 reasoning，
+						// 而 DeepSeek 的 Anthropic 端点要求 tool_use 轮次回传 thinking
+						// 块。补一个空块满足该要求，不伪造任何推理文本。
+						claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
+							Type:     "thinking",
+							Thinking: common.GetPointer[string](""),
+						})
 					}
 				}
-				for _, mediaMessage := range message.ParseContent() {
+				content, err := message.ParseContentStrict()
+				if err != nil {
+					return nil, fmt.Errorf("Claude message content: %w", err)
+				}
+				for _, mediaMessage := range content {
 					switch mediaMessage.Type {
 					case "text":
 						if mediaMessage.Text != "" {
 							claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
-								Type: "text",
-								Text: common.GetPointer[string](mediaMessage.Text),
+								Type:         "text",
+								Text:         common.GetPointer[string](mediaMessage.Text),
+								CacheControl: mediaMessage.CacheControl,
 							})
 						}
 					case dto.ContentTypeFile:
@@ -474,40 +853,45 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 							}
 							continue
 						}
-						fallthrough
-					default:
-						source := mediaMessage.ToFileSource()
-						if source == nil {
-							continue
-						}
-						base64Data, mimeType, err := service.GetBase64Data(c, source, "formatting image for Claude")
+						mediaSource := mediaMessage.ToFileSource()
+						claudeMediaMessage, err = buildClaudeMediaMessageFromSource(c, mediaSource, "formatting file for Claude")
 						if err != nil {
-							return nil, fmt.Errorf("get file data failed: %s", err.Error())
+							return nil, err
 						}
-						claudeMediaMessage := dto.ClaudeMediaMessage{
-							Source: &dto.ClaudeMessageSource{
-								Type: "base64",
-							},
+						claudeMediaMessages = append(claudeMediaMessages, *claudeMediaMessage)
+					case dto.ContentTypeImageURL:
+						mediaSource := mediaMessage.ToFileSource()
+						claudeMediaMessage, err := buildClaudeMediaMessageFromSource(c, mediaSource, "formatting image for Claude")
+						if err != nil {
+							return nil, err
 						}
-						if strings.HasPrefix(mimeType, "application/pdf") {
-							claudeMediaMessage.Type = "document"
-						} else {
-							claudeMediaMessage.Type = "image"
+						if claudeMediaMessage.Type != "image" {
+							return nil, fmt.Errorf("Claude image content resolved to unsupported type %q", claudeMediaMessage.Type)
 						}
-
-						claudeMediaMessage.Source.MediaType = mimeType
-						claudeMediaMessage.Source.Data = base64Data
-						claudeMediaMessages = append(claudeMediaMessages, claudeMediaMessage)
-						continue
+						claudeMediaMessages = append(claudeMediaMessages, *claudeMediaMessage)
+					case dto.ContentTypeInputAudio, dto.ContentTypeVideoUrl:
+						return nil, fmt.Errorf("Claude content type %q is not supported", mediaMessage.Type)
+					default:
+						return nil, fmt.Errorf("Claude content type %q is not supported", mediaMessage.Type)
 					}
 				}
 
-				if hasNonEmptyToolCalls(message) {
-					for _, toolCall := range message.ParseToolCalls() {
+				if toolCalls, err := message.ParseToolCallsStrict(); err != nil {
+					return nil, fmt.Errorf("Claude message tool_calls: %w", err)
+				} else if len(toolCalls) > 0 {
+					for _, toolCall := range toolCalls {
+						if strings.TrimSpace(toolCall.ID) == "" || strings.TrimSpace(toolCall.Function.Name) == "" {
+							return nil, errors.New("tool call requires id and function name")
+						}
+						if strings.TrimSpace(toolCall.Type) != "" && toolCall.Type != "function" {
+							return nil, fmt.Errorf("tool call type %q is not supported by Claude", toolCall.Type)
+						}
 						inputObj := make(map[string]any)
-						if err := common.Unmarshal([]byte(toolCall.Function.Arguments), &inputObj); err != nil {
-							common.SysLog("tool call function arguments is not a map[string]any: " + fmt.Sprintf("%v", toolCall.Function.Arguments))
-							continue
+						arguments := strings.TrimSpace(toolCall.Function.Arguments)
+						if arguments != "" {
+							if err := common.Unmarshal([]byte(arguments), &inputObj); err != nil {
+								return nil, fmt.Errorf("invalid arguments for function %s: %w", toolCall.Function.Name, err)
+							}
 						}
 						claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
 							Type:  "tool_use",
@@ -528,12 +912,41 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 		claudeRequest.System = systemMessages
 	}
 
+	// response_format lands in the same output_config object the reasoning
+	// effort uses, so it is merged after the effort branches above have run.
+	if textRequest.ResponseFormat != nil {
+		claudeFormat, formatErr := claudeOutputFormatFromResponseFormat(textRequest.ResponseFormat)
+		if formatErr != nil {
+			return nil, formatErr
+		}
+		mergedConfig, mergeErr := mergeClaudeOutputConfig(claudeRequest.OutputConfig, claudeFormat)
+		if mergeErr != nil {
+			return nil, mergeErr
+		}
+		claudeRequest.OutputConfig = mergedConfig
+	}
+
 	claudeRequest.Prompt = ""
 	claudeRequest.Messages = claudeMessages
 	return &claudeRequest, nil
 }
 
 func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCompletionsStreamResponse {
+	response, _ := StreamResponseClaude2OpenAIWithError(claudeResponse)
+	return response
+}
+
+func StreamResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*dto.ChatCompletionsStreamResponse, error) {
+	return StreamResponseClaude2OpenAIWithState(claudeResponse, nil)
+}
+
+// StreamResponseClaude2OpenAIWithState 携带跨帧状态（服务端工具块下标）。
+// state 为 nil 时退化为单帧转换：需要按内容块下标识别服务端工具块的帧会
+// 直接报错，而不是产出错误的工具调用。
+func StreamResponseClaude2OpenAIWithState(claudeResponse *dto.ClaudeResponse, state *ClaudeResponseInfo) (*dto.ChatCompletionsStreamResponse, error) {
+	if claudeResponse == nil {
+		return nil, errors.New("Claude stream response is nil")
+	}
 	var response dto.ChatCompletionsStreamResponse
 	response.Object = "chat.completion.chunk"
 	response.Model = claudeResponse.Model
@@ -555,10 +968,15 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 	} else if claudeResponse.Type == "content_block_start" {
 		if claudeResponse.ContentBlock != nil {
 			// 如果是文本块，尽可能发送首段文本（若存在）
-			if claudeResponse.ContentBlock.Type == "text" && claudeResponse.ContentBlock.Text != nil {
-				choice.Delta.SetContentString(*claudeResponse.ContentBlock.Text)
-			}
-			if claudeResponse.ContentBlock.Type == "tool_use" {
+			switch claudeResponse.ContentBlock.Type {
+			case "text":
+				if claudeResponse.ContentBlock.Text != nil {
+					choice.Delta.SetContentString(*claudeResponse.ContentBlock.Text)
+				}
+			case "tool_use":
+				if strings.TrimSpace(claudeResponse.ContentBlock.Id) == "" || strings.TrimSpace(claudeResponse.ContentBlock.Name) == "" {
+					return nil, errors.New("Claude tool_use content block requires id and name")
+				}
 				tools = append(tools, dto.ToolCallResponse{
 					Index: common.GetPointer(fcIdx),
 					ID:    claudeResponse.ContentBlock.Id,
@@ -568,15 +986,38 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 						Arguments: "",
 					},
 				})
+			case "thinking":
+				// The OpenAI Chat Completions stream has no block-start event for
+				// reasoning. The following thinking_delta carries the content.
+			case "redacted_thinking":
+				return nil, errors.New("Claude redacted_thinking cannot be represented as OpenAI reasoning_content")
+			case "server_tool_use", "web_search_tool_result":
+				// 网关在 web_search_options 存在时会自行注入 web_search 工具，这些块
+				// 由上游服务端执行，属于网关自己的配置，不是客户端声明的工具；丢弃
+				// 它们不能让已生成的正文一起失败。对应的 delta（input_json_delta /
+				// 结果 json）按内容块的 index 识别后同样跳过。
+				if state == nil {
+					return nil, fmt.Errorf("Claude content block type %q requires stream state to skip its deltas", claudeResponse.ContentBlock.Type)
+				}
+				state.markServerToolBlock(fcIdx)
+				return nil, nil
+			default:
+				return nil, fmt.Errorf("Claude content block type %q is not supported by OpenAI Chat Completions", claudeResponse.ContentBlock.Type)
 			}
 		} else {
-			return nil
+			return nil, errors.New("Claude content_block_start is missing content_block")
 		}
 	} else if claudeResponse.Type == "content_block_delta" {
 		if claudeResponse.Delta != nil {
+			if state.isServerToolBlock(fcIdx) {
+				return nil, nil
+			}
 			choice.Delta.Content = claudeResponse.Delta.Text
 			switch claudeResponse.Delta.Type {
 			case "input_json_delta":
+				if claudeResponse.Delta.PartialJson == nil {
+					return nil, errors.New("Claude input_json_delta is missing partial_json")
+				}
 				tools = append(tools, dto.ToolCallResponse{
 					Type:  "function",
 					Index: common.GetPointer(fcIdx),
@@ -585,25 +1026,38 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 					},
 				})
 			case "signature_delta":
-				// 加密的不处理
-				signatureContent := "\n"
-				choice.Delta.ReasoningContent = &signatureContent
+				// Claude signatures are opaque integrity metadata, not visible reasoning.
+				// OpenAI-compatible chat chunks have no field that can carry them safely.
+				return nil, nil
 			case "thinking_delta":
 				choice.Delta.ReasoningContent = claudeResponse.Delta.Thinking
+			case "text_delta":
+				if claudeResponse.Delta.Text == nil {
+					return nil, errors.New("Claude text_delta is missing text")
+				}
+			default:
+				return nil, fmt.Errorf("Claude delta type %q is not supported by OpenAI Chat Completions", claudeResponse.Delta.Type)
 			}
+		} else {
+			return nil, errors.New("Claude content_block_delta is missing delta")
 		}
 	} else if claudeResponse.Type == "message_delta" {
 		if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-			finishReason := stopReasonClaude2OpenAI(*claudeResponse.Delta.StopReason)
+			finishReason, err := stopReasonClaude2OpenAIStrict(*claudeResponse.Delta.StopReason)
+			if err != nil {
+				return nil, err
+			}
 			if finishReason != "null" {
 				choice.FinishReason = &finishReason
 			}
 		}
 		//claudeUsage = &claudeResponse.Usage
 	} else if claudeResponse.Type == "message_stop" {
-		return nil
+		return nil, nil
+	} else if claudeResponse.Type == "content_block_stop" || claudeResponse.Type == "ping" {
+		return nil, nil
 	} else {
-		return nil
+		return nil, fmt.Errorf("Claude stream event type %q is not supported by OpenAI Chat Completions", claudeResponse.Type)
 	}
 	if len(tools) > 0 {
 		choice.Delta.Content = nil // compatible with other OpenAI derivative applications, like LobeOpenAICompatibleFactory ...
@@ -611,10 +1065,18 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 	}
 	response.Choices = append(response.Choices, choice)
 
-	return &response
+	return &response, nil
 }
 
 func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextResponse {
+	response, _ := ResponseClaude2OpenAIWithError(claudeResponse)
+	return response
+}
+
+func ResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*dto.OpenAITextResponse, error) {
+	if claudeResponse == nil {
+		return nil, errors.New("Claude response is nil")
+	}
 	choices := make([]dto.OpenAITextResponseChoice, 0)
 	fullTextResponse := dto.OpenAITextResponse{
 		Id:      fmt.Sprintf("chatcmpl-%s", common.GetUUID()),
@@ -629,21 +1091,36 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 	for _, message := range claudeResponse.Content {
 		switch message.Type {
 		case "tool_use":
-			args, _ := common.Marshal(message.Input)
+			if strings.TrimSpace(message.Id) == "" || strings.TrimSpace(message.Name) == "" {
+				return nil, errors.New("Claude tool_use response requires id and name")
+			}
+			args, err := claudeToolInputToJSONString(message.Input)
+			if err != nil {
+				return nil, fmt.Errorf("failed to encode Claude tool_use arguments: %w", err)
+			}
 			tools = append(tools, dto.ToolCallResponse{
 				ID:   message.Id,
 				Type: "function", // compatible with other OpenAI derivative applications
 				Function: dto.FunctionResponse{
 					Name:      message.Name,
-					Arguments: string(args),
+					Arguments: args,
 				},
 			})
 		case "thinking":
 			if message.Thinking != nil && *message.Thinking != "" {
 				appendClaudeThinkingText(&responseThinking, *message.Thinking)
 			}
+		case "redacted_thinking":
+			return nil, errors.New("Claude redacted_thinking cannot be represented as OpenAI reasoning_content")
 		case "text":
 			responseText.WriteString(message.GetText())
+		case "server_tool_use", "web_search_tool_result":
+			// 见流式分支：这是网关自身注入的 web_search 工具产生的服务端块，
+			// 不是客户端工具调用，跳过而不影响正文。
+		case "", "message_delta":
+			return nil, fmt.Errorf("Claude response content block type %q is not supported", message.Type)
+		default:
+			return nil, fmt.Errorf("Claude response content block type %q is not supported", message.Type)
 		}
 	}
 	choice := dto.OpenAITextResponseChoice{
@@ -651,12 +1128,16 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 		Message: dto.Message{
 			Role: "assistant",
 		},
-		FinishReason: stopReasonClaude2OpenAI(claudeResponse.StopReason),
 	}
-	choice.SetStringContent(responseText.String())
+	finishReason, err := stopReasonClaude2OpenAIStrict(claudeResponse.StopReason)
+	if err != nil {
+		return nil, err
+	}
+	choice.FinishReason = finishReason
+	choice.Message.SetStringContent(responseText.String())
 	if responseThinking.Len() > 0 {
 		thinkingContent := responseThinking.String()
-		choice.ReasoningContent = &thinkingContent
+		choice.Message.ReasoningContent = &thinkingContent
 	}
 	if len(tools) > 0 {
 		choice.Message.SetToolCalls(tools)
@@ -664,7 +1145,21 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 	fullTextResponse.Model = claudeResponse.Model
 	choices = append(choices, choice)
 	fullTextResponse.Choices = choices
-	return &fullTextResponse
+	return &fullTextResponse, nil
+}
+
+func claudeToolInputToJSONString(input any) (string, error) {
+	if input == nil {
+		return "{}", nil
+	}
+	raw, err := common.Marshal(input)
+	if err != nil {
+		return "", err
+	}
+	if common.GetJsonType(raw) != "object" {
+		return "", fmt.Errorf("tool input must be a JSON object")
+	}
+	return string(raw), nil
 }
 
 func appendClaudeThinkingText(builder *strings.Builder, text string) {
@@ -684,6 +1179,30 @@ type ClaudeResponseInfo struct {
 	ResponseText strings.Builder
 	Usage        *dto.Usage
 	Done         bool
+	// SawMessageStop 记录上游发来过协议终止事件 message_stop。Anthropic 不发送
+	// OpenAI 风格的 `data: [DONE]`，扫描器在干净 EOF 时若未见 [DONE] 会把流判成
+	// 上游中断；处理器见到 message_stop 时据此标记正常结束。
+	SawMessageStop bool
+	// serverToolBlockIndexes 记录本次流里属于网关注入服务端工具的
+	// server_tool_use / web_search_tool_result 内容块下标。块下标只在同一条
+	// 流内唯一，逐帧新建的空表会让后续 input_json_delta 走客户端工具分支，
+	// 产出没有 id/name 的伪 tool_calls。
+	serverToolBlockIndexes map[int]struct{}
+}
+
+func (info *ClaudeResponseInfo) markServerToolBlock(index int) {
+	if info.serverToolBlockIndexes == nil {
+		info.serverToolBlockIndexes = make(map[int]struct{})
+	}
+	info.serverToolBlockIndexes[index] = struct{}{}
+}
+
+func (info *ClaudeResponseInfo) isServerToolBlock(index int) bool {
+	if info == nil || info.serverToolBlockIndexes == nil {
+		return false
+	}
+	_, ok := info.serverToolBlockIndexes[index]
+	return ok
 }
 
 func cacheCreationTokensForOpenAIUsage(usage *dto.Usage) int {
@@ -764,7 +1283,7 @@ func buildMessageDeltaPatchUsage(claudeResponse *dto.ClaudeResponse, claudeInfo 
 }
 
 func shouldSkipClaudeMessageDeltaUsagePatch(info *relaycommon.RelayInfo) bool {
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled {
+	if model_setting.GlobalSettingsSnapshot().PassThroughRequestEnabled {
 		return true
 	}
 	if info == nil {
@@ -886,8 +1405,11 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		common.SysLog("error unmarshalling stream response: " + err.Error())
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
+	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.HasContent() {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+	}
+	if claudeResponse.Type == "message_stop" {
+		claudeInfo.SawMessageStop = true
 	}
 	if claudeResponse.StopReason != "" {
 		maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
@@ -903,6 +1425,19 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			if claudeResponse.Message != nil {
 				info.UpstreamModelName = claudeResponse.Message.Model
 			}
+			if common.GetContextKeyBool(c, constant.ContextKeyClaudeStreamPreludeSent) {
+				// 重试尝试：客户端已经收到上一次尝试的 message_start。
+				// 再发一次会让 Anthropic SDK 重建消息状态，这里只保留
+				// usage 解析，不重复转发。
+				return nil
+			}
+			common.SetContextKey(c, constant.ContextKeyClaudeStreamPreludeSent, true)
+			// 只有生命周期帧时，中断仍可安全换渠道重试；首个内容帧到达
+			// 后由下面的分支清掉这个标记。
+			common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, true)
+		} else if claudeResponse.Type == "content_block_start" || claudeResponse.Type == "content_block_delta" {
+			// 内容已下发，重放会重复内容，不能再重试。
+			common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, false)
 		} else if claudeResponse.Type == "message_delta" {
 			// 确保 message_delta 的 usage 包含完整的 input_tokens 和 cache 相关字段
 			// 解决 AWS Bedrock 等上游返回的 message_delta 缺少这些字段的问题
@@ -912,35 +1447,56 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		helper.ClaudeChunkData(c, claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
-		response := StreamResponseClaude2OpenAI(&claudeResponse)
+		response, conversionErr := StreamResponseClaude2OpenAIWithState(&claudeResponse, claudeInfo)
+		if conversionErr != nil {
+			return types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
 
 		if !FormatClaudeResponseInfo(&claudeResponse, response, claudeInfo) {
 			return nil
 		}
 
-		err = helper.ObjectData(c, response)
-		if err != nil {
-			logger.LogError(c, "send_stream_response_failed: "+err.Error())
+		// 与 RelayFormatClaude 分支同样的 prelude 判定：Claude 渠道也会服务
+		// OpenAI 格式客户端，缺了这段，上游只发 message_start 后断流会被当成
+		// 「内容已提交」，既不换渠道重试，又按 prompt token 计费，客户端拿到空回复。
+		if claudeResponse.Type == "message_start" {
+			if common.GetContextKeyBool(c, constant.ContextKeyClaudeStreamPreludeSent) {
+				// 重试尝试：角色帧已下发过，不重复转发；usage 解析已在上面完成。
+				return nil
+			}
+			common.SetContextKey(c, constant.ContextKeyClaudeStreamPreludeSent, true)
+			common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, true)
+		} else if claudeResponse.Type == "content_block_start" || claudeResponse.Type == "content_block_delta" {
+			common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, false)
+		}
+
+		if response != nil {
+			err = helper.ObjectData(c, response)
+			if err != nil {
+				logger.LogError(c, "send_stream_response_failed: "+err.Error())
+			}
 		}
 	}
 	return nil
 }
 
 func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
-	if claudeInfo.Usage.PromptTokens == 0 {
-		//上游出错
-	}
-	if claudeInfo.Usage.CompletionTokens == 0 || !claudeInfo.Done {
+	// Claude 的 input_tokens 不含 cache 读/写，全缓存 prompt 的输入是显式 0；
+	// 只有 input 与 cache 全为 0 才算输入缺失。输出同理：仅在确实流出了内容
+	// 而 token 计数为 0 时才回填估算，拒答等无输出的显式 0 保持原值。
+	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens == 0
+	missingOutputUsage := claudeInfo.Usage.CompletionTokens == 0 && claudeInfo.ResponseText.Len() > 0
+	if missingInputUsage || missingOutputUsage || !claudeInfo.Done {
 		if common.DebugEnabled {
 			common.SysLog("claude response usage is not complete, maybe upstream error")
 		}
 		// 只补缺失字段，不整份覆盖，保留 message_start 已拿到的 cache 字段
 		fallback := service.ResponseText2Usage(c, claudeInfo.ResponseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		if claudeInfo.Usage.CompletionTokens == 0 ||
+		if missingOutputUsage ||
 			(!claudeInfo.Done && fallback.CompletionTokens > claudeInfo.Usage.CompletionTokens) {
 			claudeInfo.Usage.CompletionTokens = fallback.CompletionTokens
 		}
-		if claudeInfo.Usage.PromptTokens == 0 {
+		if missingInputUsage {
 			claudeInfo.Usage.PromptTokens = fallback.PromptTokens
 		}
 		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
@@ -973,14 +1529,37 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	var err *types.NewAPIError
+	// 与其它渠道一致，入口先认为「尚未提交内容」：客户端此时最多只收到 ping，
+	// 上游在首个数据帧前断流仍可安全换渠道。首个 message_start / 内容帧到达后
+	// 由 HandleStreamResponseData 细化。缺了这行，ping 先写出会让 Written() 为真
+	// 而标记为假，一次本可重试的中断会被挡成 502。
+	common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, true)
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
 		if err != nil {
 			sr.Stop(err)
+			return
+		}
+		if claudeInfo.SawMessageStop {
+			// message_stop 是 Anthropic 协议的最后一个事件，与 OpenAI 的
+			// [DONE] 等价：标记正常结束并停止扫描，避免扫描器的 EOF 兜底
+			// 把健康流判成 upstream_transport_interrupted。
+			sr.Done()
 		}
 	})
 	if err != nil {
-		return nil, err
+		// 已观测的 usage 必须随错误上抛：外层按它结算，nil 会让整笔预扣
+		// 全额退还，上游已消耗的 tokens 由平台承担。OpenAI/Gemini 路径
+		// 同样用 ObservedUsageOrNil。
+		return relaycommon.ObservedUsageOrNil(claudeInfo.Usage), err
+	}
+
+	// 上游在首个内容帧之前断流（GOAWAY / unexpected EOF）时，此前只会
+	// 静默补一个 message_stop，客户端拿到空回复却按成功计费。这里按完整版
+	// 判定：首帧前可安全换渠道重放；内容已下发后的中断（含空闲超时、扫描
+	// 错误）返回不可重试 502，不能补 message_stop 伪装成功。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		return nil, newAPIError
 	}
 
 	HandleStreamFinalResponse(c, info, claudeInfo)
@@ -993,7 +1572,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
+	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.HasContent() {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
 	maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
@@ -1013,7 +1592,10 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	var responseData []byte
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
-		openaiResponse := ResponseClaude2OpenAI(&claudeResponse)
+		openaiResponse, conversionErr := ResponseClaude2OpenAIWithError(&claudeResponse)
+		if conversionErr != nil {
+			return types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
 		openaiResponse.Usage = buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 		responseData, err = common.Marshal(openaiResponse)
 		if err != nil {
@@ -1041,7 +1623,10 @@ func ClaudeHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 		ResponseText: strings.Builder{},
 		Usage:        &dto.Usage{},
 	}
-	responseBody, err := io.ReadAll(resp.Body)
+	// Claude non-stream responses are JSON envelopes; bound the read so a
+	// provider cannot force unbounded allocation.
+	const maxClaudeResponseBodyBytes int64 = 64 << 20
+	responseBody, err := common.ReadAllWithLimit(resp.Body, maxClaudeResponseBodyBytes)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
@@ -1055,12 +1640,12 @@ func ClaudeHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 	return claudeInfo.Usage, nil
 }
 
-func mapToolChoice(toolChoice any, parallelToolCalls *bool) *dto.ClaudeToolChoice {
+func mapToolChoice(toolChoice any, parallelToolCalls *bool) (*dto.ClaudeToolChoice, error) {
 	var claudeToolChoice *dto.ClaudeToolChoice
 
 	// 处理 tool_choice 字符串值
 	if toolChoiceStr, ok := toolChoice.(string); ok {
-		switch toolChoiceStr {
+		switch strings.TrimSpace(toolChoiceStr) {
 		case "auto":
 			claudeToolChoice = &dto.ClaudeToolChoice{
 				Type: "auto",
@@ -1073,17 +1658,28 @@ func mapToolChoice(toolChoice any, parallelToolCalls *bool) *dto.ClaudeToolChoic
 			claudeToolChoice = &dto.ClaudeToolChoice{
 				Type: "none",
 			}
+		default:
+			return nil, fmt.Errorf("tool_choice %q is not supported by Claude", toolChoiceStr)
 		}
 	} else if toolChoiceMap, ok := toolChoice.(map[string]interface{}); ok {
 		// 处理 tool_choice 对象值
-		if function, ok := toolChoiceMap["function"].(map[string]interface{}); ok {
-			if toolName, ok := function["name"].(string); ok {
-				claudeToolChoice = &dto.ClaudeToolChoice{
-					Type: "tool",
-					Name: toolName,
-				}
-			}
+		if rawType, exists := toolChoiceMap["type"]; exists && strings.TrimSpace(common.Interface2String(rawType)) != "function" {
+			return nil, fmt.Errorf("tool_choice type %q is not supported by Claude", rawType)
 		}
+		if function, ok := toolChoiceMap["function"].(map[string]interface{}); ok {
+			toolName := strings.TrimSpace(common.Interface2String(function["name"]))
+			if toolName == "" {
+				return nil, errors.New("tool_choice function name is required")
+			}
+			claudeToolChoice = &dto.ClaudeToolChoice{
+				Type: "tool",
+				Name: toolName,
+			}
+		} else {
+			return nil, errors.New("tool_choice function object is required")
+		}
+	} else if toolChoice != nil {
+		return nil, fmt.Errorf("tool_choice type %T is not supported by Claude", toolChoice)
 	}
 
 	// 处理 parallel_tool_calls
@@ -1103,5 +1699,5 @@ func mapToolChoice(toolChoice any, parallelToolCalls *bool) *dto.ClaudeToolChoic
 		}
 	}
 
-	return claudeToolChoice
+	return claudeToolChoice, nil
 }

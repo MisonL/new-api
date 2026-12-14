@@ -4,8 +4,8 @@ import {
   DoubleArrowLeftIcon,
   DoubleArrowRightIcon,
 } from '@radix-ui/react-icons'
-import { type Table } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
+import { type Table } from '@/lib/table-compat'
 import { cn, getPageNumbers } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
@@ -37,7 +37,7 @@ export function DataTablePagination<TData>({
       )}
     >
       <div className='flex w-full items-center justify-between gap-2'>
-        <div className='flex min-w-0 items-center text-xs font-medium leading-none whitespace-nowrap sm:min-w-[130px] sm:text-sm @2xl/content:hidden'>
+        <div className='flex min-w-0 items-center text-xs leading-none font-medium whitespace-nowrap sm:min-w-[130px] sm:text-sm @2xl/content:hidden'>
           {t('Page {{current}} of {{total}}', {
             current: currentPage,
             total: totalPages,
@@ -71,7 +71,7 @@ export function DataTablePagination<TData>({
       </div>
 
       <div className='flex items-center sm:space-x-6 lg:space-x-8'>
-        <div className='hidden min-w-[130px] items-center text-sm font-medium leading-none whitespace-nowrap @2xl/content:flex'>
+        <div className='hidden min-w-[130px] items-center text-sm leading-none font-medium whitespace-nowrap @2xl/content:flex'>
           {t('Page {{current}} of {{total}}', {
             current: currentPage,
             total: totalPages,
@@ -112,7 +112,9 @@ export function DataTablePagination<TData>({
                     }
                   }}
                 >
-                  <span className='sr-only'>Go to page {pageNumber}</span>
+                  <span className='sr-only'>
+                    {t('Go to page {{page}}', { page: pageNumber })}
+                  </span>
                   {pageNumber}
                 </Button>
               )}

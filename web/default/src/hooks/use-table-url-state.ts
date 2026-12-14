@@ -1,9 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type {
   ColumnFiltersState,
   OnChangeFn,
   PaginationState,
-} from '@tanstack/react-table'
+} from '@/lib/table-compat'
 
 type SearchRecord = Record<string, unknown>
 
@@ -204,22 +211,35 @@ export function useTableUrlState(
     })
   }
 
-  const ensurePageInRange = (
-    pageCount: number,
-    opts: { resetTo?: 'first' | 'last' } = { resetTo: 'first' }
-  ) => {
-    const currentPage = (search as SearchRecord)[pageKey]
-    const pageNum = typeof currentPage === 'number' ? currentPage : defaultPage
-    if (pageCount > 0 && pageNum > pageCount) {
-      navigate({
-        replace: true,
-        search: (prev) => ({
-          ...(prev as SearchRecord),
-          [pageKey]: opts.resetTo === 'last' ? pageCount : undefined,
-        }),
-      })
-    }
-  }
+  // navigate 由 TanStack Router 按路由 id 返回稳定引用；用 ref 读取最新 search，
+  // 令 ensurePageInRange 只依赖 navigate/pageKey/defaultPage。调用方普遍写成
+  // useEffect(() => ensurePageInRange(pageCount), [pageCount, ensurePageInRange])，
+  // 若函数引用每次渲染都变，分页校正会在每次渲染执行，与分页、筛选写入
+  // 互相抢占 URL 状态。
+  const searchRef = useRef(search)
+  useLayoutEffect(() => {
+    searchRef.current = search
+  }, [search])
+  const ensurePageInRange = useCallback(
+    (
+      pageCount: number,
+      opts: { resetTo?: 'first' | 'last' } = { resetTo: 'first' }
+    ) => {
+      const currentPage = (searchRef.current as SearchRecord)[pageKey]
+      const pageNum =
+        typeof currentPage === 'number' ? currentPage : defaultPage
+      if (pageCount > 0 && pageNum > pageCount) {
+        navigate({
+          replace: true,
+          search: (prev) => ({
+            ...(prev as SearchRecord),
+            [pageKey]: opts.resetTo === 'last' ? pageCount : undefined,
+          }),
+        })
+      }
+    },
+    [navigate, pageKey, defaultPage]
+  )
 
   return {
     globalFilter: globalFilterEnabled ? (globalFilter ?? '') : undefined,

@@ -4,7 +4,12 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { api } from '@/lib/api'
+import { markOAuthIntent } from '@/lib/oauth'
 import { getOAuthState } from '../api'
+import {
+  resolveCustomOAuthAction,
+  buildCustomOAuthStartUrl,
+} from '../lib/custom-oauth-action'
 import {
   buildGitHubOAuthUrl,
   buildDiscordOAuthUrl,
@@ -25,7 +30,7 @@ export function useOAuthLogin(status: SystemStatus | null) {
   const [isLoading, setIsLoading] = useState(false)
   const [githubButtonText, setGithubButtonText] = useState('')
   const [githubButtonDisabled, setGithubButtonDisabled] = useState(false)
-  const githubTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+  const githubTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const { auth } = useAuthStore()
 
   useEffect(() => {
@@ -90,6 +95,7 @@ export function useOAuthLogin(status: SystemStatus | null) {
       }
 
       const url = buildGitHubOAuthUrl(status.github_client_id, state)
+      markOAuthIntent('login')
       window.open(url, '_self')
     } catch (_error) {
       toast.error(t('Failed to start GitHub login'))
@@ -115,6 +121,7 @@ export function useOAuthLogin(status: SystemStatus | null) {
       }
 
       const url = buildDiscordOAuthUrl(status.discord_client_id, state)
+      markOAuthIntent('login')
       window.open(url, '_self')
     } catch (_error) {
       toast.error(t('Failed to start Discord login'))
@@ -140,6 +147,7 @@ export function useOAuthLogin(status: SystemStatus | null) {
         status.oidc_client_id,
         state
       )
+      markOAuthIntent('login')
       window.open(url, '_self')
     } catch (_error) {
       toast.error(t('Failed to start OIDC login'))
@@ -161,6 +169,7 @@ export function useOAuthLogin(status: SystemStatus | null) {
       }
 
       const url = buildLinuxDOOAuthUrl(status.linuxdo_client_id, state)
+      markOAuthIntent('login')
       window.open(url, '_self')
     } catch (_error) {
       toast.error(t('Failed to start LinuxDO login'))
@@ -170,11 +179,25 @@ export function useOAuthLogin(status: SystemStatus | null) {
   }
 
   const handleTelegramLogin = () => {
-    toast.info(t('Telegram login requires widget integration; coming soon'))
+    // 登录页的 Telegram 按钮仅做入口提示：真正的登录在 widget 授权后由
+    // telegramLoginByParams 完成（见 user-auth-form / sign-up-form）。
+    toast.info(t('Please authorize via the Telegram widget'))
   }
 
   const handleCustomOAuthLogin = async (provider: CustomOAuthProviderInfo) => {
-    if (!provider.authorization_endpoint || !provider.client_id) return
+    // 后端按 kind 区分 oauth_code / cas / jwt_direct / trusted_header。
+    // 非授权码类型没有 client_id + authorization_endpoint，拼 OAuth code URL
+    // 只会得到死按钮；这里显式分流，不支持的入口给出可见失败。
+    const action = resolveCustomOAuthAction(provider)
+    if (action.type === 'unsupported' || action.type === 'misconfigured') {
+      toast.error(
+        t('{{provider}} login is unavailable: {{reason}}', {
+          provider: provider.name,
+          reason: action.reason,
+        })
+      )
+      return
+    }
 
     setIsLoading(true)
     try {
@@ -186,16 +209,16 @@ export function useOAuthLogin(status: SystemStatus | null) {
       }
 
       const redirectUri = `${window.location.origin}/oauth/${provider.slug}`
-      const url = new URL(provider.authorization_endpoint)
-      url.searchParams.set('client_id', provider.client_id)
-      url.searchParams.set('redirect_uri', redirectUri)
-      url.searchParams.set('response_type', 'code')
-      url.searchParams.set('state', state)
-      if (provider.scopes) {
-        url.searchParams.set('scope', provider.scopes)
+      const url = buildCustomOAuthStartUrl(provider, state, redirectUri)
+      if (!url) {
+        toast.error(
+          t('{{provider}} login is unavailable', { provider: provider.name })
+        )
+        return
       }
 
-      window.open(url.toString(), '_self')
+      markOAuthIntent('login')
+      window.open(url, '_self')
     } catch (_error) {
       toast.error(
         t('Failed to start {{provider}} login', { provider: provider.name })

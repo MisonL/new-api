@@ -14,6 +14,7 @@ jobs:
   resolve_alpha_source:
     name: Resolve alpha source
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -21,7 +22,7 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
       - name: Check out alpha branch
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 1
           ref: alpha
@@ -50,13 +51,14 @@ jobs:
             platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       packages: write
       contents: read
       id-token: write
     steps:
       - name: Check out (shallow)
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 1
           ref: ${{ needs.resolve_alpha_source.outputs.source_sha }}
@@ -173,6 +175,7 @@ jobs:
     name: Create multi-arch manifests (GHCR + optional Docker Hub)
     needs: [resolve_alpha_source, build_single_arch]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       packages: write
       contents: read

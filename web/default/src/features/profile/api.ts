@@ -93,11 +93,14 @@ export async function sendEmailVerification(
  */
 export async function bindEmail(
   email: string,
-  code: string
+  code: string,
+  password?: string
 ): Promise<ApiResponse> {
   const res = await api.post('/api/oauth/email/bind', {
     email,
     code,
+    //密码账户必须再次验证当前密码；OAuth账户没有密码，留空即可。
+    ...(password ? { password } : {}),
   })
   return res.data
 }
@@ -106,7 +109,8 @@ export async function bindEmail(
  * Bind WeChat account
  */
 export async function bindWeChat(code: string): Promise<ApiResponse> {
-  const res = await api.get(`/api/oauth/wechat/bind?code=${code}`)
+  // 后端只注册了 POST /api/oauth/wechat/bind，请求体为 { code }（与 classic 一致）。
+  const res = await api.post('/api/oauth/wechat/bind', { code })
   return res.data
 }
 
@@ -115,9 +119,11 @@ export async function bindWeChat(code: string): Promise<ApiResponse> {
 // ============================================================================
 
 export interface CustomOAuthBinding {
-  provider_id: string
+  provider_id: number
   provider_name: string
-  external_id?: string
+  provider_slug?: string
+  provider_user_id?: string
+  provider_icon?: string
 }
 
 /**
@@ -134,7 +140,7 @@ export async function getSelfOAuthBindings(): Promise<
  * Unbind a custom OAuth provider for current user
  */
 export async function unbindCustomOAuth(
-  providerId: string
+  providerId: number | string
 ): Promise<ApiResponse> {
   const res = await api.delete(`/api/user/oauth/bindings/${providerId}`)
   return res.data

@@ -447,3 +447,58 @@ func TestScanResponsesRequestMetadataBoundsEncryptedContentFingerprints(t *testi
 		metadata.EncryptedContentFingerprints[len(metadata.EncryptedContentFingerprints)-1],
 	)
 }
+
+// 元数据扫描必须与结构化解码同口径：键名大小写折叠。否则
+// {"Model":...,"GROUP":...} 这类请求体里，元数据记录的模型名/分组与真正生效的
+// 值分叉，选渠、计价与透传重写全部按错的那一份决策。
+func TestScanResponsesRequestMetadataFoldsFieldNamesLikeDecoder(t *testing.T) {
+	body := []byte(`{"Model":"gpt-5.6-sol","GROUP":"priority-group","STREAM":true,"MAX_OUTPUT_TOKENS":4096,"PREVIOUS_RESPONSE_ID":"resp_1"}`)
+
+	metadata, err := ScanResponsesRequestMetadata(bytes.NewReader(body), int64(len(body)))
+	require.NoError(t, err)
+	require.True(t, metadata.ModelPresent)
+	require.Equal(t, "gpt-5.6-sol", metadata.Model)
+	require.Equal(t, "priority-group", metadata.Group)
+	require.NotNil(t, metadata.Stream)
+	require.True(t, *metadata.Stream)
+	require.NotNil(t, metadata.MaxOutputTokens)
+	require.Equal(t, uint(4096), *metadata.MaxOutputTokens)
+	require.Equal(t, "resp_1", metadata.PreviousResponseID)
+
+	// ModelLocation 必须落在真正生效的那个值上，供透传体重写定位。
+	require.Equal(t, []byte(`"gpt-5.6-sol"`), body[metadata.ModelLocation.Start:metadata.ModelLocation.End])
+
+	// 与结构化解码逐字段比对：元数据不得比解码少认或多认任何一个值。
+	var decoded struct {
+		Model            string `json:"model"`
+		Group            string `json:"group"`
+		Stream           *bool  `json:"stream"`
+		MaxOutputTokens  *uint  `json:"max_output_tokens"`
+		PreviousResponse string `json:"previous_response_id"`
+	}
+	require.NoError(t, Unmarshal(body, &decoded))
+	require.Equal(t, decoded.Model, metadata.Model)
+	require.Equal(t, decoded.Group, metadata.Group)
+	require.Equal(t, decoded.Stream, metadata.Stream)
+	require.Equal(t, decoded.MaxOutputTokens, metadata.MaxOutputTokens)
+	require.Equal(t, decoded.PreviousResponse, metadata.PreviousResponseID)
+}
+
+// 大小写变体的重复键按 last-wins 取最后一次出现，与解码一致。
+func TestScanResponsesRequestMetadataFoldsAndTakesLastAcrossCaseVariants(t *testing.T) {
+	body := []byte(`{"model":"cheap","Model":"gpt-5.6-sol","GROUP":"a","group":"b"}`)
+
+	metadata, err := ScanResponsesRequestMetadata(bytes.NewReader(body), int64(len(body)))
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6-sol", metadata.Model)
+	require.Equal(t, "b", metadata.Group)
+	require.Equal(t, []byte(`"gpt-5.6-sol"`), body[metadata.ModelLocation.Start:metadata.ModelLocation.End])
+
+	var decoded struct {
+		Model string `json:"model"`
+		Group string `json:"group"`
+	}
+	require.NoError(t, Unmarshal(body, &decoded))
+	require.Equal(t, decoded.Model, metadata.Model)
+	require.Equal(t, decoded.Group, metadata.Group)
+}

@@ -79,6 +79,28 @@ func (summary textQuotaSummary) hasObservedNonTokenUsage() bool {
 		!summary.ToolCallSurchargeQuota.IsZero()
 }
 
+// hasBillableUsage 判断该请求是否有应计费用量。Claude 把 cache 读/写与普通
+// 输入分开回报：输入全部命中缓存时 PromptTokens 为 0，TotalTokens 也因此
+// 可能为 0，但 cache token 本身就是计费用量，不能只看 token 计数。
+func (summary textQuotaSummary) hasBillableUsage() bool {
+	if summary.TotalTokens > 0 || !summary.ToolCallSurchargeQuota.IsZero() ||
+		summary.hasObservedNonTokenUsage() {
+		return true
+	}
+	return summary.IsClaudeUsageSemantic && (summary.CacheTokens > 0 ||
+		summary.CacheCreationTokens > 0 ||
+		summary.CacheCreationTokens5m > 0 ||
+		summary.CacheCreationTokens1h > 0)
+}
+
+// hasClaudeCacheOnlyUsage 供 PostTextConsumeQuota 区分“上游没回报用量”与
+// “usage 全落在 cache 上”。前者不该把请求计入用户/渠道用量，后者该计。
+func (summary textQuotaSummary) hasClaudeCacheOnlyUsage() bool {
+	return summary.IsClaudeUsageSemantic && summary.TotalTokens == 0 &&
+		(summary.CacheTokens > 0 || summary.CacheCreationTokens > 0 ||
+			summary.CacheCreationTokens5m > 0 || summary.CacheCreationTokens1h > 0)
+}
+
 func cacheWriteTokensTotal(summary textQuotaSummary) int {
 	if summary.CacheCreationTokens5m > 0 || summary.CacheCreationTokens1h > 0 {
 		splitCacheWriteTokens := summary.CacheCreationTokens5m + summary.CacheCreationTokens1h
@@ -274,15 +296,13 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 
 	if tieredResult != nil {
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
-			return int(decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).
+			return common.SafeQuotaIntFromDecimal(decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).
 				Mul(decimal.NewFromFloat(snap.GroupRatio)).
-				Add(summary.ToolCallSurchargeQuota).
-				Round(0).
-				IntPart())
+				Add(summary.ToolCallSurchargeQuota), true)
 		}
 	}
 
-	return tieredQuota + int(summary.ToolCallSurchargeQuota.Round(0).IntPart())
+	return tieredQuota + common.SafeQuotaIntFromDecimal(summary.ToolCallSurchargeQuota, true)
 }
 
 func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage) textQuotaSummary {
@@ -335,6 +355,11 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 			}
 		}
 		summary.PromptTokens -= summary.CacheCreationTokens
+		// 上游 usage 可能自相矛盾（cached/cache_creation 大于 prompt）。
+		// 负的 prompt 会把整单配额压低甚至触发“≤0 置 1”的下限；按 0 计算。
+		if summary.PromptTokens < 0 {
+			summary.PromptTokens = 0
+		}
 	}
 
 	dPromptTokens := decimal.NewFromInt(int64(summary.PromptTokens))
@@ -372,10 +397,13 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		var cachedCreationTokensWithRatio decimal.Decimal
 		hasSplitCacheCreationTokens := summary.CacheCreationTokens5m > 0 || summary.CacheCreationTokens1h > 0
 		if !dCachedCreationTokens.IsZero() || hasSplitCacheCreationTokens {
+			// 5m/1h 拆分存在时按各自倍率计价，与 usage 语义无关：Bedrock
+			// Converse 与 Claude 转 OpenAI 响应都写 UsageSemantic=openai，但
+			// 已经回报了 TTL 拆分；只乘 5m 倍率会把 1h 写入按 5m 价格收。
 			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
 				baseTokens = baseTokens.Sub(dCachedCreationTokens)
-				cachedCreationTokensWithRatio = dCachedCreationTokens.Mul(dCacheCreationRatio)
-			} else {
+			}
+			if hasSplitCacheCreationTokens {
 				remaining := summary.CacheCreationTokens - summary.CacheCreationTokens5m - summary.CacheCreationTokens1h
 				if remaining < 0 {
 					remaining = 0
@@ -383,6 +411,8 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 				cachedCreationTokensWithRatio = decimal.NewFromInt(int64(remaining)).Mul(dCacheCreationRatio)
 				cachedCreationTokensWithRatio = cachedCreationTokensWithRatio.Add(decimal.NewFromInt(int64(summary.CacheCreationTokens5m)).Mul(dCacheCreationRatio5m))
 				cachedCreationTokensWithRatio = cachedCreationTokensWithRatio.Add(decimal.NewFromInt(int64(summary.CacheCreationTokens1h)).Mul(dCacheCreationRatio1h))
+			} else {
+				cachedCreationTokensWithRatio = dCachedCreationTokens.Mul(dCacheCreationRatio)
 			}
 		}
 
@@ -416,7 +446,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		if !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
 			quotaCalculateDecimal = decimal.NewFromInt(1)
 		}
-		summary.Quota = int(quotaCalculateDecimal.Round(0).IntPart())
+		summary.Quota = common.SafeQuotaIntFromDecimal(quotaCalculateDecimal, true)
 	} else {
 		quotaCalculateDecimal := dModelPrice.Mul(dQuotaPerUnit).Mul(dGroupRatio)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
@@ -426,10 +456,10 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 				quotaCalculateDecimal = quotaCalculateDecimal.Mul(decimal.NewFromFloat(otherRatio))
 			}
 		}
-		summary.Quota = int(quotaCalculateDecimal.Round(0).IntPart())
+		summary.Quota = common.SafeQuotaIntFromDecimal(quotaCalculateDecimal, true)
 	}
 
-	if summary.TotalTokens == 0 && summary.ToolCallSurchargeQuota.IsZero() && audioInputQuota.IsZero() {
+	if !summary.hasBillableUsage() {
 		summary.Quota = 0
 	} else if !ratio.IsZero() && summary.Quota == 0 {
 		summary.Quota = 1
@@ -885,7 +915,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, usage)
-
 	var tieredResult *billingexpr.TieredResult
 	tieredBillingApplied := false
 	if originUsage != nil {
@@ -917,7 +946,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, fmt.Sprintf("Image Generation Call 调用 %d 次，调用花费 %s", summary.ImageGenerationCallCount, decimal.NewFromFloat(summary.ImageGenerationTotal).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).String()))
 	}
 
-	if summary.TotalTokens == 0 && !summary.hasObservedNonTokenUsage() {
+	var usageStatsErr error
+	if summary.TotalTokens == 0 && !summary.hasObservedNonTokenUsage() && !summary.hasClaudeCacheOnlyUsage() {
 		if isBenignCanceledTextStream(relayInfo) {
 			extraContent = append(extraContent, "客户端已断开，未收到完整计费信息，无法扣费")
 			logger.LogInfo(ctx, fmt.Sprintf("stream client disconnected before usage, userId %d, channelId %d, tokenId %d, model %s, pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
@@ -926,13 +956,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 		}
 	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
+		usageStatsErr = RecordUsageStats(relayInfo.UserId, relayInfo.ChannelId, summary.Quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
-	}
+	settleErr := SettleBilling(ctx, relayInfo, summary.Quota)
 
 	logModel := summary.ModelName
 	if strings.HasPrefix(logModel, "gpt-4-gizmo") {
@@ -960,7 +987,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if adminRejectReason != "" {
 		other["reject_reason"] = adminRejectReason
 	}
-	if summary.ImageTokens != 0 {
+	// 图像分项只在 ImageRatio 真正参与额度计算时写入：按次计费与分档表达式
+	// 分别按 ModelPrice 或表达式变量（img/img_o）计价，日志写 ImageRatio 会与
+	// 实际金额不符。WSS（PostWssConsumeQuota）与音频（PostAudioConsumeQuota）
+	// 路径已使用同一门控。
+	imageTokensCharged := !relayInfo.PriceData.UsePrice && !tieredBillingApplied && summary.ImageTokens != 0
+	if imageTokensCharged {
 		other["image"] = true
 		other["image_ratio"] = summary.ImageRatio
 		other["image_output"] = summary.ImageTokens
@@ -1015,6 +1047,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 	extraContent, other = appendResponsesCompactLogInfo(ctx, relayInfo, extraContent, other, time.Now())
+	MarkUsageStatsFailure(ctx, relayInfo, summary.Quota, usageStatsErr, other)
+	MarkSettleFailure(ctx, relayInfo, summary.Quota, settleErr, other)
 	logContent := strings.Join(extraContent, ", ")
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
@@ -1032,6 +1066,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Other:            other,
 	})
 	if recordSample := perfmetrics.CaptureRelaySample(relayInfo, true, int64(summary.CompletionTokens)); recordSample != nil {
-		gopool.Go(recordSample)
+		releasePendingSample := perfmetrics.BeginPendingSample()
+		gopool.Go(func() {
+			defer releasePendingSample()
+			recordSample()
+		})
 	}
 }

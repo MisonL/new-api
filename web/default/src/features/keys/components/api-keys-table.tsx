@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import { useDebounce, useMediaQuery } from '@/hooks'
+import { Database } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import { formatQuota } from '@/lib/format'
 import {
   type SortingState,
   type VisibilityState,
@@ -12,12 +17,7 @@ import {
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
-} from '@tanstack/react-table'
-import { useDebounce, useMediaQuery } from '@/hooks'
-import { Database } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
-import { formatQuota } from '@/lib/format'
+} from '@/lib/table-compat'
 import { cn } from '@/lib/utils'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import {
@@ -44,7 +44,9 @@ import {
   DataTableToolbar,
   TableSkeleton,
   TableEmpty,
+  TableError,
 } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { PageFooterPortal } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
 import { getApiKeys, searchApiKeys } from '../api'
@@ -94,14 +96,18 @@ function ApiKeysMobileSkeleton() {
 function ApiKeysMobileList({
   table,
   isLoading,
+  errorState,
 }: {
   table: ReturnType<typeof useReactTable<ApiKey>>
   isLoading: boolean
+  errorState?: React.ReactNode
 }) {
   const { t } = useTranslation()
   const rows = table.getRowModel().rows
 
   if (isLoading) return <ApiKeysMobileSkeleton />
+
+  if (errorState) return <>{errorState}</>
 
   if (!rows.length) {
     return (
@@ -238,7 +244,7 @@ export function ApiKeysTable() {
 
   // Fetch data with React Query
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [
       'keys',
       pagination.pageIndex + 1,
@@ -261,15 +267,16 @@ export function ApiKeysTable() {
           })
 
       if (!result.success) {
-        toast.error(
+        const message =
           result.message ||
-            t(
-              shouldSearch
-                ? ERROR_MESSAGES.SEARCH_FAILED
-                : ERROR_MESSAGES.LOAD_FAILED
-            )
-        )
-        return { items: [], total: 0 }
+          t(
+            shouldSearch
+              ? ERROR_MESSAGES.SEARCH_FAILED
+              : ERROR_MESSAGES.LOAD_FAILED
+          )
+        toast.error(message)
+        // 必须抛出：返回空列表会让「请求失败」和「确实没有密钥」渲染成同一个空态。
+        throw new Error(message)
       }
 
       return {
@@ -295,6 +302,8 @@ export function ApiKeysTable() {
     },
     enableRowSelection: true,
     onRowSelectionChange: setRowSelection,
+    // 见 models-table.tsx 的说明：缺省行 id 是页内索引，分页后会串选到别的行。
+    getRowId: (row) => String(row.id),
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
     globalFilterFn: () => true,
@@ -345,7 +354,15 @@ export function ApiKeysTable() {
           </div>
         </div>
         {isMobile ? (
-          <ApiKeysMobileList table={table} isLoading={isLoading} />
+          <ApiKeysMobileList
+            table={table}
+            isLoading={isLoading}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
+          />
         ) : (
           <div
             className={cn(
@@ -373,6 +390,12 @@ export function ApiKeysTable() {
               <TableBody>
                 {isLoading ? (
                   <TableSkeleton table={table} keyPrefix='api-keys-skeleton' />
+                ) : isError ? (
+                  <TableError
+                    colSpan={columns.length}
+                    onRetry={() => refetch()}
+                    error={error}
+                  />
                 ) : table.getRowModel().rows.length === 0 ? (
                   <TableEmpty
                     colSpan={columns.length}

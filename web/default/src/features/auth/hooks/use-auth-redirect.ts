@@ -3,6 +3,7 @@ import i18n from 'i18next'
 import { useAuthStore } from '@/stores/auth-store'
 import { getSelf } from '@/lib/api'
 import type { User } from '@/features/users/types'
+import { normalizeLoginRedirectTarget } from '../lib/redirect-target'
 import { saveUserId } from '../lib/storage'
 
 function getSavedLanguage(user: User): string | undefined {
@@ -68,15 +69,23 @@ export function useAuthRedirect() {
     }
 
     // Navigate to target page
-    const targetPath = redirectTo || '/dashboard'
+    const targetPath = normalizeLoginRedirectTarget(redirectTo) || '/dashboard'
     navigate({ to: targetPath, replace: true })
   }
 
   /**
    * Redirect to 2FA page
+   * @param redirectTo - Path to return to after the code verifies
    */
-  const redirectTo2FA = () => {
-    navigate({ to: '/otp', replace: true })
+  const redirectTo2FA = (redirectTo?: string) => {
+    // 把未校验的 redirect 继续传进 /otp 会让开放重定向在 2FA 之后触发一次。
+    // 这里收敛成站内路径，非法值直接丢弃。
+    const target = normalizeLoginRedirectTarget(redirectTo)
+    navigate({
+      to: '/otp',
+      search: target ? { redirect: target } : {},
+      replace: true,
+    })
   }
 
   /**

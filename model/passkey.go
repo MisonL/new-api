@@ -2,7 +2,6 @@ package model
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -46,7 +45,7 @@ func (p *PasskeyCredential) TransportList() []protocol.AuthenticatorTransport {
 		return nil
 	}
 	var transports []string
-	if err := json.Unmarshal([]byte(p.Transports), &transports); err != nil {
+	if err := common.Unmarshal([]byte(p.Transports), &transports); err != nil {
 		return nil
 	}
 	result := make([]protocol.AuthenticatorTransport, 0, len(transports))
@@ -65,7 +64,7 @@ func (p *PasskeyCredential) SetTransports(list []protocol.AuthenticatorTransport
 	for i, transport := range list {
 		stringList[i] = string(transport)
 	}
-	encoded, err := json.Marshal(stringList)
+	encoded, err := common.Marshal(stringList)
 	if err != nil {
 		return
 	}
@@ -177,6 +176,8 @@ func GetPasskeyByCredentialID(credentialID []byte) (*PasskeyCredential, error) {
 	return &credential, nil
 }
 
+// UpsertPasskeyCredential 注册/换绑路径：一个用户只保留一条凭证（user_id 上有
+// 唯一索引），写入即替换该用户当前的凭证。
 func UpsertPasskeyCredential(credential *PasskeyCredential) error {
 	if credential == nil {
 		common.SysLog("UpsertPasskeyCredential: nil credential provided")
@@ -194,6 +195,38 @@ func UpsertPasskeyCredential(credential *PasskeyCredential) error {
 		}
 		return nil
 	})
+}
+
+// UpdatePasskeyCredentialUsage 只更新「本次已验证的那条」凭证的计数与使用时间，
+// 不插入任何行。登录/step-up 回写必须走这条路径：注册路径的「按 user_id 删了
+// 再插」在登录回写里会把验证期间已被管理员重置（或已被换绑）的旧凭证重新插
+// 回去，等于无声撤销了重置。凭证已不存在时返回错误，调用方必须让这次登录失败。
+func UpdatePasskeyCredentialUsage(credential *PasskeyCredential) error {
+	if credential == nil || credential.CredentialID == "" {
+		return errors.New("无效的 Passkey 凭证")
+	}
+	result := DB.Unscoped().Model(&PasskeyCredential{}).
+		Where("credential_id = ? AND user_id = ?", credential.CredentialID, credential.UserID).
+		Updates(map[string]interface{}{
+			"sign_count":      credential.SignCount,
+			"clone_warning":   credential.CloneWarning,
+			"user_present":    credential.UserPresent,
+			"user_verified":   credential.UserVerified,
+			"backup_eligible": credential.BackupEligible,
+			"backup_state":    credential.BackupState,
+			"last_used_at":    credential.LastUsedAt,
+			"updated_at":      time.Now(),
+		})
+	if result.Error != nil {
+		common.SysLog(fmt.Sprintf("UpdatePasskeyCredentialUsage: failed for user %d: %v", credential.UserID, result.Error))
+		return fmt.Errorf("Passkey 保存失败，请重试")
+	}
+	if result.RowsAffected == 0 {
+		// 凭证在验证期间被删除或被换绑：这次登录不得继续（视为已吊销）。
+		common.SysLog(fmt.Sprintf("UpdatePasskeyCredentialUsage: credential no longer bound for user %d", credential.UserID))
+		return ErrFriendlyPasskeyNotFound
+	}
+	return nil
 }
 
 func DeletePasskeyByUserID(userID int) error {

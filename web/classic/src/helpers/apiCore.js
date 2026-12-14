@@ -18,32 +18,33 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import axios from 'axios';
+import i18next from 'i18next';
 import { getUserIdFromLocalStorage, showError } from './utils';
 import { handleAuthExpired } from './authRedirect';
+import {
+  isReadonlyBlockedRequest as shouldBlockReadonlyRequest,
+  installReadonlyXHRGuard,
+} from './readonlyGuard';
+import { installGetDeduplication } from './apiGetDedupe';
 import {
   IS_READONLY_FRONTEND,
   READONLY_FRONTEND_MESSAGE,
 } from '../constants/runtime.constants';
 
+// 默认 30s 超时，理由同 default 前端：挂住的请求必须有终点。慢端点
+// （渠道测试/余额/拉模型、上游同步）在调用点显式放宽 timeout。
+export const DEFAULT_API_TIMEOUT_MS = 30000;
+
 export let API = axios.create({
   baseURL: import.meta.env.VITE_REACT_APP_SERVER_URL
     ? import.meta.env.VITE_REACT_APP_SERVER_URL
     : '',
+  timeout: DEFAULT_API_TIMEOUT_MS,
   headers: {
     'New-API-User': getUserIdFromLocalStorage(),
     'Cache-Control': 'no-store',
   },
 });
-
-const READONLY_SAFE_METHODS = new Set(['get', 'head', 'options']);
-const READONLY_BLOCKED_PATHS = [
-  /^\/api\/oauth\//,
-  /^\/api\/auth\/external\//,
-  /^\/api\/user\/logout$/,
-  /^\/api\/setup$/,
-  /^\/api\/verification$/,
-  /^\/api\/reset_password$/,
-];
 
 const DEFAULT_LOCAL_SERVER_ADDRESSES = new Set([
   'http://localhost:3000',
@@ -52,16 +53,11 @@ const DEFAULT_LOCAL_SERVER_ADDRESSES = new Set([
   'https://127.0.0.1:3000',
 ]);
 
-function normalizeRequestPath(url) {
-  if (typeof url !== 'string' || url.trim() === '') {
-    return '';
-  }
-
-  try {
-    return new URL(url, window.location.origin).pathname;
-  } catch {
-    return url;
-  }
+// Whether the read-only frontend must reject this request. Kept in its own
+// module so the decision is unit testable without pulling in the Semi UI
+// runtime that this module's axios instance drags in.
+function isReadonlyBlockedRequest(method, url) {
+  return shouldBlockReadonlyRequest(method, url, window.location.origin);
 }
 
 function applyReadonlyRequestGuard(instance) {
@@ -70,50 +66,51 @@ function applyReadonlyRequestGuard(instance) {
       return config;
     }
 
-    const method = String(config.method || 'get').toLowerCase();
-    const path = normalizeRequestPath(config.url);
-
-    if (!READONLY_SAFE_METHODS.has(method)) {
-      return Promise.reject(new Error(READONLY_FRONTEND_MESSAGE));
-    }
-
-    const isBlockedReadonlyPath = READONLY_BLOCKED_PATHS.some((pattern) =>
-      pattern.test(path),
-    );
-    if (isBlockedReadonlyPath) {
-      return Promise.reject(new Error(READONLY_FRONTEND_MESSAGE));
+    if (isReadonlyBlockedRequest(config.method, config.url)) {
+      return Promise.reject(new Error(i18next.t(READONLY_FRONTEND_MESSAGE)));
     }
 
     return config;
   });
 }
 
+// Installs the guard on the global fetch. The axios instance covers the API
+// helpers, but fetch is used directly (the playground request path, the Ollama
+// pull stream) and any future call site would silently bypass the guard.
+// Patching the global makes the guard a layer instead of an opt-in helper.
+let fetchGuardInstalled = false;
+
+function installReadonlyFetchGuard() {
+  if (!IS_READONLY_FRONTEND || fetchGuardInstalled) {
+    return;
+  }
+  if (typeof globalThis.fetch !== 'function') {
+    return;
+  }
+  fetchGuardInstalled = true;
+
+  const originalFetch = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = (input, init) => {
+    const method =
+      init?.method ??
+      (typeof Request !== 'undefined' && input instanceof Request
+        ? input.method
+        : 'get');
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    if (isReadonlyBlockedRequest(method, url)) {
+      return Promise.reject(new Error(i18next.t(READONLY_FRONTEND_MESSAGE)));
+    }
+    return originalFetch(input, init);
+  };
+}
+
 function patchAPIInstance(instance) {
-  const originalGet = instance.get.bind(instance);
-  const inFlightGetRequests = new Map();
-
-  const genKey = (url, config = {}) => {
-    const params = config.params ? JSON.stringify(config.params) : '{}';
-    return `${url}?${params}`;
-  };
-
-  instance.get = (url, config = {}) => {
-    if (config?.disableDuplicate) {
-      return originalGet(url, config);
-    }
-
-    const key = genKey(url, config);
-    if (inFlightGetRequests.has(key)) {
-      return inFlightGetRequests.get(key);
-    }
-
-    const reqPromise = originalGet(url, config).finally(() => {
-      inFlightGetRequests.delete(key);
-    });
-
-    inFlightGetRequests.set(key, reqPromise);
-    return reqPromise;
-  };
+  installGetDeduplication(instance);
 }
 
 function applyResponseErrorHandler(instance) {
@@ -135,6 +132,12 @@ function applyResponseErrorHandler(instance) {
 function configureAPIInstance(instance) {
   patchAPIInstance(instance);
   applyReadonlyRequestGuard(instance);
+  installReadonlyFetchGuard();
+  installReadonlyXHRGuard({
+    isBlocked: (method, url) => isReadonlyBlockedRequest(method, url),
+    message: i18next.t(READONLY_FRONTEND_MESSAGE),
+    enabled: IS_READONLY_FRONTEND,
+  });
   applyResponseErrorHandler(instance);
 }
 
@@ -210,6 +213,7 @@ export function updateAPI() {
     baseURL: import.meta.env.VITE_REACT_APP_SERVER_URL
       ? import.meta.env.VITE_REACT_APP_SERVER_URL
       : '',
+    timeout: DEFAULT_API_TIMEOUT_MS,
     headers: {
       'New-API-User': getUserIdFromLocalStorage(),
       'Cache-Control': 'no-store',

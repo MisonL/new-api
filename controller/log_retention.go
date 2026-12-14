@@ -344,13 +344,17 @@ func StartLogRetentionTask() {
 			setting := log_retention_setting.GetLogRetentionSetting()
 			sleepDuration := logRetentionSleepDuration(setting)
 			if common.IsMasterNode && setting.Enabled {
-				result, err := executeLogRetention(context.Background(), false, setting)
-				if err != nil {
-					common.SysError("log retention task failed: " + err.Error())
-				} else {
-					common.SysLog(fmt.Sprintf("log retention task completed: database=%d payloads=%d server_files=%d",
-						len(result.DatabaseLogs), len(result.Payloads), result.ServerLogFiles.DeletedFiles))
-				}
+				// 常驻循环里的单次 panic 若不被拦住，会直接终止整个清理协程，
+				// 之后日志与载荷再也不会有任何轮次被执行。按轮次兜底，下一轮照常运行。
+				common.RunMaintenanceTickSafely("log retention", func() {
+					result, err := executeLogRetention(context.Background(), false, setting)
+					if err != nil {
+						common.SysError("log retention task failed: " + err.Error())
+					} else {
+						common.SysLog(fmt.Sprintf("log retention task completed: database=%d payloads=%d server_files=%d",
+							len(result.DatabaseLogs), len(result.Payloads), result.ServerLogFiles.DeletedFiles))
+					}
+				})
 			}
 			time.Sleep(sleepDuration)
 		}

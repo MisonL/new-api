@@ -45,7 +45,12 @@ func WrapAsViolationFeeGrokCSAM(err *types.NewAPIError) *types.NewAPIError {
 	oai := err.ToOpenAIError()
 	oai.Type = string(types.ErrorCodeViolationFeeGrokCSAM)
 	oai.Code = string(types.ErrorCodeViolationFeeGrokCSAM)
-	return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+	violation := types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+	// The rebuild replaces the error object: carry the upstream status forward
+	// so downstream classifiers (status mapping, capability evidence, health)
+	// still see what the upstream actually answered.
+	violation.OriginalStatusCode = err.OriginalStatusCode
+	return violation
 }
 
 // NormalizeViolationFeeError ensures:
@@ -64,7 +69,9 @@ func NormalizeViolationFeeError(err *types.NewAPIError) *types.NewAPIError {
 
 	if IsViolationFeeCode(err.GetErrorCode()) {
 		oai := err.ToOpenAIError()
-		return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+		violation := types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+		violation.OriginalStatusCode = err.OriginalStatusCode
+		return violation
 	}
 
 	return err
@@ -112,8 +119,8 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		return false
 	}
 
-	settings := model_setting.GetGrokSettings()
-	if settings == nil || !settings.ViolationDeductionEnabled {
+	settings := model_setting.GrokSettingsSnapshot()
+	if !settings.ViolationDeductionEnabled {
 		return false
 	}
 
@@ -127,9 +134,6 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		logger.LogError(ctx, fmt.Sprintf("failed to charge violation fee: %s", err.Error()))
 		return false
 	}
-
-	model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, feeQuota)
-	model.UpdateChannelUsedQuota(relayInfo.ChannelId, feeQuota)
 
 	useTimeSeconds := relayInfo.UseTimeSeconds(time.Now())
 	tokenName := ctx.GetString("token_name")
@@ -146,6 +150,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		"upstream_error_code":  fmt.Sprintf("%v", oai.Code),
 		"violation_fee_marker": CSAMViolationMarker,
 	}
+	MarkUsageStatsFailure(ctx, relayInfo, feeQuota, RecordUsageStats(relayInfo.UserId, relayInfo.ChannelId, feeQuota), other)
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:      relayInfo.ChannelId,

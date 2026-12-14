@@ -13,9 +13,10 @@ type BaiduMessage struct {
 }
 
 type BaiduChatRequest struct {
-	Messages        []BaiduMessage  `json:"messages"`
-	Temperature     *float64        `json:"temperature,omitempty"`
-	TopP            float64         `json:"top_p,omitempty"`
+	Messages    []BaiduMessage `json:"messages"`
+	Temperature *float64       `json:"temperature,omitempty"`
+	// 指针保留客户端显式 top_p:0；标量 + omitempty 会让显式零值与未设置无法区分。
+	TopP            *float64        `json:"top_p,omitempty"`
 	PenaltyScore    float64         `json:"penalty_score,omitempty"`
 	Stream          bool            `json:"stream,omitempty"`
 	System          string          `json:"system,omitempty"`

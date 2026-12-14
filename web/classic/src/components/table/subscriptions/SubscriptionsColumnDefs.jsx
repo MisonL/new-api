@@ -56,10 +56,13 @@ function formatResetPeriod(plan, t) {
   if (period === 'monthly') return t('每月');
   if (period === 'custom') {
     const seconds = Number(plan?.quota_reset_custom_seconds || 0);
-    if (seconds >= 86400) return `${Math.floor(seconds / 86400)} ${t('天')}`;
-    if (seconds >= 3600) return `${Math.floor(seconds / 3600)} ${t('小时')}`;
-    if (seconds >= 60) return `${Math.floor(seconds / 60)} ${t('分钟')}`;
-    return `${seconds} ${t('秒')}`;
+    if (seconds >= 86400)
+      return t('{{count}} 天', { count: Math.floor(seconds / 86400) });
+    if (seconds >= 3600)
+      return t('{{count}} 小时', { count: Math.floor(seconds / 3600) });
+    if (seconds >= 60)
+      return t('{{count}} 分钟', { count: Math.floor(seconds / 60) });
+    return t('{{count}} 秒', { count: seconds });
   }
   return t('不重置');
 }
@@ -83,7 +86,9 @@ const renderPlanTitle = (text, record, t) => {
         </Text>
         <Text type='tertiary'>{t('总额度')}</Text>
         {plan?.total_amount > 0 ? (
-          <Tooltip content={`${t('原生额度')}：${plan.total_amount}`}>
+          <Tooltip
+            content={t('原生额度：{{value}}', { value: plan.total_amount })}
+          >
             <Text>{renderQuota(plan.total_amount)}</Text>
           </Tooltip>
         ) : (
@@ -168,7 +173,7 @@ const renderTotalAmount = (text, record, t) => {
   return (
     <Text type={total > 0 ? 'secondary' : 'tertiary'}>
       {total > 0 ? (
-        <Tooltip content={`${t('原生额度')}：${total}`}>
+        <Tooltip content={t('原生额度：{{value}}', { value: total })}>
           <span>{renderQuota(total)}</span>
         </Tooltip>
       ) : (

@@ -1,16 +1,17 @@
 package coze
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
 
+	basecommon "github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -49,7 +50,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *common.RelayInfo, r
 	if request == nil {
 		return nil, errors.New("request is nil")
 	}
-	return convertCozeChatRequest(c, *request), nil
+	return convertCozeChatRequest(c, *request)
 }
 
 // ConvertOpenAIResponsesRequest implements channel.Adaptor.
@@ -59,7 +60,7 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *common.Rel
 
 // ConvertRerankRequest implements channel.Adaptor.
 func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dto.RerankRequest) (any, error) {
-	return nil, errors.New("not implemented")
+	return nil, fmt.Errorf("%w: OpenAI rerank requests cannot be served by the Coze channel protocol", service.ErrProtocolConversionUnsupported)
 }
 
 // DoRequest implements channel.Adaptor.
@@ -75,11 +76,13 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody 
 	}
 	// 解析 resp
 	var cozeResponse CozeChatResponse
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := basecommon.ReadAllWithLimit(resp.Body, basecommon.UpstreamSmallResponseLimit)
+	// create-chat 的响应体读完后必须关闭，错误与成功路径都一样。
+	_ = resp.Body.Close()
 	if err != nil {
 		return nil, err
 	}
-	err = json.Unmarshal(respBody, &cozeResponse)
+	err = basecommon.Unmarshal(respBody, &cozeResponse)
 	if cozeResponse.Code != 0 {
 		return nil, errors.New(cozeResponse.Msg)
 	}

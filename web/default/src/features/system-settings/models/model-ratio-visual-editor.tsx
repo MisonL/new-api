@@ -1,4 +1,6 @@
 import { useState, useMemo, memo, useCallback, useEffect } from 'react'
+import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import {
   type ColumnDef,
   type PaginationState,
@@ -10,9 +12,7 @@ import {
   getSortedRowModel,
   getPaginationRowModel,
   useReactTable,
-} from '@tanstack/react-table'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
+} from '@/lib/table-compat'
 import { Button } from '@/components/ui/button'
 import {
   Table,

@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import { useMediaQuery } from '@/hooks'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import {
   type SortingState,
   type VisibilityState,
@@ -8,14 +11,10 @@ import {
   getCoreRowModel,
   getFacetedRowModel,
   getFacetedUniqueValues,
-  getFilteredRowModel,
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
-} from '@tanstack/react-table'
-import { useMediaQuery } from '@/hooks'
-import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
+} from '@/lib/table-compat'
 import { cn } from '@/lib/utils'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import {
@@ -33,8 +32,10 @@ import {
   DataTableToolbar,
   TableSkeleton,
   TableEmpty,
+  TableError,
   MobileCardList,
 } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { PageFooterPortal } from '@/components/layout'
 import { getUsers, searchUsers } from '../api'
 import {
@@ -43,7 +44,7 @@ import {
   getUserRoleOptions,
   isUserDeleted,
 } from '../constants'
-import type { User } from '../types'
+import type { GetUsersParams, User } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useUsersColumns } from './users-columns'
 import { useUsers } from './users-provider'
@@ -84,17 +85,42 @@ export function UsersTable() {
   })
 
   // Fetch data with React Query
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [
       'users',
       pagination.pageIndex + 1,
       pagination.pageSize,
       globalFilter,
+      columnFilters,
       refreshTrigger,
     ],
     queryFn: async () => {
       const hasFilter = globalFilter?.trim()
-      const params = {
+      // 状态/角色/分组筛选交给服务端：表格是服务端分页，若只筛当前页，
+      // 页码仍按全量用户数计算，翻页后会落到空页。
+      const filterValue = (columnId: string): string[] | undefined => {
+        const filter = columnFilters.find((item) => item.id === columnId)
+        if (!filter || filter.value == null) return undefined
+        const values = Array.isArray(filter.value)
+          ? filter.value
+          : [filter.value]
+        const strings = values
+          .map((value) => String(value))
+          .filter((value) => value !== '')
+        return strings.length > 0 ? strings : undefined
+      }
+      const status = filterValue('status')
+      const role = filterValue('role')
+      const groupFilter = columnFilters.find((item) => item.id === 'group')
+      const group =
+        groupFilter && groupFilter.value != null
+          ? String(groupFilter.value)
+          : undefined
+
+      const params: GetUsersParams = {
+        status,
+        role,
+        group,
         p: pagination.pageIndex + 1,
         page_size: pagination.pageSize,
       }
@@ -104,10 +130,11 @@ export function UsersTable() {
         : await getUsers(params)
 
       if (!result.success) {
-        toast.error(
+        const message =
           result.message || `Failed to ${hasFilter ? 'search' : 'load'} users`
-        )
-        return { items: [], total: 0 }
+        toast.error(message)
+        // 必须抛出：返回空列表会让「请求失败」和「确实没有用户」渲染成同一个空态。
+        throw new Error(message)
       }
 
       return {
@@ -133,6 +160,8 @@ export function UsersTable() {
     },
     enableRowSelection: true,
     onRowSelectionChange: setRowSelection,
+    // 见 models-table.tsx 的说明：缺省行 id 是页内索引，分页后会串选到别的行。
+    getRowId: (row) => String(row.id),
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
     globalFilterFn: (row, _columnId, filterValue) => {
@@ -148,8 +177,9 @@ export function UsersTable() {
           .includes(searchValue)
       )
     },
+    // 状态/角色/分组已由服务端筛选，客户端不再二次过滤当前页，否则
+    // 「本页无命中」会与「服务端无数据」混淆成同一个空态。
     getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFacetedRowModel: getFacetedRowModel(),
@@ -157,7 +187,11 @@ export function UsersTable() {
     onPaginationChange,
     onGlobalFilterChange,
     onColumnFiltersChange,
-    manualPagination: !globalFilter,
+    // 分页一律由服务端完成（查询串带 p/page_size）。旧写法
+    // manualPagination: !globalFilter 会在带搜索词时改由客户端二次切片：
+    // 服务端已经只返回这一页的 20 行，第 2 页再取 20-40 行必然为空，
+    // pageCount 退化成 1，ensurePageInRange 又把页码弹回 1。
+    manualPagination: true,
     pageCount: Math.ceil((data?.total || 0) / pagination.pageSize),
   })
 
@@ -189,6 +223,11 @@ export function UsersTable() {
           <MobileCardList
             table={table}
             isLoading={isLoading}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
             emptyTitle={t('No Users Found')}
             emptyDescription={t(
               'No users available. Try adjusting your search or filters.'
@@ -225,6 +264,12 @@ export function UsersTable() {
                 <TableBody>
                   {isLoading ? (
                     <TableSkeleton table={table} keyPrefix='users-skeleton' />
+                  ) : isError ? (
+                    <TableError
+                      colSpan={columns.length}
+                      onRetry={() => refetch()}
+                      error={error}
+                    />
                   ) : table.getRowModel().rows.length === 0 ? (
                     <TableEmpty
                       colSpan={columns.length}

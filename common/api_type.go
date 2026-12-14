@@ -2,6 +2,12 @@ package common
 
 import "github.com/QuantumNous/new-api/constant"
 
+// ChannelType2APIType maps a channel type to the relay API protocol its adaptor
+// implements. The boolean is false when the channel type has no chat relay
+// protocol: an unregistered value, or a task/Midjourney platform that is
+// dispatched through GetTaskAdaptor or the Midjourney proxy. When the boolean
+// is false the returned apiType is -1, never a valid APIType, so a caller that
+// ignores the boolean cannot silently fall back to the OpenAI protocol.
 func ChannelType2APIType(channelType int) (int, bool) {
 	apiType := -1
 	switch channelType {
@@ -19,8 +25,6 @@ func ChannelType2APIType(channelType int) (int, bool) {
 		apiType = constant.APITypeAli
 	case constant.ChannelTypeXunfei:
 		apiType = constant.APITypeXunfei
-	case constant.ChannelTypeAIProxyLibrary:
-		apiType = constant.APITypeAIProxyLibrary
 	case constant.ChannelTypeTencent:
 		apiType = constant.APITypeTencent
 	case constant.ChannelTypeGemini:
@@ -77,9 +81,23 @@ func ChannelType2APIType(channelType int) (int, bool) {
 		apiType = constant.APITypeCodex
 	case constant.ChannelTypeAgnes:
 		apiType = constant.APITypeAgnes
+	case constant.ChannelTypeAzure,
+		constant.ChannelTypeOpenAIMax,
+		constant.ChannelTypeOhMyGPT,
+		constant.ChannelTypeCustom,
+		constant.ChannelTypeAILS,
+		constant.ChannelTypeAIProxy,
+		constant.ChannelTypeAPI2GPT,
+		constant.ChannelTypeAIGC2D,
+		constant.ChannelType360,
+		constant.ChannelTypeFastGPT,
+		constant.ChannelTypeLingYiWanWu:
+		// OpenAI-compatible chat relays. They used to ride the silent OpenAI
+		// fallback; registering them keeps the protocol explicit.
+		apiType = constant.APITypeOpenAI
 	}
 	if apiType == -1 {
-		return constant.APITypeOpenAI, false
+		return -1, false
 	}
 	return apiType, true
 }

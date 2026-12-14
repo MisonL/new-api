@@ -28,7 +28,7 @@ import {
   Typography,
 } from '@douyinfe/semi-ui';
 import { stringToColor } from '../../../helpers/color';
-import { getLogOther } from '../../../helpers/log';
+import { getLogOther, getLogPromptCacheStats } from '../../../helpers/log';
 import {
   renderGroup,
   renderQuota,
@@ -49,6 +49,10 @@ import {
 } from '../../../hooks/usage-logs/headerAuditInfo';
 import { copy, showError, showSuccess } from '../../../helpers/utils';
 import { shouldRenderResponsesCompactTag } from '../../../helpers/usageLogsResponsesCompact';
+import { shouldIncludeResponsesRoutingColumn } from '../../../helpers/usageLogsResponsesRoutingTrace';
+import { shouldIncludeChannelHealthRoutingColumn } from '../../../helpers/usageLogsChannelHealthRouting';
+import { ResponsesRoutingResult } from './ResponsesRoutingTrace';
+import { ChannelHealthRoutingResult } from './ChannelHealthRoutingTrace';
 
 const colors = [
   'amber',
@@ -91,10 +95,10 @@ function buildChannelAffinityTooltip(affinity, t) {
 
   const lines = [
     t('渠道亲和性'),
-    `${t('规则')}：${affinity.rule_name || '-'}`,
-    `${t('分组')}：${affinity.selected_group || '-'}`,
-    `${t('Key')}：${keyText}`,
-    ...(keyHint ? [`${t('Key 摘要')}：${keyHint}`] : []),
+    t('规则：{{value}}', { value: affinity.rule_name || '-' }),
+    t('分组：{{value}}', { value: affinity.selected_group || '-' }),
+    t('Key：{{value}}', { value: keyText }),
+    ...(keyHint ? [t('Key 摘要：{{value}}', { value: keyHint })] : []),
   ];
 
   return (
@@ -375,7 +379,7 @@ function buildStreamStatusTooltip(ss, t) {
   const reasonLabel = isCanceled
     ? t('客户端已断开')
     : ss.end_reason || 'unknown';
-  const lines = [t('流状态') + '：' + statusLabel, reasonLabel];
+  const lines = [t('流状态：{{value}}', { value: statusLabel }), reasonLabel];
   if (ss.error_count > 0) {
     lines.push(`${t('软错误')}: ${ss.error_count}`);
   }
@@ -447,7 +451,7 @@ function appendStreamStatusRows(rows, ss, t) {
   }
 }
 
-function buildStreamTagTooltip(other, isStream, t) {
+function buildStreamTagTooltip(other, isStream, isAdminUser, t) {
   const rows = [
     {
       key: 'mode',
@@ -466,7 +470,7 @@ function buildStreamTagTooltip(other, isStream, t) {
     });
   }
 
-  if (other?.upstream_request_path) {
+  if (isAdminUser && other?.upstream_request_path) {
     rows.push({
       key: 'upstream_path',
       label: t('上游路径'),
@@ -495,7 +499,7 @@ function buildStreamTagTooltip(other, isStream, t) {
   });
 }
 
-function renderIsStream(bool, t, streamStatus, other) {
+function renderIsStream(bool, t, streamStatus, other, isAdminUser) {
   const indicatorKind = !streamStatus
     ? 'ok'
     : streamStatus.status === 'partial'
@@ -519,7 +523,7 @@ function renderIsStream(bool, t, streamStatus, other) {
       <span style={{ position: 'relative', display: 'inline-block' }}>
         <Tooltip
           className='usage-log-info-popover-layer'
-          content={buildStreamTagTooltip(other, true, t)}
+          content={buildStreamTagTooltip(other, true, isAdminUser, t)}
           position='top'
           showArrow
         >
@@ -552,7 +556,7 @@ function renderIsStream(bool, t, streamStatus, other) {
     return (
       <Tooltip
         className='usage-log-info-popover-layer'
-        content={buildStreamTagTooltip(other, false, t)}
+        content={buildStreamTagTooltip(other, false, isAdminUser, t)}
         position='top'
         showArrow
       >
@@ -711,32 +715,6 @@ function toTokenNumber(value) {
 
 function formatTokenCount(value) {
   return toTokenNumber(value).toLocaleString();
-}
-
-function getPromptCacheSummary(other) {
-  if (!other || typeof other !== 'object') {
-    return null;
-  }
-
-  const cacheReadTokens = toTokenNumber(other.cache_tokens);
-  const cacheCreationTokens = toTokenNumber(other.cache_creation_tokens);
-  const cacheCreationTokens5m = toTokenNumber(other.cache_creation_tokens_5m);
-  const cacheCreationTokens1h = toTokenNumber(other.cache_creation_tokens_1h);
-
-  const hasSplitCacheCreation =
-    cacheCreationTokens5m > 0 || cacheCreationTokens1h > 0;
-  const cacheWriteTokens = hasSplitCacheCreation
-    ? cacheCreationTokens5m + cacheCreationTokens1h
-    : cacheCreationTokens;
-
-  if (cacheReadTokens <= 0 && cacheWriteTokens <= 0) {
-    return null;
-  }
-
-  return {
-    cacheReadTokens,
-    cacheWriteTokens,
-  };
 }
 
 function normalizeDetailText(detail) {
@@ -1019,7 +997,7 @@ function getResponsesCompactTagColor(mode) {
   }
 }
 
-function buildResponsesCompactTooltipRows(other, t) {
+function buildResponsesCompactTooltipRows(other, isAdminUser, t) {
   const mode = other?.responses_compact_mode;
   const rows = [];
 
@@ -1030,6 +1008,9 @@ function buildResponsesCompactTooltipRows(other, t) {
       value: getResponsesCompactModeLabel(mode, t),
       className: 'usage-log-info-popover-value-mode',
     });
+  }
+  if (!isAdminUser) {
+    return rows;
   }
   if (other?.responses_compact_setting) {
     rows.push({
@@ -1096,12 +1077,22 @@ function buildResponsesCompactTooltipRows(other, t) {
       className: 'usage-log-info-popover-value-effective-mode is-code',
     });
   }
+  if (typeof capability?.supports_stream_options_include_usage === 'boolean') {
+    rows.push({
+      key: 'stream_usage_option',
+      label: t('流用量能力'),
+      value: capability.supports_stream_options_include_usage
+        ? t('支持')
+        : t('不支持'),
+      className: 'usage-log-info-popover-value-capability-source',
+    });
+  }
 
   return rows;
 }
 
-function buildResponsesCompactTooltip(other, t) {
-  const rows = buildResponsesCompactTooltipRows(other, t);
+function buildResponsesCompactTooltip(other, isAdminUser, t) {
+  const rows = buildResponsesCompactTooltipRows(other, isAdminUser, t);
 
   const title = other?.responses_compact_mode
     ? t('Responses Compact')
@@ -1112,31 +1103,28 @@ function buildResponsesCompactTooltip(other, t) {
   });
 }
 
-function renderResponsesCompactTag(other, t) {
+function renderResponsesCompactTag(other, isAdminUser, t) {
   const mode = other?.responses_compact_mode;
   if (!shouldRenderResponsesCompactTag(other)) {
     return null;
   }
 
-  const label = mode ? getResponsesCompactBadgeLabel(mode, t) : t('Responses');
-  const color = mode ? getResponsesCompactTagColor(mode) : 'blue';
+  const compactTag = mode ? (
+    <Tooltip
+      className='usage-log-info-popover-layer'
+      content={buildResponsesCompactTooltip(other, isAdminUser, t)}
+      position='top'
+      showArrow
+    >
+      <span>
+        <Tag color={getResponsesCompactTagColor(mode)} shape='circle'>
+          {getResponsesCompactBadgeLabel(mode, t)}
+        </Tag>
+      </span>
+    </Tooltip>
+  ) : null;
 
-  return (
-    <span style={{ position: 'relative', display: 'inline-block' }}>
-      <Tooltip
-        className='usage-log-info-popover-layer'
-        content={buildResponsesCompactTooltip(other, t)}
-        position='top'
-        showArrow
-      >
-        <span>
-          <Tag color={color} shape='circle'>
-            {label}
-          </Tag>
-        </span>
-      </Tooltip>
-    </span>
-  );
+  return compactTag;
 }
 
 function getUsageLogDetailSummary(record, text, billingDisplayMode, t) {
@@ -1168,10 +1156,12 @@ function getUsageLogDetailSummary(record, text, billingDisplayMode, t) {
         groupText ? { text: groupText, tone: 'primary' } : null,
         { text: t('违规扣费'), tone: 'primary' },
         {
-          text: `${t('扣费')}：${renderQuota(feeQuota, 6)}`,
+          text: t('扣费：{{value}}', { value: renderQuota(feeQuota, 6) }),
           tone: 'secondary',
         },
-        text ? { text: `${t('详情')}：${text}`, tone: 'secondary' } : null,
+        text
+          ? { text: t('详情：{{value}}', { value: text }), tone: 'secondary' }
+          : null,
       ].filter(Boolean),
     };
   }
@@ -1217,7 +1207,7 @@ export const getLogsColumns = ({
       render: (text, record, index) => {
         let isMultiKey = false;
         let multiKeyIndex = -1;
-        let content = t('渠道') + `：${record.channel}`;
+        let content = t('渠道：{{value}}', { value: record.channel });
         let routeText = String(record.channel || '');
         let affinity = null;
         let showMarker = false;
@@ -1233,12 +1223,28 @@ export const getLogsColumns = ({
             adminInfo.use_channel.length > 0
           ) {
             routeText = adminInfo.use_channel.join(' -> ');
-            content = t('渠道') + `：${routeText}`;
+            content = t('渠道：{{value}}', { value: routeText });
           }
           if (adminInfo.channel_affinity) {
             affinity = adminInfo.channel_affinity;
             showMarker = true;
           }
+        }
+
+        if (record.type === 3) {
+          const auditChannelId =
+            other?.admin_info?.channel_status_audit?.channel_id;
+          if (!auditChannelId) {
+            return null;
+          }
+          return (
+            <Tag
+              color={colors[parseInt(auditChannelId) % colors.length] || 'grey'}
+              shape='circle'
+            >
+              {auditChannelId}
+            </Tag>
+          );
         }
 
         return isAdminUser &&
@@ -1328,8 +1334,15 @@ export const getLogsColumns = ({
         if (!isAdminUser) {
           return <></>;
         }
-        const displayText = String(text || record.user_id || '?');
-        const canOpen = Boolean(record.user_id);
+        const other = getLogOther(record.other);
+        const isManageLog = record.type === 3;
+        const manageActor = isManageLog
+          ? other?.admin_info?.admin_username || t('系统')
+          : '';
+        const displayText = isManageLog
+          ? manageActor
+          : String(text || record.user_id || '?');
+        const canOpen = Boolean(record.user_id) && !isManageLog;
         const handleOpen = (event) => {
           if (!canOpen) {
             return;
@@ -1464,8 +1477,9 @@ export const getLogsColumns = ({
                   t,
                   other?.stream_status,
                   other,
+                  isAdminUser,
                 )}
-                {renderResponsesCompactTag(other, t)}
+                {renderResponsesCompactTag(other, isAdminUser, t)}
               </Space>
             </>
           );
@@ -1475,14 +1489,56 @@ export const getLogsColumns = ({
             <>
               <Space>
                 {renderUseTime(text, t)}
-                {renderIsStream(record.is_stream, t, null, other)}
-                {renderResponsesCompactTag(other, t)}
+                {renderIsStream(record.is_stream, t, null, other, isAdminUser)}
+                {renderResponsesCompactTag(other, isAdminUser, t)}
               </Space>
             </>
           );
         }
       },
     },
+    ...(shouldIncludeResponsesRoutingColumn(isAdminUser)
+      ? [
+          {
+            key: COLUMN_KEYS.ROUTING_RESULT,
+            title: t('Responses 路由'),
+            dataIndex: 'other',
+            width: 180,
+            render: (text, record) => {
+              if (!(record.type === 2 || record.type === 5)) {
+                return <></>;
+              }
+              return (
+                <ResponsesRoutingResult
+                  other={getLogOther(record.other)}
+                  t={t}
+                />
+              );
+            },
+          },
+        ]
+      : []),
+    ...(shouldIncludeChannelHealthRoutingColumn(isAdminUser)
+      ? [
+          {
+            key: COLUMN_KEYS.CHANNEL_HEALTH,
+            title: t('渠道健康'),
+            dataIndex: 'other',
+            width: 180,
+            render: (text, record) => {
+              if (!(record.type === 2 || record.type === 5)) {
+                return <></>;
+              }
+              return (
+                <ChannelHealthRoutingResult
+                  other={getLogOther(record.other)}
+                  t={t}
+                />
+              );
+            },
+          },
+        ]
+      : []),
     {
       key: COLUMN_KEYS.PROMPT,
       title: (
@@ -1500,9 +1556,9 @@ export const getLogsColumns = ({
       dataIndex: 'prompt_tokens',
       render: (text, record, index) => {
         const other = getLogOther(record.other);
-        const cacheSummary = getPromptCacheSummary(other);
-        const hasCacheRead = (cacheSummary?.cacheReadTokens || 0) > 0;
-        const hasCacheWrite = (cacheSummary?.cacheWriteTokens || 0) > 0;
+        const cacheSummary = getLogPromptCacheStats(text, other);
+        const hasCacheRead = cacheSummary.cacheReadTokens > 0;
+        const hasCacheWrite = cacheSummary.cacheWriteTokens > 0;
         let cacheText = '';
         if (hasCacheRead && hasCacheWrite) {
           cacheText = `${t('缓存读')} ${formatTokenCount(cacheSummary.cacheReadTokens)} · ${t('写')} ${formatTokenCount(cacheSummary.cacheWriteTokens)}`;
@@ -1511,6 +1567,12 @@ export const getLogsColumns = ({
         } else if (hasCacheWrite) {
           cacheText = `${t('缓存写')} ${formatTokenCount(cacheSummary.cacheWriteTokens)}`;
         }
+
+        const hasInputStats =
+          Number(text) > 0 ||
+          Number(record.completion_tokens) > 0 ||
+          hasCacheRead ||
+          hasCacheWrite;
 
         return record.type === 0 ||
           record.type === 2 ||
@@ -1535,6 +1597,18 @@ export const getLogsColumns = ({
                 }}
               >
                 {cacheText}
+              </span>
+            ) : null}
+            {hasInputStats && cacheSummary.cacheRate !== null ? (
+              <span
+                style={{
+                  marginTop: 2,
+                  fontSize: 11,
+                  color: 'var(--semi-color-text-2)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {t('命中率')} {(cacheSummary.cacheRate * 100).toFixed(2)}%
               </span>
             ) : null}
           </div>
@@ -1564,14 +1638,12 @@ export const getLogsColumns = ({
       title: t('花费'),
       dataIndex: 'quota',
       render: (text, record, index) => {
-        if (
-          !(
-            record.type === 0 ||
-            record.type === 2 ||
-            record.type === 5 ||
-            record.type === 6
-          )
-        ) {
+        if (!(
+          record.type === 0 ||
+          record.type === 2 ||
+          record.type === 5 ||
+          record.type === 6
+        )) {
           return <></>;
         }
         const other = getLogOther(record.other);
@@ -1579,7 +1651,11 @@ export const getLogsColumns = ({
         if (isSubscription) {
           // Subscription billed: show only tag (no $0), but keep tooltip for equivalent cost.
           return (
-            <Tooltip content={`${t('由订阅抵扣')}：${renderQuota(text, 6)}`}>
+            <Tooltip
+              content={t('由订阅抵扣：{{value}}', {
+                value: renderQuota(text, 6),
+              })}
+            >
               <span>{renderBillingTag(record, t)}</span>
             </Tooltip>
           );
@@ -1659,7 +1735,7 @@ export const getLogsColumns = ({
         if (!(record.type === 2 || record.type === 5)) {
           return <></>;
         }
-        let content = t('渠道') + `：${record.channel}`;
+        let content = t('渠道：{{value}}', { value: record.channel });
         if (record.other !== '') {
           let other = JSON.parse(record.other);
           if (other === null) {
@@ -1673,7 +1749,7 @@ export const getLogsColumns = ({
             ) {
               let useChannel = other.admin_info.use_channel;
               let useChannelStr = useChannel.join('->');
-              content = t('渠道') + `：${useChannelStr}`;
+              content = t('渠道：{{value}}', { value: useChannelStr });
             }
           }
         }

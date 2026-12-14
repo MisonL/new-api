@@ -17,14 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { lazy, Suspense } from 'react';
-import { Banner } from '@douyinfe/semi-ui';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Banner, TabPane, Tabs, Tag } from '@douyinfe/semi-ui';
 import { IconAlertTriangle } from '@douyinfe/semi-icons';
 import CardPro from '../../common/ui/CardPro';
 import ChannelsTable from './ChannelsTable';
 import ChannelsActions from './ChannelsActions';
 import ChannelsFilters from './ChannelsFilters';
 import ChannelsTabs from './ChannelsTabs';
+import ChannelHealthRuntimeOverview from './ChannelHealthRuntimeOverview';
+import ChannelRouteScopeWorkbench from './ChannelRouteScopeWorkbench';
+import ChannelRoutingModeBar from './ChannelRoutingModeBar';
 import { useChannelsData } from '../../../hooks/channels/useChannelsData';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
 import { createCardProPagination } from '../../../helpers/utils';
@@ -42,6 +45,19 @@ const ChannelUpstreamUpdateModal = lazy(
 const ChannelsPage = () => {
   const channelsData = useChannelsData();
   const isMobile = useIsMobile();
+  const [activeView, setActiveView] = useState('channels');
+  const [scopeDraftCount, setScopeDraftCount] = useState(0);
+  const viewChosenRef = useRef(false);
+  const routingConfig = channelsData.channelRoutingConfig;
+
+  useEffect(() => {
+    if (viewChosenRef.current || !routingConfig) return;
+    // Open the editor that matches the configured default mode; a later manual
+    // tab choice is never overridden.
+    setActiveView(
+      routingConfig.routing_mode === 'scope' ? 'scope' : 'channels',
+    );
+  }, [routingConfig]);
 
   return (
     <>
@@ -82,6 +98,7 @@ const ChannelsPage = () => {
             requestHeaderPolicyAuxiliaryRequestsEnabled={
               channelsData.requestHeaderPolicyAuxiliaryRequestsEnabled
             }
+            channelRoutingConfig={channelsData.channelRoutingConfig}
           />
         </Suspense>
       ) : null}
@@ -126,26 +143,75 @@ const ChannelsPage = () => {
           style={{ marginBottom: 12 }}
         />
       ) : null}
-      <CardPro
-        type='type3'
-        className='channel-table-card'
-        tabsArea={<ChannelsTabs {...channelsData} />}
-        actionsArea={<ChannelsActions {...channelsData} />}
-        searchArea={<ChannelsFilters {...channelsData} />}
-        paginationArea={createCardProPagination({
-          currentPage: channelsData.activePage,
-          pageSize: channelsData.pageSize,
-          total: channelsData.channelCount,
-          onPageChange: channelsData.handlePageChange,
-          onPageSizeChange: channelsData.handlePageSizeChange,
-          pageSizeOpts: channelsData.pageSizeOptions,
-          isMobile: isMobile,
-          t: channelsData.t,
-        })}
+      <ChannelRoutingModeBar
         t={channelsData.t}
+        config={channelsData.channelRoutingConfig}
+        onSaved={channelsData.fetchChannelRoutingConfig}
+      />
+      <Tabs
+        activeKey={activeView}
+        type='line'
+        onChange={(key) => {
+          viewChosenRef.current = true;
+          setActiveView(key);
+        }}
+        className='mb-2'
       >
-        <ChannelsTable {...channelsData} />
-      </CardPro>
+        <TabPane itemKey='channels' keepDOM tab={channelsData.t('渠道列表')}>
+          {channelsData.canViewChannelHealthRuntime ? (
+            <ChannelHealthRuntimeOverview
+              runtimeState={channelsData.channelHealthRuntime}
+              canConfigure={channelsData.canConfigureChannelHealthRuntime}
+              onLocateChannel={channelsData.locateChannelHealthRuntimeEntry}
+            />
+          ) : null}
+          <CardPro
+            type='type3'
+            className='channel-table-card'
+            tabsArea={<ChannelsTabs {...channelsData} />}
+            actionsArea={<ChannelsActions {...channelsData} />}
+            searchArea={<ChannelsFilters {...channelsData} />}
+            paginationArea={createCardProPagination({
+              currentPage: channelsData.activePage,
+              pageSize: channelsData.pageSize,
+              total: channelsData.channelCount,
+              onPageChange: channelsData.handlePageChange,
+              onPageSizeChange: channelsData.handlePageSizeChange,
+              pageSizeOpts: channelsData.pageSizeOptions,
+              isMobile: isMobile,
+              t: channelsData.t,
+            })}
+            t={channelsData.t}
+          >
+            <ChannelsTable {...channelsData} />
+          </CardPro>
+        </TabPane>
+        <TabPane
+          itemKey='scope'
+          keepDOM
+          tab={
+            <span className='flex items-center gap-2'>
+              {channelsData.t('路由 Scope')}
+              {scopeDraftCount > 0 ? (
+                <Tag color='orange' size='small'>
+                  {scopeDraftCount}
+                </Tag>
+              ) : null}
+            </span>
+          }
+        >
+          <div
+            className='rounded-xl border p-3'
+            style={{ borderColor: 'var(--semi-color-border)' }}
+          >
+            <ChannelRouteScopeWorkbench
+              t={channelsData.t}
+              routingConfig={channelsData.channelRoutingConfig}
+              onDirtyChange={setScopeDraftCount}
+            />
+          </div>
+        </TabPane>
+      </Tabs>
     </>
   );
 };

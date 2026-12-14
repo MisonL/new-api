@@ -40,13 +40,13 @@ func getOidcUserInfoByCode(code string) (*OidcUser, error) {
 	}
 
 	values := url.Values{}
-	values.Set("client_id", system_setting.GetOIDCSettings().ClientId)
-	values.Set("client_secret", system_setting.GetOIDCSettings().ClientSecret)
+	values.Set("client_id", system_setting.OIDCSettingsSnapshot().ClientId)
+	values.Set("client_secret", system_setting.OIDCSettingsSnapshot().ClientSecret)
 	values.Set("code", code)
 	values.Set("grant_type", "authorization_code")
 	values.Set("redirect_uri", fmt.Sprintf("%s/oauth/oidc", system_setting.ServerAddress))
 	formData := values.Encode()
-	req, err := http.NewRequest("POST", system_setting.GetOIDCSettings().TokenEndpoint, strings.NewReader(formData))
+	req, err := http.NewRequest("POST", system_setting.OIDCSettingsSnapshot().TokenEndpoint, strings.NewReader(formData))
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func getOidcUserInfoByCode(code string) (*OidcUser, error) {
 		return nil, errors.New("OIDC 获取 Token 失败，请检查设置！")
 	}
 
-	req, err = http.NewRequest("GET", system_setting.GetOIDCSettings().UserInfoEndpoint, nil)
+	req, err = http.NewRequest("GET", system_setting.OIDCSettingsSnapshot().UserInfoEndpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func OidcAuth(c *gin.Context) {
 		OidcBind(c)
 		return
 	}
-	if !system_setting.GetOIDCSettings().Enabled {
+	if !system_setting.OIDCSettingsSnapshot().Enabled {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "管理员未开启通过 OIDC 登录以及注册",
@@ -142,7 +142,7 @@ func OidcAuth(c *gin.Context) {
 		}
 	} else {
 		if common.RegisterEnabled {
-			user.Email = oidcUser.Email
+			user.Email = resolveOAuthRegistrationEmail(oidcUser.Email)
 			if oidcUser.PreferredUsername != "" {
 				user.Username = oidcUser.PreferredUsername
 			} else {
@@ -181,7 +181,7 @@ func OidcAuth(c *gin.Context) {
 }
 
 func OidcBind(c *gin.Context) {
-	if !system_setting.GetOIDCSettings().Enabled {
+	if !system_setting.OIDCSettingsSnapshot().Enabled {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "管理员未开启通过 OIDC 登录以及注册",
@@ -204,21 +204,21 @@ func OidcBind(c *gin.Context) {
 		})
 		return
 	}
-	session := sessions.Default(c)
-	id := session.Get("id")
-	// id := c.GetInt("id")  // critical bug!
-	user.Id = id.(int)
-	err = user.FillUserById()
+	// 绑定是公开回调：复读用户状态，被禁用账号的旧会话不得再绑定新身份。
+	sessionUser, err := resolveEnabledBindUser(c)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	user = *sessionUser
 	user.OidcId = oidcUser.OpenID
 	err = user.Update(false)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	// 绑定成功即消费一次性 state，封住会话存活期内的重放窗口。
+	consumeOAuthState(c)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "bind",

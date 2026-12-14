@@ -1,7 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { type ColumnDef } from '@tanstack/react-table'
 import {
   AlertTriangle,
   ChevronDown,
@@ -18,6 +17,7 @@ import {
   formatQuota as formatQuotaValue,
 } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { type ColumnDef } from '@/lib/table-compat'
 import { cn, truncateText } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -36,6 +36,7 @@ import {
   dotColorMap,
   textColorMap,
 } from '@/components/status-badge'
+import { ChannelHealthRuntimeChannelState } from '@/features/channel-health/components/channel-health-runtime-channel-state'
 import { getCodexUsage } from '../api'
 import { CHANNEL_STATUS_CONFIG, MODEL_FETCHABLE_TYPES } from '../constants'
 import {
@@ -237,13 +238,31 @@ function UpstreamUpdateTags({ channel }: { channel: Channel }) {
 /**
  * Priority cell component with inline editing
  */
-function PriorityCell({ channel }: { channel: Channel }) {
+function PriorityCell({
+  channel,
+  readOnly,
+}: {
+  channel: Channel
+  readOnly?: boolean
+}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const isTagRow = isTagAggregateRow(channel)
   const priority = channel.priority
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [pendingValue, setPendingValue] = useState<number | null>(null)
+
+  if (readOnly) {
+    return (
+      <span
+        className='text-muted-foreground text-xs'
+        title={t('Legacy priority is read-only in V2 routing')}
+        aria-label={t('Legacy priority is read-only in V2 routing')}
+      >
+        {priority ?? 0}
+      </span>
+    )
+  }
 
   // Tag row - editable with confirmation for all tag channels
   if (isTagRow) {
@@ -294,13 +313,31 @@ function PriorityCell({ channel }: { channel: Channel }) {
 /**
  * Weight cell component with inline editing
  */
-function WeightCell({ channel }: { channel: Channel }) {
+function WeightCell({
+  channel,
+  readOnly,
+}: {
+  channel: Channel
+  readOnly?: boolean
+}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const isTagRow = isTagAggregateRow(channel)
   const weight = channel.weight
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [pendingValue, setPendingValue] = useState<number | null>(null)
+
+  if (readOnly) {
+    return (
+      <span
+        className='text-muted-foreground text-xs'
+        title={t('Legacy weight is read-only in V2 routing')}
+        aria-label={t('Legacy weight is read-only in V2 routing')}
+      >
+        {weight ?? 0}
+      </span>
+    )
+  }
 
   // Tag row - editable with confirmation for all tag channels
   if (isTagRow) {
@@ -322,7 +359,10 @@ function WeightCell({ channel }: { channel: Channel }) {
             open={confirmOpen}
             onOpenChange={setConfirmOpen}
             title={t('Confirm Batch Update')}
-            desc={`This will update the weight to ${pendingValue} for all ${channelCount} channel(s) with tag "${tag}". Continue?`}
+            desc={t(
+              'This will update the weight to {{value}} for all {{count}} channel(s) with tag "{{tag}}". Continue?',
+              { value: pendingValue, count: channelCount, tag }
+            )}
             confirmText='Update'
             handleConfirm={() => {
               if (pendingValue !== null) {
@@ -385,7 +425,7 @@ function BalanceCell({ channel }: { channel: Channel }) {
   if (isTagRow) {
     return (
       <StatusBadge
-        label={`Used: ${usedDisplay}`}
+        label={`${t('Used:')} ${usedDisplay}`}
         variant='neutral'
         size='sm'
         copyable={false}
@@ -519,15 +559,17 @@ function BalanceCell({ channel }: { channel: Channel }) {
  * Generate channels columns configuration
  */
 export function useChannelsColumns({
-  getTopPriority,
+  getTopPinOrder,
   getTopChannels,
   topChannels,
 }: {
-  getTopPriority: () => Promise<number>
-  getTopChannels: () => Promise<Pick<Channel, 'id' | 'priority'>[]>
-  topChannels?: Pick<Channel, 'id' | 'priority'>[]
+  getTopPinOrder: () => Promise<number>
+  getTopChannels: () => Promise<Pick<Channel, 'id' | 'pin_order'>[]>
+  topChannels?: Pick<Channel, 'id' | 'pin_order'>[]
 }): ColumnDef<Channel>[] {
   const { t } = useTranslation()
+  const { channelHealthRuntime, channelRoutingConfig } = useChannels()
+  const legacyRouteFieldsReadOnly = channelRoutingConfig?.strict_writes === true
   return [
     // Checkbox column
     {
@@ -617,7 +659,7 @@ export function useChannelsColumns({
                   <ChevronRight className='h-4 w-4' />
                 )}
               </Button>
-              <div className='flex items-center gap-1.5'>
+              <div className='flex flex-wrap items-center gap-1.5'>
                 <span className='font-semibold'>Tag：{tag}</span>
                 <StatusBadge
                   label={`${childrenCount} channels`}
@@ -652,7 +694,7 @@ export function useChannelsColumns({
         return (
           <div className='flex items-center gap-2'>
             <div className='flex flex-col gap-1'>
-              <div className='flex items-center gap-1.5'>
+              <div className='flex flex-wrap items-center gap-1.5'>
                 <span className='font-medium'>{truncateText(name, 30)}</span>
                 {isPassThrough && (
                   <TooltipProvider delayDuration={100}>
@@ -703,6 +745,10 @@ export function useChannelsColumns({
                   </TooltipProvider>
                 )}
                 <UpstreamUpdateTags channel={channel} />
+                <ChannelHealthRuntimeChannelState
+                  channelId={channel.id}
+                  runtime={channelHealthRuntime.runtime}
+                />
               </div>
               {channel.remark && (
                 <TooltipProvider delayDuration={200}>
@@ -1073,7 +1119,12 @@ export function useChannelsColumns({
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title={t('Priority')} />
       ),
-      cell: ({ row }) => <PriorityCell channel={row.original} />,
+      cell: ({ row }) => (
+        <PriorityCell
+          channel={row.original}
+          readOnly={legacyRouteFieldsReadOnly}
+        />
+      ),
       size: 100,
     },
 
@@ -1082,7 +1133,12 @@ export function useChannelsColumns({
       accessorKey: 'weight',
       meta: { label: t('Weight'), mobileHidden: true },
       header: t('Weight'),
-      cell: ({ row }) => <WeightCell channel={row.original} />,
+      cell: ({ row }) => (
+        <WeightCell
+          channel={row.original}
+          readOnly={legacyRouteFieldsReadOnly}
+        />
+      ),
       size: 90,
       enableSorting: false,
     },
@@ -1178,7 +1234,7 @@ export function useChannelsColumns({
         return (
           <DataTableRowActions
             row={row}
-            getTopPriority={getTopPriority}
+            getTopPinOrder={getTopPinOrder}
             getTopChannels={getTopChannels}
             topChannels={topChannels}
           />

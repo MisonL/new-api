@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -28,8 +29,9 @@ func sendResponsesCompatEvent(c *gin.Context, eventType string, event dto.Respon
 	if err != nil {
 		return err
 	}
-	helper.ResponseChunkData(c, event, string(jsonData))
-	return nil
+	// 前导帧缓冲后，写失败必须能传回调用方（否则会继续按成功路径收尾）；
+	// 原 ResponseChunkData 丢弃 Render/Flush 的错误。
+	return helper.ResponseChunkDataChecked(c, event, string(jsonData))
 }
 
 func sendResponsesCompatRawEvent(c *gin.Context, eventType string, payload any) error {
@@ -62,7 +64,23 @@ func buildResponsesCompatUsage(usage *dto.Usage) *dto.Usage {
 			AudioTokens:  copied.PromptTokensDetails.AudioTokens,
 		}
 	}
+	if copied.OutputTokensDetails == nil {
+		copied.OutputTokensDetails = &dto.OutputTokenDetails{
+			TextTokens:      copied.CompletionTokenDetails.TextTokens,
+			AudioTokens:     copied.CompletionTokenDetails.AudioTokens,
+			ImageTokens:     copied.CompletionTokenDetails.ImageTokens,
+			ReasoningTokens: copied.CompletionTokenDetails.ReasoningTokens,
+		}
+	}
 	return &copied
+}
+
+type responsesCompatReasoningState struct {
+	itemID           string
+	outputIndex      int
+	builder          strings.Builder
+	contentPartAdded bool
+	finalized        bool
 }
 
 func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -81,15 +99,19 @@ func OaiChatToResponsesHandlerWithOptionsAndState(c *gin.Context, info *relaycom
 	defer service.CloseResponseBodyGracefully(resp)
 
 	var chatResp dto.OpenAITextResponse
-	body, readErr := readResponsesNonStreamingResponseBody(c, resp.Body)
-	if readErr != nil {
-		return nil, readErr
+	body, err := common.ReadAllWithLimit(resp.Body, common.UpstreamJSONResponseLimit)
+	if err != nil {
+		return nil, newResponsesReadResponseBodyError(err)
+	}
+	if newAPIError := responsesSSETerminalError(c, body, resp.StatusCode); newAPIError != nil {
+		return nil, newAPIError
 	}
 	if err := common.Unmarshal(body, &chatResp); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if oaiError := chatResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if oaiError := chatResp.GetOpenAIError(); responsesOpenAIErrorHasContent(oaiError) {
+		common.SetContextKey(c, constant.ContextKeyResponsesErrorEvent, "json")
+		return nil, types.WithOpenAIError(*oaiError, responsesOpenAIErrorStatus(resp.StatusCode, oaiError))
 	}
 
 	responsesID := getResponsesCompatID(c)
@@ -101,6 +123,13 @@ func OaiChatToResponsesHandlerWithOptionsAndState(c *gin.Context, info *relaycom
 		text := ""
 		if len(chatResp.Choices) > 0 {
 			text = chatResp.Choices[0].Message.StringContent()
+			reasoning := chatResp.Choices[0].Message.GetReasoningContent()
+			if reasoning != "" {
+				if text != "" {
+					text += "\n\n"
+				}
+				text += reasoning
+			}
 		}
 		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
 		responsesResp.Usage = buildResponsesCompatUsage(usage)
@@ -129,12 +158,19 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 
 	defer service.CloseResponseBodyGracefully(resp)
 
+	// 首个内容项（或者任何非前导字段）下发之前，最多只发过 response.created /
+	// response.in_progress 这类生命周期帧，此时断流换渠道重试不会重复内容。
+	// 内容项下发时由 commitChannelCompatPrelude 清掉标记；不设这一行，只发过
+	// 前导帧的中断会因为 ReceivedResponseCount>0 被判成不可重试。
+	common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, true)
+
 	responseID := getResponsesCompatID(c)
 	model := info.UpstreamModelName
 	createdAt := int(time.Now().Unix())
 
 	statusInProgress, _ := common.Marshal("in_progress")
 	statusCompleted, _ := common.Marshal("completed")
+	statusIncomplete, _ := common.Marshal("incomplete")
 
 	usage := &dto.Usage{}
 	textItemID := "msg_0"
@@ -144,10 +180,19 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 	var usageBuilder strings.Builder
 	completedOutput := make(map[int]dto.ResponsesOutput)
 	nextOutputIndex := 0
+	reasoningStates := make([]*responsesCompatReasoningState, 0, 1)
+	var activeReasoning *responsesCompatReasoningState
 	toolCalls := make(map[int]*chatToolCallState)
 	var streamErr *types.NewAPIError
-	responseCreatedSent := false
-	responseInProgressSent := false
+	finishReason := ""
+	// 生命周期帧先攒在内存里，不直接写进响应。
+	type preludeFrame struct {
+		eventType string
+		event     dto.ResponsesStreamResponse
+	}
+	var preludeFrames []preludeFrame
+	var preludeFlushed bool
+	var preludeStaged int
 	textContentPartAdded := false
 	allocateOutputIndex := func() int {
 		outputIndex := nextOutputIndex
@@ -155,11 +200,41 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		return outputIndex
 	}
 
-	sendResponseCreated := func() bool {
-		if responseCreatedSent {
+	// 前导帧（response.created / response.in_progress）在换渠道重试时会被下一次
+	// 尝试重发，所以只有确定不再重试时才写进响应：首个内容项下发前
+	// （commitChannelCompatPrelude），或者本次尝试已经走到终态（flushPrelude）。
+	// 内容项之前就中断时整体丢弃，客户端不会看到重复帧。
+	flushPrelude := func() bool {
+		if preludeFlushed {
 			return true
 		}
-		err := sendResponsesCompatEvent(c, "response.created", dto.ResponsesStreamResponse{
+		preludeFlushed = true
+		for _, frame := range preludeFrames {
+			if err := sendResponsesCompatEvent(c, frame.eventType, frame.event); err != nil {
+				streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+				return false
+			}
+		}
+		return true
+	}
+
+	stagePreludeFrame := func(eventType string, event dto.ResponsesStreamResponse) {
+		preludeFrames = append(preludeFrames, preludeFrame{eventType: eventType, event: event})
+	}
+
+	// 内容项一旦开始下发，就不能再换渠道重试：重放会重复输出。
+	// 标记必须在第一次写入前就清掉：flush 写到一半失败时，响应里已经有字节，
+	// 若标记仍是 true，控制器会重试并在客户端重复前导帧。
+	commitChannelCompatPrelude := func() bool {
+		common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, false)
+		return flushPrelude()
+	}
+
+	sendResponseCreated := func() bool {
+		if preludeStaged >= 1 {
+			return true
+		}
+		stagePreludeFrame("response.created", dto.ResponsesStreamResponse{
 			Response: &dto.OpenAIResponsesResponse{
 				ID:        responseID,
 				Object:    "response",
@@ -168,22 +243,18 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 				Model:     model,
 			},
 		})
-		if err != nil {
-			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
-			return false
-		}
-		responseCreatedSent = true
+		preludeStaged = 1
 		return true
 	}
 
 	sendResponseInProgress := func() bool {
-		if responseInProgressSent {
+		if preludeStaged >= 2 {
 			return true
 		}
 		if !sendResponseCreated() {
 			return false
 		}
-		err := sendResponsesCompatEvent(c, "response.in_progress", dto.ResponsesStreamResponse{
+		stagePreludeFrame("response.in_progress", dto.ResponsesStreamResponse{
 			Response: &dto.OpenAIResponsesResponse{
 				ID:        responseID,
 				Object:    "response",
@@ -192,11 +263,138 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 				Model:     model,
 			},
 		})
-		if err != nil {
-			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+		preludeStaged = 2
+		return true
+	}
+
+	finalizeReasoningState := func(state *responsesCompatReasoningState) bool {
+		if state == nil || state.finalized {
+			return true
+		}
+		if err := sendResponsesCompatRawEvent(c, "response.reasoning_text.done", map[string]any{
+			"type":         "response.reasoning_text.done",
+			"item_id":      state.itemID,
+			"output_index": state.outputIndex,
+			"text":         state.builder.String(),
+		}); err != nil {
+			streamErr = types.NewOpenAIError(fmt.Errorf("failed to emit reasoning text done event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 			return false
 		}
-		responseInProgressSent = true
+		if state.contentPartAdded {
+			if err := sendResponsesCompatRawEvent(c, "response.content_part.done", map[string]any{
+				"type":          "response.content_part.done",
+				"item_id":       state.itemID,
+				"output_index":  state.outputIndex,
+				"content_index": 0,
+				"part": map[string]any{
+					"type": "reasoning_text",
+					"text": state.builder.String(),
+				},
+			}); err != nil {
+				streamErr = types.NewOpenAIError(fmt.Errorf("failed to emit reasoning content part done event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+				return false
+			}
+		}
+		if err := sendResponsesCompatEvent(c, dto.ResponsesOutputTypeItemDone, dto.ResponsesStreamResponse{
+			Item: &dto.ResponsesOutput{
+				Type:   "reasoning",
+				ID:     state.itemID,
+				Status: "completed",
+				Content: []dto.ResponsesOutputContent{{
+					Type: "reasoning_text",
+					Text: state.builder.String(),
+				}},
+			},
+			OutputIndex: common.GetPointer(state.outputIndex),
+		}); err != nil {
+			streamErr = types.NewOpenAIError(fmt.Errorf("failed to emit reasoning output item done event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			return false
+		}
+		completedOutput[state.outputIndex] = dto.ResponsesOutput{
+			Type:   "reasoning",
+			ID:     state.itemID,
+			Status: "completed",
+			Content: []dto.ResponsesOutputContent{{
+				Type: "reasoning_text",
+				Text: state.builder.String(),
+			}},
+		}
+		state.finalized = true
+		if activeReasoning == state {
+			activeReasoning = nil
+		}
+		return true
+	}
+
+	finalizeActiveReasoning := func() bool {
+		return finalizeReasoningState(activeReasoning)
+	}
+
+	sendReasoningItemAdded := func() bool {
+		if activeReasoning != nil && !activeReasoning.finalized {
+			return true
+		}
+		if !sendResponseInProgress() {
+			return false
+		}
+		if !commitChannelCompatPrelude() {
+			return false
+		}
+		state := &responsesCompatReasoningState{
+			itemID:      fmt.Sprintf("rs_%d", len(reasoningStates)),
+			outputIndex: allocateOutputIndex(),
+		}
+		reasoningStates = append(reasoningStates, state)
+		if err := sendResponsesCompatEvent(c, dto.ResponsesOutputTypeItemAdded, dto.ResponsesStreamResponse{
+			Item: &dto.ResponsesOutput{
+				Type:   "reasoning",
+				ID:     state.itemID,
+				Status: "in_progress",
+				Content: []dto.ResponsesOutputContent{{
+					Type: "reasoning_text",
+				}},
+			},
+			OutputIndex:  common.GetPointer(state.outputIndex),
+			ContentIndex: common.GetPointer(0),
+		}); err != nil {
+			streamErr = types.NewOpenAIError(fmt.Errorf("failed to emit reasoning output item added event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			return false
+		}
+		if err := sendResponsesCompatRawEvent(c, "response.content_part.added", map[string]any{
+			"type":          "response.content_part.added",
+			"item_id":       state.itemID,
+			"output_index":  state.outputIndex,
+			"content_index": 0,
+			"part": map[string]any{
+				"type": "reasoning_text",
+				"text": "",
+			},
+		}); err != nil {
+			streamErr = types.NewOpenAIError(fmt.Errorf("failed to emit reasoning content part added event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			return false
+		}
+		state.contentPartAdded = true
+		activeReasoning = state
+		return true
+	}
+
+	sendReasoningDelta := func(delta string) bool {
+		if delta == "" {
+			return true
+		}
+		if !sendReasoningItemAdded() {
+			return false
+		}
+		activeReasoning.builder.WriteString(delta)
+		usageBuilder.WriteString(delta)
+		if err := sendResponsesCompatEvent(c, "response.reasoning_text.delta", dto.ResponsesStreamResponse{
+			Delta:       delta,
+			ItemID:      activeReasoning.itemID,
+			OutputIndex: common.GetPointer(activeReasoning.outputIndex),
+		}); err != nil {
+			streamErr = types.NewOpenAIError(fmt.Errorf("failed to emit reasoning text delta event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			return false
+		}
 		return true
 	}
 
@@ -204,7 +402,13 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		if textAdded {
 			return true
 		}
+		if !finalizeActiveReasoning() {
+			return false
+		}
 		if !sendResponseInProgress() {
+			return false
+		}
+		if !commitChannelCompatPrelude() {
 			return false
 		}
 		if textOutputIndex < 0 {
@@ -253,7 +457,13 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		if strings.TrimSpace(state.name) == "" {
 			return true
 		}
+		if !finalizeActiveReasoning() {
+			return false
+		}
 		if !sendResponseInProgress() {
+			return false
+		}
+		if !commitChannelCompatPrelude() {
 			return false
 		}
 		if state.outputIndex < 0 {
@@ -576,6 +786,19 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 			return
 		}
 
+		var errorResp dto.OpenAITextResponse
+		if err := common.UnmarshalJsonStr(data, &errorResp); err == nil {
+			if oaiError := errorResp.GetOpenAIError(); responsesOpenAIErrorHasContent(oaiError) {
+				common.SetContextKey(c, constant.ContextKeyResponsesErrorEvent, "sse")
+				// 前导帧仍缓冲时响应体还没写：本次流以错误结束，缓冲帧不会被
+				// 下发，按"尚未开始下发"映射状态码，客户端拿到真实的错误类型。
+				statusCode := responsesViaChatStreamErrorStatus(resp.StatusCode, oaiError, c.Writer.Written() || preludeFlushed)
+				streamErr = types.WithOpenAIError(*oaiError, statusCode)
+				sr.Stop(streamErr)
+				return
+			}
+		}
+
 		var chunk dto.ChatCompletionsStreamResponse
 		if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
 			logger.LogError(c, "failed to unmarshal chat stream event: "+err.Error())
@@ -601,6 +824,13 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		if choice.Delta.Role != "" {
 			if !sendResponseInProgress() {
 				sr.Stop(streamErr)
+			}
+		}
+
+		if reasoningDelta := choice.Delta.GetReasoningContent(); reasoningDelta != "" {
+			if !sendReasoningDelta(reasoningDelta) {
+				sr.Stop(streamErr)
+				return
 			}
 		}
 
@@ -718,6 +948,7 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		}
 
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
+			finishReason = strings.TrimSpace(*choice.FinishReason)
 			if !sendResponseInProgress() {
 				sr.Stop(streamErr)
 				return
@@ -728,6 +959,9 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 	if streamErr != nil {
 		return nil, streamErr
 	}
+	if streamErr := responsesViaChatStreamInterruptedError(c, info); streamErr != nil {
+		return nil, streamErr
+	}
 
 	if usage == nil || usage.TotalTokens == 0 {
 		usage = buildResponsesCompatUsage(service.ResponseText2Usage(c, usageBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens()))
@@ -735,6 +969,15 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 
 	if !sendResponseInProgress() {
 		return nil, streamErr
+	}
+	// 走到终态就不会再换渠道：前导帧照常下发，并清掉可重试标记。
+	if !commitChannelCompatPrelude() {
+		return nil, streamErr
+	}
+	for _, state := range reasoningStates {
+		if !finalizeReasoningState(state) {
+			return nil, streamErr
+		}
 	}
 	if !finalizeTextItem() {
 		return nil, streamErr
@@ -755,15 +998,29 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		orderedOutput = append(orderedOutput, output)
 	}
 
-	err := sendResponsesCompatEvent(c, "response.completed", dto.ResponsesStreamResponse{
+	terminalEventType := "response.completed"
+	terminalStatus := statusCompleted
+	var incompleteDetails *dto.IncompleteDetails
+	switch strings.ToLower(finishReason) {
+	case "length":
+		terminalEventType = "response.incomplete"
+		terminalStatus = statusIncomplete
+		incompleteDetails = &dto.IncompleteDetails{Reason: "max_output_tokens"}
+	case "content_filter":
+		terminalEventType = "response.incomplete"
+		terminalStatus = statusIncomplete
+		incompleteDetails = &dto.IncompleteDetails{Reason: "content_filter"}
+	}
+	err := sendResponsesCompatEvent(c, terminalEventType, dto.ResponsesStreamResponse{
 		Response: &dto.OpenAIResponsesResponse{
-			ID:        responseID,
-			Object:    "response",
-			CreatedAt: createdAt,
-			Status:    statusCompleted,
-			Model:     model,
-			Output:    orderedOutput,
-			Usage:     buildResponsesCompatUsage(usage),
+			ID:                responseID,
+			Object:            "response",
+			CreatedAt:         createdAt,
+			Status:            terminalStatus,
+			IncompleteDetails: incompleteDetails,
+			Model:             model,
+			Output:            orderedOutput,
+			Usage:             buildResponsesCompatUsage(usage),
 		},
 	})
 	if err != nil {
@@ -771,4 +1028,17 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 	}
 
 	return usage, nil
+}
+
+func responsesViaChatStreamErrorStatus(upstreamStatus int, openAIError *types.OpenAIError, downstreamStarted bool) int {
+	if downstreamStarted {
+		return upstreamStatus
+	}
+	return responsesOpenAIErrorStatus(upstreamStatus, openAIError)
+}
+
+func responsesViaChatStreamInterruptedError(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	// 与其它渠道共用同一判定：传输中断、空闲超时、扫描错误同口径，
+	// 内容已下发后不可重试。
+	return relaycommon.UpstreamStreamInterruptedError(c, info)
 }

@@ -84,6 +84,7 @@ import {
   RESPONSES_COMPACT_AUTO_FALLBACK_RETRY_INTERVAL_HOURS_MAX,
   RESPONSES_COMPACT_AUTO_FALLBACK_RETRY_INTERVAL_HOURS_MIN,
   RESPONSES_COMPACT_CONTEXT_FALLBACK_DEFAULT,
+  RESPONSES_COMPACT_NAMESPACE_UNSUPPORTED_PREFERENCE_DEFAULT,
   RESPONSES_COMPACT_MODE_DEFAULT,
   RESPONSES_COMPACT_MODE_OPTIONS,
   RESPONSES_COMPACT_SUMMARY_FALLBACK_MODELS_DEFAULT,
@@ -98,6 +99,7 @@ import {
   getResponsesCompactModeFromSettings,
   hasResponsesProxyCompatibilityProfile,
   normalizeResponsesCompactAutoFallbackRetryIntervalHours,
+  normalizeResponsesCompactNamespaceUnsupportedPreference,
   normalizeResponsesCompactMode,
   normalizeResponsesCompactSummaryFallbackModels,
   normalizeResponsesRemoteCompactionFirstDataTimeoutSeconds,
@@ -203,34 +205,56 @@ const MODEL_FETCHABLE_TYPES = new Set([
   1, 4, 14, 34, 17, 26, 27, 24, 47, 25, 20, 23, 31, 40, 42, 48, 43,
 ]);
 
-function type2secretPrompt(type) {
+function type2secretPrompt(t, type) {
   // inputs.type === 15 ? '按照如下格式输入：APIKey|SecretKey' : (inputs.type === 18 ? '按照如下格式输入：APPID|APISecret|APIKey' : '请输入渠道对应的鉴权密钥')
   switch (type) {
     case 15:
-      return '按照如下格式输入：APIKey|SecretKey';
+      return t('按照如下格式输入：APIKey|SecretKey');
     case 18:
-      return '按照如下格式输入：APPID|APISecret|APIKey';
+      return t('按照如下格式输入：APPID|APISecret|APIKey');
     case 22:
-      return '按照如下格式输入：APIKey-AppId，例如：fastgpt-0sp2gtvfdgyi4k30jwlgwf1i-64f335d84283f05518e9e041';
+      return t(
+        '按照如下格式输入：APIKey-AppId，例如：fastgpt-0sp2gtvfdgyi4k30jwlgwf1i-64f335d84283f05518e9e041',
+      );
     case 23:
-      return '按照如下格式输入：AppId|SecretId|SecretKey';
+      return t('按照如下格式输入：AppId|SecretId|SecretKey');
     case 33:
-      return '按照如下格式输入：Ak|Sk|Region';
+      return t('按照如下格式输入：Ak|Sk|Region');
     case 45:
-      return '请输入渠道对应的鉴权密钥, 豆包语音输入：AppId|AccessToken';
+      return t('请输入渠道对应的鉴权密钥, 豆包语音输入：AppId|AccessToken');
     case 50:
-      return '按照如下格式输入: AccessKey|SecretKey, 如果上游是New API，则直接输ApiKey';
+      return t(
+        '按照如下格式输入: AccessKey|SecretKey, 如果上游是New API，则直接输ApiKey',
+      );
     case 51:
-      return '按照如下格式输入: AccessKey|SecretAccessKey';
+      return t('按照如下格式输入: AccessKey|SecretAccessKey');
     case 57:
-      return '请输入 JSON 格式的 OAuth 凭据（必须包含 access_token 和 account_id）';
+      return t(
+        '请输入 JSON 格式的 OAuth 凭据（必须包含 access_token 和 account_id）',
+      );
     default:
-      return '请输入渠道对应的鉴权密钥';
+      return t('请输入渠道对应的鉴权密钥');
   }
 }
 
+const capabilityValue = (data) =>
+  data?.encrypted_reasoning_replay?.capability || '-';
+
+const capabilityTagColor = (data) => {
+  const capability = data?.encrypted_reasoning_replay?.capability;
+  if (capability === 'supported') {
+    return 'green';
+  }
+  if (capability === 'unsupported') {
+    return 'red';
+  }
+  return 'grey';
+};
+
 const EditChannelModal = (props) => {
   const { t } = useTranslation();
+  const legacyRouteFieldsReadOnly =
+    props.channelRoutingConfig?.strict_writes === true;
   const channelId = props.editingChannel.id;
   const isEdit = channelId !== undefined;
   const [loading, setLoading] = useState(isEdit);
@@ -255,6 +279,7 @@ const EditChannelModal = (props) => {
     groups: ['default'],
     priority: 0,
     weight: 0,
+    max_concurrency: 0,
     tag: '',
     multi_key_mode: 'random',
     // 渠道额外设置的默认值
@@ -262,6 +287,7 @@ const EditChannelModal = (props) => {
     thinking_to_content: false,
     proxy: '',
     pass_through_body_enabled: false,
+    repair_tool_history: false,
     system_prompt: '',
     system_prompt_override: false,
     settings: '',
@@ -276,11 +302,15 @@ const EditChannelModal = (props) => {
     disable_store: false, // false = 允许透传（默认开启）
     allow_safety_identifier: false,
     allow_include_obfuscation: false,
+    strip_codex_encrypted_context: false,
+    codex_folded_sse_enabled: false,
     allow_inference_geo: false,
     allow_speed: false,
     claude_beta_query: false,
     responses_upstream_profile: RESPONSES_UPSTREAM_PROFILE_DEFAULT,
     responses_compact_mode: RESPONSES_COMPACT_MODE_DEFAULT,
+    prefer_for_responses_compaction_when_namespace_unsupported:
+      RESPONSES_COMPACT_NAMESPACE_UNSUPPORTED_PREFERENCE_DEFAULT,
     responses_compact_auto_fallback_retry_interval_hours:
       RESPONSES_COMPACT_AUTO_FALLBACK_RETRY_INTERVAL_HOURS_DEFAULT,
     responses_remote_compaction_first_data_timeout_seconds:
@@ -297,13 +327,85 @@ const EditChannelModal = (props) => {
     upstream_model_update_last_check_time: 0,
     upstream_model_update_last_detected_models: [],
     upstream_model_update_ignored_models: '',
+    request_body_limit_max_bytes: 0,
+    max_prompt_tokens: 0,
     auxiliary_request_header_policy_enabled: true,
+    require_codex_dynamic_header_identity: false,
   };
   const [batch, setBatch] = useState(false);
   const [multiToSingle, setMultiToSingle] = useState(false);
   const [multiKeyMode, setMultiKeyMode] = useState('random');
   const [autoBan, setAutoBan] = useState(true);
   const [inputs, setInputs] = useState(originInputs);
+  const [capabilityData, setCapabilityData] = useState(null);
+  const [capabilityLoading, setCapabilityLoading] = useState(false);
+  const capabilityPanelEnabled =
+    isEdit && props.visible && [1, 3, 57].includes(inputs.type);
+  useEffect(() => {
+    if (!capabilityPanelEnabled || !channelId) {
+      setCapabilityData(null);
+      return undefined;
+    }
+    let canceled = false;
+    setCapabilityLoading(true);
+    API.get(`/api/channel/${channelId}/capability`)
+      .then((res) => {
+        if (canceled) {
+          return;
+        }
+        const payload = res?.data;
+        setCapabilityData(payload?.success ? payload.data : null);
+      })
+      .catch(() => {
+        if (!canceled) {
+          setCapabilityData(null);
+        }
+      })
+      .finally(() => {
+        if (!canceled) {
+          setCapabilityLoading(false);
+        }
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [capabilityPanelEnabled, channelId]);
+
+  const clearCapabilityObservation = async () => {
+    if (!channelId) {
+      return;
+    }
+    const res = await API.delete(
+      `/api/channel/${channelId}/capability/observation`,
+    );
+    const payload = res?.data;
+    if (payload?.success) {
+      setCapabilityData(payload.data);
+      // 保存渠道时会原样回传表单里的 settings 快照；不清掉快照中的观测证据，
+      // 这次保存就会把刚清除的证据写进请求体。后端更新路径以服务端的观测为准，
+      // 但表单状态也要同步，否则运营看到的状态与实际不一致。
+      setInputs((prev) => {
+        if (!prev?.settings) {
+          return prev;
+        }
+        let settings;
+        try {
+          settings = JSON.parse(prev.settings);
+        } catch (error) {
+          return prev;
+        }
+        const registry = settings?.responses_capability_registry;
+        if (!registry || typeof registry !== 'object') {
+          return prev;
+        }
+        delete registry.encrypted_replay;
+        return { ...prev, settings: JSON.stringify(settings) };
+      });
+      showSuccess(t('已清除加密推理回放观测'));
+    } else {
+      showError(payload?.message || t('操作失败'));
+    }
+  };
   const [originModelOptions, setOriginModelOptions] = useState([]);
   const [modelOptions, setModelOptions] = useState([]);
   const [groupOptions, setGroupOptions] = useState([]);
@@ -721,8 +823,9 @@ const EditChannelModal = (props) => {
     hasLegacyHeaderOverride &&
     (!headerProfileStrategy.enabled ||
       headerProfileStrategy.selectedProfileIds.length === 0);
-  const doubaoCodingPlanDeprecationMessage =
-    'Doubao Coding Plan 不再允许新增。根据火山方舟文档，Coding 套餐额度仅适用于 AI Coding 产品内调用，不适用于单独 API 调用；在非 AI Coding 产品中使用对应的 Base URL 和 API Key 可能被视为违规，并可能导致订阅停用或账号封禁。';
+  const doubaoCodingPlanDeprecationMessage = t(
+    'Doubao Coding Plan 不再允许新增。根据火山方舟文档，Coding 套餐额度仅适用于 AI Coding 产品内调用，不适用于单独 API 调用；在非 AI Coding 产品中使用对应的 Base URL 和 API Key 可能被视为违规，并可能导致订阅停用或账号封禁。',
+  );
   const canKeepDeprecatedDoubaoCodingPlan =
     initialBaseUrlRef.current === DEPRECATED_DOUBAO_CODING_PLAN_BASE_URL;
   const doubaoCodingPlanOptionLabel = (
@@ -842,6 +945,7 @@ const EditChannelModal = (props) => {
     thinking_to_content: false,
     proxy: '',
     pass_through_body_enabled: false,
+    repair_tool_history: false,
     system_prompt: '',
   });
   const showApiConfigCard = true; // 控制是否显示 API 配置卡片
@@ -1276,9 +1380,10 @@ const EditChannelModal = (props) => {
 
     if (name === 'base_url' && value.endsWith('/v1')) {
       Modal.confirm({
-        title: '警告',
-        content:
+        title: t('警告'),
+        content: t(
           '不需要在末尾加/v1，New API会自动处理，添加后可能导致请求失败，是否继续？',
+        ),
         onOk: () => {
           if (formApiRef.current) {
             formApiRef.current.setValue(name, value);
@@ -1473,6 +1578,8 @@ const EditChannelModal = (props) => {
           data.proxy = parsedSettings.proxy || '';
           data.pass_through_body_enabled =
             parsedSettings.pass_through_body_enabled || false;
+          data.repair_tool_history =
+            parsedSettings.repair_tool_history || false;
           data.system_prompt = parsedSettings.system_prompt || '';
           data.system_prompt_override =
             parsedSettings.system_prompt_override || false;
@@ -1482,6 +1589,7 @@ const EditChannelModal = (props) => {
           data.thinking_to_content = false;
           data.proxy = '';
           data.pass_through_body_enabled = false;
+          data.repair_tool_history = false;
           data.system_prompt = '';
           data.system_prompt_override = false;
         }
@@ -1490,6 +1598,7 @@ const EditChannelModal = (props) => {
         data.thinking_to_content = false;
         data.proxy = '';
         data.pass_through_body_enabled = false;
+        data.repair_tool_history = false;
         data.system_prompt = '';
         data.system_prompt_override = false;
       }
@@ -1513,6 +1622,11 @@ const EditChannelModal = (props) => {
             parsedSettings.allow_safety_identifier || false;
           data.allow_include_obfuscation =
             parsedSettings.allow_include_obfuscation || false;
+          data.strip_codex_encrypted_context =
+            parsedSettings.strip_codex_encrypted_context === true;
+          data.codex_folded_sse_enabled =
+            data.type === 57 &&
+            parsedSettings.codex_folded_sse_enabled === true;
           data.allow_inference_geo =
             parsedSettings.allow_inference_geo || false;
           data.allow_speed = parsedSettings.allow_speed || false;
@@ -1524,6 +1638,10 @@ const EditChannelModal = (props) => {
             responses_compact_mode: parsedSettings.responses_compact_mode,
             responses_upstream_profile: data.responses_upstream_profile,
           });
+          data.prefer_for_responses_compaction_when_namespace_unsupported =
+            normalizeResponsesCompactNamespaceUnsupportedPreference(
+              parsedSettings.prefer_for_responses_compaction_when_namespace_unsupported,
+            );
           data.responses_compact_auto_fallback_retry_interval_hours =
             normalizeResponsesCompactAutoFallbackRetryIntervalHours(
               parsedSettings.responses_compact_auto_fallback_retry_interval_hours,
@@ -1558,8 +1676,21 @@ const EditChannelModal = (props) => {
           )
             ? parsedSettings.upstream_model_update_ignored_models.join(',')
             : '';
+          const requestBodyLimit = parsedSettings.request_body_limit;
+          data.request_body_limit_max_bytes =
+            requestBodyLimit &&
+            typeof requestBodyLimit === 'object' &&
+            Number.isFinite(Number(requestBodyLimit.max_bytes))
+              ? Math.max(0, Math.trunc(Number(requestBodyLimit.max_bytes)))
+              : 0;
+          data.max_prompt_tokens = Math.max(
+            0,
+            Math.trunc(Number(parsedSettings.max_prompt_tokens || 0)) || 0,
+          );
           data.auxiliary_request_header_policy_enabled =
             parsedSettings.auxiliary_request_header_policy_enabled !== false;
+          data.require_codex_dynamic_header_identity =
+            parsedSettings.require_codex_dynamic_header_identity === true;
         } catch (error) {
           console.error('解析其他设置失败:', error);
           data.azure_responses_version = '';
@@ -1571,11 +1702,15 @@ const EditChannelModal = (props) => {
           data.disable_store = false;
           data.allow_safety_identifier = false;
           data.allow_include_obfuscation = false;
+          data.strip_codex_encrypted_context = false;
+          data.codex_folded_sse_enabled = false;
           data.allow_inference_geo = false;
           data.allow_speed = false;
           data.claude_beta_query = false;
           data.responses_upstream_profile = RESPONSES_UPSTREAM_PROFILE_DEFAULT;
           data.responses_compact_mode = RESPONSES_COMPACT_MODE_DEFAULT;
+          data.prefer_for_responses_compaction_when_namespace_unsupported =
+            RESPONSES_COMPACT_NAMESPACE_UNSUPPORTED_PREFERENCE_DEFAULT;
           data.responses_compact_auto_fallback_retry_interval_hours =
             RESPONSES_COMPACT_AUTO_FALLBACK_RETRY_INTERVAL_HOURS_DEFAULT;
           data.responses_remote_compaction_first_data_timeout_seconds =
@@ -1592,6 +1727,8 @@ const EditChannelModal = (props) => {
           data.upstream_model_update_last_check_time = 0;
           data.upstream_model_update_last_detected_models = [];
           data.upstream_model_update_ignored_models = '';
+          data.request_body_limit_max_bytes = 0;
+          data.max_prompt_tokens = 0;
           data.auxiliary_request_header_policy_enabled = true;
         }
       } else {
@@ -1603,11 +1740,15 @@ const EditChannelModal = (props) => {
         data.disable_store = false;
         data.allow_safety_identifier = false;
         data.allow_include_obfuscation = false;
+        data.strip_codex_encrypted_context = false;
+        data.codex_folded_sse_enabled = false;
         data.allow_inference_geo = false;
         data.allow_speed = false;
         data.claude_beta_query = false;
         data.responses_upstream_profile = RESPONSES_UPSTREAM_PROFILE_DEFAULT;
         data.responses_compact_mode = RESPONSES_COMPACT_MODE_DEFAULT;
+        data.prefer_for_responses_compaction_when_namespace_unsupported =
+          RESPONSES_COMPACT_NAMESPACE_UNSUPPORTED_PREFERENCE_DEFAULT;
         data.responses_compact_auto_fallback_retry_interval_hours =
           RESPONSES_COMPACT_AUTO_FALLBACK_RETRY_INTERVAL_HOURS_DEFAULT;
         data.responses_remote_compaction_first_data_timeout_seconds =
@@ -1624,6 +1765,8 @@ const EditChannelModal = (props) => {
         data.upstream_model_update_last_check_time = 0;
         data.upstream_model_update_last_detected_models = [];
         data.upstream_model_update_ignored_models = '';
+        data.request_body_limit_max_bytes = 0;
+        data.max_prompt_tokens = 0;
         data.auxiliary_request_header_policy_enabled = true;
       }
 
@@ -1637,6 +1780,10 @@ const EditChannelModal = (props) => {
 
       const autoBanEnabled = data.auto_ban !== 0;
       data.auto_ban = autoBanEnabled;
+      const parsedMaxConcurrency = Number(data.max_concurrency);
+      data.max_concurrency = Number.isFinite(parsedMaxConcurrency)
+        ? Math.max(0, Math.trunc(parsedMaxConcurrency))
+        : 0;
 
       initialBaseUrlRef.current = data.base_url || '';
       setInputs(data);
@@ -1653,6 +1800,7 @@ const EditChannelModal = (props) => {
         thinking_to_content: data.thinking_to_content,
         proxy: data.proxy,
         pass_through_body_enabled: data.pass_through_body_enabled,
+        repair_tool_history: data.repair_tool_history || false,
         system_prompt: data.system_prompt,
         system_prompt_override: data.system_prompt_override || false,
       });
@@ -1704,9 +1852,14 @@ const EditChannelModal = (props) => {
         (data.system_prompt && data.system_prompt.trim()) ||
         data.thinking_to_content ||
         data.pass_through_body_enabled ||
+        data.repair_tool_history ||
         data.force_format ||
         data.claude_beta_query ||
-        data.system_prompt_override;
+        data.system_prompt_override ||
+        data.strip_codex_encrypted_context ||
+        (data.request_body_limit_max_bytes &&
+          data.request_body_limit_max_bytes > 0) ||
+        (data.type === 57 && data.codex_folded_sse_enabled);
       if (hasAdvancedValues) {
         setAdvancedSettingsOpen(true);
       }
@@ -2057,6 +2210,7 @@ const EditChannelModal = (props) => {
       thinking_to_content: false,
       proxy: '',
       pass_through_body_enabled: false,
+      repair_tool_history: false,
       system_prompt: '',
       system_prompt_override: false,
     });
@@ -2464,7 +2618,9 @@ const EditChannelModal = (props) => {
       },
     );
     if (!normalizedHeaderOverride.ok) {
-      showInfo(t(normalizedHeaderOverride.message));
+      showInfo(
+        t(normalizedHeaderOverride.message, normalizedHeaderOverride.params),
+      );
       return;
     }
     localInputs.header_override = normalizedHeaderOverride.value;
@@ -2479,6 +2635,7 @@ const EditChannelModal = (props) => {
       thinking_to_content: localInputs.thinking_to_content || false,
       proxy: localInputs.proxy || '',
       pass_through_body_enabled: localInputs.pass_through_body_enabled || false,
+      repair_tool_history: localInputs.repair_tool_history || false,
       system_prompt: localInputs.system_prompt || '',
       system_prompt_override: localInputs.system_prompt_override || false,
     };
@@ -2533,6 +2690,7 @@ const EditChannelModal = (props) => {
             localInputs.responses_compact_auto_fallback_retry_interval_hours,
             localInputs.responses_upstream_profile,
             localInputs.responses_remote_compaction_first_data_timeout_seconds,
+            localInputs.prefer_for_responses_compaction_when_namespace_unsupported,
           ),
         );
         settings.disable_store = localInputs.disable_store === true;
@@ -2546,6 +2704,22 @@ const EditChannelModal = (props) => {
         settings.allow_speed = localInputs.allow_speed === true;
         settings.claude_beta_query = localInputs.claude_beta_query === true;
       }
+    }
+    if (
+      localInputs.type === 1 ||
+      localInputs.type === 3 ||
+      localInputs.type === 57
+    ) {
+      settings.strip_codex_encrypted_context =
+        localInputs.strip_codex_encrypted_context === true;
+    } else if ('strip_codex_encrypted_context' in settings) {
+      delete settings.strip_codex_encrypted_context;
+    }
+    if (localInputs.type === 57) {
+      settings.codex_folded_sse_enabled =
+        localInputs.codex_folded_sse_enabled === true;
+    } else {
+      delete settings.codex_folded_sse_enabled;
     }
     if (localInputs.type !== 1) {
       clearResponsesCompactSettings(settings);
@@ -2581,6 +2755,54 @@ const EditChannelModal = (props) => {
     }
     settings.auxiliary_request_header_policy_enabled =
       localInputs.auxiliary_request_header_policy_enabled !== false;
+
+    const maxPromptTokens = Math.trunc(
+      Number(localInputs.max_prompt_tokens || 0),
+    );
+    if (Number.isFinite(maxPromptTokens) && maxPromptTokens > 0) {
+      settings.max_prompt_tokens = maxPromptTokens;
+    } else if ('max_prompt_tokens' in settings) {
+      delete settings.max_prompt_tokens;
+    }
+
+    const requestBodyLimitMaxBytes = Math.trunc(
+      Number(localInputs.request_body_limit_max_bytes || 0),
+    );
+    if (
+      Number.isFinite(requestBodyLimitMaxBytes) &&
+      requestBodyLimitMaxBytes > 0
+    ) {
+      const currentLimit =
+        settings.request_body_limit &&
+        typeof settings.request_body_limit === 'object' &&
+        !Array.isArray(settings.request_body_limit)
+          ? settings.request_body_limit
+          : {};
+      const valueChanged =
+        Number(currentLimit.max_bytes) !== requestBodyLimitMaxBytes;
+      settings.request_body_limit = {
+        ...currentLimit,
+        max_bytes: requestBodyLimitMaxBytes,
+        observed_at:
+          !valueChanged && typeof currentLimit.observed_at === 'number'
+            ? currentLimit.observed_at
+            : Math.floor(Date.now() / 1000),
+        source:
+          !valueChanged &&
+          typeof currentLimit.source === 'string' &&
+          currentLimit.source.trim()
+            ? currentLimit.source
+            : 'manual',
+        reason:
+          !valueChanged &&
+          typeof currentLimit.reason === 'string' &&
+          currentLimit.reason.trim()
+            ? currentLimit.reason
+            : 'manual override',
+      };
+    } else if ('request_body_limit' in settings) {
+      delete settings.request_body_limit;
+    }
     localInputs.settings = JSON.stringify(settings);
 
     // 清理不需要发送到后端的字段
@@ -2588,6 +2810,7 @@ const EditChannelModal = (props) => {
     delete localInputs.thinking_to_content;
     delete localInputs.proxy;
     delete localInputs.pass_through_body_enabled;
+    delete localInputs.repair_tool_history;
     delete localInputs.system_prompt;
     delete localInputs.system_prompt_override;
     delete localInputs.is_enterprise_account;
@@ -2600,6 +2823,8 @@ const EditChannelModal = (props) => {
     delete localInputs.disable_store;
     delete localInputs.allow_safety_identifier;
     delete localInputs.allow_include_obfuscation;
+    delete localInputs.strip_codex_encrypted_context;
+    delete localInputs.codex_folded_sse_enabled;
     delete localInputs.allow_inference_geo;
     delete localInputs.allow_speed;
     delete localInputs.claude_beta_query;
@@ -2610,13 +2835,21 @@ const EditChannelModal = (props) => {
     delete localInputs.responses_compact_context_fallback;
     delete localInputs.responses_compact_summary_model_fallback;
     delete localInputs.responses_compact_summary_fallback_models;
+    delete localInputs.prefer_for_responses_compaction_when_namespace_unsupported;
     delete localInputs.responses_stream_bootstrap_recovery_enabled;
     delete localInputs.upstream_model_update_check_enabled;
     delete localInputs.upstream_model_update_auto_sync_enabled;
     delete localInputs.upstream_model_update_last_check_time;
     delete localInputs.upstream_model_update_last_detected_models;
     delete localInputs.upstream_model_update_ignored_models;
+    delete localInputs.request_body_limit_max_bytes;
+    delete localInputs.max_prompt_tokens;
     delete localInputs.auxiliary_request_header_policy_enabled;
+    delete localInputs.require_codex_dynamic_header_identity;
+    if (legacyRouteFieldsReadOnly) {
+      delete localInputs.priority;
+      delete localInputs.weight;
+    }
 
     let res;
     localInputs.auto_ban = localInputs.auto_ban ? 1 : 0;
@@ -2914,10 +3147,9 @@ const EditChannelModal = (props) => {
     () =>
       CHANNEL_OPTIONS.map((opt) => ({
         ...opt,
-        // 保持 label 为纯文本以支持搜索
-        label: opt.label,
+        label: t(opt.label),
       })),
-    [],
+    [t],
   );
 
   const renderChannelOption = (renderProps) => {
@@ -3064,6 +3296,178 @@ const EditChannelModal = (props) => {
                   : 'rotate(-90deg)';
             const advancedSettingsContent = (
               <div className='space-y-4'>
+                <div className='pb-3 border-b border-gray-100'>
+                  <Text className='text-sm font-medium text-gray-500 mb-3 block'>
+                    {t('渠道请求体大小限制')}
+                  </Text>
+                  <Form.InputNumber
+                    field='request_body_limit_max_bytes'
+                    label={t('请求体大小限制（字节）')}
+                    min={0}
+                    precision={0}
+                    value={Math.max(
+                      0,
+                      Math.trunc(
+                        Number(inputs.request_body_limit_max_bytes || 0),
+                      ),
+                    )}
+                    onChange={(value) =>
+                      handleChannelOtherSettingsChange(
+                        'request_body_limit_max_bytes',
+                        Number.isFinite(Number(value))
+                          ? Math.max(0, Math.trunc(Number(value)))
+                          : 0,
+                      )
+                    }
+                    extraText={t(
+                      '设为 0 删除渠道限制；启用全局防护后，上游 413 响应可以自动更新该值。',
+                    )}
+                  />
+                </div>
+                <div className='pb-3 border-b border-gray-100'>
+                  <Form.InputNumber
+                    field='max_prompt_tokens'
+                    label={t('单次请求最大提示词令牌数')}
+                    min={0}
+                    precision={0}
+                    value={Math.max(
+                      0,
+                      Math.trunc(Number(inputs.max_prompt_tokens || 0)),
+                    )}
+                    onChange={(value) =>
+                      handleChannelOtherSettingsChange(
+                        'max_prompt_tokens',
+                        Number.isFinite(Number(value))
+                          ? Math.max(0, Math.trunc(Number(value)))
+                          : 0,
+                      )
+                    }
+                    extraText={t(
+                      '估算提示词令牌超过该值的请求会在路由时跳过此渠道（0 表示不限制）。适用于会拒绝或错误计算长上下文的上游。',
+                    )}
+                  />
+                </div>
+                {inputs.type === 57 && (
+                  <div className='pb-3 border-b border-gray-100'>
+                    <Form.Switch
+                      field='codex_folded_sse_enabled'
+                      label={t('Codex folded SSE continuation')}
+                      checkedText={t('开')}
+                      uncheckedText={t('关')}
+                      onChange={(value) =>
+                        handleChannelOtherSettingsChange(
+                          'codex_folded_sse_enabled',
+                          value,
+                        )
+                      }
+                      extraText={t(
+                        '启用 Codex Responses 流式推理截断续写折叠。默认关闭，仅作用于 Codex SSE，不作用于 WebSocket 或 compact。',
+                      )}
+                    />
+                  </div>
+                )}
+                {(inputs.type === 1 ||
+                  inputs.type === 3 ||
+                  inputs.type === 57) && (
+                  <div className='pb-3 border-b border-gray-100'>
+                    <Form.Switch
+                      field='strip_codex_encrypted_context'
+                      label={t('清理 Codex 加密上下文')}
+                      checkedText={t('开')}
+                      uncheckedText={t('关')}
+                      checked={inputs.strip_codex_encrypted_context === true}
+                      onChange={(value) =>
+                        handleChannelOtherSettingsChange(
+                          'strip_codex_encrypted_context',
+                          value === true,
+                        )
+                      }
+                      extraText={t('拒绝本渠道接收加密推理回放请求。')}
+                    />
+                  </div>
+                )}
+                {(inputs.type === 1 ||
+                  inputs.type === 3 ||
+                  inputs.type === 57) && (
+                  <div className='pb-3 border-b border-gray-100'>
+                    <div className='flex items-center justify-between gap-3'>
+                      <Typography.Text strong>
+                        {t('加密推理回放能力')}
+                      </Typography.Text>
+                      {capabilityLoading ? (
+                        <Spin size='small' />
+                      ) : (
+                        <Tag color={capabilityTagColor(capabilityData)}>
+                          {capabilityValue(capabilityData)}
+                        </Tag>
+                      )}
+                    </div>
+                    {capabilityData && (
+                      <div className='mt-2 space-y-1 text-xs text-gray-600'>
+                        <div>
+                          {t('来源')}:{' '}
+                          {capabilityData.encrypted_reasoning_replay?.source ||
+                            '-'}
+                          {capabilityData.encrypted_reasoning_replay
+                            ?.upstream_profile
+                            ? ` · ${t('上游配置')}: ${capabilityData.encrypted_reasoning_replay.upstream_profile}`
+                            : ''}
+                        </div>
+                        {capabilityData.encrypted_reasoning_replay
+                          ?.observation && (
+                          <div className='space-y-0.5 rounded border p-2 font-mono text-[11px]'>
+                            <div>
+                              {t('观测')}:{' '}
+                              {capabilityData.encrypted_reasoning_replay
+                                .observation.status || '-'}
+                              {' · '}
+                              {t('证据')}:{' '}
+                              {capabilityData.encrypted_reasoning_replay
+                                .observation.evidence_count || 0}
+                              {capabilityData.encrypted_reasoning_replay
+                                .observation.model
+                                ? ` · ${t('模型')}: ${capabilityData.encrypted_reasoning_replay.observation.model}`
+                                : ''}
+                            </div>
+                            {capabilityData.encrypted_reasoning_replay
+                              .observation.reason && (
+                              <div className='break-all text-gray-500'>
+                                {
+                                  capabilityData.encrypted_reasoning_replay
+                                    .observation.reason
+                                }
+                              </div>
+                            )}
+                            <Button
+                              size='small'
+                              theme='borderless'
+                              onClick={clearCapabilityObservation}
+                            >
+                              {t('清除观测')}
+                            </Button>
+                          </div>
+                        )}
+                        {(capabilityData.skip_counts_24h || []).length > 0 ? (
+                          <div className='space-y-0.5'>
+                            <div>
+                              {t('最近 24 小时路由跳过次数（本实例）')}:
+                            </div>
+                            {capabilityData.skip_counts_24h.map((row) => (
+                              <div
+                                key={row.reason}
+                                className='font-mono text-[11px]'
+                              >
+                                {row.reason} x {row.count}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div>{t('最近 24 小时没有路由跳过记录')}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {inputs.type === 1 && (
                   <div className='pb-3 border-b border-gray-100'>
                     <Form.Select
@@ -3135,6 +3539,25 @@ const EditChannelModal = (props) => {
                       }
                       extraText={t(
                         '原生 compact 因上下文过大失败时，改用模拟摘要重试。',
+                      )}
+                    />
+                    <Form.Switch
+                      field='prefer_for_responses_compaction_when_namespace_unsupported'
+                      label={t('Namespace 不支持时优先用于压缩请求')}
+                      checkedText={t('开')}
+                      uncheckedText={t('关')}
+                      checked={
+                        inputs.prefer_for_responses_compaction_when_namespace_unsupported !==
+                        false
+                      }
+                      onChange={(value) =>
+                        handleChannelOtherSettingsChange(
+                          'prefer_for_responses_compaction_when_namespace_unsupported',
+                          value,
+                        )
+                      }
+                      extraText={t(
+                        '当 namespace 工具明确不支持时，优先将压缩请求路由到此渠道；缺少该设置时默认开启。',
                       )}
                     />
                     <Form.InputNumber
@@ -3482,6 +3905,16 @@ const EditChannelModal = (props) => {
                           onAuxiliaryPolicyChange={(value) =>
                             handleChannelOtherSettingsChange(
                               'auxiliary_request_header_policy_enabled',
+                              value,
+                            )
+                          }
+                          requireCodexIdentity={
+                            inputs.require_codex_dynamic_header_identity ===
+                            true
+                          }
+                          onRequireCodexIdentityChange={(value) =>
+                            handleChannelOtherSettingsChange(
+                              'require_codex_dynamic_header_identity',
                               value,
                             )
                           }
@@ -3989,6 +4422,7 @@ const EditChannelModal = (props) => {
                         label={t('渠道优先级')}
                         placeholder={t('渠道优先级')}
                         min={0}
+                        disabled={legacyRouteFieldsReadOnly}
                         onNumberChange={(value) =>
                           handleInputChange('priority', value)
                         }
@@ -4001,13 +4435,42 @@ const EditChannelModal = (props) => {
                         label={t('渠道权重')}
                         placeholder={t('渠道权重')}
                         min={0}
+                        disabled={legacyRouteFieldsReadOnly}
                         onNumberChange={(value) =>
                           handleInputChange('weight', value)
                         }
                         style={{ width: '100%' }}
                       />
                     </Col>
+                    <Col span={12}>
+                      <Form.InputNumber
+                        field='max_concurrency'
+                        label={t('最大并发')}
+                        placeholder={t('最大并发')}
+                        min={0}
+                        step={1}
+                        onNumberChange={(value) =>
+                          handleInputChange(
+                            'max_concurrency',
+                            Number.isFinite(Number(value))
+                              ? Math.max(0, Math.trunc(Number(value)))
+                              : 0,
+                          )
+                        }
+                        style={{ width: '100%' }}
+                      />
+                      <Text type='tertiary' size='small'>
+                        {t('0 表示不限')}
+                      </Text>
+                    </Col>
                   </Row>
+                  {legacyRouteFieldsReadOnly ? (
+                    <Text type='tertiary' size='small'>
+                      {t(
+                        '新路由模式下 priority/weight 请在路由 Scope 工作台调整。',
+                      )}
+                    </Text>
+                  ) : null}
 
                   {inputs.type === 1 && (
                     <>
@@ -4193,6 +4656,18 @@ const EditChannelModal = (props) => {
                       )
                     }
                     extraText={t('启用请求体透传功能')}
+                  />
+                  <Form.Switch
+                    field='repair_tool_history'
+                    label={t('修复工具历史')}
+                    checkedText={t('开')}
+                    uncheckedText={t('关')}
+                    onChange={(value) =>
+                      handleChannelSettingsChange('repair_tool_history', value)
+                    }
+                    extraText={t(
+                      '丢弃没有工具回复的工具调用，以及没有对应调用的工具回复',
+                    )}
                   />
 
                   <div
@@ -4552,9 +5027,10 @@ const EditChannelModal = (props) => {
                                       )
                                     : t('密钥')
                                 }
-                                placeholder={t(
-                                  '请输入 JSON 格式的 OAuth 凭据，例如：\n{\n  "access_token": "...",\n  "account_id": "..." \n}',
-                                )}
+                                placeholder={
+                                  t('请输入 JSON 格式的 OAuth 凭据，例如：') +
+                                  '\n{\n  "access_token": "...",\n  "account_id": "..." \n}'
+                                }
                                 rules={
                                   isEdit
                                     ? []
@@ -4718,9 +5194,10 @@ const EditChannelModal = (props) => {
                                         )
                                       : t('密钥')
                                   }
-                                  placeholder={t(
-                                    '请输入 JSON 格式的密钥内容，例如：\n{\n  "type": "service_account",\n  "project_id": "your-project-id",\n  "private_key_id": "...",\n  "private_key": "...",\n  "client_email": "...",\n  "client_id": "...",\n  "auth_uri": "...",\n  "token_uri": "...",\n  "auth_provider_x509_cert_url": "...",\n  "client_x509_cert_url": "..."\n}',
-                                  )}
+                                  placeholder={
+                                    t('请输入 JSON 格式的密钥内容，例如：') +
+                                    '\n{\n  "type": "service_account",\n  "project_id": "your-project-id",\n  "private_key_id": "...",\n  "private_key": "...",\n  "client_email": "...",\n  "client_id": "...",\n  "auth_uri": "...",\n  "token_uri": "...",\n  "auth_provider_x509_cert_url": "...",\n  "client_x509_cert_url": "..."\n}'
+                                  }
                                   rules={
                                     isEdit
                                       ? []
@@ -4810,7 +5287,7 @@ const EditChannelModal = (props) => {
                                     : t(
                                         '按照如下格式输入：AccessKey|SecretAccessKey|Region',
                                       )
-                                  : t(type2secretPrompt(inputs.type))
+                                  : type2secretPrompt(t, inputs.type)
                               }
                               rules={
                                 isEdit
@@ -4910,9 +5387,9 @@ const EditChannelModal = (props) => {
                         <Form.Input
                           field='other'
                           label={t('模型版本')}
-                          placeholder={
-                            '请输入星火大模型版本，注意是接口地址中的版本号，例如：v2.1'
-                          }
+                          placeholder={t(
+                            '请输入星火大模型版本，注意是接口地址中的版本号，例如：v2.1',
+                          )}
                           onChange={(value) =>
                             handleInputChange('other', value)
                           }
@@ -4925,9 +5402,12 @@ const EditChannelModal = (props) => {
                           key={`region-${isEdit ? channelId : 'new'}`}
                           field='other'
                           label={t('部署地区')}
-                          placeholder={t(
-                            '请输入部署地区，例如：us-central1\n支持使用模型映射格式\n{\n    "default": "us-central1",\n    "claude-3-5-sonnet-20240620": "europe-west1"\n}',
-                          )}
+                          placeholder={
+                            t(
+                              '请输入部署地区，例如：us-central1\n支持使用模型映射格式',
+                            ) +
+                            '\n{\n    "default": "us-central1",\n    "claude-3-5-sonnet-20240620": "europe-west1"\n}'
+                          }
                           value={inputs.other || ''}
                           onChange={(value) =>
                             handleInputChange('other', value)

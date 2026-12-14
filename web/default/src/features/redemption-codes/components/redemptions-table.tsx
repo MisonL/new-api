@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import { useMediaQuery } from '@/hooks'
+import { useTranslation } from 'react-i18next'
 import {
   type SortingState,
   type VisibilityState,
@@ -12,9 +14,7 @@ import {
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
-} from '@tanstack/react-table'
-import { useMediaQuery } from '@/hooks'
-import { useTranslation } from 'react-i18next'
+} from '@/lib/table-compat'
 import { cn } from '@/lib/utils'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import {
@@ -32,8 +32,10 @@ import {
   DataTableToolbar,
   TableSkeleton,
   TableEmpty,
+  TableError,
   MobileCardList,
 } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { PageFooterPortal } from '@/components/layout'
 import { getRedemptions, searchRedemptions } from '../api'
 import { REDEMPTION_STATUS, getRedemptionStatusOptions } from '../constants'
@@ -78,7 +80,7 @@ export function RedemptionsTable() {
   })
 
   // Fetch data with React Query
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [
       'redemptions',
       pagination.pageIndex + 1,
@@ -96,6 +98,13 @@ export function RedemptionsTable() {
       const result = hasFilter
         ? await searchRedemptions({ ...params, keyword: globalFilter })
         : await getRedemptions(params)
+
+      // 业务失败必须抛出：返回空列表会让「请求失败」和「确实没有兑换码」
+      // 渲染成同一个空态。拦截器已统一弹过 toast，这里只负责把状态交给
+      // 表格渲染错误态。
+      if (!result.success) {
+        throw new Error(result.message || t('Failed to load redemption codes'))
+      }
 
       return {
         items: result.data?.items || [],
@@ -120,6 +129,8 @@ export function RedemptionsTable() {
     },
     enableRowSelection: true,
     onRowSelectionChange: setRowSelection,
+    // 见 models-table.tsx 的说明：缺省行 id 是页内索引，分页后会串选到别的行。
+    getRowId: (row) => String(row.id),
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
     globalFilterFn: (row, _columnId, filterValue) => {
@@ -138,7 +149,10 @@ export function RedemptionsTable() {
     onPaginationChange,
     onGlobalFilterChange,
     onColumnFiltersChange,
-    manualPagination: !globalFilter,
+    // 分页由服务端完成，搜索词也随查询串发给后端。旧写法
+    // manualPagination: !globalFilter 会在带筛选时对服务端已切好的这一页
+    // 再切片，第 2 页恒空并把页码弹回 1。列筛选仍是当前页内的客户端筛选。
+    manualPagination: true,
     pageCount: Math.ceil((data?.total || 0) / pagination.pageSize),
   })
 
@@ -170,6 +184,11 @@ export function RedemptionsTable() {
           <MobileCardList
             table={table}
             isLoading={isLoading}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
             emptyTitle={t('No Redemption Codes Found')}
             emptyDescription={t(
               'No redemption codes available. Create your first redemption code to get started.'
@@ -212,6 +231,12 @@ export function RedemptionsTable() {
                     <TableSkeleton
                       table={table}
                       keyPrefix='redemptions-skeleton'
+                    />
+                  ) : isError ? (
+                    <TableError
+                      colSpan={columns.length}
+                      onRetry={() => refetch()}
+                      error={error}
                     />
                   ) : table.getRowModel().rows.length === 0 ? (
                     <TableEmpty

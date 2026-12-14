@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,9 +20,11 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 )
 
@@ -53,12 +57,16 @@ func TestRelayRetriesResponsesAfterUnreadableUpstreamBodyBeforeDownstreamWrite(t
 	require.Equal(t, int32(1), firstCalls.Load())
 	require.Equal(t, int32(1), secondCalls.Load())
 	require.Equal(t, []string{"4101", "4102"}, ctx.GetStringSlice("use_channel"))
-	require.JSONEq(t, successfulResponsesBody, recorder.Body.String())
+	require.JSONEq(t, successfulResponsesBody, stripUsageDetailObjects(recorder.Body.String()))
 	require.False(t, relaycommon.IsResponsesOpaqueEncryptedReplay(ctx))
 	require.Equal(t, second.Id, common.GetContextKeyInt(ctx, constant.ContextKeyChannelId))
 }
 
-func TestRelayDoesNotRetryOpaqueResponsesAfterUnreadableUpstreamBody(t *testing.T) {
+// An unreadable upstream body is a transport-class failure: the opaque replay
+// payload never completed at the first upstream, so its sealed state was not
+// consumed and a cross-channel retry is safe. This deliberately replaces the
+// previous blanket no-retry invariant for opaque replay requests.
+func TestRelayRetriesOpaqueResponsesAfterUnreadableUpstreamBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := setupChannelControllerTestDB(t)
 	configureResponsesReadBodyRetryRelay(t)
@@ -76,6 +84,44 @@ func TestRelayDoesNotRetryOpaqueResponsesAfterUnreadableUpstreamBody(t *testing.
 	}))
 	defer secondUpstream.Close()
 
+	first, second := seedResponsesReadBodyRetryChannels(t, db, firstUpstream.URL, secondUpstream.URL)
+	first.SetOtherSettings(dto.ChannelOtherSettings{
+		ResponsesUpstreamProfile: dto.ResponsesUpstreamProfileOfficialNewAPI,
+	})
+	require.NoError(t, db.Save(first).Error)
+	ctx, recorder := newResponsesReadBodyRetryContext(t, first, context.Background(), opaqueResponsesReadBodyRetryRequest())
+
+	Relay(ctx, types.RelayFormatOpenAIResponses)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, int32(1), firstCalls.Load())
+	require.Equal(t, int32(1), secondCalls.Load())
+	require.Equal(t, []string{"4101", "4102"}, ctx.GetStringSlice("use_channel"))
+	require.True(t, relaycommon.IsResponsesOpaqueEncryptedReplay(ctx))
+	require.Empty(t, common.GetContextKeyString(ctx, constant.ContextKey("responses_encrypted_reasoning_replay_retry_action")),
+		"a transport retry must not record the suppressed marker")
+	require.JSONEq(t, successfulResponsesBody, stripUsageDetailObjects(recorder.Body.String()))
+	require.Equal(t, second.Id, common.GetContextKeyInt(ctx, constant.ContextKeyChannelId))
+}
+
+func TestRelayDoesNotRetryOpaqueResponsesAfterContentRejection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupChannelControllerTestDB(t)
+	configureResponsesReadBodyRetryRelay(t)
+
+	var firstCalls atomic.Int32
+	var secondCalls atomic.Int32
+	firstUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		firstCalls.Add(1)
+		writeResponsesEncryptedContentRejection(w)
+	}))
+	defer firstUpstream.Close()
+	secondUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secondCalls.Add(1)
+		writeSuccessfulResponsesBody(w)
+	}))
+	defer secondUpstream.Close()
+
 	first, _ := seedResponsesReadBodyRetryChannels(t, db, firstUpstream.URL, secondUpstream.URL)
 	first.SetOtherSettings(dto.ChannelOtherSettings{
 		ResponsesUpstreamProfile: dto.ResponsesUpstreamProfileOfficialNewAPI,
@@ -85,13 +131,44 @@ func TestRelayDoesNotRetryOpaqueResponsesAfterUnreadableUpstreamBody(t *testing.
 
 	Relay(ctx, types.RelayFormatOpenAIResponses)
 
-	require.GreaterOrEqual(t, recorder.Code, http.StatusInternalServerError)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
 	require.Equal(t, int32(1), firstCalls.Load())
-	require.Zero(t, secondCalls.Load())
+	require.Zero(t, secondCalls.Load(), "content rejections must not retry across channels")
 	require.Equal(t, []string{"4101"}, ctx.GetStringSlice("use_channel"))
-	require.True(t, relaycommon.IsResponsesOpaqueEncryptedReplay(ctx))
 	require.Equal(t, "suppressed_cross_channel", common.GetContextKeyString(ctx, constant.ContextKey("responses_encrypted_reasoning_replay_retry_action")))
-	requireResponsesReadBodyRetryQuotaRestored(t, db)
+}
+
+func TestRelayDoesNotRetryOpaqueResponsesAfterUpstreamRateLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupChannelControllerTestDB(t)
+	configureResponsesReadBodyRetryRelay(t)
+
+	var firstCalls atomic.Int32
+	var secondCalls atomic.Int32
+	firstUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		firstCalls.Add(1)
+		writeResponsesRateLimit(w)
+	}))
+	defer firstUpstream.Close()
+	secondUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secondCalls.Add(1)
+		writeSuccessfulResponsesBody(w)
+	}))
+	defer secondUpstream.Close()
+
+	first, _ := seedResponsesReadBodyRetryChannels(t, db, firstUpstream.URL, secondUpstream.URL)
+	first.SetOtherSettings(dto.ChannelOtherSettings{
+		ResponsesUpstreamProfile: dto.ResponsesUpstreamProfileOfficialNewAPI,
+	})
+	require.NoError(t, db.Save(first).Error)
+	ctx, recorder := newResponsesReadBodyRetryContext(t, first, context.Background(), opaqueResponsesReadBodyRetryRequest())
+
+	Relay(ctx, types.RelayFormatOpenAIResponses)
+
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+	require.Equal(t, int32(1), firstCalls.Load())
+	require.Zero(t, secondCalls.Load(), "rate limits must not retry opaque replay across channels")
+	require.Equal(t, "suppressed_cross_channel", common.GetContextKeyString(ctx, constant.ContextKey("responses_encrypted_reasoning_replay_retry_action")))
 }
 
 func TestRelayDoesNotRetryUnreadableUpstreamBodyAfterClientCancellation(t *testing.T) {
@@ -165,11 +242,14 @@ func configureResponsesReadBodyRetryRelay(t *testing.T) {
 	common.RetryTimes = 1
 	constant.ErrorLogEnabled = false
 	constant.CountToken = false
+	previousFetchSetting := *system_setting.GetFetchSetting()
+	system_setting.GetFetchSetting().EnableSSRFProtection = false
 	service.InitHttpClient()
 	t.Cleanup(func() {
 		common.RetryTimes = previousRetryTimes
 		constant.ErrorLogEnabled = previousErrorLogEnabled
 		constant.CountToken = previousCountToken
+		*system_setting.GetFetchSetting() = previousFetchSetting
 		service.InitHttpClient()
 	})
 }
@@ -293,6 +373,18 @@ func writeSuccessfulResponsesBody(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(successfulResponsesBody))
 }
 
+func writeResponsesEncryptedContentRejection(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = w.Write([]byte(`{"error":{"message":"Invalid 'input[0].encrypted_content': failed to decrypt","type":"invalid_request_error","param":"input[0].encrypted_content","code":null}}`))
+}
+
+func writeResponsesRateLimit(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded","type":"rate_limit_error","code":"rate_limit_exceeded"}}`))
+}
+
 func visibleResponsesReadBodyRetryRequest() string {
 	return `{"model":"` + responsesReadBodyRetryModel + `","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"ping"}]}]}`
 }
@@ -302,3 +394,77 @@ func opaqueResponsesReadBodyRetryRequest() string {
 }
 
 const successfulResponsesBody = `{"id":"resp_ok","object":"response","model":"responses-read-body-retry-integration-test","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`
+
+// stripUsageDetailObjects removes the usage token-detail objects the gateway
+// now guarantees on forwarded Responses bodies, so the pass-through assertion
+// compares the upstream bytes the gateway did not rewrite.
+func stripUsageDetailObjects(body string) string {
+	stripped, _ := sjson.Delete(body, "usage.output_tokens_details")
+	stripped, _ = sjson.Delete(stripped, "usage.input_tokens_details")
+	return stripped
+}
+
+func TestIsOpaqueEncryptedReplayRetryableTransportFailure(t *testing.T) {
+	tests := []struct {
+		name string
+		err  *types.NewAPIError
+		want bool
+	}{
+		{
+			name: "interrupted body read counts",
+			err:  types.NewErrorWithStatusCode(io.ErrUnexpectedEOF, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
+			want: true,
+		},
+		{
+			name: "502 counts",
+			err:  types.NewErrorWithStatusCode(errors.New("bad gateway"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway),
+			want: true,
+		},
+		{
+			name: "503 counts",
+			err:  types.NewErrorWithStatusCode(errors.New("service unavailable"), types.ErrorCodeBadResponseStatusCode, http.StatusServiceUnavailable),
+			want: true,
+		},
+		{
+			name: "504 counts",
+			err:  types.NewErrorWithStatusCode(errors.New("gateway timeout"), types.ErrorCodeBadResponseStatusCode, http.StatusGatewayTimeout),
+			want: true,
+		},
+		{
+			name: "524 counts",
+			err:  types.NewErrorWithStatusCode(errors.New("cloudflare timeout"), types.ErrorCodeBadResponseStatusCode, 524),
+			want: true,
+		},
+		{
+			name: "pre-connection failure stays non-retryable without a send-stage signal",
+			err:  types.NewErrorWithStatusCode(errors.New("dial tcp 10.0.0.8:443: connect: connection refused"), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError),
+			want: false,
+		},
+		{
+			name: "400 content rejection does not count",
+			err:  types.NewErrorWithStatusCode(errors.New("encrypted_content invalid"), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest),
+			want: false,
+		},
+		{
+			name: "429 does not count",
+			err:  types.NewErrorWithStatusCode(errors.New("rate limited"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests),
+			want: false,
+		},
+		{
+			name: "500 does not count",
+			err:  types.NewErrorWithStatusCode(errors.New("upstream exploded"), types.ErrorCodeBadResponseStatusCode, http.StatusInternalServerError),
+			want: false,
+		},
+		{
+			name: "nil does not count",
+			err:  nil,
+			want: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, isOpaqueEncryptedReplayRetryableTransportFailure(tc.err))
+			require.Equal(t, tc.want, shouldRetryOpaqueEncryptedReplayAfterTransportFailure(nil, tc.err, 1))
+		})
+	}
+}

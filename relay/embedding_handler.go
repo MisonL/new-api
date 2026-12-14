@@ -43,6 +43,9 @@ func EmbeddingHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 
 	convertedRequest, err := adaptor.ConvertEmbeddingRequest(c, info, *request)
 	if err != nil {
+		if apiErr, ok := EndpointProtocolUnsupportedAPIError(err); ok {
+			return apiErr
+		}
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
@@ -79,10 +82,13 @@ func EmbeddingHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
+		// 已观测 usage 随错误返回时先结算，避免整笔预扣被退还。
+		settleUsageAfterResponseError(c, info, usage)
 		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return newAPIError
 	}
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	textUsage, _ := usage.(*dto.Usage)
+	service.PostTextConsumeQuota(c, info, textUsage, nil)
 	return nil
 }

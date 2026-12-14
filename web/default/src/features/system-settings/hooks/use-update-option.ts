@@ -3,26 +3,11 @@ import i18next from 'i18next'
 import { toast } from 'sonner'
 import { updateSystemOption } from '../api'
 import type { UpdateOptionRequest } from '../types'
+import { invalidatedQueryKeys } from './option-invalidation'
 
 type UpdateOptionMutationRequest = UpdateOptionRequest & {
   silent?: boolean
 }
-
-// Configuration keys that require status refresh
-const STATUS_RELATED_KEYS = [
-  'theme.frontend',
-  'HeaderNavModules',
-  'SidebarModulesAdmin',
-  'Notice',
-  'LogConsumeEnabled',
-  'QuotaPerUnit',
-  'USDExchangeRate',
-  'DisplayInCurrencyEnabled',
-  'DisplayTokenStatEnabled',
-  'general_setting.quota_display_type',
-  'general_setting.custom_currency_symbol',
-  'general_setting.custom_currency_exchange_rate',
-]
 
 export function useUpdateOption() {
   const queryClient = useQueryClient()
@@ -40,9 +25,11 @@ export function useUpdateOption() {
       // Always refresh system-options
       queryClient.invalidateQueries({ queryKey: ['system-options'] })
 
-      // If updating frontend-display-related config, also refresh status
-      if (STATUS_RELATED_KEYS.includes(variables.key)) {
-        queryClient.invalidateQueries({ queryKey: ['status'] })
+      // 键集合与判定规则集中在 option-invalidation.ts：哪些键被
+      // /api/status、/api/notice、/api/pricing 消费，漏一个就是保存后
+      // 界面最长 5 分钟不变。
+      for (const queryKey of invalidatedQueryKeys(variables.key)) {
+        queryClient.invalidateQueries({ queryKey })
       }
 
       if (!variables.silent) {

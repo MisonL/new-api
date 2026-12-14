@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Provider 定义模型厂商大类
@@ -66,6 +67,13 @@ func getMultipliers(p Provider) multipliers {
 }
 
 // EstimateToken 计算 Token 数量
+//
+// 该函数在预扣费/计费回退路径上会对整段请求文本逐字符扫描，必须保持低开销：
+// 1.4MB 中文在大请求下占比可达 CPU profile 的 20%。实现上：
+//   - ASCII 走字节快速路径，不触达 unicode 表与符号集合；
+//   - 非 ASCII 才解码 rune，数学符号/URL 分隔符用 switch 分类（不再是字符串线性扫描）。
+//
+// 修改本函数必须保证与旧实现逐值等价（见 token_estimator_equiv_test.go 的对照测试）。
 func EstimateToken(provider Provider, text string) int {
 	m := getMultipliers(provider)
 	var count float64
@@ -79,7 +87,51 @@ func EstimateToken(provider Provider, text string) int {
 	)
 	currentWordType := None
 
-	for _, r := range text {
+	for i := 0; i < len(text); {
+		if b := text[i]; b < utf8.RuneSelf {
+			i++
+			switch {
+			case b == ' ' || b == '\r' || b == '\v' || b == '\f':
+				currentWordType = None
+				count += m.Space
+			case b == '\n' || b == '\t':
+				currentWordType = None
+				count += m.Newline
+			case 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z':
+				if currentWordType != Latin {
+					count += m.Word
+					currentWordType = Latin
+				}
+			case '0' <= b && b <= '9':
+				if currentWordType != Number {
+					count += m.Number
+					currentWordType = Number
+				}
+			case b == '@':
+				currentWordType = None
+				count += m.AtSign
+			case b == '/' || b == ':' || b == '?' || b == '&' || b == '=' || b == ';' || b == '#' || b == '%':
+				currentWordType = None
+				count += m.URLDelim
+			default:
+				// ASCII 标点：既不在数学符号集合，也不是 URL 分隔符。
+				currentWordType = None
+				count += m.Symbol
+			}
+			continue
+		}
+
+		r, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+
+		// 常用 CJK 区段快速命中：这些区段不含空白字符，可跳过 IsSpace 表查询。
+		// 语义与先查 IsSpace 完全一致（区段内没有 unicode.IsSpace 为真的字符）。
+		if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3040 && r <= 0x30FF) || (r >= 0xAC00 && r <= 0xD7A3) {
+			currentWordType = None
+			count += m.CJK
+			continue
+		}
+
 		// 1. 处理空格和换行符
 		if unicode.IsSpace(r) {
 			currentWordType = None
@@ -93,7 +145,7 @@ func EstimateToken(provider Provider, text string) int {
 			continue
 		}
 
-		// 2. 处理 CJK (中日韩) - 按字符计费
+		// 2. 处理 CJK (中日韩) 扩展区 - 按字符计费
 		if isCJK(r) {
 			currentWordType = None
 			count += m.CJK
@@ -149,9 +201,12 @@ func EstimateToken(provider Provider, text string) int {
 
 // 辅助：判断是否为 CJK 字符
 func isCJK(r rune) bool {
-	return unicode.Is(unicode.Han, r) ||
-		(r >= 0x3040 && r <= 0x30FF) || // 日文
-		(r >= 0xAC00 && r <= 0xD7A3) // 韩文
+	// 常用 CJK 统一表意文字直接命中范围，避免每次走 unicode 表的二分查找；
+	// 其余（扩展区等）仍走 unicode.Is(Han) 保持完整覆盖。
+	if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3040 && r <= 0x30FF) || (r >= 0xAC00 && r <= 0xD7A3) {
+		return true
+	}
+	return unicode.Is(unicode.Han, r)
 }
 
 // 辅助：判断是否为单词主体 (字母或数字)
@@ -176,15 +231,16 @@ func isEmoji(r rune) bool {
 
 // 辅助：判断是否为数学符号
 func isMathSymbol(r rune) bool {
-	// 数学运算符和符号
-	// 基本数学符号：∑ ∫ ∂ √ ∞ ≤ ≥ ≠ ≈ ± × ÷
-	// 上下标数字：² ³ ¹ ⁴ ⁵ ⁶ ⁷ ⁸ ⁹ ⁰
-	// 希腊字母等也常用于数学
-	mathSymbols := "∑∫∂√∞≤≥≠≈±×÷∈∉∋∌⊂⊃⊆⊇∪∩∧∨¬∀∃∄∅∆∇∝∟∠∡∢°′″‴⁺⁻⁼⁽⁾ⁿ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎²³¹⁴⁵⁶⁷⁸⁹⁰"
-	for _, m := range mathSymbols {
-		if r == m {
-			return true
-		}
+	// 与旧实现的字符集合逐项一致；用 switch 由编译器生成查表/跳转，
+	// 不再对每个字符线性扫描 60+ 个符号（profile 中曾占预估 CPU 的一半）。
+	switch r {
+	case '∑', '∫', '∂', '√', '∞', '≤', '≥', '≠', '≈', '±', '×', '÷',
+		'∈', '∉', '∋', '∌', '⊂', '⊃', '⊆', '⊇', '∪', '∩', '∧', '∨',
+		'¬', '∀', '∃', '∄', '∅', '∆', '∇', '∝', '∟', '∠', '∡', '∢',
+		'°', '′', '″', '‴', '⁺', '⁻', '⁼', '⁽', '⁾', 'ⁿ',
+		'₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉', '₊', '₋', '₌', '₍', '₎',
+		'²', '³', '¹', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹', '⁰':
+		return true
 	}
 	// Mathematical Operators (U+2200–U+22FF)
 	if r >= 0x2200 && r <= 0x22FF {
@@ -203,12 +259,9 @@ func isMathSymbol(r rune) bool {
 
 // 辅助：判断是否为URL分隔符（tokenizer对这些优化较好）
 func isURLDelim(r rune) bool {
-	// URL中常见的分隔符，tokenizer通常优化处理
-	urlDelims := "/:?&=;#%"
-	for _, d := range urlDelims {
-		if r == d {
-			return true
-		}
+	switch r {
+	case '/', ':', '?', '&', '=', ';', '#', '%':
+		return true
 	}
 	return false
 }

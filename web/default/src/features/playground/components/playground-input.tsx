@@ -90,6 +90,9 @@ export function PlaygroundInput({
   }
 
   const handleSuggestionClick = (suggestion: string) => {
+    // 建议按钮不在 PromptInput 的 submit 守卫里：生成中点击会直接再发一条
+    // 请求，这里与发送按钮保持一致。
+    if (disabled) return
     onSubmit(suggestion)
   }
 

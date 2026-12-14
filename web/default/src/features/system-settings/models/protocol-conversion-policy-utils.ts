@@ -64,12 +64,10 @@ export type ProtocolRuleTemplate =
   | typeof TEMPLATE_BIDIRECTIONAL
 
 export type ProtocolRuleDirection =
-  | typeof TEMPLATE_CHAT_TO_RESPONSES
-  | typeof TEMPLATE_RESPONSES_TO_CHAT
+  typeof TEMPLATE_CHAT_TO_RESPONSES | typeof TEMPLATE_RESPONSES_TO_CHAT
 
 export type ProtocolDirectionFilter =
-  | typeof PROTOCOL_FILTER_ALL
-  | ProtocolRuleDirection
+  typeof PROTOCOL_FILTER_ALL | ProtocolRuleDirection
 
 export type ProtocolRuleStateFilter =
   | typeof PROTOCOL_FILTER_ALL
@@ -309,7 +307,10 @@ export function getProtocolPolicyStats(
       else stats.chatToResponses += 1
 
       if (rule.all_channels) stats.allChannels += 1
-      else if (rule.channel_ids.length === 0 && rule.channel_types.length === 0) {
+      else if (
+        rule.channel_ids.length === 0 &&
+        rule.channel_types.length === 0
+      ) {
         stats.emptyScope += 1
       } else {
         stats.limitedScope += 1
@@ -351,16 +352,10 @@ export function filterProtocolRules(
         return false
       }
 
-      if (
-        filters.state === PROTOCOL_RULE_STATE_ENABLED &&
-        !rule.enabled
-      ) {
+      if (filters.state === PROTOCOL_RULE_STATE_ENABLED && !rule.enabled) {
         return false
       }
-      if (
-        filters.state === PROTOCOL_RULE_STATE_DISABLED &&
-        rule.enabled
-      ) {
+      if (filters.state === PROTOCOL_RULE_STATE_DISABLED && rule.enabled) {
         return false
       }
       if (

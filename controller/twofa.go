@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -177,13 +178,16 @@ func Enable2FA(c *gin.Context) {
 		return
 	}
 
-	if !common.ValidateTOTPCode(twoFA.Secret, cleanCode) {
+	step, ok := common.ValidateTOTPStep(twoFA.Secret, cleanCode, time.Now(), twoFA.LastUsedStep, twoFA.LastUsedStep > 0)
+	if !ok {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "验证码或备用码错误，请重试",
 		})
 		return
 	}
+	// 启用时消费当前步进：用于启用的码不能再拿去登录。
+	twoFA.LastUsedStep = step
 
 	// 启用2FA
 	if err := twoFA.Enable(); err != nil {
@@ -394,6 +398,20 @@ func RegenerateBackupCodes(c *gin.Context) {
 	})
 }
 
+// twoFAPendingSessionEpoch 读取挑战期间记录的会话世代。旧版本签发的会话没有
+// 这个键（值为 nil），一律视为过期：没有世代就无法证明挑战是改密之前还是之后
+// 发出的，放行等于保留缺口。
+func twoFAPendingSessionEpoch(session sessions.Session) (int64, bool) {
+	switch v := session.Get(sessionKeyPendingSessionEpoch).(type) {
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	default:
+		return 0, false
+	}
+}
+
 // Verify2FALogin 登录时验证2FA
 func Verify2FALogin(c *gin.Context) {
 	var req Verify2FARequest
@@ -407,7 +425,7 @@ func Verify2FALogin(c *gin.Context) {
 
 	// 从会话中获取pending用户信息
 	session := sessions.Default(c)
-	pendingUserId := session.Get("pending_user_id")
+	pendingUserId := session.Get(sessionKeyPendingUserID)
 	if pendingUserId == nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -429,6 +447,28 @@ func Verify2FALogin(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "用户不存在",
+		})
+		return
+	}
+
+	// 挑战必须由当前世代的会话完成：改密/重置后旧 pending 立即作废，不能再用
+	// 旧密码拿到的 pending 加上后来取得的有效第二因素完成登录。
+	if pendingEpoch, ok := twoFAPendingSessionEpoch(session); !ok || pendingEpoch != user.SessionEpoch {
+		session.Delete(sessionKeyPendingUsername)
+		session.Delete(sessionKeyPendingUserID)
+		session.Delete(sessionKeyPendingSessionEpoch)
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "会话已过期，请重新登录",
+		})
+		return
+	}
+
+	// 按 pending 用户限制失败次数：单个 IP 的限流挡不住换出口 IP 的暴力尝试。
+	if !twoFAAttemptLimiter.Allow(user.Id) {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "2FA 尝试次数过多，请稍后再试",
 		})
 		return
 	}
@@ -470,18 +510,21 @@ func Verify2FALogin(c *gin.Context) {
 	}
 
 	if !isValidTOTP && !isValidBackup {
+		twoFAAttemptLimiter.RecordFailure(user.Id)
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "验证码或备用码错误，请重试",
 		})
 		return
 	}
+	twoFAAttemptLimiter.RecordSuccess(user.Id)
 
-	// 2FA验证成功，清理pending会话信息并完成登录
-	session.Delete("pending_username")
-	session.Delete("pending_user_id")
-	session.Save()
-
+	// 2FA验证成功，清理pending会话信息并完成登录。通过标记先于 setupLogin 写入：
+	// 门控在 setupLoginWithResult 内认领它，认领后它就与 id 一起进入同一个会话快照。
+	session.Delete(sessionKeyPendingUsername)
+	session.Delete(sessionKeyPendingUserID)
+	session.Delete(sessionKeyPendingSessionEpoch)
+	session.Set(sessionKeyTwoFAVerifiedUserID, user.Id)
 	setupLogin(user, c)
 }
 

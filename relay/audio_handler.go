@@ -41,6 +41,9 @@ func AudioHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 
 	ioReader, err := adaptor.ConvertAudioRequest(c, info, *request)
 	if err != nil {
+		if apiErr, ok := EndpointProtocolUnsupportedAPIError(err); ok {
+			return apiErr
+		}
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
@@ -63,14 +66,18 @@ func AudioHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
+		// 已观测 usage 随错误返回时先结算，避免整笔预扣被退还。
+		settleUsageAfterResponseError(c, info, usage)
 		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return newAPIError
 	}
-	if usage.(*dto.Usage).CompletionTokenDetails.AudioTokens > 0 || usage.(*dto.Usage).PromptTokensDetails.AudioTokens > 0 {
-		service.PostAudioConsumeQuota(c, info, usage.(*dto.Usage), "")
+	textUsage, _ := usage.(*dto.Usage)
+	if textUsage != nil &&
+		(textUsage.CompletionTokenDetails.AudioTokens > 0 || textUsage.PromptTokensDetails.AudioTokens > 0) {
+		service.PostAudioConsumeQuota(c, info, textUsage, "")
 	} else {
-		service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+		service.PostTextConsumeQuota(c, info, textUsage, nil)
 	}
 
 	return nil

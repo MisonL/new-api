@@ -1,13 +1,11 @@
 import { useEffect, useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useActiveChatKey } from '@/features/chat/hooks/use-active-chat-key'
 import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
 import { resolveChatUrl } from '@/features/chat/lib/chat-links'
-import { getApiKeys } from '@/features/keys/api'
-import { API_KEY_STATUS } from '@/features/keys/constants'
 
 export const Route = createFileRoute('/_authenticated/chat2link')({
   component: Chat2LinkPage,
@@ -23,19 +21,21 @@ function Chat2LinkPage() {
     [chatPresets]
   )
 
-  const { data: activeKey } = useQuery({
-    queryKey: ['chat2link-active-key'],
-    queryFn: async () => {
-      const result = await getApiKeys({ p: 1, size: 50 })
-      if (!result.success) throw new Error(result.message)
-      const items = result.data?.items ?? []
-      const active = items.find(
-        (item) => item.status === API_KEY_STATUS.ENABLED
-      )
-      return active?.key ?? null
-    },
-    staleTime: 5 * 60 * 1000,
-  })
+  const requiresActiveKey = useMemo(() => {
+    if (!firstWebPreset) return false
+    return (
+      firstWebPreset.url.includes('{key}') ||
+      firstWebPreset.url.includes('{cherryConfig}')
+    )
+  }, [firstWebPreset])
+
+  // 令牌列表接口只返回掩码 key，直接把列表值拼进聊天链接会让下游鉴权失败；
+  // 与侧栏预设、/chat/$chatId 共用同一实现，按 id 取真实 key 并补 sk- 前缀。
+  const {
+    data: activeKey,
+    isPending,
+    error: keyError,
+  } = useActiveChatKey(requiresActiveKey)
 
   useEffect(() => {
     if (!firstWebPreset) {
@@ -45,17 +45,21 @@ function Chat2LinkPage() {
       return
     }
 
-    if (activeKey === undefined) return
+    if (requiresActiveKey && isPending) return
 
-    if (!activeKey) {
-      toast.error(t('No enabled tokens available'))
+    if (requiresActiveKey && !activeKey) {
+      const message =
+        keyError instanceof Error
+          ? keyError.message
+          : t('No enabled tokens available')
+      toast.error(message)
       navigate({ to: '/keys' })
       return
     }
 
     const url = resolveChatUrl({
       template: firstWebPreset.url,
-      apiKey: activeKey,
+      apiKey: requiresActiveKey ? activeKey : undefined,
       serverAddress,
     })
 
@@ -65,6 +69,9 @@ function Chat2LinkPage() {
   }, [
     firstWebPreset,
     activeKey,
+    isPending,
+    keyError,
+    requiresActiveKey,
     serverAddress,
     chatPresets.length,
     navigate,

@@ -1,7 +1,6 @@
 package xai
 
 import (
-	"io"
 	"net/http"
 	"strings"
 
@@ -51,6 +50,12 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			return
 		}
 
+		// xAI 上游对中断或空响应会发 `data: null`：字符串 "null" 解进
+		// 指针得到 nil 且无错误，随后解引用直接 panic 掉整条流。
+		if xAIResp == nil {
+			return
+		}
+
 		// 把 xAI 的usage转换为 OpenAI 的usage
 		if xAIResp.Usage != nil {
 			containStreamUsage = true
@@ -72,6 +77,14 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		usage.CompletionTokens += toolCount * 7
 	}
 
+	// 干净 EOF 但缺终止标记时上游其实是中断的：补发 [DONE] 并按成功结算会让
+	// 客户端把截断回复当完整答案。首帧前中断返回可重试错误（控制器可换渠道），
+	// 内容已下发后返回 502 并停止补 [DONE]。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		service.CloseResponseBodyGracefully(resp)
+		return usage, newAPIError
+	}
+
 	helper.Done(c)
 	service.CloseResponseBodyGracefully(resp)
 	return usage, nil
@@ -80,7 +93,10 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 func xAIHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
-	responseBody, err := io.ReadAll(resp.Body)
+	// xAI non-stream responses are JSON envelopes; bound the read so a
+	// provider cannot force unbounded allocation.
+	const maxXAIResponseBodyBytes int64 = 64 << 20
+	responseBody, err := common.ReadAllWithLimit(resp.Body, maxXAIResponseBodyBytes)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}

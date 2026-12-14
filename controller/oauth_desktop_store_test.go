@@ -15,7 +15,7 @@ func TestDesktopOAuthStoreLifecycle(t *testing.T) {
 		resetDesktopOAuthStoreForTest(nil)
 	})
 
-	request, err := createDesktopOAuthRequest("dex-local", desktopOAuthModeLogin, 0, "aff-test")
+	request, err := createDesktopOAuthRequest("dex-local", desktopOAuthModeLogin, 0, 0, "aff-test")
 	if err != nil {
 		t.Fatalf("failed to create desktop oauth request: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestRedisDesktopOAuthStoreLifecycle(t *testing.T) {
 		resetDesktopOAuthStoreForTest(nil)
 	})
 
-	request, err := createDesktopOAuthRequest("dex-local", desktopOAuthModeLogin, 7, "aff-redis")
+	request, err := createDesktopOAuthRequest("dex-local", desktopOAuthModeLogin, 7, 0, "aff-redis")
 	if err != nil {
 		t.Fatalf("failed to create redis-backed desktop oauth request: %v", err)
 	}

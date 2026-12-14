@@ -53,6 +53,7 @@ import {
   buildAssertionResult,
   isPasskeySupported,
   consumeAuthRedirectTarget,
+  getOAuthState,
 } from '../../helpers';
 import Turnstile from '../common/lazy/LazyTurnstile';
 import {
@@ -158,12 +159,12 @@ const LoginForm = () => {
   );
   const hasOAuthLoginOptions = Boolean(
     status.github_oauth ||
-      status.discord_oauth ||
-      status.oidc_enabled ||
-      status.wechat_login ||
-      status.linuxdo_oauth ||
-      status.telegram_oauth ||
-      hasCustomOAuthProviders,
+    status.discord_oauth ||
+    status.oidc_enabled ||
+    status.wechat_login ||
+    status.linuxdo_oauth ||
+    status.telegram_oauth ||
+    hasCustomOAuthProviders,
   );
 
   useEffect(() => {
@@ -207,29 +208,40 @@ const LoginForm = () => {
 
   const onSubmitWeChatVerificationCode = async () => {
     if (turnstileEnabled && turnstileToken === '') {
-      showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
+      showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
       return;
     }
     setWechatCodeSubmitLoading(true);
     try {
-      const res = await API.get(
-        `/api/oauth/wechat?code=${inputs.wechat_verification_code}`,
-      );
+      const state = await getOAuthState();
+      if (!state) {
+        showError(t('无法发起微信登录，请刷新页面重试'));
+        return;
+      }
+      const res = await API.get('/api/oauth/wechat', {
+        params: { code: inputs.wechat_verification_code, state },
+      });
       const { success, message, data } = res.data;
       if (success) {
+        if (data && data.require_2fa) {
+          // 两步验证：待验证码通过后再完成登录
+          startTwoFAChallenge();
+          setShowWeChatLoginModal(false);
+          return;
+        }
         const postLoginTarget = getPostLoginTarget('/');
         userDispatch({ type: 'login', payload: data });
         localStorage.setItem('user', JSON.stringify(data));
         setUserData(data);
         updateAPI();
         navigate(postLoginTarget);
-        showSuccess('登录成功！');
+        showSuccess(t('登录成功！'));
         setShowWeChatLoginModal(false);
       } else {
         showError(message);
       }
     } catch (error) {
-      showError('登录失败，请重试');
+      showError(t('登录失败，请重试'));
     } finally {
       setWechatCodeSubmitLoading(false);
     }
@@ -238,6 +250,12 @@ const LoginForm = () => {
   const handleBrowserOAuthResult = (result) => {
     if (!result?.user) {
       return false;
+    }
+
+    if (result.user.require_2fa) {
+      // 桌面轮询停在了两步验证挑战上：待验证码通过后再完成登录
+      startTwoFAChallenge();
+      return true;
     }
 
     const postLoginTarget = getPostLoginTarget('/console/token');
@@ -264,7 +282,7 @@ const LoginForm = () => {
       return;
     }
     if (turnstileEnabled && turnstileToken === '') {
-      showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
+      showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
       return;
     }
     setSubmitted(true);
@@ -291,11 +309,11 @@ const LoginForm = () => {
           userDispatch({ type: 'login', payload: data });
           setUserData(data);
           updateAPI();
-          showSuccess('登录成功！');
+          showSuccess(t('登录成功！'));
           if (username === 'root' && password === '123456') {
             Modal.error({
-              title: '您正在使用默认密码！',
-              content: '请立刻修改默认密码！',
+              title: t('您正在使用默认密码！'),
+              content: t('请立刻修改默认密码！'),
               centered: true,
             });
           }
@@ -304,10 +322,10 @@ const LoginForm = () => {
           showError(message);
         }
       } else {
-        showError('请输入用户名和密码！');
+        showError(t('请输入用户名和密码！'));
       }
     } catch (error) {
-      showError('登录失败，请重试');
+      showError(t('登录失败，请重试'));
     } finally {
       setLoginLoading(false);
     }
@@ -336,13 +354,26 @@ const LoginForm = () => {
       }
     });
     try {
+      // 绑定发起登录的浏览器：签名 payload 不能证明它来自本浏览器，
+      // 缺少 state 时后端会拒绝。
+      const state = await getOAuthState();
+      if (!state) {
+        showError(t('无法发起 Telegram 登录，请刷新页面重试'));
+        return;
+      }
+      params.state = state;
       const res = await API.get(`/api/oauth/telegram/login`, { params });
       const { success, message, data } = res.data;
       if (success) {
+        if (data && data.require_2fa) {
+          // 两步验证：待验证码通过后 handle2FASuccess 再完成登录
+          startTwoFAChallenge();
+          return;
+        }
         const postLoginTarget = getPostLoginTarget('/');
         userDispatch({ type: 'login', payload: data });
         localStorage.setItem('user', JSON.stringify(data));
-        showSuccess('登录成功！');
+        showSuccess(t('登录成功！'));
         setUserData(data);
         updateAPI();
         navigate(postLoginTarget);
@@ -350,7 +381,7 @@ const LoginForm = () => {
         showError(message);
       }
     } catch (error) {
-      showError('登录失败，请重试');
+      showError(t('登录失败，请重试'));
     }
   };
 
@@ -501,11 +532,11 @@ const LoginForm = () => {
       return;
     }
     if (!passkeySupported) {
-      showInfo('当前环境无法使用 Passkey 登录');
+      showInfo(t('当前环境无法使用 Passkey 登录'));
       return;
     }
     if (!window.PublicKeyCredential) {
-      showInfo('当前浏览器不支持 Passkey');
+      showInfo(t('当前浏览器不支持 Passkey'));
       return;
     }
 
@@ -514,7 +545,7 @@ const LoginForm = () => {
       const beginRes = await API.post('/api/user/passkey/login/begin');
       const { success, message, data } = beginRes.data;
       if (!success) {
-        showError(message || '无法发起 Passkey 登录');
+        showError(message || t('无法发起 Passkey 登录'));
         return;
       }
 
@@ -526,7 +557,7 @@ const LoginForm = () => {
       });
       const payload = buildAssertionResult(assertion);
       if (!payload) {
-        showError('Passkey 验证失败，请重试');
+        showError(t('Passkey 验证失败，请重试'));
         return;
       }
 
@@ -536,20 +567,25 @@ const LoginForm = () => {
       );
       const finish = finishRes.data;
       if (finish.success) {
+        if (finish.data && finish.data.require_2fa) {
+          // 两步验证：待验证码通过后再完成登录
+          startTwoFAChallenge();
+          return;
+        }
         const postLoginTarget = getPostLoginTarget('/console');
         userDispatch({ type: 'login', payload: finish.data });
         setUserData(finish.data);
         updateAPI();
-        showSuccess('登录成功！');
+        showSuccess(t('登录成功！'));
         navigate(postLoginTarget);
       } else {
         showError(finish.message || 'Passkey 登录失败，请重试');
       }
     } catch (error) {
       if (error?.name === 'AbortError') {
-        showInfo('已取消 Passkey 登录');
+        showInfo(t('已取消 Passkey 登录'));
       } else {
-        showError('Passkey 登录失败，请重试');
+        showError(t('Passkey 登录失败，请重试'));
       }
     } finally {
       setPasskeyLoading(false);
@@ -576,8 +612,22 @@ const LoginForm = () => {
     userDispatch({ type: 'login', payload: data });
     setUserData(data);
     updateAPI();
-    showSuccess('登录成功！');
+    showSuccess(t('登录成功！'));
     navigate(postLoginTarget);
+  };
+
+  // OAuth 回调页跳转过来的两步验证要求（跨路由传递，见 OAuth2Callback）
+  useEffect(() => {
+    if (location.state?.require_2fa) {
+      setShowTwoFA(true);
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.state, location.pathname, navigate]);
+
+  // 服务端把 require_2fa 挂在 response.data 上：登录出口收到挑战时不派发会话，
+  // 直接打开两步验证弹窗，验证码通过后由 handle2FASuccess 完成登录。
+  const startTwoFAChallenge = () => {
+    setShowTwoFA(true);
   };
 
   // 返回登录页面
@@ -977,7 +1027,11 @@ const LoginForm = () => {
         }}
       >
         <div className='flex flex-col items-center'>
-          <img src={status.wechat_qrcode} alt='微信二维码' className='mb-4' />
+          <img
+            src={status.wechat_qrcode}
+            alt={t('微信二维码')}
+            className='mb-4'
+          />
         </div>
 
         <div className='text-center mb-4'>
@@ -1020,7 +1074,7 @@ const LoginForm = () => {
                 />
               </svg>
             </div>
-            两步验证
+            {t('两步验证')}
           </div>
         }
         visible={showTwoFA}

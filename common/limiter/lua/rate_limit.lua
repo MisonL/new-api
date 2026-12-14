@@ -39,6 +39,12 @@ end
 
 ---- 更新桶状态并设置过期时间
 redis.call('HMSET', key, 'tokens', tokens, 'last_time', last_time)
---redis.call('EXPIRE', key, math.ceil(capacity / rate) + 60) -- 适当延长过期时间
+-- 桶的 key 按用户/分组增长，没有过期就会永久占用 Redis 内存。TTL 覆盖「空桶
+-- 重新填满」所需时间再加 60 秒余量；填满后桶状态与新建时等价，删除不改变限流语义。
+local ttl = 60
+if rate > 0 then
+    ttl = math.ceil(capacity / rate) + 60
+end
+redis.call('EXPIRE', key, ttl)
 
 return allowed and 1 or 0

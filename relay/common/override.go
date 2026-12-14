@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
@@ -19,9 +20,10 @@ import (
 var negativeIndexRegexp = regexp.MustCompile(`\.(-\d+)`)
 
 const (
-	paramOverrideContextRequestHeaders = "request_headers"
-	paramOverrideContextHeaderOverride = "header_override"
-	paramOverrideContextAuditRecorder  = "__param_override_audit_recorder"
+	paramOverrideContextRequestHeaders       = "request_headers"
+	paramOverrideContextHeaderOverride       = "header_override"
+	paramOverrideContextPassedRequestHeaders = "__passed_request_headers"
+	paramOverrideContextAuditRecorder        = "__param_override_audit_recorder"
 )
 
 var errSourceHeaderNotFound = errors.New("source header does not exist")
@@ -181,8 +183,14 @@ func ApplyParamOverrideWithRelayInfo(jsonData []byte, info *RelayInfo) ([]byte, 
 	if len(paramOverride) == 0 {
 		return jsonData, nil
 	}
+	if info != nil {
+		info.RuntimePassedRequestHeaders = nil
+	}
 
-	overrideCtx := BuildParamOverrideContext(info)
+	overrideCtx, err := BuildParamOverrideContextWithError(info)
+	if err != nil {
+		return nil, err
+	}
 	var recorder *paramOverrideAuditRecorder
 	if shouldEnableParamOverrideAudit(paramOverride) {
 		recorder = &paramOverrideAuditRecorder{}
@@ -204,14 +212,14 @@ func ApplyParamOverrideWithRelayInfo(jsonData []byte, info *RelayInfo) ([]byte, 
 }
 
 // ApplyBytePreservingHeaderParamOverrideWithRelayInfo applies only operations
-// that mutate upstream request headers. It does not parse or rewrite the
-// request body, so callers can preserve the original body bytes.
+// that mutate upstream request headers. It does not parse or rewrite a request
+// body, so callers can preserve the original body bytes.
 func ApplyBytePreservingHeaderParamOverrideWithRelayInfo(info *RelayInfo) error {
 	paramOverride := getParamOverrideMap(info)
 	if err := ValidateBytePreservingParamOverride(paramOverride); err != nil {
 		return err
 	}
-	return applyHeaderOnlyParamOverrideWithRelayInfo(info, paramOverride, "byte-preserving request body")
+	return ApplyHeaderParamOverrideWithRelayInfo(info)
 }
 
 // ApplyHeaderOnlyParamOverrideWithRelayInfo retains opaque Responses replay
@@ -221,49 +229,26 @@ func ApplyHeaderOnlyParamOverrideWithRelayInfo(info *RelayInfo) error {
 	if err := ValidateOpaqueResponsesReplayParamOverride(paramOverride); err != nil {
 		return err
 	}
-	return applyHeaderOnlyParamOverrideWithRelayInfo(info, paramOverride, "opaque encrypted replay")
+	return ApplyHeaderParamOverrideWithRelayInfo(info)
 }
 
-func applyHeaderOnlyParamOverrideWithRelayInfo(info *RelayInfo, paramOverride map[string]interface{}, subject string) error {
+// ApplyHeaderParamOverrideWithRelayInfo applies header operations while
+// preserving a native pass-through request body byte-for-byte. Body
+// operations are rejected explicitly so an invalid channel configuration is
+// never silently ignored.
+func ApplyHeaderParamOverrideWithRelayInfo(info *RelayInfo) error {
+	paramOverride := getParamOverrideMap(info)
+	if err := validateHeaderOnlyParamOverride(paramOverride, "native Responses request"); err != nil {
+		return err
+	}
 	if len(paramOverride) == 0 {
 		return nil
 	}
-	operations, ok := tryParseOperations(paramOverride)
-	if !ok {
-		return fmt.Errorf("%s requires header-only param override operations", subject)
-	}
-
-	overrideCtx := BuildParamOverrideContext(info)
-	var recorder *paramOverrideAuditRecorder
-	if shouldEnableParamOverrideAudit(paramOverride) {
-		recorder = &paramOverrideAuditRecorder{}
-		overrideCtx[paramOverrideContextAuditRecorder] = recorder
-	}
-	result, err := applyOperations("{}", operations, overrideCtx)
-	if err != nil {
-		return err
-	}
-	if result != "{}" {
-		return fmt.Errorf("%s param override attempted to modify request body", subject)
-	}
-	syncRuntimeHeaderOverrideFromContext(info, overrideCtx)
-	if info != nil {
-		if recorder != nil {
-			info.ParamOverrideAudit = recorder.lines
-		} else {
-			info.ParamOverrideAudit = nil
-		}
-	}
-	return nil
+	_, err := ApplyParamOverrideWithRelayInfo([]byte(`{}`), info)
+	return err
 }
 
-// ValidateBytePreservingParamOverride verifies that an override can be applied
-// without parsing or rewriting a request body.
-func ValidateBytePreservingParamOverride(paramOverride map[string]interface{}) error {
-	return validateBytePreservingParamOverride(paramOverride, "byte-preserving request body")
-}
-
-func validateBytePreservingParamOverride(paramOverride map[string]interface{}, subject string) error {
+func validateHeaderOnlyParamOverride(paramOverride map[string]interface{}, subject string) error {
 	if len(paramOverride) == 0 {
 		return nil
 	}
@@ -272,17 +257,90 @@ func validateBytePreservingParamOverride(paramOverride map[string]interface{}, s
 		return fmt.Errorf("%s requires header-only param override operations", subject)
 	}
 	for _, operation := range operations {
-		if len(operation.Conditions) > 0 || !isHeaderOnlyParamOverrideOperation(operation.Mode) {
+		if !isHeaderOnlyParamOverrideOperation(operation.Mode) {
 			return fmt.Errorf("%s does not permit param override mode %q", subject, operation.Mode)
+		}
+		for _, condition := range operation.Conditions {
+			if !isParamOverrideContextPath(condition.Path) {
+				return fmt.Errorf("%s cannot evaluate condition path %q without parsing the request body", subject, condition.Path)
+			}
 		}
 	}
 	return nil
 }
 
-// ValidateOpaqueResponsesReplayParamOverride retains the historical opaque
-// replay contract while sharing the byte-preserving validation rules.
+// ValidateBytePreservingParamOverride verifies that an override can be
+// applied without parsing or rewriting a request body. Conditional header
+// operations are intentionally allowed for normal native pass-through.
+func ValidateBytePreservingParamOverride(paramOverride map[string]interface{}) error {
+	return validateBytePreservingParamOverride(paramOverride, "byte-preserving request body", true)
+}
+
+func validateBytePreservingParamOverride(paramOverride map[string]interface{}, subject string, allowConditions bool) error {
+	if len(paramOverride) == 0 {
+		return nil
+	}
+	operations, ok := tryParseOperations(paramOverride)
+	if !ok || len(buildLegacyParamOverride(paramOverride)) > 0 {
+		return fmt.Errorf("%s requires header-only param override operations", subject)
+	}
+	for _, operation := range operations {
+		if !isHeaderOnlyParamOverrideOperation(operation.Mode) || (!allowConditions && len(operation.Conditions) > 0) {
+			return fmt.Errorf("%s does not permit param override mode %q", subject, operation.Mode)
+		}
+		if allowConditions {
+			for _, condition := range operation.Conditions {
+				if !isParamOverrideContextPath(condition.Path) {
+					return fmt.Errorf("%s cannot evaluate condition path %q without parsing the request body", subject, condition.Path)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// isParamOverrideContextPath reports whether a condition can be resolved from
+// the request-independent context passed to header-only operations. Body paths
+// must be rejected here: the header-only execution path intentionally evaluates
+// conditions against an empty JSON object, so accepting them would silently
+// skip the operation (or pass it with pass_missing_key) instead of applying the
+// configured header rule.
+func isParamOverrideContextPath(path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+
+	for _, root := range []string{
+		"model",
+		"original_model",
+		"upstream_model",
+		"request_path",
+		"is_channel_test",
+		"is_retry",
+		"retry_index",
+		"last_error",
+		"last_error_status_code",
+		"last_error_message",
+		"last_error_code",
+		"last_error_type",
+		"request_headers",
+		"header_override",
+		"retry",
+	} {
+		if path == root || strings.HasPrefix(path, root+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateOpaqueResponsesReplayParamOverride retains the strict opaque replay
+// contract: only unconditional header operations can be used because the
+// original body bytes must remain untouched and no body-derived condition may
+// be evaluated against an opaque request.
 func ValidateOpaqueResponsesReplayParamOverride(paramOverride map[string]interface{}) error {
-	return validateBytePreservingParamOverride(paramOverride, "opaque encrypted replay")
+	return validateBytePreservingParamOverride(paramOverride, "opaque encrypted replay", false)
 }
 
 func isHeaderOnlyParamOverrideOperation(mode string) bool {
@@ -488,15 +546,33 @@ func getHeaderOverrideMap(info *RelayInfo) map[string]interface{} {
 }
 
 func sanitizeHeaderOverrideMap(source map[string]interface{}) map[string]interface{} {
-	if len(source) == 0 {
+	normalized, err := sanitizeHeaderOverrideMapWithError(source)
+	if err != nil {
+		// Keep the historical no-error wrapper for callers that only need a
+		// best-effort diagnostic view. Production request paths use the
+		// error-returning variant below and never silently select a colliding
+		// header by map iteration order.
 		return map[string]interface{}{}
 	}
+	return normalized
+}
+
+func sanitizeHeaderOverrideMapWithError(source map[string]interface{}) (map[string]interface{}, error) {
+	if len(source) == 0 {
+		return map[string]interface{}{}, nil
+	}
 	target := make(map[string]interface{}, len(source))
+	seen := make(map[string]string, len(source))
 	for key, value := range source {
-		normalizedKey := normalizeHeaderContextKey(key)
+		normalizedKey := normalizeHeaderOverrideKey(key)
 		if normalizedKey == "" {
 			continue
 		}
+		lookupKey := strings.ToLower(normalizedKey)
+		if previousKey, exists := seen[lookupKey]; exists {
+			return nil, fmt.Errorf("header override contains duplicate header names %q and %q", previousKey, key)
+		}
+		seen[lookupKey] = key
 		if value == nil {
 			if isHeaderPassthroughRuleKeyForOverride(normalizedKey) {
 				target[normalizedKey] = ""
@@ -512,7 +588,15 @@ func sanitizeHeaderOverrideMap(source map[string]interface{}) map[string]interfa
 		}
 		target[normalizedKey] = normalizedValue
 	}
-	return target
+	return target, nil
+}
+
+func normalizeHeaderOverrideKey(key string) string {
+	normalized := normalizeHeaderContextKey(key)
+	if strings.HasPrefix(normalized, "regex:") {
+		return "re:" + strings.TrimSpace(normalized[len("regex:"):])
+	}
+	return normalized
 }
 
 func isHeaderPassthroughRuleKeyForOverride(key string) bool {
@@ -527,13 +611,89 @@ func isHeaderPassthroughRuleKeyForOverride(key string) bool {
 }
 
 func GetEffectiveHeaderOverride(info *RelayInfo) map[string]interface{} {
-	if info == nil {
+	effective, err := GetEffectiveHeaderOverrideWithError(info)
+	if err != nil {
 		return map[string]interface{}{}
 	}
-	if info.UseRuntimeHeadersOverride {
-		return sanitizeHeaderOverrideMap(info.RuntimeHeadersOverride)
+	return effective
+}
+
+func GetEffectiveHeaderOverrideWithError(info *RelayInfo) (map[string]interface{}, error) {
+	if info == nil {
+		return map[string]interface{}{}, nil
 	}
-	return sanitizeHeaderOverrideMap(getHeaderOverrideMap(info))
+	if info.UseRuntimeHeadersOverride {
+		return sanitizeHeaderOverrideMapWithError(info.RuntimeHeadersOverride)
+	}
+	return sanitizeHeaderOverrideMapWithError(getHeaderOverrideMap(info))
+}
+
+// MissingCodexDynamicRequestHeaders returns request Codex metadata headers that
+// an explicitly selected Codex profile cannot pass through with the channel's
+// unconditional pass_headers operations. Dynamic values must come from the
+// current client request; this helper only compares header names and never
+// synthesizes or logs their values.
+func MissingCodexDynamicRequestHeaders(profileID string, paramOverride map[string]interface{}, requestHeaders map[string]string) []string {
+	baseProfileID, _, _ := strings.Cut(strings.TrimSpace(profileID), "@")
+	if baseProfileID != "codex-cli" && baseProfileID != "codex-desktop" {
+		return nil
+	}
+
+	required := make(map[string]struct{})
+	for headerName, value := range requestHeaders {
+		normalizedName := normalizeHeaderContextKey(headerName)
+		if !operation_setting.IsCodexDynamicRequestHeader(normalizedName) || strings.TrimSpace(value) == "" {
+			continue
+		}
+		required[normalizedName] = struct{}{}
+	}
+
+	passed := make(map[string]struct{})
+	var patterns []string
+	if operations, ok := tryParseOperations(paramOverride); ok {
+		for _, operation := range operations {
+			if !strings.EqualFold(strings.TrimSpace(operation.Mode), "pass_headers") || len(operation.Conditions) > 0 {
+				continue
+			}
+			names, err := parseHeaderPassThroughNames(operation.Value)
+			if err != nil {
+				continue
+			}
+			for _, name := range names {
+				normalized := normalizeHeaderContextKey(name)
+				if isPassThroughPattern(normalized) {
+					patterns = append(patterns, passThroughPatternPrefix(normalized))
+					continue
+				}
+				passed[normalized] = struct{}{}
+			}
+		}
+	}
+
+	missing := make([]string, 0, len(required))
+	for headerName := range required {
+		if !passThroughNameMatches(headerName, passed, patterns) {
+			missing = append(missing, headerName)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+// HasCodexDynamicHeader reports whether the request carries at least one
+// non-empty x-codex-* header. Channels that sit behind an upstream which
+// proves Codex identity can require this; the default policy does not.
+func HasCodexDynamicHeader(requestHeaders map[string]string) bool {
+	for headerName, value := range requestHeaders {
+		normalized := normalizeHeaderContextKey(headerName)
+		if strings.HasPrefix(normalized, "x-codex-") && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func tryParseOperations(paramOverride map[string]interface{}) ([]ParamOperation, bool) {
@@ -1297,11 +1457,43 @@ func copyHeaderInContext(context map[string]interface{}, fromHeader, toHeader st
 	if fromHeader == "" || toHeader == "" {
 		return fmt.Errorf("copy_header from/to is required")
 	}
+	_, sourceIsRequestHeader := getRequestHeaderValueFromContext(context, fromHeader)
 	value, exists := getHeaderValueFromContext(context, fromHeader)
 	if !exists {
 		return fmt.Errorf("%w: %s", errSourceHeaderNotFound, fromHeader)
 	}
-	return setHeaderOverrideInContext(context, toHeader, value, keepOrigin)
+	// 只有当值确实来自客户端请求头时才拦。getHeaderValueFromContext 先查
+	// header_override 再查 request_headers：若运维已经用 set_header 等写入了同名头，
+	// 复制的是他们自己配置的值，不是调用方的凭证，必须放行。
+	// 与 pass_headers 的判据一致：拦的是"读取客户端凭证"，不是"凭证名出现在配置里"。
+	if IsCredentialHeader(fromHeader) && getHeaderOverrideValueFromContext(context, fromHeader) == "" {
+		return fmt.Errorf("copy_header must not read credential header: %s", fromHeader)
+	}
+	if err := setHeaderOverrideInContext(context, toHeader, value, keepOrigin); err != nil {
+		return err
+	}
+	if sourceIsRequestHeader {
+		if appliedValue, applied := getHeaderValueFromContext(context, toHeader); applied && appliedValue == value {
+			recordPassedRequestHeaderInContext(context, toHeader, value)
+		}
+	}
+	return nil
+}
+
+// getHeaderOverrideValueFromContext returns the operator-configured value for a
+// header, ignoring anything the client sent. It is the counterpart to
+// getRequestHeaderValueFromContext, which reads only the client's headers.
+func getHeaderOverrideValueFromContext(context map[string]interface{}, headerName string) string {
+	headerName = normalizeHeaderContextKey(headerName)
+	if headerName == "" {
+		return ""
+	}
+	source := ensureMapKeyInContext(context, paramOverrideContextHeaderOverride)
+	raw, ok := source[headerName]
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprintf("%v", raw))
 }
 
 func passRequestHeaderInContext(context map[string]interface{}, headerName string) error {
@@ -1309,11 +1501,59 @@ func passRequestHeaderInContext(context map[string]interface{}, headerName strin
 	if headerName == "" {
 		return fmt.Errorf("pass_headers header name is required")
 	}
+	// A trailing wildcard forwards every request header with that prefix. This
+	// keeps a unified Codex template working when the client adds new dynamic
+	// headers without requiring another config change.
+	if isPassThroughPattern(headerName) {
+		return passRequestHeaderPatternInContext(context, passThroughPatternPrefix(headerName))
+	}
+	return passRequestHeaderLiteralInContext(context, headerName)
+}
+
+// passRequestHeaderLiteralInContext forwards one concrete request header.
+// Wildcard expansion must call this directly instead of re-dispatching
+// through passRequestHeaderInContext: a request header literally named like
+// the pattern (for example "x-codex-*", whose bytes are all valid RFC 7230
+// token characters) would otherwise re-enter wildcard expansion and recurse
+// until the process exhausts its stack.
+func passRequestHeaderLiteralInContext(context map[string]interface{}, headerName string) error {
+	// 客户端凭证头不得透传到上游：调用方的 Authorization 就是它自己的 new-api
+	// 令牌，api-key / x-api-key / x-goog-api-key 是 Azure、Google 一类的上游凭证。
+	// 这里显式报错而不是静默跳过，否则配置方会以为该头已按预期透传。
+	if IsCredentialHeader(headerName) {
+		return fmt.Errorf("pass_headers must not pass credential header: %s", headerName)
+	}
 	value, exists := getRequestHeaderValueFromContext(context, headerName)
 	if !exists {
 		return fmt.Errorf("%w: %s", errSourceHeaderNotFound, headerName)
 	}
-	return setHeaderOverrideInContext(context, headerName, value, false)
+	if err := setHeaderOverrideInContext(context, headerName, value, false); err != nil {
+		return err
+	}
+	recordPassedRequestHeaderInContext(context, headerName, value)
+	return nil
+}
+
+func passRequestHeaderPatternInContext(context map[string]interface{}, prefix string) error {
+	source := ensureMapKeyInContext(context, paramOverrideContextRequestHeaders)
+	names := make([]string, 0, len(source))
+	for key := range source {
+		normalized := normalizeHeaderContextKey(key)
+		if !strings.HasPrefix(normalized, prefix) {
+			continue
+		}
+		if IsCredentialHeader(normalized) {
+			continue
+		}
+		names = append(names, normalized)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := passRequestHeaderLiteralInContext(context, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func moveHeaderInContext(context map[string]interface{}, fromHeader, toHeader string, keepOrigin bool) error {
@@ -1341,14 +1581,60 @@ func deleteHeaderOverrideInContext(context map[string]interface{}, headerName st
 	return nil
 }
 
+// normalizePassThroughName keeps one trailing wildcard so a pass list can
+// forward a whole header family (for example x-codex-*). Patterns that could
+// match a credential header are rejected, and wildcards are only allowed at
+// the very end.
+func normalizePassThroughName(item string) (string, bool) {
+	name := normalizeHeaderContextKey(item)
+	if name == "" {
+		return "", false
+	}
+	star := strings.IndexByte(name, '*')
+	if star < 0 {
+		return name, true
+	}
+	if star != len(name)-1 {
+		return "", false
+	}
+	prefix := name[:star]
+	if prefix == "" {
+		return "", false
+	}
+	for credential := range credentialHeaderNames {
+		if strings.HasPrefix(credential, prefix) {
+			return "", false
+		}
+	}
+	return name, true
+}
+
+func isPassThroughPattern(name string) bool {
+	return strings.HasSuffix(name, "*")
+}
+
+func passThroughPatternPrefix(name string) string {
+	return strings.TrimSuffix(name, "*")
+}
+
+// passThroughNameMatches reports whether a normalized header name is covered
+// by an exact entry or by a wildcard pattern from a pass list.
+func passThroughNameMatches(name string, passed map[string]struct{}, patterns []string) bool {
+	if _, ok := passed[name]; ok {
+		return true
+	}
+	for _, prefix := range patterns {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseHeaderPassThroughNames(value interface{}) ([]string, error) {
 	normalizeNames := func(values []string) []string {
 		names := lo.FilterMap(values, func(item string, _ int) (string, bool) {
-			headerName := normalizeHeaderContextKey(item)
-			if headerName == "" {
-				return "", false
-			}
-			return headerName, true
+			return normalizePassThroughName(item)
 		})
 		return lo.Uniq(names)
 	}
@@ -1374,11 +1660,7 @@ func parseHeaderPassThroughNames(value interface{}) ([]string, error) {
 		return names, nil
 	case []interface{}:
 		names := lo.FilterMap(raw, func(item interface{}, _ int) (string, bool) {
-			headerName := normalizeHeaderContextKey(fmt.Sprintf("%v", item))
-			if headerName == "" {
-				return "", false
-			}
-			return headerName, true
+			return normalizePassThroughName(fmt.Sprintf("%v", item))
 		})
 		names = lo.Uniq(names)
 		if len(names) == 0 {
@@ -1387,11 +1669,7 @@ func parseHeaderPassThroughNames(value interface{}) ([]string, error) {
 		return names, nil
 	case []string:
 		names := lo.FilterMap(raw, func(item string, _ int) (string, bool) {
-			headerName := normalizeHeaderContextKey(item)
-			if headerName == "" {
-				return "", false
-			}
-			return headerName, true
+			return normalizePassThroughName(item)
 		})
 		names = lo.Uniq(names)
 		if len(names) == 0 {
@@ -1522,6 +1800,17 @@ func syncFieldsBetweenTargets(jsonStr string, context map[string]interface{}, fr
 		return "", err
 	}
 
+	// Same judgement as copy_header: refuse to read a credential that came from
+	// the client. getHeaderValueFromContext consults header_override before
+	// request_headers, so an operator who already wrote a value under that name
+	// with set_header is syncing their own configuration and must keep working.
+	// Only the source is checked -- writing a value INTO a credential-named
+	// target is deliberate configuration.
+	if fromTarget.kind == "header" && IsCredentialHeader(fromTarget.key) &&
+		getHeaderOverrideValueFromContext(context, fromTarget.key) == "" {
+		return "", fmt.Errorf("sync_fields must not read credential header: %s", fromTarget.key)
+	}
+
 	fromValue, fromExists, err := readSyncTargetValue(jsonStr, context, fromTarget)
 	if err != nil {
 		return "", err
@@ -1613,6 +1902,19 @@ func buildRequestHeadersContext(headers map[string]string) map[string]interface{
 	})
 }
 
+func recordPassedRequestHeaderInContext(context map[string]interface{}, headerName string, value string) {
+	if context == nil {
+		return
+	}
+	headerName = normalizeHeaderContextKey(headerName)
+	value = strings.TrimSpace(value)
+	if headerName == "" || value == "" {
+		return
+	}
+	passedHeaders := ensureMapKeyInContext(context, paramOverrideContextPassedRequestHeaders)
+	passedHeaders[headerName] = value
+}
+
 func syncRuntimeHeaderOverrideFromContext(info *RelayInfo, context map[string]interface{}) {
 	if info == nil || context == nil {
 		return
@@ -1627,6 +1929,34 @@ func syncRuntimeHeaderOverrideFromContext(info *RelayInfo, context map[string]in
 	}
 	info.RuntimeHeadersOverride = sanitizeHeaderOverrideMap(rawMap)
 	info.UseRuntimeHeadersOverride = true
+	info.RuntimePassedRequestHeaders = runtimePassedRequestHeadersFromContext(context)
+}
+
+func runtimePassedRequestHeadersFromContext(context map[string]interface{}) map[string]string {
+	if context == nil {
+		return nil
+	}
+	raw, exists := context[paramOverrideContextPassedRequestHeaders]
+	if !exists {
+		return nil
+	}
+	rawMap, ok := raw.(map[string]interface{})
+	if !ok || len(rawMap) == 0 {
+		return nil
+	}
+	passedHeaders := make(map[string]string, len(rawMap))
+	for key, value := range rawMap {
+		normalizedKey := normalizeHeaderContextKey(key)
+		normalizedValue := strings.TrimSpace(fmt.Sprintf("%v", value))
+		if normalizedKey == "" || normalizedValue == "" {
+			continue
+		}
+		passedHeaders[normalizedKey] = normalizedValue
+	}
+	if len(passedHeaders) == 0 {
+		return nil
+	}
+	return passedHeaders
 }
 
 func moveValue(jsonStr, fromPath, toPath string) (string, error) {
@@ -2043,6 +2373,8 @@ func parseConditionOperations(raw interface{}) ([]ConditionOperation, error) {
 			result = append(result, condition)
 		}
 		return result, nil
+	case []ConditionOperation:
+		return append([]ConditionOperation(nil), typed...), nil
 	default:
 		return nil, fmt.Errorf("conditions must be an array or object")
 	}
@@ -2137,8 +2469,16 @@ func mergeObjects(jsonStr, path string, value interface{}, keepOrigin bool) (str
 //   - request_path：请求路径
 //   - is_channel_test：是否为渠道测试请求（同 is_test）。
 func BuildParamOverrideContext(info *RelayInfo) map[string]interface{} {
-	if info == nil {
+	context, err := BuildParamOverrideContextWithError(info)
+	if err != nil {
 		return nil
+	}
+	return context
+}
+
+func BuildParamOverrideContextWithError(info *RelayInfo) (map[string]interface{}, error) {
+	if info == nil {
+		return nil, nil
 	}
 
 	ctx := make(map[string]interface{})
@@ -2162,7 +2502,10 @@ func BuildParamOverrideContext(info *RelayInfo) map[string]interface{} {
 
 	ctx[paramOverrideContextRequestHeaders] = buildRequestHeadersContext(info.RequestHeaders)
 
-	headerOverrideSource := GetEffectiveHeaderOverride(info)
+	headerOverrideSource, err := GetEffectiveHeaderOverrideWithError(info)
+	if err != nil {
+		return nil, err
+	}
 	ctx[paramOverrideContextHeaderOverride] = sanitizeHeaderOverrideMap(headerOverrideSource)
 
 	ctx["retry_index"] = info.RetryIndex
@@ -2192,5 +2535,5 @@ func BuildParamOverrideContext(info *RelayInfo) map[string]interface{} {
 	}
 
 	ctx["is_channel_test"] = info.IsChannelTest
-	return ctx
+	return ctx, nil
 }

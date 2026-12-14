@@ -51,6 +51,8 @@ import {
   IconAlertTriangle,
 } from '@douyinfe/semi-icons';
 import { FaInfinity, FaRandom } from 'react-icons/fa';
+import ChannelHealthRuntimeChannelState from './ChannelHealthRuntimeChannelState';
+import { isPinnedChannel } from '../../../helpers/channelPinOrder';
 
 const CHANNEL_OPERATE_COLUMN_WIDTH = 250;
 
@@ -61,7 +63,7 @@ const renderType = (type, record = {}, t) => {
   for (let i = 0; i < CHANNEL_OPTIONS.length; i++) {
     type2label[CHANNEL_OPTIONS[i].value] = CHANNEL_OPTIONS[i];
   }
-  type2label[0] = { value: 0, label: t('未知类型'), color: 'grey' };
+  type2label[0] = { value: 0, label: '未知类型', color: 'grey' };
 
   let icon = getChannelIcon(type);
 
@@ -82,7 +84,7 @@ const renderType = (type, record = {}, t) => {
 
   const typeTag = (
     <Tag color={type2label[type]?.color} shape='circle' prefixIcon={icon}>
-      {type2label[type]?.label}
+      {t(type2label[type]?.label)}
     </Tag>
   );
 
@@ -350,7 +352,15 @@ export const getChannelsColumns = ({
   setCurrentMultiKeyChannel,
   openUpstreamUpdateModal,
   detectChannelUpstreamUpdates,
+  channelHealthRuntime,
+  channelRoutingConfig,
+  topChannels = [],
+  pinChannel,
+  unpinChannel,
+  movePinnedChannel,
 }) => {
+  const legacyRouteFieldsReadOnly =
+    channelRoutingConfig?.strict_writes === true;
   return [
     {
       key: COLUMN_KEYS.ID,
@@ -372,7 +382,9 @@ export const getChannelsColumns = ({
           upstreamUpdateMeta.enabled &&
           (pendingAddCount > 0 || pendingRemoveCount > 0);
         const nameNode =
-          record.remark && record.remark.trim() !== '' ? (
+          record.children !== undefined && record.tag !== undefined ? (
+            <span>{`${t('标签：')}${record.tag}`}</span>
+          ) : record.remark && record.remark.trim() !== '' ? (
             <Tooltip
               content={
                 <div className='flex flex-col gap-2 max-w-xs'>
@@ -406,12 +418,24 @@ export const getChannelsColumns = ({
             <span>{text}</span>
           );
 
+        const runtimeStateNode = (
+          <ChannelHealthRuntimeChannelState
+            channelId={record.id}
+            runtime={channelHealthRuntime?.runtime || null}
+          />
+        );
+
         if (!passThroughEnabled && !showUpstreamUpdateTag) {
-          return nameNode;
+          return (
+            <Space spacing={6} align='center' wrap>
+              {nameNode}
+              {runtimeStateNode}
+            </Space>
+          );
         }
 
         return (
-          <Space spacing={6} align='center'>
+          <Space spacing={6} align='center' wrap>
             {nameNode}
             {passThroughEnabled && (
               <Tooltip
@@ -476,6 +500,7 @@ export const getChannelsColumns = ({
                 ) : null}
               </Space>
             )}
+            {runtimeStateNode}
           </Space>
         );
       },
@@ -602,6 +627,17 @@ export const getChannelsColumns = ({
       dataIndex: 'priority',
       width: 95,
       render: (text, record, index) => {
+        if (legacyRouteFieldsReadOnly) {
+          return (
+            <span
+              title={t('Legacy priority is read-only in V2 routing')}
+              aria-label={t('Legacy priority is read-only in V2 routing')}
+              style={{ color: 'var(--semi-color-text-2)', fontSize: 12 }}
+            >
+              {text ?? 0}
+            </span>
+          );
+        }
         if (record.children === undefined) {
           return (
             <div>
@@ -660,6 +696,17 @@ export const getChannelsColumns = ({
       dataIndex: 'weight',
       width: 95,
       render: (text, record, index) => {
+        if (legacyRouteFieldsReadOnly) {
+          return (
+            <span
+              title={t('Legacy weight is read-only in V2 routing')}
+              aria-label={t('Legacy weight is read-only in V2 routing')}
+              style={{ color: 'var(--semi-color-text-2)', fontSize: 12 }}
+            >
+              {text ?? 0}
+            </span>
+          );
+        }
         if (record.children === undefined) {
           return (
             <div>
@@ -725,7 +772,40 @@ export const getChannelsColumns = ({
             setShowEdit(true);
           };
           const upstreamUpdateMeta = getUpstreamUpdateMeta(record);
+          const pinnedRecord = topChannels.find(
+            (channel) => channel.id === record.id,
+          );
+          const pinned = isPinnedChannel(pinnedRecord);
           const moreMenuItems = [
+            pinned
+              ? {
+                  node: 'item',
+                  name: t('取消置顶'),
+                  type: 'tertiary',
+                  onClick: () => unpinChannel(record),
+                }
+              : {
+                  node: 'item',
+                  name: t('置顶'),
+                  type: 'tertiary',
+                  onClick: () => pinChannel(record),
+                },
+            ...(pinned
+              ? [
+                  {
+                    node: 'item',
+                    name: t('在置顶列表中上移'),
+                    type: 'tertiary',
+                    onClick: () => movePinnedChannel(record, 'up'),
+                  },
+                  {
+                    node: 'item',
+                    name: t('在置顶列表中下移'),
+                    type: 'tertiary',
+                    onClick: () => movePinnedChannel(record, 'down'),
+                  },
+                ]
+              : []),
             {
               node: 'item',
               name: t('删除'),
@@ -851,11 +931,7 @@ export const getChannelsColumns = ({
 
               {record.channel_info?.is_multi_key ? (
                 <SplitButtonGroup aria-label={t('多密钥渠道操作项目组')}>
-                  <Button
-                    type='tertiary'
-                    size='small'
-                    onClick={openEditSheet}
-                  >
+                  <Button type='tertiary' size='small' onClick={openEditSheet}>
                     {t('编辑')}
                   </Button>
                   <Dropdown

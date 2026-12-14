@@ -1,17 +1,17 @@
 package volcengine
 
 import (
-	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
+	"time"
 
+	basecommon "github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -144,7 +144,8 @@ func getContentTypeByEncoding(encoding string) string {
 }
 
 func handleTTSResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, encoding string) (usage any, err *types.NewAPIError) {
-	body, readErr := io.ReadAll(resp.Body)
+	defer service.CloseResponseBodyGracefully(resp)
+	body, readErr := basecommon.ReadAllWithLimit(resp.Body, basecommon.UpstreamMediaResponseLimit)
 	if readErr != nil {
 		return nil, types.NewErrorWithStatusCode(
 			errors.New("failed to read volcengine response"),
@@ -152,10 +153,9 @@ func handleTTSResponse(c *gin.Context, resp *http.Response, info *relaycommon.Re
 			http.StatusInternalServerError,
 		)
 	}
-	defer resp.Body.Close()
 
 	var volcResp VolcengineTTSResponse
-	if unmarshalErr := json.Unmarshal(body, &volcResp); unmarshalErr != nil {
+	if unmarshalErr := basecommon.Unmarshal(body, &volcResp); unmarshalErr != nil {
 		return nil, types.NewErrorWithStatusCode(
 			errors.New("failed to parse volcengine response"),
 			types.ErrorCodeBadResponseBody,
@@ -209,11 +209,13 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 
 	header := http.Header{}
 	header.Set("Authorization", fmt.Sprintf("Bearer;%s", token))
+	service.ApplyDefaultUserAgentHeader(header)
 
 	if !service.StartUpstreamRateLimitRetryFollowup(c) {
 		return nil, service.NewUpstreamRateLimitRetryExhaustedError()
 	}
-	conn, resp, dialErr := websocket.DefaultDialer.DialContext(context.Background(), requestURL, header)
+	requestContext := relaycommon.GinRequestContext(c)
+	conn, resp, dialErr := websocket.DefaultDialer.DialContext(requestContext, requestURL, header)
 	if dialErr != nil {
 		if resp != nil {
 			if resp.Body != nil {
@@ -232,8 +234,17 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 		)
 	}
 	defer conn.Close()
+	stopOnCancel := make(chan struct{})
+	go func() {
+		select {
+		case <-requestContext.Done():
+			_ = conn.Close()
+		case <-stopOnCancel:
+		}
+	}()
+	defer close(stopOnCancel)
 
-	payload, marshalErr := json.Marshal(volcRequest)
+	payload, marshalErr := basecommon.Marshal(volcRequest)
 	if marshalErr != nil {
 		return nil, types.NewErrorWithStatusCode(
 			fmt.Errorf("failed to marshal request: %w", marshalErr),
@@ -255,6 +266,8 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 	c.Header("Transfer-Encoding", "chunked")
 
 	for {
+		// 同 xunfei：上游静默挂死时 ReadMessage 永久阻塞，读前重置空闲期限。
+		_ = conn.SetReadDeadline(time.Now().Add(helper.StreamingTimeoutDuration()))
 		msg, recvErr := ReceiveMessage(conn)
 		if recvErr != nil {
 			if websocket.IsCloseError(recvErr, websocket.CloseNormalClosure, websocket.CloseGoingAway) {

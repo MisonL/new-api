@@ -48,6 +48,7 @@ import {
   showError,
   showSuccess,
   timestamp2string,
+  normalizeDeploymentPublicUrl,
 } from '../../../../helpers';
 
 const { Text, Title } = Typography;
@@ -256,7 +257,9 @@ const ViewDetailsModal = ({ visible, onCancel, deployment, t }) => {
                           <FaServer className='text-purple-500' />
                         </Badge>
                         <Text>
-                          {t('总计')} {details.total_gpus} {t('个GPU')}
+                          {t('总计 {{count}} 个GPU', {
+                            count: details.total_gpus,
+                          })}
                         </Text>
                       </div>
                     ),
@@ -420,15 +423,15 @@ const ViewDetailsModal = ({ visible, onCancel, deployment, t }) => {
                         <Tag color='blue' size='small'>
                           {t('GPU/容器')}: {ctr.gpus_per_container ?? '--'}
                         </Tag>
-                        {ctr.public_url && (
-                          <Tooltip content={ctr.public_url}>
+                        {normalizeDeploymentPublicUrl(ctr) && (
+                          <Tooltip content={normalizeDeploymentPublicUrl(ctr)}>
                             <Button
                               icon={<FaLink />}
                               size='small'
                               theme='light'
                               onClick={() =>
                                 window.open(
-                                  ctr.public_url,
+                                  normalizeDeploymentPublicUrl(ctr),
                                   '_blank',
                                   'noopener,noreferrer',
                                 )

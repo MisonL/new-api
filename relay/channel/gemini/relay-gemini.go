@@ -2,10 +2,11 @@ package gemini
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -132,7 +133,7 @@ func clampThinkingBudgetByEffort(modelName string, effort string) int {
 }
 
 func ThinkingAdaptor(geminiRequest *dto.GeminiChatRequest, info *relaycommon.RelayInfo, oaiRequest ...dto.GeneralOpenAIRequest) {
-	if model_setting.GetGeminiSettings().ThinkingAdapterEnabled {
+	if model_setting.GeminiSettingsSnapshot().ThinkingAdapterEnabled {
 		modelName := info.UpstreamModelName
 		isNew25Pro := strings.HasPrefix(modelName, "gemini-2.5-pro") &&
 			!strings.HasPrefix(modelName, "gemini-2.5-pro-preview-05-06") &&
@@ -171,7 +172,7 @@ func ThinkingAdaptor(geminiRequest *dto.GeminiChatRequest, info *relaycommon.Rel
 					IncludeThoughts: true,
 				}
 				if geminiRequest.GenerationConfig.MaxOutputTokens != nil && *geminiRequest.GenerationConfig.MaxOutputTokens > 0 {
-					budgetTokens := model_setting.GetGeminiSettings().ThinkingAdapterBudgetTokensPercentage * float64(*geminiRequest.GenerationConfig.MaxOutputTokens)
+					budgetTokens := model_setting.GeminiSettingsSnapshot().ThinkingAdapterBudgetTokensPercentage * float64(*geminiRequest.GenerationConfig.MaxOutputTokens)
 					clampedBudget := clampThinkingBudget(modelName, int(budgetTokens))
 					geminiRequest.GenerationConfig.ThinkingConfig.ThinkingBudget = common.GetPointer(clampedBudget)
 				} else {
@@ -207,33 +208,61 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 		},
 	}
 
-	if textRequest.TopP != nil && *textRequest.TopP > 0 {
+	if textRequest.TopP != nil {
 		geminiRequest.GenerationConfig.TopP = common.GetPointer(*textRequest.TopP)
+	}
+	if textRequest.TopK != nil {
+		geminiTopK := float64(*textRequest.TopK)
+		geminiRequest.GenerationConfig.TopK = common.GetPointer(geminiTopK)
+	}
+	if textRequest.PresencePenalty != nil {
+		geminiPenalty := float32(*textRequest.PresencePenalty)
+		geminiRequest.GenerationConfig.PresencePenalty = common.GetPointer(geminiPenalty)
+	}
+	if textRequest.FrequencyPenalty != nil {
+		geminiPenalty := float32(*textRequest.FrequencyPenalty)
+		geminiRequest.GenerationConfig.FrequencyPenalty = common.GetPointer(geminiPenalty)
+	}
+	if textRequest.N != nil {
+		geminiRequest.GenerationConfig.CandidateCount = common.GetPointer(*textRequest.N)
 	}
 
 	if maxTokens := textRequest.GetMaxTokens(); maxTokens > 0 {
 		geminiRequest.GenerationConfig.MaxOutputTokens = common.GetPointer(maxTokens)
 	}
 
-	if textRequest.Seed != nil && *textRequest.Seed != 0 {
+	if textRequest.Seed != nil {
 		geminiSeed := int64(lo.FromPtr(textRequest.Seed))
 		geminiRequest.GenerationConfig.Seed = common.GetPointer(geminiSeed)
 	}
 
-	attachThoughtSignature := (info.ChannelType == constant.ChannelTypeGemini ||
-		info.ChannelType == constant.ChannelTypeVertexAi) &&
-		model_setting.GetGeminiSettings().FunctionCallThoughtSignatureEnabled
+	channelType := 0
+	upstreamModelName := textRequest.Model
+	if info != nil {
+		channelType = info.ChannelType
+		if strings.TrimSpace(info.UpstreamModelName) != "" {
+			upstreamModelName = info.UpstreamModelName
+		}
+	}
+	attachThoughtSignature := (channelType == constant.ChannelTypeGemini ||
+		channelType == constant.ChannelTypeVertexAi) &&
+		model_setting.GeminiSettingsSnapshot().FunctionCallThoughtSignatureEnabled
 
-	if model_setting.IsGeminiModelSupportImagine(info.UpstreamModelName) {
+	if model_setting.IsGeminiModelSupportImagine(upstreamModelName) {
 		geminiRequest.GenerationConfig.ResponseModalities = []string{
 			"TEXT",
 			"IMAGE",
 		}
 	}
-	if stopSequences := parseStopSequences(textRequest.Stop); len(stopSequences) > 0 {
-		// Gemini supports up to 5 stop sequences
+	stopSequences, err := parseStopSequences(textRequest.Stop)
+	if err != nil {
+		return nil, err
+	}
+	if len(stopSequences) > 0 {
+		// Gemini supports up to 5 stop sequences. Refuse overflow rather than
+		// silently dropping user-provided termination conditions.
 		if len(stopSequences) > 5 {
-			stopSequences = stopSequences[:5]
+			return nil, fmt.Errorf("OpenAI stop supports at most 5 sequences for Gemini, got %d", len(stopSequences))
 		}
 		geminiRequest.GenerationConfig.StopSequences = stopSequences
 	}
@@ -249,7 +278,7 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 
 		// eg. {"google":{"thinking_config":{"thinking_budget":5324,"include_thoughts":true}}}
 		if googleBody, ok := extraBody["google"].(map[string]interface{}); ok {
-			if !strings.HasSuffix(info.UpstreamModelName, "-nothinking") {
+			if !strings.HasSuffix(upstreamModelName, "-nothinking") {
 				adaptorWithExtraBody = true
 				// check error param name like thinkingConfig, should be thinking_config
 				if _, hasErrorParam := googleBody["thinkingConfig"]; hasErrorParam {
@@ -371,7 +400,21 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 		googleSearch := false
 		codeExecution := false
 		urlContext := false
-		for _, tool := range textRequest.Tools {
+		seenFunctionNames := make(map[string]struct{}, len(textRequest.Tools))
+		for toolIndex, tool := range textRequest.Tools {
+			toolType := strings.TrimSpace(tool.Type)
+			if toolType != "" && toolType != "function" {
+				return nil, fmt.Errorf("tools[%d] type %q is not supported by Gemini", toolIndex, tool.Type)
+			}
+			toolName := strings.TrimSpace(tool.Function.Name)
+			if toolName == "" {
+				return nil, fmt.Errorf("tools[%d] function name is required", toolIndex)
+			}
+			if _, exists := seenFunctionNames[toolName]; exists {
+				return nil, fmt.Errorf("tools[%d] function name %q is duplicated", toolIndex, toolName)
+			}
+			seenFunctionNames[toolName] = struct{}{}
+			tool.Function.Name = toolName
 			if tool.Function.Name == "googleSearch" {
 				googleSearch = true
 				continue
@@ -385,49 +428,51 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 				continue
 			}
 			if tool.Function.Parameters != nil {
-
 				params, ok := tool.Function.Parameters.(map[string]interface{})
 				if ok {
-					if props, hasProps := params["properties"].(map[string]interface{}); hasProps {
-						if len(props) == 0 {
-							tool.Function.Parameters = nil
-						}
+					if props, hasProps := params["properties"].(map[string]interface{}); hasProps && len(props) == 0 {
+						tool.Function.Parameters = nil
 					}
 				}
 			}
-			// Clean the parameters before appending
+			// Clean the parameters before appending.
 			cleanedParams := cleanFunctionParameters(tool.Function.Parameters)
+			if cleanedParams != nil {
+				encodedParams, marshalErr := common.Marshal(cleanedParams)
+				if marshalErr != nil {
+					return nil, fmt.Errorf("tools[%d] function %q parameters cannot be encoded: %w", toolIndex, toolName, marshalErr)
+				}
+				if common.GetJsonType(encodedParams) != "object" {
+					return nil, fmt.Errorf("tools[%d] function %q parameters must be a JSON object", toolIndex, toolName)
+				}
+			}
 			tool.Function.Parameters = cleanedParams
 			functions = append(functions, tool.Function)
 		}
 		geminiTools := geminiRequest.GetTools()
 		if codeExecution {
-			geminiTools = append(geminiTools, dto.GeminiChatTool{
-				CodeExecution: make(map[string]string),
-			})
+			geminiTools = append(geminiTools, dto.GeminiChatTool{CodeExecution: make(map[string]string)})
 		}
 		if googleSearch {
-			geminiTools = append(geminiTools, dto.GeminiChatTool{
-				GoogleSearch: make(map[string]string),
-			})
+			geminiTools = append(geminiTools, dto.GeminiChatTool{GoogleSearch: make(map[string]string)})
 		}
 		if urlContext {
-			geminiTools = append(geminiTools, dto.GeminiChatTool{
-				URLContext: make(map[string]string),
-			})
+			geminiTools = append(geminiTools, dto.GeminiChatTool{URLContext: make(map[string]string)})
 		}
 		if len(functions) > 0 {
-			geminiTools = append(geminiTools, dto.GeminiChatTool{
-				FunctionDeclarations: functions,
-			})
+			geminiTools = append(geminiTools, dto.GeminiChatTool{FunctionDeclarations: functions})
 		}
 		geminiRequest.SetTools(geminiTools)
+	}
 
-		// [NEW] Convert OpenAI tool_choice to Gemini toolConfig.functionCallingConfig
-		// Mapping: "auto" -> "AUTO", "none" -> "NONE", "required" -> "ANY"
-		// Object format: {"type": "function", "function": {"name": "xxx"}} -> "ANY" + allowedFunctionNames
-		if textRequest.ToolChoice != nil {
-			geminiRequest.ToolConfig = convertToolChoiceToGeminiConfig(textRequest.ToolChoice)
+	// [NEW] Convert OpenAI tool_choice to Gemini toolConfig.functionCallingConfig
+	// Mapping: "auto" -> "AUTO", "none" -> "NONE", "required" -> "ANY"
+	// Object format: {"type": "function", "function": {"name": "xxx"}} -> "ANY" + allowedFunctionNames
+	// Do this independently of Tools so a supplied choice is never silently dropped.
+	if textRequest.ToolChoice != nil {
+		geminiRequest.ToolConfig, err = convertToolChoiceToGeminiConfig(textRequest.ToolChoice)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -444,13 +489,24 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 		}
 	}
 	tool_call_ids := make(map[string]string)
+	toolCallCounter := 0
 	var system_content []string
 	//shouldAddDummyModelMessage := false
-	for _, message := range textRequest.Messages {
-		if message.Role == "system" || message.Role == "developer" {
-			system_content = append(system_content, message.StringContent())
+	for messageIndex, message := range textRequest.Messages {
+		role := strings.TrimSpace(message.Role)
+		if role == "system" || role == "developer" {
+			contentParts, parseErr := message.ParseContentStrict()
+			if parseErr != nil {
+				return nil, fmt.Errorf("messages[%d]: %w", messageIndex, parseErr)
+			}
+			for contentIndex, part := range contentParts {
+				if part.Type != dto.ContentTypeText {
+					return nil, fmt.Errorf("messages[%d].content[%d] type %q is not supported in Gemini systemInstruction", messageIndex, contentIndex, part.Type)
+				}
+				system_content = append(system_content, part.Text)
+			}
 			continue
-		} else if message.Role == "tool" || message.Role == "function" {
+		} else if role == "tool" || role == "function" {
 			if len(geminiRequest.Contents) == 0 || geminiRequest.Contents[len(geminiRequest.Contents)-1].Role == "model" {
 				geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
 					Role: "user",
@@ -459,18 +515,38 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 			var parts = &geminiRequest.Contents[len(geminiRequest.Contents)-1].Parts
 			name := ""
 			if message.Name != nil {
-				name = *message.Name
-			} else if val, exists := tool_call_ids[message.ToolCallId]; exists {
-				name = val
+				name = strings.TrimSpace(*message.Name)
+			}
+			if name == "" {
+				if val, exists := tool_call_ids[message.ToolCallId]; exists {
+					name = val
+				}
+			}
+			if name == "" {
+				return nil, fmt.Errorf("tool response function name is required for tool call %q", message.ToolCallId)
+			}
+			contentParts, parseErr := message.ParseContentStrict()
+			if parseErr != nil {
+				return nil, fmt.Errorf("messages[%d]: %w", messageIndex, parseErr)
+			}
+			var contentBuilder strings.Builder
+			for contentIndex, part := range contentParts {
+				if part.Type != dto.ContentTypeText {
+					return nil, fmt.Errorf("messages[%d].content[%d] type %q is not supported in Gemini functionResponse", messageIndex, contentIndex, part.Type)
+				}
+				contentBuilder.WriteString(part.Text)
+			}
+			contentStr := contentBuilder.String()
+			if message.IsStringContent() {
+				contentStr = message.StringContent()
 			}
 			var contentMap map[string]interface{}
-			contentStr := message.StringContent()
 
 			// 1. 尝试解析为 JSON 对象
-			if err := json.Unmarshal([]byte(contentStr), &contentMap); err != nil {
+			if err := common.Unmarshal([]byte(contentStr), &contentMap); err != nil {
 				// 2. 如果失败，尝试解析为 JSON 数组
 				var contentSlice []interface{}
-				if err := json.Unmarshal([]byte(contentStr), &contentSlice); err == nil {
+				if err := common.Unmarshal([]byte(contentStr), &contentSlice); err == nil {
 					// 如果是数组，包装成对象
 					contentMap = map[string]interface{}{"result": contentSlice}
 				} else {
@@ -478,10 +554,16 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 					contentMap = map[string]interface{}{"content": contentStr}
 				}
 			}
+			if contentMap == nil {
+				contentMap = map[string]interface{}{"content": nil}
+			}
 
 			functionResp := &dto.GeminiFunctionResponse{
 				Name:     name,
 				Response: contentMap,
+			}
+			if strings.TrimSpace(message.ToolCallId) != "" {
+				functionResp.ID, _ = common.Marshal(message.ToolCallId)
 			}
 
 			*parts = append(*parts, dto.GeminiPart{
@@ -489,26 +571,58 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 			})
 			continue
 		}
+		if role != "user" && role != "assistant" && role != "model" {
+			return nil, fmt.Errorf("messages[%d] role %q is not supported by Gemini", messageIndex, message.Role)
+		}
 		var parts []dto.GeminiPart
 		content := dto.GeminiChatContent{
-			Role: message.Role,
+			Role: role,
 		}
-		shouldAttachThoughtSignature := attachThoughtSignature && (message.Role == "assistant" || message.Role == "model")
+		shouldAttachThoughtSignature := attachThoughtSignature && (role == "assistant" || role == "model")
 		signatureAttached := false
 		// isToolCall := false
-		if message.ToolCalls != nil {
+		if role == "assistant" || role == "model" {
+			if message.ReasoningContent != nil || message.ThinkingContent != nil || message.Reasoning != nil {
+				thoughtPart := dto.GeminiPart{
+					Text:    message.GetReasoningContent(),
+					Thought: true,
+				}
+				if shouldAttachThoughtSignature {
+					thoughtPart.ThoughtSignature = json.RawMessage(strconv.Quote(thoughtSignatureBypassValue))
+				}
+				parts = append(parts, thoughtPart)
+			}
+		}
+		toolCalls, parseToolErr := message.ParseToolCallsStrict()
+		if parseToolErr != nil {
+			return nil, fmt.Errorf("messages[%d]: %w", messageIndex, parseToolErr)
+		}
+		if len(toolCalls) > 0 {
 			// message.Role = "model"
 			// isToolCall = true
-			for _, call := range message.ParseToolCalls() {
+			for callIndex, call := range toolCalls {
+				if strings.TrimSpace(call.Type) != "" && strings.TrimSpace(call.Type) != "function" {
+					return nil, fmt.Errorf("messages[%d].tool_calls[%d] type %q is not supported by Gemini", messageIndex, callIndex, call.Type)
+				}
+				callName := strings.TrimSpace(call.Function.Name)
+				if callName == "" {
+					return nil, fmt.Errorf("messages[%d].tool_calls[%d] function name is required", messageIndex, callIndex)
+				}
+				toolCallCounter++
+				callID := strings.TrimSpace(call.ID)
+				if callID == "" {
+					callID = fmt.Sprintf("call_%d", toolCallCounter)
+				}
 				args := map[string]interface{}{}
 				if call.Function.Arguments != "" {
-					if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
+					if common.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
 						return nil, fmt.Errorf("invalid arguments for function %s, args: %s", call.Function.Name, call.Function.Arguments)
 					}
 				}
 				toolCall := dto.GeminiPart{
 					FunctionCall: &dto.FunctionCall{
-						FunctionName: call.Function.Name,
+						ID:           callID,
+						FunctionName: callName,
 						Arguments:    args,
 					},
 				}
@@ -517,12 +631,15 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 					signatureAttached = true
 				}
 				parts = append(parts, toolCall)
-				tool_call_ids[call.ID] = call.Function.Name
+				tool_call_ids[callID] = callName
 			}
 		}
 
-		openaiContent := message.ParseContent()
-		for _, part := range openaiContent {
+		openaiContent, parseContentErr := message.ParseContentStrict()
+		if parseContentErr != nil {
+			return nil, fmt.Errorf("messages[%d]: %w", messageIndex, parseContentErr)
+		}
+		for contentIndex, part := range openaiContent {
 			if part.Type == dto.ContentTypeText {
 				if part.Text == "" {
 					continue
@@ -579,8 +696,12 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 					// 继续处理剩余文本
 					text = text[closeIdx+1:]
 				}
-				// 添加剩余文本或原始文本（如果没有找到 markdown 图片）
-				if !hasMarkdownImage {
+				// 添加剩余文本；如果没有找到图片则保留完整原始文本。
+				if hasMarkdownImage {
+					if text != "" {
+						parts = append(parts, dto.GeminiPart{Text: text})
+					}
+				} else {
 					parts = append(parts, dto.GeminiPart{
 						Text: part.Text,
 					})
@@ -588,7 +709,7 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 			} else {
 				source := part.ToFileSource()
 				if source == nil {
-					continue
+					return nil, fmt.Errorf("messages[%d].content[%d] type %q has no usable file source", messageIndex, contentIndex, part.Type)
 				}
 				base64Data, mimeType, err := service.GetBase64Data(c, source, "formatting image for Gemini")
 				if err != nil {
@@ -644,29 +765,43 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 	return &geminiRequest, nil
 }
 
-// parseStopSequences 解析停止序列，支持字符串或字符串数组
-func parseStopSequences(stop any) []string {
+// parseStopSequences 解析停止序列，支持字符串或字符串数组。
+// 返回错误而不是跳过非法元素，避免跨协议转换时改变用户的停止条件。
+func parseStopSequences(stop any) ([]string, error) {
 	if stop == nil {
-		return nil
+		return nil, nil
 	}
 
 	switch v := stop.(type) {
 	case string:
-		if v != "" {
-			return []string{v}
+		if strings.TrimSpace(v) == "" {
+			return nil, fmt.Errorf("stop must not be empty")
 		}
+		return []string{v}, nil
 	case []string:
-		return v
-	case []interface{}:
-		sequences := make([]string, 0, len(v))
-		for _, item := range v {
-			if str, ok := item.(string); ok && str != "" {
-				sequences = append(sequences, str)
+		sequences := append([]string(nil), v...)
+		for index, sequence := range sequences {
+			if strings.TrimSpace(sequence) == "" {
+				return nil, fmt.Errorf("stop[%d] must not be empty", index)
 			}
 		}
-		return sequences
+		return sequences, nil
+	case []interface{}:
+		sequences := make([]string, 0, len(v))
+		for index, item := range v {
+			str, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("stop[%d] must be a string", index)
+			}
+			if strings.TrimSpace(str) == "" {
+				return nil, fmt.Errorf("stop[%d] must not be empty", index)
+			}
+			sequences = append(sequences, str)
+		}
+		return sequences, nil
+	default:
+		return nil, fmt.Errorf("stop must be a string or an array of strings")
 	}
-	return nil
 }
 
 func hasFunctionCallContent(call *dto.FunctionCall) bool {
@@ -742,6 +877,14 @@ func cleanFunctionParametersWithDepth(params interface{}, depth int) interface{}
 	}
 
 	switch v := params.(type) {
+	case json.RawMessage:
+		if jsonType := common.GetJsonType(v); jsonType == "object" || jsonType == "array" {
+			var decoded interface{}
+			if err := common.Unmarshal(v, &decoded); err == nil {
+				return cleanFunctionParametersWithDepth(decoded, depth)
+			}
+		}
+		return params
 	case map[string]interface{}:
 		// Keep only Gemini-supported OpenAPI schema subset fields (per official SDK Schema).
 		cleanedMap := make(map[string]interface{}, len(v))
@@ -798,6 +941,12 @@ func cleanFunctionParametersWithDepth(params interface{}, depth int) interface{}
 
 func cleanFunctionParametersShallow(params interface{}) interface{} {
 	switch v := params.(type) {
+	case json.RawMessage:
+		var decoded interface{}
+		if err := common.Unmarshal(v, &decoded); err == nil {
+			return cleanFunctionParametersShallow(decoded)
+		}
+		return params
 	case map[string]interface{}:
 		cleanedMap := make(map[string]interface{}, len(v))
 		for k, val := range v {
@@ -991,24 +1140,124 @@ func unescapeMapOrSlice(data interface{}) interface{} {
 	return data
 }
 
-func getResponseToolCall(item *dto.GeminiPart) *dto.ToolCallResponse {
-	var argsBytes []byte
-	var err error
-	// 移除 unescapeMapOrSlice 调用，直接使用 json.Marshal
-	// JSON 序列化/反序列化已经正确处理了转义字符
-	argsBytes, err = json.Marshal(item.FunctionCall.Arguments)
+func getResponseToolCall(item *dto.GeminiPart, fallbackID ...string) *dto.ToolCallResponse {
+	call, _ := getResponseToolCallWithError(item, fallbackID...)
+	return call
+}
+
+// geminiToolCallContentFingerprint derives a stable identity from a function
+// call's content, so the same call synthesises the same ID on every chunk while
+// two different calls never collide. Sorting is unnecessary: common.Marshal
+// emits map keys in sorted order, so equal content always yields equal bytes.
+func geminiToolCallContentFingerprint(call *dto.FunctionCall) string {
+	if call == nil {
+		return "nil"
+	}
+	arguments := call.Arguments
+	if arguments == nil {
+		arguments = map[string]interface{}{}
+	}
+	encoded, err := common.Marshal(arguments)
+	if err != nil {
+		// Unencodable arguments still need a distinct ID per call; fall back to
+		// the name so the two cases cannot collapse into one.
+		return "name:" + call.FunctionName
+	}
+	sum := sha256.Sum256(append([]byte(call.FunctionName+"\x00"), encoded...))
+	return hex.EncodeToString(sum[:8])
+}
+
+func getResponseToolCallWithError(item *dto.GeminiPart, fallbackID ...string) (*dto.ToolCallResponse, error) {
+	if item == nil || item.FunctionCall == nil {
+		return nil, errors.New("Gemini functionCall is missing")
+	}
+	if strings.TrimSpace(item.FunctionCall.FunctionName) == "" {
+		return nil, errors.New("Gemini functionCall name is required")
+	}
+	arguments := item.FunctionCall.Arguments
+	if arguments == nil {
+		arguments = map[string]interface{}{}
+	}
+	argsBytes, err := common.Marshal(arguments)
 
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("encode arguments: %w", err)
+	}
+	if common.GetJsonType(argsBytes) != "object" {
+		return nil, errors.New("Gemini functionCall arguments must be a JSON object")
+	}
+	callID := strings.TrimSpace(item.FunctionCall.ID)
+	if callID == "" {
+		for _, id := range fallbackID {
+			if strings.TrimSpace(id) != "" {
+				callID = strings.TrimSpace(id)
+				break
+			}
+		}
+		if callID == "" {
+			callID = fmt.Sprintf("call_%s", common.GetUUID())
+		}
 	}
 	return &dto.ToolCallResponse{
-		ID:   fmt.Sprintf("call_%s", common.GetUUID()),
+		ID:   callID,
 		Type: "function",
 		Function: dto.FunctionResponse{
 			Arguments: string(argsBytes),
 			Name:      item.FunctionCall.FunctionName,
 		},
+	}, nil
+}
+
+// geminiResponseHasFinishReason reports whether any candidate in the chunk
+// carries a finishReason. Gemini marks the end of a generation this way and
+// never sends OpenAI's `data: [DONE]`, so the stream scanner needs this signal
+// to classify the stream as a normal end.
+func geminiResponseHasFinishReason(resp *dto.GeminiChatResponse) bool {
+	if resp == nil {
+		return false
 	}
+	for _, candidate := range resp.Candidates {
+		if candidate.FinishReason != nil && strings.TrimSpace(*candidate.FinishReason) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func geminiFinishReasonToOpenAI(reason string) (*string, error) {
+	var mapped string
+	switch strings.TrimSpace(reason) {
+	case "STOP", "FINISH_REASON_UNSPECIFIED", "LANGUAGE":
+		// UNSPECIFIED 是文档标注的未使用默认值；LANGUAGE 只是输出语言不受支持，
+		// 内容本身完整，两者都按正常结束处理。
+		mapped = constant.FinishReasonStop
+	case "MAX_TOKENS":
+		mapped = constant.FinishReasonLength
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER", "IMAGE_SAFETY":
+		// 上游因安全/内容策略截断或改写输出，与 OpenAI 的 content_filter 同义。
+		mapped = constant.FinishReasonContentFilter
+	default:
+		// 含 MALFORMED_FUNCTION_CALL：工具调用不可用，按成功收尾会让客户端拿着
+		// 残缺的工具循环继续，属于伪成功；未知的新枚取值同理 fail-closed。
+		return nil, fmt.Errorf("Gemini finishReason %q is not supported by OpenAI Chat Completions", reason)
+	}
+	return &mapped, nil
+}
+
+func openAIFunctionArgumentsToGemini(arguments string) map[string]interface{} {
+	args := make(map[string]interface{})
+	if strings.TrimSpace(arguments) == "" {
+		return args
+	}
+	if err := common.Unmarshal([]byte(arguments), &args); err != nil {
+		// Gemini functionCall.args must be an object. Keep malformed upstream
+		// arguments inside a valid object instead of emitting invalid JSON.
+		return map[string]interface{}{"arguments": arguments}
+	}
+	if args == nil {
+		return map[string]interface{}{}
+	}
+	return args
 }
 
 func buildUsageFromGeminiMetadata(metadata dto.GeminiUsageMetadata, fallbackPromptTokens int) dto.Usage {
@@ -1028,6 +1277,8 @@ func buildUsageFromGeminiMetadata(metadata dto.GeminiUsageMetadata, fallbackProm
 	for _, detail := range metadata.PromptTokensDetails {
 		if detail.Modality == "AUDIO" {
 			usage.PromptTokensDetails.AudioTokens += detail.TokenCount
+		} else if detail.Modality == "IMAGE" || detail.Modality == "VIDEO" {
+			usage.PromptTokensDetails.ImageTokens += detail.TokenCount
 		} else if detail.Modality == "TEXT" {
 			usage.PromptTokensDetails.TextTokens += detail.TokenCount
 		}
@@ -1035,6 +1286,8 @@ func buildUsageFromGeminiMetadata(metadata dto.GeminiUsageMetadata, fallbackProm
 	for _, detail := range metadata.ToolUsePromptTokensDetails {
 		if detail.Modality == "AUDIO" {
 			usage.PromptTokensDetails.AudioTokens += detail.TokenCount
+		} else if detail.Modality == "IMAGE" || detail.Modality == "VIDEO" {
+			usage.PromptTokensDetails.ImageTokens += detail.TokenCount
 		} else if detail.Modality == "TEXT" {
 			usage.PromptTokensDetails.TextTokens += detail.TokenCount
 		}
@@ -1042,6 +1295,8 @@ func buildUsageFromGeminiMetadata(metadata dto.GeminiUsageMetadata, fallbackProm
 	for _, detail := range metadata.CandidatesTokensDetails {
 		switch detail.Modality {
 		case "IMAGE":
+			usage.CompletionTokenDetails.ImageTokens += detail.TokenCount
+		case "VIDEO":
 			usage.CompletionTokenDetails.ImageTokens += detail.TokenCount
 		case "AUDIO":
 			usage.CompletionTokenDetails.AudioTokens += detail.TokenCount
@@ -1054,7 +1309,8 @@ func buildUsageFromGeminiMetadata(metadata dto.GeminiUsageMetadata, fallbackProm
 		usage.CompletionTokens = usage.TotalTokens - usage.PromptTokens
 	}
 
-	if usage.PromptTokens > 0 && usage.PromptTokensDetails.TextTokens == 0 && usage.PromptTokensDetails.AudioTokens == 0 {
+	if usage.PromptTokens > 0 && usage.PromptTokensDetails.TextTokens == 0 &&
+		usage.PromptTokensDetails.AudioTokens == 0 && usage.PromptTokensDetails.ImageTokens == 0 {
 		usage.PromptTokensDetails.TextTokens = usage.PromptTokens
 	}
 
@@ -1062,13 +1318,20 @@ func buildUsageFromGeminiMetadata(metadata dto.GeminiUsageMetadata, fallbackProm
 }
 
 func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse) *dto.OpenAITextResponse {
+	converted, _ := responseGeminiChat2OpenAIWithError(c, response)
+	return converted
+}
+
+func responseGeminiChat2OpenAIWithError(c *gin.Context, response *dto.GeminiChatResponse) (*dto.OpenAITextResponse, error) {
+	if response == nil {
+		return nil, errors.New("Gemini response is nil")
+	}
 	fullTextResponse := dto.OpenAITextResponse{
 		Id:      helper.GetResponseID(c),
 		Object:  "chat.completion",
 		Created: common.GetTimestamp(),
 		Choices: make([]dto.OpenAITextResponseChoice, 0, len(response.Candidates)),
 	}
-	isToolCall := false
 	for _, candidate := range response.Candidates {
 		choice := dto.OpenAITextResponseChoice{
 			Index: int(candidate.Index),
@@ -1078,26 +1341,47 @@ func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse)
 			},
 			FinishReason: constant.FinishReasonStop,
 		}
+		hasToolCalls := false
 		if len(candidate.Content.Parts) > 0 {
 			var texts []string
+			var reasoningBuilder strings.Builder
+			reasoningSeen := false
 			var toolCalls []dto.ToolCallResponse
-			for _, part := range candidate.Content.Parts {
+			toolCallOrdinal := 0
+			for partIndex, part := range candidate.Content.Parts {
+				if err := validateGeminiResponsePartForOpenAI(part, candidate.Index, partIndex); err != nil {
+					return nil, err
+				}
 				if part.InlineData != nil {
-					// 媒体内容
-					if strings.HasPrefix(part.InlineData.MimeType, "image") {
+					if strings.TrimSpace(part.InlineData.MimeType) == "" || strings.TrimSpace(part.InlineData.Data) == "" {
+						return nil, fmt.Errorf("candidate[%d] inlineData requires mimeType and data", candidate.Index)
+					}
+					// OpenAI Chat Completions has no generic output media part. Images
+					// remain observable as a data URL; other modalities must fail
+					// instead of being mislabeled as plain text.
+					if strings.HasPrefix(strings.ToLower(part.InlineData.MimeType), "image/") {
 						imgText := "![image](data:" + part.InlineData.MimeType + ";base64," + part.InlineData.Data + ")"
 						texts = append(texts, imgText)
 					} else {
-						// 其他媒体类型，直接显示链接
-						texts = append(texts, fmt.Sprintf("[media](data:%s;base64,%s)", part.InlineData.MimeType, part.InlineData.Data))
+						return nil, fmt.Errorf("candidate[%d] inlineData MIME type %q cannot be represented by OpenAI Chat Completions", candidate.Index, part.InlineData.MimeType)
 					}
 				} else if part.FunctionCall != nil {
 					choice.FinishReason = constant.FinishReasonToolCalls
-					if call := getResponseToolCall(&part); call != nil {
-						toolCalls = append(toolCalls, *call)
+					fallbackID := fmt.Sprintf("call_gemini_%d_%d", candidate.Index, toolCallOrdinal)
+					toolCallOrdinal++
+					call, err := getResponseToolCallWithError(&part, fallbackID)
+					if err != nil {
+						return nil, fmt.Errorf("candidate[%d] functionCall: %w", candidate.Index, err)
 					}
+					toolCalls = append(toolCalls, *call)
 				} else if part.Thought {
-					choice.Message.ReasoningContent = &part.Text
+					reasoningSeen = true
+					if part.Text != "" {
+						if reasoningBuilder.Len() > 0 {
+							reasoningBuilder.WriteString("\n")
+						}
+						reasoningBuilder.WriteString(part.Text)
+					}
 				} else {
 					if part.ExecutableCode != nil {
 						texts = append(texts, "```"+part.ExecutableCode.Language+"\n"+part.ExecutableCode.Code+"\n```")
@@ -1113,49 +1397,84 @@ func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse)
 			}
 			if len(toolCalls) > 0 {
 				choice.Message.SetToolCalls(toolCalls)
-				isToolCall = true
+				hasToolCalls = true
+			}
+			if reasoningSeen {
+				reasoning := reasoningBuilder.String()
+				choice.Message.ReasoningContent = &reasoning
 			}
 			choice.Message.SetStringContent(strings.Join(texts, "\n"))
 
 		}
 		if candidate.FinishReason != nil {
-			switch *candidate.FinishReason {
-			case "STOP":
-				choice.FinishReason = constant.FinishReasonStop
-			case "MAX_TOKENS":
-				choice.FinishReason = constant.FinishReasonLength
-			case "SAFETY":
-				// Safety filter triggered
-				choice.FinishReason = constant.FinishReasonContentFilter
-			case "RECITATION":
-				// Recitation (citation) detected
-				choice.FinishReason = constant.FinishReasonContentFilter
-			case "BLOCKLIST":
-				// Blocklist triggered
-				choice.FinishReason = constant.FinishReasonContentFilter
-			case "PROHIBITED_CONTENT":
-				// Prohibited content detected
-				choice.FinishReason = constant.FinishReasonContentFilter
-			case "SPII":
-				// Sensitive personally identifiable information
-				choice.FinishReason = constant.FinishReasonContentFilter
-			case "OTHER":
-				// Other reasons
-				choice.FinishReason = constant.FinishReasonContentFilter
-			default:
-				choice.FinishReason = constant.FinishReasonContentFilter
+			mappedFinishReason, err := geminiFinishReasonToOpenAI(*candidate.FinishReason)
+			if err != nil {
+				return nil, fmt.Errorf("candidate[%d]: %w", candidate.Index, err)
 			}
+			choice.FinishReason = *mappedFinishReason
 		}
-		if isToolCall {
+		if hasToolCalls {
 			choice.FinishReason = constant.FinishReasonToolCalls
 		}
 
 		fullTextResponse.Choices = append(fullTextResponse.Choices, choice)
 	}
-	return &fullTextResponse
+	return &fullTextResponse, nil
 }
 
 func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*dto.ChatCompletionsStreamResponse, bool) {
+	response, isStop, _ := streamResponseGeminiChat2OpenAIWithError(geminiResponse)
+	return response, isStop
+}
+
+func validateGeminiResponsePartForOpenAI(part dto.GeminiPart, candidateIndex int64, partIndex int) error {
+	coreFields := 0
+	if part.Text != "" {
+		coreFields++
+	}
+	if part.InlineData != nil {
+		coreFields++
+	}
+	if part.FunctionCall != nil {
+		coreFields++
+	}
+	if part.FunctionResponse != nil {
+		coreFields++
+	}
+	if part.FileData != nil {
+		coreFields++
+	}
+	if part.ExecutableCode != nil {
+		coreFields++
+	}
+	if part.CodeExecutionResult != nil {
+		coreFields++
+	}
+	if coreFields > 1 {
+		return fmt.Errorf("candidate[%d] part[%d] contains multiple content fields", candidateIndex, partIndex)
+	}
+	if part.Thought && (part.InlineData != nil || part.FunctionCall != nil || part.FunctionResponse != nil || part.FileData != nil || part.ExecutableCode != nil || part.CodeExecutionResult != nil) {
+		return fmt.Errorf("candidate[%d] part[%d] thought cannot be combined with non-text content", candidateIndex, partIndex)
+	}
+	if coreFields == 0 {
+		if part.Thought {
+			return nil
+		}
+		return fmt.Errorf("candidate[%d] part[%d] has no supported content", candidateIndex, partIndex)
+	}
+	if part.FileData != nil {
+		return fmt.Errorf("candidate[%d] fileData cannot be represented by OpenAI Chat Completions", candidateIndex)
+	}
+	if part.FunctionResponse != nil {
+		return fmt.Errorf("candidate[%d] functionResponse cannot be represented by OpenAI Chat Completions", candidateIndex)
+	}
+	return nil
+}
+
+func streamResponseGeminiChat2OpenAIWithError(geminiResponse *dto.GeminiChatResponse) (*dto.ChatCompletionsStreamResponse, bool, error) {
+	if geminiResponse == nil {
+		return nil, false, errors.New("Gemini stream response is nil")
+	}
 	choices := make([]dto.ChatCompletionsStreamResponseChoice, 0, len(geminiResponse.Candidates))
 	isStop := false
 	for _, candidate := range geminiResponse.Candidates {
@@ -1170,56 +1489,58 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			},
 		}
 		var texts []string
+		var reasoningBuilder strings.Builder
 		isTools := false
-		isThought := false
+		reasoningSeen := false
+		toolCallOrdinal := 0
 		if candidate.FinishReason != nil {
-			// Map Gemini FinishReason to OpenAI finish_reason
-			switch *candidate.FinishReason {
-			case "STOP":
-				// Normal completion
-				choice.FinishReason = &constant.FinishReasonStop
-			case "MAX_TOKENS":
-				// Reached maximum token limit
-				choice.FinishReason = &constant.FinishReasonLength
-			case "SAFETY":
-				// Safety filter triggered
-				choice.FinishReason = &constant.FinishReasonContentFilter
-			case "RECITATION":
-				// Recitation (citation) detected
-				choice.FinishReason = &constant.FinishReasonContentFilter
-			case "BLOCKLIST":
-				// Blocklist triggered
-				choice.FinishReason = &constant.FinishReasonContentFilter
-			case "PROHIBITED_CONTENT":
-				// Prohibited content detected
-				choice.FinishReason = &constant.FinishReasonContentFilter
-			case "SPII":
-				// Sensitive personally identifiable information
-				choice.FinishReason = &constant.FinishReasonContentFilter
-			case "OTHER":
-				// Other reasons
-				choice.FinishReason = &constant.FinishReasonContentFilter
-			default:
-				// Unknown reason, treat as content filter
-				choice.FinishReason = &constant.FinishReasonContentFilter
+			mappedFinishReason, err := geminiFinishReasonToOpenAI(*candidate.FinishReason)
+			if err != nil {
+				return nil, false, fmt.Errorf("candidate[%d]: %w", candidate.Index, err)
 			}
+			choice.FinishReason = mappedFinishReason
 		}
-		for _, part := range candidate.Content.Parts {
+		for partIndex, part := range candidate.Content.Parts {
+			if err := validateGeminiResponsePartForOpenAI(part, candidate.Index, partIndex); err != nil {
+				return nil, false, err
+			}
 			if part.InlineData != nil {
-				if strings.HasPrefix(part.InlineData.MimeType, "image") {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(part.InlineData.MimeType)), "image/") {
 					imgText := "![image](data:" + part.InlineData.MimeType + ";base64," + part.InlineData.Data + ")"
 					texts = append(texts, imgText)
+				} else {
+					return nil, false, fmt.Errorf("candidate[%d] inlineData MIME type %q cannot be represented by OpenAI Chat Completions", candidate.Index, part.InlineData.MimeType)
 				}
 			} else if part.FunctionCall != nil {
 				isTools = true
-				if call := getResponseToolCall(&part); call != nil {
-					call.SetIndex(len(choice.Delta.ToolCalls))
-					choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
+				// 合成 ID 必须同时满足两件事：
+				//  1) 同一个 functionCall 若在多个 chunk 里重复出现，ID 要一致——下游
+				//     GeminiChatStreamHandler 按 ID 归并 tool call index，ID 变了客户端
+				//     会看到重复的调用；
+				//  2) 不同调用即使落在相同位置，ID 也必须不同——candidate.Index 通常恒为
+				//     0 且 toolCallOrdinal 每个 chunk 都从 0 开始，仅用位置会让两个不同
+				//     调用都得到 call_gemini_0_0，下游就会把第二个当成第一个的续传。
+				// 因此身份取自「内容」（函数名 + 参数），而不是位置。Gemini 的
+				// functionCall 必须带完整 JSON 对象参数（见 getResponseToolCallWithError
+				// 的校验），不会被拆到多个 chunk，所以内容相同即可视为同一次调用。
+				fallbackID := fmt.Sprintf("call_gemini_%d_%d_%s",
+					candidate.Index, toolCallOrdinal, geminiToolCallContentFingerprint(part.FunctionCall))
+				toolCallOrdinal++
+				call, err := getResponseToolCallWithError(&part, fallbackID)
+				if err != nil {
+					return nil, false, fmt.Errorf("candidate[%d] functionCall: %w", candidate.Index, err)
 				}
+				call.SetIndex(len(choice.Delta.ToolCalls))
+				choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
 
 			} else if part.Thought {
-				isThought = true
-				texts = append(texts, part.Text)
+				reasoningSeen = true
+				if part.Text != "" {
+					if reasoningBuilder.Len() > 0 {
+						reasoningBuilder.WriteString("\n")
+					}
+					reasoningBuilder.WriteString(part.Text)
+				}
 			} else {
 				if part.ExecutableCode != nil {
 					texts = append(texts, "```"+part.ExecutableCode.Language+"\n"+part.ExecutableCode.Code+"\n```\n")
@@ -1232,9 +1553,10 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 				}
 			}
 		}
-		if isThought {
-			choice.Delta.SetReasoningContent(strings.Join(texts, "\n"))
-		} else {
+		if reasoningSeen {
+			choice.Delta.SetReasoningContent(reasoningBuilder.String())
+		}
+		if len(texts) > 0 {
 			choice.Delta.SetContentString(strings.Join(texts, "\n"))
 		}
 		if isTools {
@@ -1246,7 +1568,7 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 	var response dto.ChatCompletionsStreamResponse
 	response.Object = "chat.completion.chunk"
 	response.Choices = choices
-	return &response, isStop
+	return &response, isStop, nil
 }
 
 func handleStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.ChatCompletionsStreamResponse) error {
@@ -1266,14 +1588,17 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 	if err != nil {
 		return fmt.Errorf("failed to marshal stream response: %w", err)
 	}
-	openai.HandleFinalResponse(c, info, string(streamData), resp.Id, resp.Created, resp.Model, resp.GetSystemFingerprint(), resp.Usage, false)
-	return nil
+	return openai.HandleFinalResponseWithError(c, info, string(streamData), resp.Id, resp.Created, resp.Model, resp.GetSystemFingerprint(), resp.Usage, false)
 }
 
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	captureGeminiResponseHeaders(info, resp)
+	// 首个内容分片之前只可能收到元数据/空候选；这段窗口内断流可以换渠道
+	// 重试。内容分片到达后由下方循环清掉标记。
+	common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, true)
 	var usage = &dto.Usage{}
 	var imageCount int
+	contentDelivered := false
 	responseText := strings.Builder{}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -1283,8 +1608,40 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			return
 		}
 
+		// 上游可在流中途用 {"error":{...}} 通知失败。错误帧不属于正常分片：
+		// 继续当空分片处理会让流静默截断，并丢掉上游给出的原因。
+		if geminiResponse.Error != nil {
+			message := strings.TrimSpace(geminiResponse.Error.Message)
+			if message == "" {
+				message = "upstream returned an error frame"
+			}
+			options := make([]types.NewAPIErrorOptions, 0, 1)
+			if contentDelivered {
+				// 内容已下发，换渠道重放会让客户端看到重复内容。
+				options = append(options, types.ErrOptionWithSkipRetry())
+			}
+			sr.Stop(types.NewOpenAIError(
+				fmt.Errorf("gemini stream error: %s (code=%d status=%s)",
+					message, geminiResponse.Error.Code, geminiResponse.Error.Status),
+				types.ErrorCodeBadResponseBody,
+				http.StatusBadGateway,
+				options...,
+			))
+			return
+		}
+
 		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
-			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *geminiResponse.PromptFeedback.BlockReason))
+			blockReason := *geminiResponse.PromptFeedback.BlockReason
+			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", blockReason))
+			// 内容审核拒绝是确定性结果，不是传输中断：报 PromptBlocked/400 并禁止
+			// 重试，否则会被当成 upstream_transport_interrupted 换渠道重放。
+			sr.Stop(types.NewOpenAIError(
+				fmt.Errorf("request blocked by Gemini API: %s", blockReason),
+				types.ErrorCodePromptBlocked,
+				http.StatusBadRequest,
+				types.ErrOptionWithSkipRetry(),
+			))
+			return
 		}
 
 		// 统计图片数量
@@ -1296,6 +1653,11 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 				if part.Text != "" {
 					responseText.WriteString(part.Text)
 				}
+				if part.Text != "" || part.InlineData != nil || part.FunctionCall != nil {
+					// 内容已下发，重放会重复内容，不能再重试。
+					contentDelivered = true
+					common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, false)
+				}
 			}
 		}
 
@@ -1305,10 +1667,47 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			*usage = mappedUsage
 		}
 
+		// 在回调之前判断终止信号：回调链会改写 response（例如 STOP 会被清空），
+		// 之后再看就晚了。
+		hasFinishReason := geminiResponseHasFinishReason(&geminiResponse)
 		if !callback(data, &geminiResponse) {
-			sr.Stop(fmt.Errorf("gemini callback stopped"))
+			stopErr := error(fmt.Errorf("gemini callback stopped"))
+			if specific, ok := common.GetContextKeyType[error](c, constant.ContextKeyStreamHandlerStopReason); ok && specific != nil {
+				stopErr = specific
+			}
+			sr.Stop(stopErr)
+			return
+		}
+		// Gemini 以候选分片携带 finishReason 作为生成终止信号，且从不发送
+		// OpenAI 风格的 `data: [DONE]`。这里只标记正常结束、不停扫描器：
+		// 终止分片之后仍可能跟随仅带 usageMetadata 的分片，提前停止会漏计用量。
+		if hasFinishReason {
+			sr.MarkDone()
 		}
 	})
+
+	// 上游在首个内容分片之前断流时，此前直接按成功返回空回复。与 OpenAI /
+	// Claude 侧一致：尚未提交内容就报可重试错误，让控制器换渠道。
+	if newAPIError := relaycommon.RetryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		return relaycommon.ObservedUsageOrNil(usage), newAPIError
+	}
+	// 回调里 Stop 的致命错误（例如 promptFeedback 审核拒绝）以 HandlerStop
+	// 记录在 StreamStatus 上；必须原样返回，否则会被当成成功空回复、按估算
+	// 用量计费，或者被误判成传输中断。
+	if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonHandlerStop {
+		if endErr, ok := info.StreamStatus.EndError.(*types.NewAPIError); ok && endErr != nil {
+			return relaycommon.ObservedUsageOrNil(usage), endErr
+		}
+		if info.StreamStatus.EndError != nil {
+			return relaycommon.ObservedUsageOrNil(usage), types.NewOpenAIError(info.StreamStatus.EndError, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		}
+	}
+
+	// 内容已下发后上游截断（未见 finishReason）：与自管扫描器渠道一致，
+	// 返回不可重试 502，不能按成功结算。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		return relaycommon.ObservedUsageOrNil(usage), newAPIError
+	}
 
 	if imageCount != 0 {
 		if usage.CompletionTokens == 0 {
@@ -1333,9 +1732,19 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	finishReason := constant.FinishReasonStop
 	toolCallIndexByChoice := make(map[int]map[string]int)
 	nextToolCallIndexByChoice := make(map[int]int)
+	var conversionErr error
+	// 回调停下时把真实原因交给扫描器，StreamStatus 不能只记通用文案。
+	stopWithConversionError := func(err error) bool {
+		conversionErr = err
+		common.SetContextKey(c, constant.ContextKeyStreamHandlerStopReason, err)
+		return false
+	}
 
 	usage, err := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
-		response, isStop := streamResponseGeminiChat2OpenAI(geminiResponse)
+		response, isStop, convertErr := streamResponseGeminiChat2OpenAIWithError(geminiResponse)
+		if convertErr != nil {
+			return stopWithConversionError(convertErr)
+		}
 
 		response.Id = id
 		response.Created = createAt
@@ -1388,33 +1797,44 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 				finishReason = constant.FinishReasonToolCalls
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
-					logger.LogError(c, err.Error())
+					return stopWithConversionError(err)
 				}
 
-				response.ClearToolCalls()
+				// 启动帧只带了 choice 0 的工具调用身份：其余 choice（n>1）的
+				// 身份必须保留在后续增量帧里，否则客户端收到没有 id/name 的调用。
+				response.ClearToolCallsAt(0)
 				if response.IsFinished() {
 					response.Choices[0].FinishReason = nil
 				}
 			} else {
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
-					logger.LogError(c, err.Error())
+					return stopWithConversionError(err)
 				}
 			}
 		}
 
 		err := handleStream(c, info, response)
 		if err != nil {
-			logger.LogError(c, err.Error())
+			return stopWithConversionError(err)
 		}
 		if isStop {
 			if info.RelayFormat != types.RelayFormatClaude {
-				_ = handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason))
+				if err := handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)); err != nil {
+					return stopWithConversionError(err)
+				}
 			}
 		}
 		return true
 	})
 
+	if conversionErr != nil {
+		// Keep the usage accumulated before the malformed chunk. The outer relay
+		// settles this partial usage before returning the error, so the pre-charge
+		// is not incorrectly refunded after the upstream has already consumed
+		// tokens.
+		return usage, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 	if err != nil {
 		return usage, err
 	}
@@ -1426,18 +1846,19 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	}
 	handleErr := handleFinalStream(c, info, response)
 	if handleErr != nil {
-		common.SysLog("send final response failed: " + handleErr.Error())
+		return usage, types.NewOpenAIError(handleErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
 	return usage, nil
 }
 
 func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	// 读取失败同样要关闭响应体，否则连接无法回收。
+	defer service.CloseResponseBodyGracefully(resp)
 	captureGeminiResponseHeaders(info, resp)
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := common.ReadAllWithLimit(resp.Body, common.UpstreamMediaResponseLimit)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	service.CloseResponseBodyGracefully(resp)
 	if common.DebugEnabled {
 		println(string(responseBody))
 	}
@@ -1447,8 +1868,11 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	if len(geminiResponse.Candidates) == 0 {
-		usage := buildUsageFromGeminiMetadata(geminiResponse.UsageMetadata, info.GetEstimatePromptTokens())
-
+		// Gemini 用 HTTP 200 携带 promptFeedback.blockReason 或空 candidates
+		// 表达失败。与 OpenAI 通道对"200 响应体即错误"的处理一致：返回
+		// nil usage + 错误，由上层统一写错误响应、退还预扣费并按状态码
+		// 决定重试。这里不能返回 usage：估算的 prompt token 会把一次
+		// 客户端可见的失败按成功计费，渠道失败也不会被记录。
 		var newAPIError *types.NewAPIError
 		if geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *geminiResponse.PromptFeedback.BlockReason))
@@ -1465,23 +1889,12 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 				http.StatusInternalServerError,
 			)
 		}
-
-		service.ResetStatusCode(newAPIError, c.GetString("status_code_mapping"))
-
-		switch info.RelayFormat {
-		case types.RelayFormatClaude:
-			c.JSON(newAPIError.StatusCode, gin.H{
-				"type":  "error",
-				"error": newAPIError.ToClaudeError(),
-			})
-		default:
-			c.JSON(newAPIError.StatusCode, gin.H{
-				"error": newAPIError.ToOpenAIError(),
-			})
-		}
-		return &usage, nil
+		return nil, newAPIError
 	}
-	fullTextResponse := responseGeminiChat2OpenAI(c, &geminiResponse)
+	fullTextResponse, conversionErr := responseGeminiChat2OpenAIWithError(c, &geminiResponse)
+	if conversionErr != nil {
+		return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 	fullTextResponse.Model = info.UpstreamModelName
 	usage := buildUsageFromGeminiMetadata(geminiResponse.UsageMetadata, info.GetEstimatePromptTokens())
 
@@ -1494,7 +1907,10 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 	case types.RelayFormatClaude:
-		claudeResp := service.ResponseOpenAI2Claude(fullTextResponse, info)
+		claudeResp, conversionErr := service.ResponseOpenAI2ClaudeWithError(fullTextResponse, info)
+		if conversionErr != nil {
+			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
 		claudeRespStr, err := common.Marshal(claudeResp)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
@@ -1513,7 +1929,7 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	captureGeminiResponseHeaders(info, resp)
 	defer service.CloseResponseBodyGracefully(resp)
 
-	responseBody, readErr := io.ReadAll(resp.Body)
+	responseBody, readErr := common.ReadAllWithLimit(resp.Body, common.UpstreamJSONResponseLimit)
 	if readErr != nil {
 		return nil, types.NewOpenAIError(readErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -1556,12 +1972,13 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 }
 
 func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	// 读取失败同样要关闭响应体，否则连接无法回收。
+	defer service.CloseResponseBodyGracefully(resp)
 	captureGeminiResponseHeaders(info, resp)
-	responseBody, readErr := io.ReadAll(resp.Body)
+	responseBody, readErr := common.ReadAllWithLimit(resp.Body, common.UpstreamMediaResponseLimit)
 	if readErr != nil {
 		return nil, types.NewOpenAIError(readErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	_ = resp.Body.Close()
 
 	var geminiResponse dto.GeminiImageResponse
 	if jsonErr := common.Unmarshal(responseBody, &geminiResponse); jsonErr != nil {
@@ -1587,7 +2004,7 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		})
 	}
 
-	jsonResponse, jsonErr := json.Marshal(openAIResponse)
+	jsonResponse, jsonErr := common.Marshal(openAIResponse)
 	if jsonErr != nil {
 		return nil, types.NewError(jsonErr, types.ErrorCodeBadResponseBody)
 	}
@@ -1615,7 +2032,13 @@ type GeminiModelsResponse struct {
 	NextPageToken string            `json:"nextPageToken"`
 }
 
-func FetchGeminiModels(baseURL, apiKey, proxyURL string, extraHeaders ...http.Header) ([]string, error) {
+// FetchGeminiModels 由调用方提供 context：fetch_models 处理器用
+// common.WithSSRFValidation 标记该请求进入用户可控抓取边界，后台模型同步
+// 用普通 context（渠道 base_url 属管理员配置，不套用抓取边界）。
+func FetchGeminiModels(ctx context.Context, baseURL, apiKey, proxyURL string, extraHeaders ...http.Header) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	client, err := service.GetHttpClientWithProxy(proxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("创建HTTP客户端失败: %v", err)
@@ -1631,8 +2054,8 @@ func FetchGeminiModels(baseURL, apiKey, proxyURL string, extraHeaders ...http.He
 			url = fmt.Sprintf("%s?pageToken=%s", url, nextPageToken)
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		request, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		pageCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		request, err := http.NewRequestWithContext(pageCtx, "GET", url, nil)
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("创建请求失败: %v", err)
@@ -1648,13 +2071,13 @@ func FetchGeminiModels(baseURL, apiKey, proxyURL string, extraHeaders ...http.He
 		}
 
 		if response.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(response.Body)
+			body, _ := common.ReadAllWithLimit(response.Body, common.UpstreamSmallResponseLimit)
 			response.Body.Close()
 			cancel()
-			return nil, fmt.Errorf("服务器返回错误 %d: %s", response.StatusCode, string(body))
+			return nil, fmt.Errorf("服务器返回错误 %d: %s", response.StatusCode, common.LocalUpstreamErrorPreview(string(body)))
 		}
 
-		body, err := io.ReadAll(response.Body)
+		body, err := common.ReadAllWithLimit(response.Body, common.UpstreamSmallResponseLimit)
 		response.Body.Close()
 		cancel()
 		if err != nil {
@@ -1701,9 +2124,9 @@ func applyFetchGeminiExtraHeaders(request *http.Request, extraHeaders ...http.He
 //   - "AUTO": Model decides whether to call functions
 //   - "NONE": Model won't call functions
 //   - "ANY": Model must call at least one function
-func convertToolChoiceToGeminiConfig(toolChoice any) *dto.ToolConfig {
+func convertToolChoiceToGeminiConfig(toolChoice any) (*dto.ToolConfig, error) {
 	if toolChoice == nil {
-		return nil
+		return nil, nil
 	}
 
 	// Handle string values: "auto", "none", "required"
@@ -1711,7 +2134,7 @@ func convertToolChoiceToGeminiConfig(toolChoice any) *dto.ToolConfig {
 		config := &dto.ToolConfig{
 			FunctionCallingConfig: &dto.FunctionCallingConfig{},
 		}
-		switch toolChoiceStr {
+		switch strings.ToLower(strings.TrimSpace(toolChoiceStr)) {
 		case "auto":
 			config.FunctionCallingConfig.Mode = "AUTO"
 		case "none":
@@ -1719,34 +2142,35 @@ func convertToolChoiceToGeminiConfig(toolChoice any) *dto.ToolConfig {
 		case "required":
 			config.FunctionCallingConfig.Mode = "ANY"
 		default:
-			// Unknown string value, default to AUTO
-			config.FunctionCallingConfig.Mode = "AUTO"
+			return nil, fmt.Errorf("unsupported OpenAI tool_choice %q for Gemini", toolChoiceStr)
 		}
-		return config
+		return config, nil
 	}
 
 	// Handle object value: {"type": "function", "function": {"name": "xxx"}}
 	if toolChoiceMap, ok := toolChoice.(map[string]interface{}); ok {
-		if toolChoiceMap["type"] == "function" {
+		if strings.TrimSpace(common.Interface2String(toolChoiceMap["type"])) == "function" {
 			config := &dto.ToolConfig{
 				FunctionCallingConfig: &dto.FunctionCallingConfig{
 					Mode: "ANY",
 				},
 			}
 			// Extract function name if specified
-			if function, ok := toolChoiceMap["function"].(map[string]interface{}); ok {
-				if name, ok := function["name"].(string); ok && name != "" {
-					config.FunctionCallingConfig.AllowedFunctionNames = []string{name}
-				}
+			function, ok := toolChoiceMap["function"].(map[string]interface{})
+			if !ok {
+				return nil, fmt.Errorf("OpenAI tool_choice function object is required for Gemini")
 			}
-			return config
+			name := strings.TrimSpace(common.Interface2String(function["name"]))
+			if name == "" {
+				return nil, fmt.Errorf("OpenAI tool_choice function name is required for Gemini")
+			}
+			config.FunctionCallingConfig.AllowedFunctionNames = []string{name}
+			return config, nil
 		}
-		// Unsupported map structure (type is not "function"), return nil
-		return nil
+		return nil, fmt.Errorf("OpenAI tool_choice type %q is not supported by Gemini", toolChoiceMap["type"])
 	}
 
-	// Unsupported type, return nil
-	return nil
+	return nil, fmt.Errorf("OpenAI tool_choice type %T is not supported by Gemini", toolChoice)
 }
 
 func captureGeminiResponseHeaders(info *relaycommon.RelayInfo, resp *http.Response) {

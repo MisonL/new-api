@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // ThinkingContentInfo tracks streaming state for reasoning/thinking content emission.
@@ -26,6 +28,47 @@ type ThinkingContentInfo struct {
 	IsFirstThinkingContent  bool
 	SendLastThinkingContent bool
 	HasSentThinkingContent  bool
+	// OpenedChoices / ClosedChoices 记录哪些 choice 已经开过 / 闭合过 think 块。
+	// 一帧可以携带多个 choice（n > 1），think 块必须按 choice 分别开闭：只按
+	// 全局标志处理时，一个 choice 的推理会被写进所有 choice，或者给从未出现
+	// 推理的 choice 补一个没有 <think> 的 </think>。
+	OpenedChoices map[int]struct{}
+	ClosedChoices map[int]struct{}
+}
+
+// MarkOpened 记录某个 choice 已开出 think 块，返回这次是否为该 choice 的首次开启。
+func (t *ThinkingContentInfo) MarkOpened(index int) bool {
+	if t.OpenedChoices == nil {
+		t.OpenedChoices = make(map[int]struct{}, 1)
+	}
+	if _, ok := t.OpenedChoices[index]; ok {
+		return false
+	}
+	t.OpenedChoices[index] = struct{}{}
+	return true
+}
+
+// OpenedAndNotClosed 报告该 choice 的 think 块是否还需要闭合。
+func (t *ThinkingContentInfo) OpenedAndNotClosed(index int) bool {
+	if t.OpenedChoices == nil {
+		return false
+	}
+	if _, ok := t.OpenedChoices[index]; !ok {
+		return false
+	}
+	if t.ClosedChoices == nil {
+		return true
+	}
+	_, closed := t.ClosedChoices[index]
+	return !closed
+}
+
+// MarkClosed 记录某个 choice 的 think 块已闭合。
+func (t *ThinkingContentInfo) MarkClosed(index int) {
+	if t.ClosedChoices == nil {
+		t.ClosedChoices = make(map[int]struct{}, 1)
+	}
+	t.ClosedChoices[index] = struct{}{}
 }
 
 const (
@@ -49,6 +92,25 @@ type ClaudeConvertInfo struct {
 	ToolCallIDs            map[int]string
 	ToolCallNames          map[int]string
 	ToolCallPendingArgs    map[int]string
+}
+
+// GeminiConvertInfo stores incremental state while an OpenAI-compatible
+// upstream stream is converted to the Gemini GenerateContent stream format.
+// OpenAI tool-call arguments are commonly split across several chunks and the
+// Gemini functionCall.args field must be a complete JSON object, so conversion
+// needs request-scoped buffering rather than validating each chunk in isolation.
+type GeminiConvertInfo struct {
+	ToolCalls map[int]map[int]*GeminiToolCallState
+}
+
+// GeminiToolCallState is the accumulated identity and argument payload for one
+// streamed OpenAI tool call. The maps are keyed first by choice index and then
+// by the OpenAI tool-call index.
+type GeminiToolCallState struct {
+	ID          string
+	Name        string
+	PendingArgs string
+	Emitted     bool
 }
 
 // RerankerInfo stores rerank request details needed during downstream processing.
@@ -101,6 +163,11 @@ type ChannelMeta struct {
 	HeadersOverride      map[string]interface{}
 	ChannelSetting       dto.ChannelSettings
 	ChannelOtherSettings dto.ChannelOtherSettings
+	// ChannelOther and StatusCodeMapping are captured separately from the typed
+	// settings because provider adaptors use them as raw runtime parameters.
+	// They are frozen into asynchronous task route snapshots as well.
+	ChannelOther         string
+	StatusCodeMapping    string
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
@@ -108,8 +175,9 @@ type ChannelMeta struct {
 
 // TokenCountMeta stores token counting metadata derived during relay setup.
 type TokenCountMeta struct {
-	//promptTokens int
-	estimatePromptTokens int
+	estimatePromptTokens         int
+	baselineEstimatePromptTokens int
+	repairEstimateOverridden     bool
 }
 
 // RelayInfo carries request-scoped relay metadata, billing state, and conversion context.
@@ -173,6 +241,11 @@ type RelayInfo struct {
 	SubscriptionPlanTitle string
 	// RequestId is used for idempotent pre-consume/refund
 	RequestId string
+	// BillingAttemptKey is the idempotency key of the current billing session.
+	// It normally equals RequestId. Bootstrap recovery refunds the previous
+	// pre-consume and rebuilds the session for the same RelayInfo; a refunded
+	// key can never be pre-consumed again, so the retry must use a new key.
+	BillingAttemptKey string
 	// UpstreamRequestId is the request ID returned by the upstream provider.
 	UpstreamRequestId     string
 	UpstreamRequestPath   string
@@ -189,8 +262,42 @@ type RelayInfo struct {
 	RetryIndex                            int
 	LastError                             *types.NewAPIError
 	RuntimeHeadersOverride                map[string]interface{}
-	UseRuntimeHeadersOverride             bool
-	ParamOverrideAudit                    []string
+	RuntimePassedRequestHeaders           map[string]string
+	// ChannelHealthRoute is immutable for one channel attempt. It is populated
+	// before dispatch and reused when recording a later upstream failure.
+	ChannelHealthRoute        *ChannelRouteIdentity
+	UseRuntimeHeadersOverride bool
+	ParamOverrideAudit        []string
+	// ToolHistoryRepair is the audit of the tool-history repair for the current
+	// channel attempt. Reset on every attempt (InitChannelMeta), so success and
+	// failure rows attribute only what this attempt actually sent.
+	ToolHistoryRepair *ToolHistoryRepairStats
+	// OutboundRequestBodyForAudit holds the final outbound body of the current
+	// attempt so the error-log path can run the read-only tool-history audit.
+	// Mounted only when the repair switch is on or the body carries tool
+	// markers; reset every attempt like ToolHistoryRepair, and never forwarded.
+	OutboundRequestBodyForAudit []byte
+	// UpstreamRequestBodySize retains the marshaled upstream body size when a
+	// type-erased BodyStorage reader is used, so HTTP requests keep an explicit
+	// Content-Length instead of silently falling back to chunked transfer.
+	UpstreamRequestBodySize int64
+	// UpstreamRequestGetBody returns a fresh reader for transport-level replay
+	// when the current request body is backed by BodyStorage.
+	UpstreamRequestGetBody func() (io.ReadCloser, error)
+	// CodexFoldedBaseRequestBody is the exact JSON body sent by the first
+	// Codex Responses round when folded SSE is enabled. It is request-scoped
+	// and is used only to build continuation rounds without losing opaque fields.
+	CodexFoldedBaseRequestBody []byte
+
+	// ThinkTagSplitter holds per-request streaming state for think-tag
+	// extraction. It is allocated lazily by the extraction helpers in
+	// think_tag.go only when a frame may carry a tag, so untagged traffic
+	// never pays for the state.
+	ThinkTagSplitter *ThinkTagStreamSplitter
+	// ResponsesToolNameRestorer maps relay-normalized tool names back to the
+	// client's original names for the current /v1/responses request. It is
+	// produced by NormalizeResponsesToolNamesWithRestorer at request entry.
+	ResponsesToolNameRestorer *ResponsesToolNameRestorer
 
 	PriceData types.PriceData
 
@@ -208,11 +315,19 @@ type RelayInfo struct {
 	// 若为空，调用 GetFinalRequestRelayFormat 会回退到 RequestConversionChain 的最后一项或 RelayFormat。
 	FinalRequestRelayFormat types.RelayFormat
 
-	StreamStatus *StreamStatus
+	StreamStatus               *StreamStatus
+	ResponsesStreamObservation *ResponsesStreamObservation
+
+	// ResponsesStreamAttemptStarted tracks whether an upstream Responses relay
+	// has already been started for this request. It is independent of
+	// RetryIndex because auto-group selection and compact fallbacks may reset
+	// the retry counter while still issuing another upstream request.
+	ResponsesStreamAttemptStarted bool
 
 	ThinkingContentInfo
 	TokenCountMeta
 	*ClaudeConvertInfo
+	*GeminiConvertInfo
 	*RerankerInfo
 	*ResponsesUsageInfo
 	*ChannelMeta
@@ -311,9 +426,36 @@ func (info *RelayInfo) ResetBillingMetadata(c *gin.Context) {
 	info.SubscriptionPlanTitle = ""
 	info.SubscriptionAmountTotal = 0
 	info.SubscriptionAmountUsedAfterPreConsume = 0
+	// 上一轮的订阅预扣已被退款并标记为 refunded，同一幂等键不能再预扣。
+	// 重建计费会话前换用新键；RequestId 本身保持原值供日志与审计关联。
+	info.BillingAttemptKey = info.RequestId + "-" + common.GetRandomString(8)
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
+	// RelayInfo is reused across channel attempts. Body metadata belongs to the
+	// current attempt and must not retain a closed reader or runtime override
+	// state from the prior channel.
+	info.RuntimeHeadersOverride = nil
+	info.RuntimePassedRequestHeaders = nil
+	info.ChannelHealthRoute = nil
+	info.UseRuntimeHeadersOverride = false
+	info.ParamOverrideAudit = nil
+	info.ToolHistoryRepair = nil
+	info.OutboundRequestBodyForAudit = nil
+	// A prior attempt may have replaced the working estimate with the count of
+	// its repaired body. Restore the inbound baseline before this attempt runs:
+	// otherwise a channel that does not repair inherits the shrunk number and
+	// settles low when the upstream omits usage.
+	if info.repairEstimateOverridden {
+		if info.baselineEstimatePromptTokens > 0 {
+			info.estimatePromptTokens = info.baselineEstimatePromptTokens
+		}
+		info.repairEstimateOverridden = false
+	}
+	info.UpstreamRequestBodySize = 0
+	info.UpstreamRequestGetBody = nil
+	info.CodexFoldedBaseRequestBody = nil
+	info.ResponsesStreamObservation = NewResponsesStreamObservation()
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 	paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 	headerOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelHeaderOverride)
@@ -331,6 +473,8 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		ChannelCreateTime:    c.GetInt64("channel_create_time"),
 		ParamOverride:        paramOverride,
 		HeadersOverride:      headerOverride,
+		ChannelOther:         c.GetString("channel_other"),
+		StatusCodeMapping:    common.GetContextKeyString(c, constant.ContextKeyChannelStatusCodeMapping),
 		UpstreamModelName:    common.GetContextKeyString(c, constant.ContextKeyOriginalModel),
 		IsModelMapped:        false,
 		SupportStreamOptions: false,
@@ -452,7 +596,6 @@ var streamSupportedChannels = map[int]bool{
 	constant.ChannelCloudflare:      true,
 	constant.ChannelTypeAzure:       true,
 	constant.ChannelTypeVolcEngine:  true,
-	constant.ChannelTypeOllama:      true,
 	constant.ChannelTypeXai:         true,
 	constant.ChannelTypeDeepSeek:    true,
 	constant.ChannelTypeBaiduV2:     true,
@@ -520,7 +663,12 @@ func GenRelayInfoEmbedding(c *gin.Context, request dto.Request) *RelayInfo {
 }
 
 // GenRelayInfoResponses builds RelayInfo for OpenAI Responses API requests.
-func GenRelayInfoResponses(c *gin.Context, request dto.Request) (*RelayInfo, error) {
+func GenRelayInfoResponses(c *gin.Context, request *dto.OpenAIResponsesRequest) *RelayInfo {
+	info, _ := genRelayInfoResponses(c, request)
+	return info
+}
+
+func genRelayInfoResponses(c *gin.Context, request dto.Request) (*RelayInfo, error) {
 	info := genBaseRelayInfo(c, request)
 	info.RelayMode = relayconstant.RelayModeResponses
 	info.RelayFormat = types.RelayFormatOpenAIResponses
@@ -528,38 +676,43 @@ func GenRelayInfoResponses(c *gin.Context, request dto.Request) (*RelayInfo, err
 	info.ResponsesUsageInfo = &ResponsesUsageInfo{
 		BuiltInTools: make(map[string]*BuildInToolInfo),
 	}
-	if responsesRequest, ok := request.(*dto.OpenAIResponsesRequest); ok && responsesRequest != nil {
-		effectiveTools, err := responsesRequest.EffectiveTools()
-		if err != nil {
-			return nil, fmt.Errorf("resolve effective Responses tools: %w", err)
+	responsesRequest, ok := request.(*dto.OpenAIResponsesRequest)
+	if !ok || responsesRequest == nil {
+		if _, opaque := request.(*dto.OpaqueOpenAIResponsesRequest); opaque {
+			return info, nil
 		}
-		for _, rawTool := range effectiveTools {
-			var tool map[string]any
-			if err := common.Unmarshal(rawTool, &tool); err != nil {
-				return nil, fmt.Errorf("parse effective Responses tool: %w", err)
+		return info, errors.New("request is not a OpenAIResponsesRequest")
+	}
+	effectiveTools, err := responsesRequest.EffectiveTools()
+	if err != nil {
+		return info, fmt.Errorf("resolve effective Responses tools: %w", err)
+	}
+	for _, rawTool := range effectiveTools {
+		var tool map[string]any
+		if err := common.Unmarshal(rawTool, &tool); err != nil {
+			return info, fmt.Errorf("parse effective Responses tool: %w", err)
+		}
+		toolType := common.Interface2String(tool["type"])
+		canonicalToolType, ok := CanonicalResponsesBuiltInToolType(toolType)
+		if !ok {
+			continue
+		}
+		toolInfo := &BuildInToolInfo{
+			ToolName:  canonicalToolType,
+			CallCount: 0,
+		}
+		info.ResponsesUsageInfo.BuiltInTools[canonicalToolType] = toolInfo
+		switch canonicalToolType {
+		case dto.BuildInToolWebSearchPreview:
+			searchContextSize := common.Interface2String(tool["search_context_size"])
+			if searchContextSize == "" {
+				searchContextSize = "medium"
+				toolInfo.DefaultSearchSize = true
 			}
-			toolType := common.Interface2String(tool["type"])
-			canonicalToolType, ok := CanonicalResponsesBuiltInToolType(toolType)
-			if !ok {
-				continue
-			}
-			toolInfo := &BuildInToolInfo{
-				ToolName:  canonicalToolType,
-				CallCount: 0,
-			}
-			info.ResponsesUsageInfo.BuiltInTools[canonicalToolType] = toolInfo
-			switch canonicalToolType {
-			case dto.BuildInToolWebSearchPreview:
-				searchContextSize := common.Interface2String(tool["search_context_size"])
-				if searchContextSize == "" {
-					searchContextSize = "medium"
-					toolInfo.DefaultSearchSize = true
-				}
-				toolInfo.SearchContextSize = searchContextSize
-			case dto.BuildInToolImageGeneration:
-				toolInfo.Quality = common.Interface2String(tool["quality"])
-				toolInfo.Size = common.Interface2String(tool["size"])
-			}
+			toolInfo.SearchContextSize = searchContextSize
+		case dto.BuildInToolImageGeneration:
+			toolInfo.Quality = common.Interface2String(tool["quality"])
+			toolInfo.Size = common.Interface2String(tool["size"])
 		}
 	}
 	return info, nil
@@ -583,6 +736,7 @@ func GenRelayInfoGemini(c *gin.Context, request dto.Request) *RelayInfo {
 	info := genBaseRelayInfo(c, request)
 	info.RelayFormat = types.RelayFormatGemini
 	info.ShouldIncludeUsage = false
+	info.GeminiConvertInfo = &GeminiConvertInfo{}
 
 	return info
 }
@@ -634,12 +788,13 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 	info := &RelayInfo{
 		Request: request,
 
-		RequestId:  reqId,
-		UserId:     common.GetContextKeyInt(c, constant.ContextKeyUserId),
-		UsingGroup: common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
-		UserGroup:  common.GetContextKeyString(c, constant.ContextKeyUserGroup),
-		UserQuota:  common.GetContextKeyInt(c, constant.ContextKeyUserQuota),
-		UserEmail:  common.GetContextKeyString(c, constant.ContextKeyUserEmail),
+		RequestId:         reqId,
+		BillingAttemptKey: reqId,
+		UserId:            common.GetContextKeyInt(c, constant.ContextKeyUserId),
+		UsingGroup:        common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
+		UserGroup:         common.GetContextKeyString(c, constant.ContextKeyUserGroup),
+		UserQuota:         common.GetContextKeyInt(c, constant.ContextKeyUserQuota),
+		UserEmail:         common.GetContextKeyString(c, constant.ContextKeyUserEmail),
 
 		OriginModelName: common.GetContextKeyString(c, constant.ContextKeyOriginalModel),
 
@@ -731,25 +886,16 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 	case types.RelayFormatEmbedding:
 		info = GenRelayInfoEmbedding(c, request)
 	case types.RelayFormatOpenAIResponses:
-		if _, ok := request.(*dto.OpenAIResponsesRequest); ok {
-			info, err = GenRelayInfoResponses(c, request)
-			break
-		}
-		if _, ok := request.(*dto.OpaqueOpenAIResponsesRequest); ok {
-			info, err = GenRelayInfoResponses(c, request)
-			break
-		}
-		err = errors.New("request is not a OpenAIResponsesRequest")
+		info, err = genRelayInfoResponses(c, request)
 	case types.RelayFormatOpenAIResponsesCompaction:
-		if _, ok := request.(*dto.OpenAIResponsesCompactionRequest); ok {
+		switch request := request.(type) {
+		case *dto.OpenAIResponsesCompactionRequest:
 			info = GenRelayInfoResponsesCompaction(c, request)
-			break
+		case *dto.OpaqueOpenAIResponsesRequest:
+			info = genRelayInfoResponsesCompaction(c, request)
+		default:
+			err = errors.New("request is not a OpenAIResponsesCompactionRequest")
 		}
-		if _, ok := request.(*dto.OpaqueOpenAIResponsesRequest); ok {
-			info = GenRelayInfoResponsesCompaction(c, request)
-			break
-		}
-		return nil, errors.New("request is not a OpenAIResponsesCompactionRequest")
 	case types.RelayFormatTask:
 		info = genBaseRelayInfo(c, nil)
 		info.TaskRelayInfo = &TaskRelayInfo{}
@@ -816,7 +962,11 @@ func (info *RelayInfo) GetFinalRequestRelayFormat() types.RelayFormat {
 }
 
 // GenRelayInfoResponsesCompaction builds RelayInfo for responses compaction requests.
-func GenRelayInfoResponsesCompaction(c *gin.Context, request dto.Request) *RelayInfo {
+func GenRelayInfoResponsesCompaction(c *gin.Context, request *dto.OpenAIResponsesCompactionRequest) *RelayInfo {
+	return genRelayInfoResponsesCompaction(c, request)
+}
+
+func genRelayInfoResponsesCompaction(c *gin.Context, request dto.Request) *RelayInfo {
 	info := genBaseRelayInfo(c, request)
 	if info.RelayMode == relayconstant.RelayModeUnknown {
 		info.RelayMode = relayconstant.RelayModeResponsesCompact
@@ -835,6 +985,33 @@ func (info *RelayInfo) SetEstimatePromptTokens(promptTokens int) {
 
 func (info *RelayInfo) GetEstimatePromptTokens() int {
 	return info.estimatePromptTokens
+}
+
+// SetBaselineEstimatePromptTokens records the estimate derived from the inbound
+// request. A per-attempt repair that shrinks the outbound history replaces the
+// working estimate; attempts that do not repair restore this baseline instead of
+// inheriting a previous attempt's number.
+func (info *RelayInfo) SetBaselineEstimatePromptTokens(promptTokens int) {
+	info.baselineEstimatePromptTokens = promptTokens
+}
+
+func (info *RelayInfo) GetBaselineEstimatePromptTokens() int {
+	return info.baselineEstimatePromptTokens
+}
+
+// MarkRepairEstimateOverride / ClearRepairEstimateOverride / RepairEstimate-
+// Overridden let the relay layer tell whether an earlier attempt already
+// replaced the working estimate.
+func (info *RelayInfo) MarkRepairEstimateOverride() {
+	info.repairEstimateOverridden = true
+}
+
+func (info *RelayInfo) ClearRepairEstimateOverride() {
+	info.repairEstimateOverridden = false
+}
+
+func (info *RelayInfo) RepairEstimateOverridden() bool {
+	return info.repairEstimateOverridden
 }
 
 func (info *RelayInfo) SetFirstResponseTime() {
@@ -985,6 +1162,30 @@ type TaskRelayInfo struct {
 	// a specific channel (e.g., remix on origin task's channel). Stored as any
 	// to avoid an import cycle with model; callers type-assert to *model.Channel.
 	LockedChannel any
+	// OriginRouteSnapshot holds the complete route snapshot of the origin task
+	// for remix/continuation submits. Stored as any to avoid an import cycle with
+	// model; the relay package validates the concrete *model.TaskRouteSnapshot
+	// before the controller installs channel context.
+	OriginRouteSnapshot any
+	// OriginRouteRequestedModel and OriginRouteEffectiveModel preserve the
+	// immutable model identity of an origin task for remix/continuation submits.
+	// They are request-local only and never serialized to task rows.
+	OriginRouteRequestedModel string `json:"-"`
+	OriginRouteEffectiveModel string `json:"-"`
+	OriginRouteGroup          string `json:"-"`
+	OriginRouteChannelID      int    `json:"-"`
+	// OriginRouteMappingMissing marks a legacy origin row that never persisted
+	// its effective provider model. Such a continuation must fail closed rather
+	// than re-reading the mutable channel model_mapping and silently drifting.
+	OriginRouteMappingMissing bool `json:"-"`
+	// OriginRouteCredential is the concrete credential persisted with the
+	// origin task. It is request-local only and is never serialized; locked
+	// continuation setup must use it instead of selecting a live channel key.
+	OriginRouteCredential string `json:"-"`
+	// SubmitRequestURL is the request-scoped URL plan built immediately before
+	// an asynchronous task is submitted. It is never persisted; the route
+	// snapshot stores only its sanitized operation path.
+	SubmitRequestURL string `json:"-"`
 }
 
 // TaskSubmitReq describes the normalized task submission payload.
@@ -1013,6 +1214,7 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 	type Alias TaskSubmitReq
 	aux := &struct {
 		Metadata json.RawMessage `json:"metadata,omitempty"`
+		Action   json.RawMessage `json:"action,omitempty"`
 		Duration json.RawMessage `json:"duration,omitempty"`
 		*Alias
 	}{
@@ -1043,13 +1245,29 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 			var metadataObj map[string]interface{}
 			if err := common.Unmarshal([]byte(metadataStr), &metadataObj); err == nil {
 				t.Metadata = metadataObj
-				return nil
+				// Continue so a top-level action can be normalized when metadata
+				// was supplied as a JSON string.
 			}
 		}
 
 		var metadataObj map[string]interface{}
 		if err := common.Unmarshal(aux.Metadata, &metadataObj); err == nil {
 			t.Metadata = metadataObj
+		}
+	}
+	if len(aux.Action) > 0 {
+		var action string
+		if err := common.Unmarshal(aux.Action, &action); err == nil {
+			action = strings.TrimSpace(action)
+			if action != "" {
+				if t.Metadata == nil {
+					t.Metadata = make(map[string]interface{})
+				}
+				existing, exists := t.Metadata["action"]
+				if _, valid := taskRouteActionValue(existing); !exists || !valid {
+					t.Metadata["action"] = action
+				}
+			}
 		}
 	}
 
@@ -1083,6 +1301,19 @@ type TaskInfo struct {
 	TotalTokens      int    `json:"total_tokens,omitempty"`      // 用于按倍率计费
 }
 
+// ResolvedURL returns the normalized result location emitted by an adaptor.
+// Gemini historically used RemoteUrl while most adaptors used Url; callers
+// must treat both fields identically to avoid losing completed video results.
+func (t *TaskInfo) ResolvedURL() string {
+	if t == nil {
+		return ""
+	}
+	if url := strings.TrimSpace(t.Url); url != "" {
+		return url
+	}
+	return strings.TrimSpace(t.RemoteUrl)
+}
+
 // FailTaskInfo builds a failed TaskInfo with the provided reason.
 func FailTaskInfo(reason string) *TaskInfo {
 	return &TaskInfo{
@@ -1098,102 +1329,117 @@ func FailTaskInfo(reason string) *TaskInfo {
 // store: 数据存储授权字段，涉及用户隐私（仅 OpenAI、Responses API 支持，默认允许透传，禁用后可能导致 Codex 无法使用）
 // safety_identifier: 安全标识符，用于向 OpenAI 报告违规用户（仅 OpenAI 支持，涉及用户隐私）
 // stream_options.include_obfuscation: 响应流混淆控制字段（仅 OpenAI Responses API 支持）
+type disabledFieldPresence struct {
+	serviceTier        bool
+	inferenceGeo       bool
+	speed              bool
+	store              bool
+	safetyIdentifier   bool
+	includeObfuscation bool
+}
+
 func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, actualPassThroughBody bool) ([]byte, error) {
 	if actualPassThroughBody {
 		return jsonData, nil
 	}
-	if !hasRemovableDisabledField(jsonData, channelOtherSettings) {
-		return jsonData, nil
+	serviceTier, inferenceGeo, speed, store, safetyIdentifier, includeObfuscation := scanDisabledFieldPresence(jsonData)
+	presence := disabledFieldPresence{
+		serviceTier:        serviceTier,
+		inferenceGeo:       inferenceGeo,
+		speed:              speed,
+		store:              store,
+		safetyIdentifier:   safetyIdentifier,
+		includeObfuscation: includeObfuscation,
+	}
+	failed := false
+	removePath := func(out []byte, path string) []byte {
+		edited, err := sjson.DeleteBytes(out, path)
+		if err != nil {
+			common.SysLog("RemoveDisabledFields delete " + path + " error :" + err.Error())
+			failed = true
+			return out
+		}
+		return edited
 	}
 
-	var data map[string]interface{}
-	if err := common.Unmarshal(jsonData, &data); err != nil {
-		common.SysError("RemoveDisabledFields Unmarshal error :" + err.Error())
-		return jsonData, nil
-	}
-
+	// 原地删除（sjson）而不是整包 Unmarshal→Marshal：未被删除的字段按原始
+	// 字节保留（键序、大整数、转义不变），省掉整包重编码。
+	// 已知边界：顶层重复键时旧实现经 map 去重后只留一个，这里只删除首个
+	// 命中，其余重复键原样保留——重复键本身已属病态输入，上游解析结果
+	// （last-wins 或首现）都仍是去掉受限字段前的语义。
+	out := jsonData
+	changed := false
 	// 默认移除 service_tier，除非明确允许（避免额外计费风险）
-	if !channelOtherSettings.AllowServiceTier {
-		if _, exists := data["service_tier"]; exists {
-			delete(data, "service_tier")
-		}
+	if !channelOtherSettings.AllowServiceTier && presence.serviceTier {
+		out = removePath(out, "service_tier")
+		changed = true
 	}
-
 	// 默认移除 inference_geo，除非明确允许（避免在未授权情况下透传数据驻留区域）
-	if !channelOtherSettings.AllowInferenceGeo {
-		if _, exists := data["inference_geo"]; exists {
-			delete(data, "inference_geo")
-		}
+	if !channelOtherSettings.AllowInferenceGeo && presence.inferenceGeo {
+		out = removePath(out, "inference_geo")
+		changed = true
 	}
-
 	// 默认移除 speed，除非明确允许（避免意外切换 Claude 推理速度模式）
-	if !channelOtherSettings.AllowSpeed {
-		if _, exists := data["speed"]; exists {
-			delete(data, "speed")
-		}
+	if !channelOtherSettings.AllowSpeed && presence.speed {
+		out = removePath(out, "speed")
+		changed = true
 	}
-
 	// 默认允许 store 透传，除非明确禁用（禁用可能影响 Codex 使用）
-	if channelOtherSettings.DisableStore {
-		if _, exists := data["store"]; exists {
-			delete(data, "store")
-		}
+	if channelOtherSettings.DisableStore && presence.store {
+		out = removePath(out, "store")
+		changed = true
 	}
-
 	// 默认移除 safety_identifier，除非明确允许（保护用户隐私，避免向 OpenAI 报告用户信息）
-	if !channelOtherSettings.AllowSafetyIdentifier {
-		if _, exists := data["safety_identifier"]; exists {
-			delete(data, "safety_identifier")
-		}
+	if !channelOtherSettings.AllowSafetyIdentifier && presence.safetyIdentifier {
+		out = removePath(out, "safety_identifier")
+		changed = true
 	}
-
 	// 默认移除 stream_options.include_obfuscation，除非明确允许（避免关闭响应流混淆保护）
-	if !channelOtherSettings.AllowIncludeObfuscation {
-		if streamOptionsAny, exists := data["stream_options"]; exists {
-			if streamOptions, ok := streamOptionsAny.(map[string]interface{}); ok {
-				if _, includeExists := streamOptions["include_obfuscation"]; includeExists {
-					delete(streamOptions, "include_obfuscation")
-				}
-				if len(streamOptions) == 0 {
-					delete(data, "stream_options")
-				} else {
-					data["stream_options"] = streamOptions
-				}
+	if !channelOtherSettings.AllowIncludeObfuscation && presence.includeObfuscation {
+		edited, err := sjson.DeleteBytes(out, "stream_options.include_obfuscation")
+		if err != nil {
+			common.SysLog("RemoveDisabledFields delete stream_options.include_obfuscation error :" + err.Error())
+			failed = true
+		} else {
+			out = edited
+			changed = true
+			// include_obfuscation 是唯一字段时删除后对象为空：连对象一起去掉
+			// （与旧实现「空对象删除」的语义一致）。
+			if streamOptions := gjson.GetBytes(out, "stream_options"); streamOptions.IsObject() && len(streamOptions.Map()) == 0 {
+				out = removePath(out, "stream_options")
 			}
 		}
 	}
-
-	jsonDataAfter, err := common.Marshal(data)
-	if err != nil {
-		common.SysError("RemoveDisabledFields Marshal error :" + err.Error())
+	if failed {
+		// 受限字段删除失败（病态输入）时继续转发会把本应过滤的字段原样透传
+		// 给上游（可能造成额外计费或隐私外泄），宁可显式失败让调用方拒掉。
+		return nil, fmt.Errorf("remove disabled fields: failed to delete restricted field from request body")
+	}
+	if !changed {
 		return jsonData, nil
 	}
-	return jsonDataAfter, nil
+	return out, nil
 }
 
 func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings) bool {
-	values := gjson.GetManyBytes(
-		jsonData,
-		"service_tier",
-		"inference_geo",
-		"speed",
-		"store",
-		"safety_identifier",
-		"stream_options.include_obfuscation",
-	)
+	// gjson.GetManyBytes 的每个 path 各做一次完整顶层扫描（普通请求体上
+	// 六次扫描合计 ~1.3ms/0.6MB）。这里改为单次 jsontext 顶层遍历，只判
+	// 目标键是否存在；差分测试（固定语料 + 600 例随机组合）保证与 gjson
+	// 的 Exists 语义逐位一致。
+	serviceTier, inferenceGeo, speed, store, safetyIdentifier, includeObfuscation := scanDisabledFieldPresence(jsonData)
 
-	return (!channelOtherSettings.AllowServiceTier && values[0].Exists()) ||
-		(!channelOtherSettings.AllowInferenceGeo && values[1].Exists()) ||
-		(!channelOtherSettings.AllowSpeed && values[2].Exists()) ||
-		(channelOtherSettings.DisableStore && values[3].Exists()) ||
-		(!channelOtherSettings.AllowSafetyIdentifier && values[4].Exists()) ||
-		(!channelOtherSettings.AllowIncludeObfuscation && values[5].Exists())
+	return (!channelOtherSettings.AllowServiceTier && serviceTier) ||
+		(!channelOtherSettings.AllowInferenceGeo && inferenceGeo) ||
+		(!channelOtherSettings.AllowSpeed && speed) ||
+		(channelOtherSettings.DisableStore && store) ||
+		(!channelOtherSettings.AllowSafetyIdentifier && safetyIdentifier) ||
+		(!channelOtherSettings.AllowIncludeObfuscation && includeObfuscation)
 }
 
 // RemoveGeminiDisabledFields removes disabled fields from Gemini request JSON data
 // Currently supports removing functionResponse.id field which Vertex AI does not support
 func RemoveGeminiDisabledFields(jsonData []byte) ([]byte, error) {
-	if !model_setting.GetGeminiSettings().RemoveFunctionResponseIdEnabled {
+	if !model_setting.GeminiSettingsSnapshot().RemoveFunctionResponseIdEnabled {
 		return jsonData, nil
 	}
 

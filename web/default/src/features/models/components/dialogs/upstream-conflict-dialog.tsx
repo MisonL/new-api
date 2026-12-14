@@ -1,13 +1,6 @@
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-  type ColumnDef,
-  type RowSelectionState,
-} from '@tanstack/react-table'
-import {
   Search,
   Info,
   MousePointerClick,
@@ -16,6 +9,13 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import {
+  flexRender,
+  getCoreRowModel,
+  useReactTable,
+  type ColumnDef,
+  type RowSelectionState,
+} from '@/lib/table-compat'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -586,7 +586,7 @@ export function UpstreamConflictDialog({
                         >
                           <ChevronLeft className='h-3.5 w-3.5 sm:h-4 sm:w-4' />
                         </Button>
-                        <span className='text-xs font-medium leading-none'>
+                        <span className='text-xs leading-none font-medium'>
                           {t('Page {{current}} of {{total}}', {
                             current: currentPageDisplay,
                             total: totalPagesDisplay,

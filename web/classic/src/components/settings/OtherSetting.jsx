@@ -30,6 +30,7 @@ import {
 } from '@douyinfe/semi-ui';
 import { API, showError, showSuccess, timestamp2string } from '../../helpers';
 import { marked } from 'marked';
+import { sanitizeHtml } from '../../helpers/sanitizeHtml';
 import { useTranslation } from 'react-i18next';
 import { StatusContext } from '../../context/Status';
 import Text from '@douyinfe/semi-ui/lib/es/typography/text';
@@ -175,10 +176,10 @@ const OtherSetting = () => {
     try {
       setLoadingInput((loadingInput) => ({ ...loadingInput, Logo: true }));
       await updateOption('Logo', inputs.Logo);
-      showSuccess('Logo 已更新');
+      showSuccess(t('Logo 已更新'));
     } catch (error) {
       console.error('Logo 更新失败', error);
-      showError('Logo 更新失败');
+      showError(t('Logo 更新失败'));
     } finally {
       setLoadingInput((loadingInput) => ({ ...loadingInput, Logo: false }));
     }
@@ -191,10 +192,10 @@ const OtherSetting = () => {
         HomePageContent: true,
       }));
       await updateOption(key, inputs[key]);
-      showSuccess('首页内容已更新');
+      showSuccess(t('首页内容已更新'));
     } catch (error) {
       console.error('首页内容更新失败', error);
-      showError('首页内容更新失败');
+      showError(t('首页内容更新失败'));
     } finally {
       setLoadingInput((loadingInput) => ({
         ...loadingInput,
@@ -207,10 +208,10 @@ const OtherSetting = () => {
     try {
       setLoadingInput((loadingInput) => ({ ...loadingInput, About: true }));
       await updateOption('About', inputs.About);
-      showSuccess('关于内容已更新');
+      showSuccess(t('关于内容已更新'));
     } catch (error) {
       console.error('关于内容更新失败', error);
-      showError('关于内容更新失败');
+      showError(t('关于内容更新失败'));
     } finally {
       setLoadingInput((loadingInput) => ({ ...loadingInput, About: false }));
     }
@@ -220,10 +221,10 @@ const OtherSetting = () => {
     try {
       setLoadingInput((loadingInput) => ({ ...loadingInput, Footer: true }));
       await updateOption('Footer', inputs.Footer);
-      showSuccess('页脚内容已更新');
+      showSuccess(t('页脚内容已更新'));
     } catch (error) {
       console.error('页脚内容更新失败', error);
-      showError('页脚内容更新失败');
+      showError(t('页脚内容更新失败'));
     } finally {
       setLoadingInput((loadingInput) => ({ ...loadingInput, Footer: false }));
     }
@@ -261,7 +262,7 @@ const OtherSetting = () => {
 
       const { tag_name, body } = res;
       if (tag_name === statusState?.status?.version) {
-        showSuccess(`已是最新版本：${tag_name}`);
+        showSuccess(t('已是最新版本：{{version}}', { version: tag_name }));
       } else {
         setUpdateData({
           tag_name: tag_name,
@@ -271,7 +272,7 @@ const OtherSetting = () => {
       }
     } catch (error) {
       console.error('Failed to check for updates:', error);
-      showError('检查更新失败，请稍后再试');
+      showError(t('检查更新失败，请稍后再试'));
     } finally {
       setLoadingInput((loadingInput) => ({
         ...loadingInput,
@@ -545,7 +546,7 @@ const OtherSetting = () => {
         </Form>
       </Col>
       <Modal
-        title={t('新版本') + '：' + updateData.tag_name}
+        title={t('新版本：{{version}}', { version: updateData.tag_name })}
         visible={showUpdateModal}
         onCancel={() => setShowUpdateModal(false)}
         footer={[
@@ -561,7 +562,9 @@ const OtherSetting = () => {
           </Button>,
         ]}
       >
-        <div dangerouslySetInnerHTML={{ __html: updateData.content }}></div>
+        <div
+          dangerouslySetInnerHTML={{ __html: sanitizeHtml(updateData.content) }}
+        ></div>
       </Modal>
     </Row>
   );

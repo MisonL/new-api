@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -82,6 +83,66 @@ func TestDeleteLogsByFilterBatchesAllowsUnlimitedBatches(t *testing.T) {
 	count, err := CountLogsByFilter(LogFilter{LogType: LogTypeConsume})
 	require.NoError(t, err)
 	require.Zero(t, count)
+}
+
+func TestDeleteLogsByFilterBatchesSkipsNonMatchingRange(t *testing.T) {
+	truncateTables(t)
+
+	require.NoError(t, LOG_DB.Create(&Log{Type: LogTypeError, CreatedAt: 100}).Error)
+	require.NoError(t, LOG_DB.Transaction(func(tx *gorm.DB) error {
+		for i := 0; i < 3000; i++ {
+			if err := tx.Create(&Log{Type: LogTypeConsume, CreatedAt: 300}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	deleted, err := DeleteLogsByFilterBatches(context.Background(), LogFilter{
+		LogType:      LogTypeError,
+		LogTypeSet:   true,
+		EndTimestamp: 200,
+	}, 1, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, deleted)
+
+	count, err := CountLogsByFilter(LogFilter{LogType: LogTypeError})
+	require.NoError(t, err)
+	require.Zero(t, count)
+}
+
+func TestDeleteLogsByFilterBatchesDoesNotForcePrimaryKeyOrder(t *testing.T) {
+	truncateTables(t)
+
+	require.NoError(t, LOG_DB.Create(&Log{Type: LogTypeError, CreatedAt: 100}).Error)
+
+	var batchSelects []string
+	callbackName := "test:capture_log_delete_select"
+	require.NoError(t, LOG_DB.Callback().Query().After("gorm:query").Register(
+		callbackName,
+		func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Log" {
+				batchSelects = append(batchSelects, tx.Statement.SQL.String())
+			}
+		},
+	))
+	t.Cleanup(func() {
+		require.NoError(t, LOG_DB.Callback().Query().Remove(callbackName))
+	})
+
+	_, err := DeleteLogsByFilterBatches(context.Background(), LogFilter{
+		LogType:      LogTypeError,
+		LogTypeSet:   true,
+		EndTimestamp: 200,
+	}, 10, 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, batchSelects)
+
+	// ORDER BY id 会迫使数据库用主键扫描来过滤 type/created_at；待删行前缀越大，
+	// 每批扫描成本越高。批次选择必须让过滤索引直接定位匹配行。
+	for _, stmt := range batchSelects {
+		require.NotContains(t, strings.ToUpper(stmt), "ORDER BY")
+	}
 }
 
 func TestDeleteLogsByFilterBatchesStopsWhenDeleteMakesNoProgress(t *testing.T) {
@@ -260,4 +321,43 @@ func TestClearPayloadAuditFieldsByFilterClearsAllMatchingBatches(t *testing.T) {
 	remaining, err := CountLogsWithPayloadAuditFieldsByFilter(LogFilter{EndTimestamp: 200}, true, false)
 	require.NoError(t, err)
 	require.Zero(t, remaining)
+}
+
+func TestDeleteLogsByFilterBatchSelectUsesIndexOnSQLite(t *testing.T) {
+	truncateTables(t)
+
+	require.NoError(t, LOG_DB.Transaction(func(tx *gorm.DB) error {
+		for i := 0; i < 2000; i++ {
+			logType := LogTypeConsume
+			if i%4 == 0 {
+				logType = LogTypeError
+			}
+			if err := tx.Create(&Log{Type: logType, CreatedAt: int64(i)}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	rows, err := LOG_DB.Raw(
+		"EXPLAIN QUERY PLAN SELECT logs.id FROM logs WHERE logs.type = ? AND logs.created_at <= ? LIMIT ?",
+		LogTypeError, 1500, 10,
+	).Rows()
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &notUsed, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	plan := strings.Join(details, "\n")
+
+	require.Contains(t, plan, "idx_logs_type_created_at",
+		"batch selection must use the type/created_at index: %s", plan)
+	require.NotContains(t, strings.ToUpper(plan), "TEMP B-TREE",
+		"batch selection must not sort the whole table: %s", plan)
 }

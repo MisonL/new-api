@@ -41,9 +41,20 @@ import (
 
 type testResult struct {
 	context       *gin.Context
+	relayInfo     *relaycommon.RelayInfo
 	localErr      error
 	newAPIError   *types.NewAPIError
 	runtimeConfig *channelTestRuntimeSummary
+}
+
+// channelKeyFromTestResult 安全读取测试上下文里的渠道密钥。
+// 部分早退分支（不支持的渠道类型、用户缓存读取失败）不会创建 context，
+// 直接解引用会 panic 并中断整个巡检循环，后续渠道再也不会被测试。
+func channelKeyFromTestResult(result testResult) string {
+	if result.context == nil {
+		return ""
+	}
+	return common.GetContextKeyString(result.context, constant.ContextKeyChannelKey)
 }
 
 const responsesCompactChannelTestCapabilityError = "OpenAI Responses Compact is disabled on this channel."
@@ -106,6 +117,7 @@ func testChannelWithOptionsForUser(channel *model.Channel, testUserID int, testM
 	defer func() {
 		finalizeChannelTestRuntimeSummary(runtimeSummary, c, info)
 		result.runtimeConfig = runtimeSummary
+		result.relayInfo = info
 	}()
 
 	tik := time.Now()
@@ -243,6 +255,30 @@ func testChannelWithOptionsForUser(channel *model.Channel, testUserID int, testM
 			newAPIError: newAPIError,
 		}
 	}
+	// Channel tests use an explicitly selected channel and call the adaptor
+	// directly, so they do not pass through the normal relay selector. Apply the
+	// same attempt-scoped concurrency lease and strict 429 semantics here.
+	acquired, concurrencyErr := acquireSelectedChannelConcurrency(c, channel, true)
+	if concurrencyErr != nil {
+		return testResult{
+			context:     c,
+			localErr:    concurrencyErr,
+			newAPIError: concurrencyErr,
+		}
+	}
+	if !acquired {
+		return testResult{
+			context:  c,
+			localErr: errors.New("channel concurrency limit reached"),
+			newAPIError: types.NewErrorWithStatusCode(
+				errors.New("channel concurrency limit reached"),
+				types.ErrorCodeChannelConcurrencyExceeded,
+				http.StatusTooManyRequests,
+				types.ErrOptionWithSkipRetry(),
+			),
+		}
+	}
+	defer service.ReleaseChannelConcurrency(c)
 
 	// Determine relay format based on endpoint type or request path
 	var relayFormat types.RelayFormat
@@ -333,6 +369,13 @@ func testChannelWithOptionsForUser(channel *model.Channel, testUserID int, testM
 
 	request, err = applyChannelTestProtocolStrategy(c, info, request, options)
 	if err != nil {
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewError(err, types.ErrorCodeInvalidRequest),
+		}
+	}
+	if err = validateChannelTestOpaqueReplay(info, request); err != nil {
 		return testResult{
 			context:     c,
 			localErr:    err,
@@ -520,14 +563,14 @@ func testChannelWithOptionsForUser(channel *model.Channel, testUserID int, testM
 		if httpResp.StatusCode != http.StatusOK {
 			err := service.RelayErrorHandler(c.Request.Context(), httpResp, true)
 			common.SysError(fmt.Sprintf(
-				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
+				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%s",
 				channel.Id,
 				channel.Name,
 				channel.Type,
 				testModel,
 				endpointType,
 				httpResp.StatusCode,
-				err,
+				common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode()),
 			))
 			return testResult{
 				context:     c,
@@ -660,21 +703,26 @@ func calculateChannelTestStandardQuota(info *relaycommon.RelayInfo, priceData ty
 	baseTokens := float64(usage.PromptTokens)
 	cacheTokens := float64(usage.PromptTokensDetails.CachedTokens)
 	cacheCreationTokens := float64(usage.PromptTokensDetails.CachedCreationTokens)
+	hasCacheCreationSplit := usage.ClaudeCacheCreation5mTokens > 0 || usage.ClaudeCacheCreation1hTokens > 0
 
 	cachedTokensWithRatio := cacheTokens * priceData.CacheRatio
 	cacheCreationWithRatio := 0.0
 	if !isClaudeUsageSemantic {
 		baseTokens -= cacheTokens
 		baseTokens -= cacheCreationTokens
-		cacheCreationWithRatio = cacheCreationTokens * priceData.CacheCreationRatio
-	} else {
-		remaining := usage.PromptTokensDetails.CachedCreationTokens - usage.ClaudeCacheCreation5mTokens - usage.ClaudeCacheCreation1hTokens
+	}
+	if hasCacheCreationSplit {
+		// 与 service/text_quota.go 同口径：拆分存在时按 TTL 倍率计价，
+		// 不因 UsageSemantic=openai 退回单一 5m 倍率。
+		remaining := cacheCreationTokens - float64(usage.ClaudeCacheCreation5mTokens) - float64(usage.ClaudeCacheCreation1hTokens)
 		if remaining < 0 {
 			remaining = 0
 		}
-		cacheCreationWithRatio = float64(remaining)*priceData.CacheCreationRatio +
+		cacheCreationWithRatio = remaining*priceData.CacheCreationRatio +
 			float64(usage.ClaudeCacheCreation5mTokens)*priceData.CacheCreation5mRatio +
 			float64(usage.ClaudeCacheCreation1hTokens)*priceData.CacheCreation1hRatio
+	} else {
+		cacheCreationWithRatio = cacheCreationTokens * priceData.CacheCreationRatio
 	}
 
 	quota := baseTokens + cachedTokensWithRatio + cacheCreationWithRatio +
@@ -770,7 +818,9 @@ func readTestResponseBody(body io.ReadCloser, isStream bool) ([]byte, error) {
 }
 
 func detectErrorFromTestResponseBody(respBody []byte) error {
-	b := bytes.TrimSpace(respBody)
+	// BOM 不在 TrimSpace 的空白集里，不剥离会让首行 data: 前缀判定失败，
+	// 上游在流里回报的错误不会被识别。
+	b := bytes.TrimSpace(bytes.TrimPrefix(respBody, []byte("\xef\xbb\xbf")))
 	if len(b) == 0 {
 		return nil
 	}
@@ -779,7 +829,7 @@ func detectErrorFromTestResponseBody(respBody []byte) error {
 	}
 
 	for _, line := range bytes.Split(b, []byte{'\n'}) {
-		line = bytes.TrimSpace(line)
+		line = bytes.TrimSpace(bytes.TrimPrefix(line, []byte("\xef\xbb\xbf")))
 		if len(line) == 0 {
 			continue
 		}
@@ -847,10 +897,15 @@ func buildChannelTestResponsesInput(prompt string) json.RawMessage {
 
 func applyChannelTestProtocolStrategy(c *gin.Context, info *relaycommon.RelayInfo, request dto.Request, options channelTestOptions) (dto.Request, error) {
 	options = normalizeChannelTestOptions(options)
+	if info == nil {
+		return request, errors.New("relay info is nil")
+	}
 	explicitChatProtocol := options.ResponseProtocol == channelTestResponseProtocolChatCompletions
+	var conversionRule *model_setting.ProtocolConversionRule
 	var conversionOptions service.ResponsesChatCompatibilityOptions
 	if !explicitChatProtocol {
-		conversionRule, err := findChannelTestResponsesViaChatRule(info, request)
+		var err error
+		conversionRule, err = findChannelTestResponsesViaChatRule(info, request)
 		if err != nil {
 			return request, err
 		}
@@ -859,11 +914,15 @@ func applyChannelTestProtocolStrategy(c *gin.Context, info *relaycommon.RelayInf
 		}
 		conversionOptions = channelTestResponsesChatOptionsFromRule(conversionRule)
 	}
-	if info == nil {
-		return request, errors.New("relay info is nil")
-	}
 	if explicitChatProtocol && info.RelayMode != relayconstant.RelayModeResponses && info.RelayMode != relayconstant.RelayModeResponsesCompact {
 		return request, fmt.Errorf("response protocol %q only supports responses endpoints", options.ResponseProtocol)
+	}
+	if explicitChatProtocol || conversionRule != nil {
+		// Check before Responses -> Chat conversion. The conversion drops the
+		// original reasoning item, so a post-conversion check cannot detect it.
+		if err := rejectChannelTestOpaqueReplayForChat(info, request); err != nil {
+			return request, err
+		}
 	}
 	if !explicitChatProtocol && info.RelayMode == relayconstant.RelayModeResponsesCompact {
 		responsesReq, ok := request.(*dto.OpenAIResponsesCompactionRequest)
@@ -873,6 +932,9 @@ func applyChannelTestProtocolStrategy(c *gin.Context, info *relaycommon.RelayInf
 		convertedResponsesReq := responsesReq.ToResponsesRequest()
 		if convertedResponsesReq == nil {
 			return request, fmt.Errorf("invalid response compaction request type: %T", request)
+		}
+		if err := validateChannelTestOpaqueReplay(info, request); err != nil {
+			return request, err
 		}
 		converted, applied, visibleOnly, applyInfo, err := service.ApplySyntheticCompactStateOrVisibleOnlyWithInfo(relaycommon.GinRequestContext(c), service.SyntheticCompactScopeFromSource(info), *convertedResponsesReq)
 		service.SetSyntheticCompactApplyInfo(c, applyInfo)
@@ -917,7 +979,7 @@ func applyChannelTestProtocolStrategy(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func findChannelTestResponsesViaChatRule(info *relaycommon.RelayInfo, request dto.Request) (*model_setting.ProtocolConversionRule, error) {
-	settings := model_setting.GetGlobalSettings()
+	settings := model_setting.GlobalSettingsSnapshot()
 	if info == nil ||
 		info.ChannelMeta == nil ||
 		info.RelayMode != relayconstant.RelayModeResponses ||
@@ -933,6 +995,23 @@ func findChannelTestResponsesViaChatRule(info *relaycommon.RelayInfo, request dt
 			info.OriginModelName,
 		)
 	}
+	// FindResponsesViaChatRule deliberately skips opaque encrypted replay so the
+	// normal relay can preserve it on a native Responses route. A channel test is
+	// different when an explicit global rule would otherwise force a
+	// Responses-to-Chat conversion: silently skipping that rule would test a
+	// different wire protocol than the configured policy. Surface the same
+	// safety error used by the explicit Chat mode instead.
+	hasOpaqueEncryptedContent, err := relaycommon.ResponsesInputHasOpaqueEncryptedContent(responsesRequest.Input)
+	if err != nil {
+		return nil, err
+	}
+	if hasOpaqueEncryptedContent {
+		if rule, err := service.FindUnconditionalResponsesViaChatRule(info.ChannelId, info.ChannelType, info.OriginModelName); err != nil {
+			return nil, err
+		} else if rule != nil {
+			return nil, relaycommon.NewResponsesEncryptedReasoningReplayUnsupportedError(info.ChannelId)
+		}
+	}
 	return service.FindResponsesViaChatRule(
 		context.Background(),
 		info.RelayMode,
@@ -944,6 +1023,52 @@ func findChannelTestResponsesViaChatRule(info *relaycommon.RelayInfo, request dt
 		responsesRequest,
 		info.ChannelOtherSettings,
 	)
+}
+
+func channelTestResponsesInput(request dto.Request) json.RawMessage {
+	switch typedRequest := request.(type) {
+	case *dto.OpenAIResponsesRequest:
+		if typedRequest != nil {
+			return typedRequest.Input
+		}
+	case *dto.OpenAIResponsesCompactionRequest:
+		if typedRequest != nil {
+			return typedRequest.Input
+		}
+	}
+	return nil
+}
+
+func rejectChannelTestOpaqueReplayForChat(info *relaycommon.RelayInfo, request dto.Request) error {
+	hasOpaqueEncryptedContent, err := relaycommon.ResponsesInputHasOpaqueEncryptedContent(channelTestResponsesInput(request))
+	if err != nil {
+		return err
+	}
+	if hasOpaqueEncryptedContent {
+		channelID := 0
+		if info != nil {
+			channelID = info.ChannelId
+		}
+		return relaycommon.NewResponsesEncryptedReasoningReplayUnsupportedError(channelID)
+	}
+	return nil
+}
+
+func validateChannelTestOpaqueReplay(info *relaycommon.RelayInfo, request dto.Request) error {
+	if info == nil || info.ChannelMeta == nil ||
+		(info.RelayMode != relayconstant.RelayModeResponses && info.RelayMode != relayconstant.RelayModeResponsesCompact) {
+		return nil
+	}
+	hasOpaqueEncryptedContent, err := relaycommon.ResponsesInputHasOpaqueEncryptedContent(channelTestResponsesInput(request))
+	if err != nil || !hasOpaqueEncryptedContent {
+		return err
+	}
+	if info.ChannelOtherSettings.ExplicitlyDisablesResponsesEncryptedReasoningReplay(info.ChannelType) ||
+		(info.RelayMode == relayconstant.RelayModeResponsesCompact &&
+			!relaycommon.SupportsNativeOpaqueResponsesCompact(info.ChannelType, info.ChannelOtherSettings)) {
+		return relaycommon.NewResponsesEncryptedReasoningReplayUnsupportedError(info.ChannelId)
+	}
+	return nil
 }
 
 func channelTestResponsesChatOptionsFromRule(rule *model_setting.ProtocolConversionRule) service.ResponsesChatCompatibilityOptions {
@@ -1213,8 +1338,12 @@ func TestChannel(c *gin.Context) {
 			result.runtimeConfig.ErrorDiagnosis = diagnosis
 		}
 		resp := gin.H{
-			"success":        false,
-			"message":        result.localErr.Error(),
+			"success": false,
+			// localErr 可能来自 URL 解析或构造请求失败，Go 的错误文本会原样
+			// 嵌入完整 URL；Vertex 的 api_key 模式与 Baidu 的 access_token
+			// 都把密钥放在 URL 里，因此这里必须脱敏。同级分支用
+			// newAPIError.Error()（内部已脱敏），只有这一处是裸回显。
+			"message":        common.MaskSensitiveInfo(result.localErr.Error()),
 			"time":           0.0,
 			"runtime_config": result.runtimeConfig,
 		}
@@ -1257,6 +1386,17 @@ func TestChannel(c *gin.Context) {
 var testAllChannelsLock sync.Mutex
 var testAllChannelsRunning bool = false
 
+// autoTestChannelInterval 把配置的巡检间隔钳到至少 1 分钟：配置允许小数
+// （如 0.4 或 0），math.Round 得 0 会让 Sleep(0) 退化成背靠背全量巡检
+// （每轮两次全量 DB 查询），日志与数据库被刷爆。
+func autoTestChannelInterval(frequency float64) time.Duration {
+	minutes := int(math.Round(frequency))
+	if minutes < 1 {
+		minutes = 1
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
 func testAllChannels(notify bool) error {
 	testUserID, err := resolveChannelTestUserID(nil)
 	if err != nil {
@@ -1272,6 +1412,12 @@ func testAllChannels(notify bool) error {
 	testAllChannelsLock.Unlock()
 	channels, getChannelErr := model.GetAllChannels(0, 0, true, false)
 	if getChannelErr != nil {
+		// 运行标记在查库前就置位，清理它的 defer 只在下面的 gopool 闭包里。
+		// 这里直接返回会让标记永久为 true：数据库恢复后自动与手动全量测试
+		// 都只会得到「测试已在运行中」，直到进程重启。
+		testAllChannelsLock.Lock()
+		testAllChannelsRunning = false
+		testAllChannelsLock.Unlock()
 		return getChannelErr
 	}
 	var disableThreshold = int64(common.ChannelDisableThreshold * 1000)
@@ -1314,12 +1460,12 @@ func testAllChannels(notify bool) error {
 
 			// disable channel
 			if isChannelEnabled && shouldBanChannel && channel.GetAutoBan() {
-				processChannelError(result.context, nil, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(result.context, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError)
+				processChannelError(result.context, result.relayInfo, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, channelKeyFromTestResult(result), channel.GetAutoBan()), newAPIError)
 			}
 
 			// enable channel
 			if !isChannelEnabled && service.ShouldEnableChannel(newAPIError, channel.Status) {
-				service.EnableChannel(channel.Id, common.GetContextKeyString(result.context, constant.ContextKeyChannelKey), channel.Name)
+				service.EnableChannel(channel.Id, channelKeyFromTestResult(result), channel.Name)
 			}
 
 			channel.UpdateResponseTime(milliseconds)
@@ -1354,18 +1500,25 @@ func AutomaticallyTestChannels() {
 	}
 	autoTestChannelsOnce.Do(func() {
 		for {
-			if !operation_setting.GetMonitorSetting().AutoTestChannelEnabled {
+			if !operation_setting.MonitorSettingSnapshot().AutoTestChannelEnabled {
 				time.Sleep(1 * time.Minute)
 				continue
 			}
 			for {
-				frequency := operation_setting.GetMonitorSetting().AutoTestChannelMinutes
-				time.Sleep(time.Duration(int(math.Round(frequency))) * time.Minute)
+				frequency := operation_setting.MonitorSettingSnapshot().AutoTestChannelMinutes
+				time.Sleep(autoTestChannelInterval(frequency))
 				common.SysLog(fmt.Sprintf("automatically test channels with interval %f minutes", frequency))
 				common.SysLog("automatically testing all channels")
-				_ = testAllChannels(false)
-				common.SysLog("automatically channel test finished")
-				if !operation_setting.GetMonitorSetting().AutoTestChannelEnabled {
+				var testErr error
+				common.RunMaintenanceTickSafely("automatic channel test", func() { testErr = testAllChannels(false) })
+				if err := testErr; err != nil {
+					// 调度器此前把错误整个丢掉还照打 finished：巡检停止（例如
+					// 运行标记未释放）在日志里完全看不出来。
+					common.SysError("automatically channel test failed: " + err.Error())
+				} else {
+					common.SysLog("automatically channel test finished")
+				}
+				if !operation_setting.MonitorSettingSnapshot().AutoTestChannelEnabled {
 					break
 				}
 			}

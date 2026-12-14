@@ -22,6 +22,40 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// settleUsageAfterResponseError closes the billing session with any usage
+// already observed before a response conversion/streaming error. Without
+// this, the controller's error defer refunds the full pre-charge even though
+// the upstream has consumed part of the request.
+func settleUsageAfterResponseError(c *gin.Context, info *relaycommon.RelayInfo, usage any) {
+	usageDto, ok := usage.(*dto.Usage)
+	if !ok || usageDto == nil || info == nil {
+		return
+	}
+	containsAudioTokens := usageDto.CompletionTokenDetails.AudioTokens > 0 || usageDto.PromptTokensDetails.AudioTokens > 0
+	containsAudioRatios := ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName)
+	if containsAudioTokens && containsAudioRatios {
+		service.PostAudioConsumeQuota(c, info, usageDto, "")
+	} else {
+		service.PostTextConsumeQuota(c, info, usageDto, nil)
+	}
+	// 本次尝试已按上游回报的 usage 结算。控制器随后若换渠道重放，重放那次
+	// 不会再预扣（计费会话已存在），重放成功时的 Settle 又因会话已结算直接
+	// 早退：成功那次一分不扣，消费日志却记了额度。把这件事记在请求上下文上，
+	// 由 shouldRetry 禁止重放。
+	if info.Billing == nil || !info.Billing.IsSettled() {
+		return
+	}
+	if info.Billing.SettledQuota() != 0 {
+		common.SetContextKey(c, constant.ContextKeyUsageSettledBeforeRelayError, true)
+		return
+	}
+	// 结算金额为 0：delta 等于负的预扣额度，预扣费已整笔退还，这次尝试没有
+	// 产生任何费用（例如上游只发 error 事件且没有回报 usage）。此时失败属于
+	// 渠道级条件，必须保留换渠道 failover。会话已 settled 无法复用，丢弃引用
+	// 让控制器的重试按正常路径重新预扣。
+	info.ResetBillingMetadata(c)
+}
+
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
@@ -70,14 +104,20 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	}
 	adaptor.Init(info)
 
-	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
+	passThroughGlobal := model_setting.GlobalSettingsSnapshot().PassThroughRequestEnabled
 	if info.RelayMode == relayconstant.RelayModeChatCompletions &&
 		!passThroughGlobal &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&
 		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
-		applySystemPromptIfNeeded(c, info, request)
+		if err := applySystemPromptIfNeeded(c, info, request); err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
+			// 与兄弟路径同一门禁：上游已回报 usage 后失败（流中断、转换
+			// 错误等），先按已观测 usage 结算，否则错误 defer 会把整笔
+			// 预扣退还，已交付的内容变成免费。
+			settleUsageAfterResponseError(c, info, usage)
 			return newApiErr
 		}
 
@@ -95,15 +135,28 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	var requestBody io.Reader
 
 	if passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled {
+		// Body is forwarded verbatim; the repair never rewrites pass-through.
+		recordToolHistoryRepairSkipped(info, toolHistoryRepairEntryOpenAIChat, relaycommon.ToolHistoryRepairReasonPassthrough)
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		// The failure-time audit needs the bytes the upstream actually got.
+		// Pass-through bodies live in storage, so materialize them only when
+		// the channel opted into repair or the parsed request carries tool
+		// fields; plain traffic stays streamed from storage untouched.
+		if info.ChannelSetting.RepairToolHistory || openAIRequestHasToolHistoryMarkers(request) {
+			if bodyBytes, bErr := storage.Bytes(); bErr == nil {
+				mountOutboundBodyForAudit(info, bodyBytes)
+			}
 		}
 		if common.DebugEnabled {
 			if debugBytes, bErr := storage.Bytes(); bErr == nil {
 				println("requestBody: ", string(debugBytes))
 			}
 		}
+		info.UpstreamRequestBodySize = storage.Size()
+		info.UpstreamRequestGetBody = func() (io.ReadCloser, error) { return common.NewBodyStorageReader(storage) }
 		requestBody = common.ReaderOnly(storage)
 	} else {
 		convertedRequest, err := adaptor.ConvertOpenAIRequest(c, info, request)
@@ -112,45 +165,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		}
 		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 
-		if info.ChannelSetting.SystemPrompt != "" {
-			// 如果有系统提示，则将其添加到请求中
-			request, ok := convertedRequest.(*dto.GeneralOpenAIRequest)
-			if ok {
-				containSystemPrompt := false
-				for _, message := range request.Messages {
-					if message.Role == request.GetSystemRoleName() {
-						containSystemPrompt = true
-						break
-					}
-				}
-				if !containSystemPrompt {
-					// 如果没有系统提示，则添加系统提示
-					systemMessage := dto.Message{
-						Role:    request.GetSystemRoleName(),
-						Content: info.ChannelSetting.SystemPrompt,
-					}
-					request.Messages = append([]dto.Message{systemMessage}, request.Messages...)
-				} else if info.ChannelSetting.SystemPromptOverride {
-					common.SetContextKey(c, constant.ContextKeySystemPromptOverride, true)
-					// 如果有系统提示，且允许覆盖，则拼接到前面
-					for i, message := range request.Messages {
-						if message.Role == request.GetSystemRoleName() {
-							if message.IsStringContent() {
-								request.Messages[i].SetStringContent(info.ChannelSetting.SystemPrompt + "\n" + message.StringContent())
-							} else {
-								contents := message.ParseContent()
-								contents = append([]dto.MediaContent{
-									{
-										Type: dto.ContentTypeText,
-										Text: info.ChannelSetting.SystemPrompt,
-									},
-								}, contents...)
-								request.Messages[i].Content = contents
-							}
-							break
-						}
-					}
-				}
+		if request, ok := convertedRequest.(*dto.GeneralOpenAIRequest); ok {
+			if err := applySystemPromptIfNeeded(c, info, request); err != nil {
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 			}
 		}
 
@@ -172,6 +189,14 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 				return newAPIErrorFromParamOverride(err)
 			}
 		}
+
+		// Repair runs on the final body: override rules may have deleted or
+		// rewritten tool_calls and reintroduced orphans.
+		jsonData, repairErr := applyToolHistoryRepair(c, info, toolHistoryRepairEntryOpenAIChat, jsonData)
+		if repairErr != nil {
+			return repairErr
+		}
+		mountOutboundBodyForAudit(info, jsonData)
 
 		logger.LogDebug(c, fmt.Sprintf("text request body: %s", string(jsonData)))
 
@@ -199,18 +224,23 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	usage, newApiErr := adaptor.DoResponse(c, httpResp, info)
 	if newApiErr != nil {
+		settleUsageAfterResponseError(c, info, usage)
 		// reset status code 重置状态码
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 		return newApiErr
 	}
 
-	var containAudioTokens = usage.(*dto.Usage).CompletionTokenDetails.AudioTokens > 0 || usage.(*dto.Usage).PromptTokensDetails.AudioTokens > 0
+	// 成功响应也可能没有 usage（例如智谱流式缺少 meta 终止事件），
+	// PostTextConsumeQuota 的 nil 分支会按估算 token 计费；这里不能解引用。
+	textUsage, _ := usage.(*dto.Usage)
+	var containAudioTokens = textUsage != nil &&
+		(textUsage.CompletionTokenDetails.AudioTokens > 0 || textUsage.PromptTokensDetails.AudioTokens > 0)
 	var containsAudioRatios = ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName)
 
 	if containAudioTokens && containsAudioRatios {
-		service.PostAudioConsumeQuota(c, info, usage.(*dto.Usage), "")
+		service.PostAudioConsumeQuota(c, info, textUsage, "")
 	} else {
-		service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+		service.PostTextConsumeQuota(c, info, textUsage, nil)
 	}
 	return nil
 }

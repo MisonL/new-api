@@ -67,7 +67,17 @@ func NormalizeGiftCodeReceiver(bindType string, bindValue string) (string, strin
 	case GiftCodeReceiverTypeUsername:
 		err = DB.Where("username = ?", bindValue).First(&user).Error
 	case GiftCodeReceiverTypeEmail:
-		err = DB.Where("email = ?", bindValue).First(&user).Error
+		// email 不是唯一索引（username 是），历史重复行可能仍然存在。
+		// First 会任意挑一行且不报错，等于把额度绑到另一个账户上，
+		// 因此匹配到多个在用账户时必须拒绝。
+		var matches []User
+		if findErr := DB.Where("email = ?", bindValue).Limit(2).Find(&matches).Error; findErr != nil {
+			err = findErr
+		} else if len(matches) != 1 {
+			return "", "", nil, errors.New("该邮箱关联了多个账户，无法绑定")
+		} else {
+			user = matches[0]
+		}
 	default:
 		return "", "", nil, errors.New("不支持的绑定方式")
 	}
@@ -113,7 +123,10 @@ func CreateGiftCode(creatorUserId int, quota int, receiverUserId int, receiverBi
 	if err != nil {
 		return nil, err
 	}
-	_, _ = GetUserQuota(creatorUserId, true)
+	// 事务里直接写了 quota 列，不经过缓存增量；GetUserQuota(..., true) 的回填
+	// 走 HSETNX，对已存在的 Quota 字段是空操作，缓存会停留在转账前的旧值。
+	// 与兑换码/充值一致，提交后失效整条用户缓存。
+	InvalidateUserQuotaAfterRecharge(creatorUserId)
 	RecordLog(creatorUserId, LogTypeTopup, fmt.Sprintf("生成礼品码 %s，额度 %s", giftCode.Code, logger.LogQuota(quota)))
 	return giftCode, nil
 }
@@ -193,7 +206,9 @@ func ReceiveGiftCode(code string, userId int, thankMessage string) (*GiftCode, e
 	if err != nil {
 		return nil, err
 	}
-	_, _ = GetUserQuota(userId, true)
+	// 同上：事务里直接写 quota 列后必须失效缓存，否则领取方在缓存过期前
+	// 仍按旧额度判断，充值到账后立刻发请求会被误判为额度不足。
+	InvalidateUserQuotaAfterRecharge(userId)
 	fillGiftCodeUsernames([]*GiftCode{giftCode})
 	RecordLog(userId, LogTypeTopup, fmt.Sprintf("接收礼品码 %s，获得额度 %s", giftCode.Code, logger.LogQuota(giftCode.Quota)))
 	RecordLog(giftCode.CreatorUserId, LogTypeSystem, fmt.Sprintf("礼品码 %s 已被 %s 接收，回信：%s", giftCode.Code, giftCode.ReceivedUsername, giftCode.ThankMessage))

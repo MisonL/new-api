@@ -1,7 +1,6 @@
 package vertex
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/reasoning"
 	"github.com/QuantumNous/new-api/types"
@@ -56,7 +56,7 @@ type Adaptor struct {
 
 func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeminiChatRequest) (any, error) {
 	// Vertex AI does not support functionResponse.id; keep it stripped here for consistency.
-	if model_setting.GetGeminiSettings().RemoveFunctionResponseIdEnabled {
+	if model_setting.GeminiSettingsSnapshot().RemoveFunctionResponseIdEnabled {
 		removeFunctionResponseID(request)
 	}
 	geminiAdaptor := gemini.Adaptor{}
@@ -169,7 +169,7 @@ func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix s
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	suffix := ""
 	if a.RequestMode == RequestModeGemini {
-		if model_setting.GetGeminiSettings().ThinkingAdapterEnabled &&
+		if model_setting.GeminiSettingsSnapshot().ThinkingAdapterEnabled &&
 			!model_setting.ShouldPreserveThinkingSuffix(info.OriginModelName) {
 			// 新增逻辑：处理 -thinking-<budget> 格式
 			if strings.Contains(info.UpstreamModelName, "-thinking-") {
@@ -234,19 +234,30 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		return nil, errors.New("request is nil")
 	}
 	if a.RequestMode == RequestModeGemini && strings.HasPrefix(info.UpstreamModelName, "imagen") {
-		prompt := ""
-		for _, m := range request.Messages {
-			if m.Role == "user" {
-				prompt = m.StringContent()
-				if prompt != "" {
-					break
-				}
+		var promptParts []string
+		for messageIndex, message := range request.Messages {
+			// Imagen's prompt is derived from user messages. System/developer and
+			// assistant history is not representable by the single prompt field;
+			// ignore those roles instead of rejecting an otherwise valid chat-shaped
+			// request before the first user message is converted.
+			if !strings.EqualFold(strings.TrimSpace(message.Role), "user") {
+				continue
+			}
+			text, err := channel.OpenAIMessageText(message, "Vertex Imagen")
+			if err != nil {
+				return nil, fmt.Errorf("messages[%d]: %w", messageIndex, err)
+			}
+			if text != "" {
+				promptParts = append(promptParts, text)
 			}
 		}
-		if prompt == "" {
-			if p, ok := request.Prompt.(string); ok {
-				prompt = p
+		prompt := strings.Join(promptParts, "\n")
+		if prompt == "" && request.Prompt != nil {
+			p, ok := request.Prompt.(string)
+			if !ok {
+				return nil, errors.New("prompt must be a string for Vertex Imagen")
 			}
+			prompt = p
 		}
 		if prompt == "" {
 			return nil, errors.New("prompt is required for image generation")
@@ -266,7 +277,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		}
 		if len(request.ExtraBody) > 0 {
 			var extra map[string]any
-			if err := json.Unmarshal(request.ExtraBody, &extra); err == nil {
+			if err := common.Unmarshal(request.ExtraBody, &extra); err == nil {
 				if n, ok := extra["n"].(float64); ok && n > 0 {
 					imgReq.N = lo.ToPtr(uint(n))
 				}
@@ -310,7 +321,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dto.RerankRequest) (any, error) {
-	return nil, nil
+	return nil, fmt.Errorf("%w: OpenAI rerank requests cannot be served by the Vertex AI channel protocol", service.ErrProtocolConversionUnsupported)
 }
 
 func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.EmbeddingRequest) (any, error) {

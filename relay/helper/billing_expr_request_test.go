@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -31,10 +32,10 @@ func TestResolveIncomingBillingExprRequestInput(t *testing.T) {
 		RequestHeaders: map[string]string{"Content-Type": "application/json"},
 	}
 
-	input, err := ResolveIncomingBillingExprRequestInput(ctx, info)
+	input, err := ResolveIncomingBillingExprRequestInput(`tier("base", p * 4 + c * 20)`, ctx, info)
 	require.NoError(t, err)
 	require.Equal(t, body, input.Body)
-	require.Equal(t, "application/json", input.Headers["Content-Type"])
+	require.Equal(t, "application/json", input.Headers["content-type"])
 }
 
 func TestBuildBillingExprRequestInputFromRequest(t *testing.T) {
@@ -62,52 +63,53 @@ func TestBuildBillingExprRequestInputFromRequest(t *testing.T) {
 	require.Equal(t, float64(3000), gjson.GetBytes(input.Body, "max_tokens").Float())
 }
 
-func TestBillingExprRequestInputRejectsOpaqueResponsesReplay(t *testing.T) {
-	opaqueRequest := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
-		Model:                     "gpt-5.6-sol",
-		ModelPresent:              true,
-		InputPresent:              true,
-		InputKind:                 common.ResponsesJSONValueKindArray,
-		HasOpaqueEncryptedContent: true,
+func TestResolveIncomingBillingExprRequestInputMergesHeadersCaseInsensitively(t *testing.T) {
+	input, err := ResolveIncomingBillingExprRequestInput(`tier("base", p * 4)`, nil, &relaycommon.RelayInfo{
+		RequestHeaders: map[string]string{"X-Test": "base"},
+		BillingRequestInput: &billingexpr.RequestInput{
+			Headers: map[string]string{"x-test": "override"},
+		},
 	})
-
-	_, err := BuildBillingExprRequestInputFromRequest(opaqueRequest, nil)
-
-	require.ErrorIs(t, err, ErrOpaqueResponsesTieredBillingUnsupported)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"x-test": "override"}, input.Headers)
 }
 
 func TestResolveIncomingBillingExprRequestInputRejectsOpaqueResponsesReplay(t *testing.T) {
-	previousGinMode := gin.Mode()
-	gin.SetMode(gin.TestMode)
-	t.Cleanup(func() { gin.SetMode(previousGinMode) })
-
-	t.Run("opaque request metadata", func(t *testing.T) {
-		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-		info := &relaycommon.RelayInfo{
-			Request: dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
-				Model:                     "gpt-5.6-sol",
-				ModelPresent:              true,
-				InputPresent:              true,
-				InputKind:                 common.ResponsesJSONValueKindArray,
-				HasOpaqueEncryptedContent: true,
-			}),
-		}
-
-		_, err := ResolveIncomingBillingExprRequestInput(ctx, info)
-
-		require.ErrorIs(t, err, ErrOpaqueResponsesTieredBillingUnsupported)
-	})
-
-	t.Run("context metadata", func(t *testing.T) {
-		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-		common.SetResponsesRequestMetadata(ctx, common.ResponsesRequestMetadata{
-			HasOpaqueEncryptedContent: true,
+	metadata := common.ResponsesRequestMetadata{
+		Model:                     "gpt-5",
+		HasOpaqueEncryptedContent: true,
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	input, err := ResolveIncomingBillingExprRequestInput(
+		`tier("base", p * (param("service_tier") == "fast" ? 2 : 1))`, ctx, &relaycommon.RelayInfo{
+			Request: dto.NewOpaqueOpenAIResponsesRequest(metadata),
 		})
+	require.ErrorIs(t, err, ErrOpaqueResponsesTieredBillingUnsupported)
+	require.Empty(t, input.Body)
+}
 
-		_, err := ResolveIncomingBillingExprRequestInput(ctx, &relaycommon.RelayInfo{})
+// Codex 等 Agent 的多轮 Responses 会把上一轮的加密推理原样回传（opaque
+// replay）。仅用 token 变量与头部的表达式不读请求体，必须照常计费，
+// 不能因为回放形态把整类模型打成不可用。
+func TestResolveIncomingBillingExprRequestInputAllowsNonParamExprForOpaqueReplay(t *testing.T) {
+	metadata := common.ResponsesRequestMetadata{Model: "gpt-5", HasOpaqueEncryptedContent: true}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	input, err := ResolveIncomingBillingExprRequestInput(
+		`tier("base", p * 4 + c * 20 + cr * 0.4)`, ctx, &relaycommon.RelayInfo{
+			Request:        dto.NewOpaqueOpenAIResponsesRequest(metadata),
+			RequestHeaders: map[string]string{"X-Test": "1"},
+		})
+	require.NoError(t, err)
+	require.Empty(t, input.Body)
+	require.Equal(t, "1", input.Headers["x-test"])
+}
 
-		require.ErrorIs(t, err, ErrOpaqueResponsesTieredBillingUnsupported)
+func TestBuildBillingExprRequestInputFromRequestRejectsOpaqueResponsesReplay(t *testing.T) {
+	request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+		Model:                     "gpt-5",
+		HasOpaqueEncryptedContent: true,
 	})
+	input, err := BuildBillingExprRequestInputFromRequest(request, nil)
+	require.ErrorIs(t, err, ErrOpaqueResponsesTieredBillingUnsupported)
+	require.Empty(t, input.Body)
 }

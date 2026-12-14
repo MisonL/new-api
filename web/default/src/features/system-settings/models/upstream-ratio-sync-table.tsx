@@ -1,12 +1,12 @@
 import { useCallback, useMemo, useState } from 'react'
+import { Loader2, Search } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import {
   flexRender,
   getCoreRowModel,
   getPaginationRowModel,
   useReactTable,
-} from '@tanstack/react-table'
-import { Loader2, Search } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
+} from '@/lib/table-compat'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -168,7 +168,7 @@ export function UpstreamRatioSyncTable({
     getPaginationRowModel: getPaginationRowModel(),
     getRowId: (row) => row.key,
     initialState: {
-      pagination: { pageSize: 10 },
+      pagination: { pageIndex: 0, pageSize: 10 },
     },
   })
 

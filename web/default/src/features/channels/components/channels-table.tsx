@@ -1,6 +1,10 @@
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import { useDebounce, useMediaQuery } from '@/hooks'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import { getLobeIcon } from '@/lib/lobe-icon'
 import {
   flexRender,
   getCoreRowModel,
@@ -11,11 +15,7 @@ import {
   type VisibilityState,
   type ExpandedState,
   type Row,
-} from '@tanstack/react-table'
-import { useDebounce, useMediaQuery } from '@/hooks'
-import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
-import { getLobeIcon } from '@/lib/lobe-icon'
+} from '@/lib/table-compat'
 import { cn } from '@/lib/utils'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { Input } from '@/components/ui/input'
@@ -33,15 +33,17 @@ import {
   DataTableToolbar,
   TableSkeleton,
   TableEmpty,
+  TableError,
   MobileCardList,
 } from '@/components/data-table'
 import { DataTablePagination } from '@/components/data-table/pagination'
+import { ErrorState } from '@/components/error-state'
 import { PageFooterPortal } from '@/components/layout'
 import {
   getChannels,
   searchChannels,
   getGroups,
-  getTopChannelPriorities,
+  getTopChannelPinOrders,
 } from '../api'
 import {
   DEFAULT_PAGE_SIZE,
@@ -55,6 +57,7 @@ import {
   getChannelTypeIcon,
   getChannelTypeLabel,
 } from '../lib'
+import { buildChannelsListQueryKey } from '../lib/channels-list-query-key'
 import type { Channel, ChannelSortBy } from '../types'
 import { useChannelsColumns } from './channels-columns'
 import { useChannels } from './channels-provider'
@@ -233,29 +236,44 @@ export function ChannelsTable() {
   )
 
   // Fetch channels data
-  const { data, isLoading, isFetching } = useQuery({
-    queryKey: channelsQueryKeys.list({
-      ...(shouldSearch ? channelSearchFilters : channelQueryFilters),
-      ...sortParams,
-      p: pagination.pageIndex + 1,
-      page_size: pagination.pageSize,
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
+    queryKey: buildChannelsListQueryKey({
+      shouldSearch,
+      searchParams: {
+        ...channelSearchFilters,
+        ...sortParams,
+        p: pagination.pageIndex + 1,
+        page_size: pagination.pageSize,
+      },
+      queryParams: {
+        ...channelQueryFilters,
+        ...sortParams,
+        p: pagination.pageIndex + 1,
+        page_size: pagination.pageSize,
+      },
     }),
     queryFn: async () => {
-      if (shouldSearch) {
-        return searchChannels({
-          ...channelSearchFilters,
-          ...sortParams,
-          p: pagination.pageIndex + 1,
-          page_size: pagination.pageSize,
-        })
-      } else {
-        return getChannels({
-          ...channelQueryFilters,
-          ...sortParams,
-          p: pagination.pageIndex + 1,
-          page_size: pagination.pageSize,
-        })
+      const result = shouldSearch
+        ? await searchChannels({
+            ...channelSearchFilters,
+            ...sortParams,
+            p: pagination.pageIndex + 1,
+            page_size: pagination.pageSize,
+          })
+        : await getChannels({
+            ...channelQueryFilters,
+            ...sortParams,
+            p: pagination.pageIndex + 1,
+            page_size: pagination.pageSize,
+          })
+
+      if (!result.success) {
+        const message = result.message || t('Failed to load channels')
+        toast.error(message)
+        // 必须抛出：返回空列表会让「请求失败」和「确实没有渠道」渲染成同一个空态。
+        throw new Error(message)
       }
+      return result
     },
     placeholderData: (previousData) => previousData,
   })
@@ -274,21 +292,21 @@ export function ChannelsTable() {
   const totalCount = data?.data?.total || 0
   const typeCounts = data?.data?.type_counts
 
-  const getTopPriority = useCallback(async () => {
-    const response = await getTopChannelPriorities()
+  const getTopPinOrder = useCallback(async () => {
+    const response = await getTopChannelPinOrders()
 
     if (!response.success) {
       throw new Error(response.message || t('Failed to pin channel'))
     }
 
-    const priority = response.data?.[0]?.priority
-    return typeof priority === 'number' && Number.isFinite(priority)
-      ? priority
+    const pinOrder = response.data?.[0]?.pin_order
+    return typeof pinOrder === 'number' && Number.isFinite(pinOrder)
+      ? pinOrder
       : 0
   }, [t])
 
   const getTopChannels = useCallback(async () => {
-    const response = await getTopChannelPriorities()
+    const response = await getTopChannelPinOrders()
     if (!response.success) {
       throw new Error(response.message || t('Failed to load pinned channels'))
     }
@@ -313,7 +331,7 @@ export function ChannelsTable() {
 
   // Columns configuration
   const columns = useChannelsColumns({
-    getTopPriority,
+    getTopPinOrder,
     getTopChannels,
     topChannels,
   })
@@ -334,6 +352,11 @@ export function ChannelsTable() {
     },
     enableRowSelection: (row: Row<Channel>) => !isTagAggregateRow(row.original),
     onRowSelectionChange: setRowSelection,
+    // 见 models-table.tsx 的说明：缺省行 id 是页内索引，分页后会串选到别的行。
+    // 标签聚合行的 id 是标签字符串强转的结果，不能当数值主键，用 tag 前缀区分；
+    // 其子行 id 由父 id + 页内序派生，父 id 稳定即可保证跨页稳定。
+    getRowId: (row) =>
+      isTagAggregateRow(row) ? `tag:${row.tag}` : String(row.id),
     onSortingChange: handleSortingChange,
     onColumnFiltersChange,
     onColumnVisibilityChange: setColumnVisibility,
@@ -451,6 +474,11 @@ export function ChannelsTable() {
           <MobileCardList
             table={table}
             isLoading={isLoading}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
             emptyTitle='No Channels Found'
             emptyDescription='No channels available. Create your first channel to get started.'
             getRowClassName={(row) =>
@@ -490,6 +518,12 @@ export function ChannelsTable() {
                 <TableBody>
                   {isLoading ? (
                     <TableSkeleton table={table} keyPrefix='channel-skeleton' />
+                  ) : isError ? (
+                    <TableError
+                      colSpan={columns.length}
+                      onRetry={() => refetch()}
+                      error={error}
+                    />
                   ) : table.getRowModel().rows.length === 0 ? (
                     <TableEmpty
                       colSpan={columns.length}

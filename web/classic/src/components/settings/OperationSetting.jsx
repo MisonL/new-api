@@ -24,12 +24,16 @@ import SettingsHeaderNavModules from '../../pages/Setting/Operation/SettingsHead
 import SettingsSidebarModulesAdmin from '../../pages/Setting/Operation/SettingsSidebarModulesAdmin';
 import SettingsSensitiveWords from '../../pages/Setting/Operation/SettingsSensitiveWords';
 import SettingsLog from '../../pages/Setting/Operation/SettingsLog';
+import SettingsLogRetention from '../../pages/Setting/Operation/SettingsLogRetention';
 import SettingsMonitoring from '../../pages/Setting/Operation/SettingsMonitoring';
 import SettingsCreditLimit from '../../pages/Setting/Operation/SettingsCreditLimit';
 import SettingsCheckin from '../../pages/Setting/Operation/SettingsCheckin';
+import SettingsChannelHealth from '../../pages/Setting/Operation/SettingsChannelHealth';
+import { useTranslation } from 'react-i18next';
 import { API, showError, toBoolean } from '../../helpers';
 
 const OperationSetting = () => {
+  const { t } = useTranslation();
   let [inputs, setInputs] = useState({
     /* 额度相关 */
     QuotaForNewUser: 0,
@@ -49,9 +53,12 @@ const OperationSetting = () => {
     'general_setting.responses_stream_bootstrap_ping_interval_seconds': 10,
     'general_setting.responses_stream_bootstrap_retryable_status_codes':
       '[401,403,408,429,500,502,503,504]',
+    'general_setting.channel_health_enabled': false,
+    'general_setting.channel_health_cooldown_seconds': 30,
+    'general_setting.channel_health_probe_lease_seconds': 15,
     QuotaPerUnit: 0,
     USDExchangeRate: 0,
-    RetryTimes: 0,
+    RetryTimes: 3,
     'general_setting.quota_display_type': 'USD',
     DisplayTokenStatEnabled: false,
     DefaultCollapseSidebar: false,
@@ -79,8 +86,7 @@ const OperationSetting = () => {
     AutomaticEnableChannelEnabled: false,
     AutomaticDisableKeywords: '',
     AutomaticDisableStatusCodes: '401',
-    AutomaticRetryStatusCodes:
-      '100-199,300-399,401-407,409-499,500-503,505-523,525-599',
+    AutomaticRetryStatusCodes: '100-199,300-599',
     'monitor_setting.auto_test_channel_enabled': false,
     'monitor_setting.auto_test_channel_minutes': 10,
     RequestHeaderPolicyAuxiliaryRequestsEnabled: true,
@@ -120,7 +126,7 @@ const OperationSetting = () => {
       await getOptions();
       // showSuccess('刷新成功');
     } catch (error) {
-      showError('刷新失败');
+      showError(t('刷新失败'));
     } finally {
       setLoading(false);
     }
@@ -153,9 +159,17 @@ const OperationSetting = () => {
         <Card style={{ marginTop: '10px' }}>
           <SettingsLog options={inputs} refresh={onRefresh} />
         </Card>
+        {/* 日志保留策略 */}
+        <Card style={{ marginTop: '10px' }}>
+          <SettingsLogRetention options={inputs} refresh={onRefresh} />
+        </Card>
         {/* 监控设置 */}
         <Card style={{ marginTop: '10px' }}>
           <SettingsMonitoring options={inputs} refresh={onRefresh} />
+        </Card>
+        {/* 渠道健康路由 */}
+        <Card style={{ marginTop: '10px' }}>
+          <SettingsChannelHealth options={inputs} refresh={onRefresh} />
         </Card>
         {/* 额度设置 */}
         <Card style={{ marginTop: '10px' }}>

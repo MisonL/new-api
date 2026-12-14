@@ -502,7 +502,7 @@ export function PrefillGroupManagementDialog({
           </p>
         }
         destructive
-        confirmText={isDeleting ? 'Deleting...' : 'Delete'}
+        confirmText={isDeleting ? t('Deleting...') : t('Delete')}
         isLoading={isDeleting}
         handleConfirm={handleDeleteConfirm}
       />

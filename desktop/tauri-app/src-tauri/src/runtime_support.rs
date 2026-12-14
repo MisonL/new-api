@@ -108,18 +108,80 @@ pub fn save_desktop_runtime_config(
 pub fn is_ready_status_response(response: &str) -> bool {
     let mut parts = response.splitn(2, "\r\n\r\n");
     let header = parts.next().unwrap_or_default();
-    let body = parts.next().unwrap_or_default();
+    let raw_body = parts.next().unwrap_or_default();
 
     if !(header.starts_with("HTTP/1.1 200") || header.starts_with("HTTP/1.0 200")) {
         return false;
     }
 
-    let payload: serde_json::Value = match serde_json::from_str(body) {
+    // 探针走裸 socket，读到的是未解帧的原始报文。/api/status 的响应体
+    // 超过 Go 的 bufferBeforeChunkingSize（2048 字节），服务器不下发
+    // Content-Length 而改用 Transfer-Encoding: chunked，body 前面就多出
+    // 十六进制长度行。直接把它当 JSON 解析必然失败，桌面端会误判成
+    // "另一个本地服务占用了端口"。
+    let body = if header_has_chunked_transfer_encoding(header) {
+        match decode_chunked_body(raw_body) {
+            Some(decoded) => decoded,
+            None => return false,
+        }
+    } else {
+        raw_body.to_string()
+    };
+
+    let payload: serde_json::Value = match serde_json::from_str(&body) {
         Ok(value) => value,
         Err(_) => return false,
     };
-    payload.get("success").and_then(serde_json::Value::as_bool) == Some(true)
-        && payload.get("version").is_some()
+    if payload.get("success").and_then(serde_json::Value::as_bool) != Some(true) {
+        return false;
+    }
+    // /api/status 把版本号包在 data 里，顶层没有 version。
+    payload
+        .get("data")
+        .and_then(|data| data.get("version"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|version| !version.is_empty())
+}
+
+fn header_has_chunked_transfer_encoding(header: &str) -> bool {
+    header.lines().skip(1).any(|line| {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        name.trim().eq_ignore_ascii_case("transfer-encoding")
+            && value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("chunked"))
+    })
+}
+
+// 按 RFC 9112 拆 chunk：每个 chunk 是 "十六进制长度[;扩展]\r\n数据\r\n"，
+// 以长度为 0 的 chunk 结束。缺少终止 chunk 说明响应被截断，按未就绪处理，
+// 不能把半截 JSON 当成有效状态。chunk 扩展（分号之后）一律忽略。
+// 在字节层拼接：chunk 边界可以切在多字节 UTF-8 字符中间。
+fn decode_chunked_body(raw: &str) -> Option<String> {
+    let mut decoded: Vec<u8> = Vec::new();
+    let mut rest = raw.as_bytes();
+    loop {
+        let newline = find_crlf(rest)?;
+        let size_line = std::str::from_utf8(&rest[..newline]).ok()?;
+        let size_token = size_line.split(';').next().unwrap_or_default().trim();
+        let size = usize::from_str_radix(size_token, 16).ok()?;
+        if size == 0 {
+            return String::from_utf8(decoded).ok();
+        }
+        let data_start = newline + 2;
+        let data_end = data_start.checked_add(size)?;
+        if rest.len() < data_end {
+            return None;
+        }
+        decoded.extend_from_slice(&rest[data_start..data_end]);
+        rest = rest[data_end..].strip_prefix(b"\r\n")?;
+    }
+}
+
+fn find_crlf(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(2).position(|pair| pair == b"\r\n")
 }
 
 pub fn analyze_startup_error(detail: &str, log_lines: &[String]) -> ErrorDiagnosis {
@@ -155,6 +217,21 @@ pub fn analyze_startup_error(detail: &str, log_lines: &[String]) -> ErrorDiagnos
             summary: "The desktop local runtime configuration could not be loaded."
                 .to_string(),
             detail: "Open Service Management, choose a valid local port, save the configuration and retry startup."
+                .to_string(),
+        };
+    }
+
+    if joined_logs.contains("failed to parse desktop secret file")
+        || joined_logs.contains("desktop secret file is invalid")
+        || joined_logs.contains("failed to read desktop secret file")
+    {
+        // 这个文件里的 CRYPTO_SECRET 加密着已保存的渠道密钥。静默重新生成
+        // 会让这些数据永久不可解，所以这里只能显式报错并说明恢复手段。
+        return ErrorDiagnosis {
+            title: "Desktop secret file is invalid".to_string(),
+            summary: "The desktop secret file (desktop-secrets.json) could not be read or parsed."
+                .to_string(),
+            detail: "Restore desktop-secrets.json from a backup, or delete it to let the app generate new secrets. Deleting it changes SESSION_SECRET (all local sessions are signed out) and CRYPTO_SECRET (channel credentials encrypted with the old value can no longer be decrypted)."
                 .to_string(),
         };
     }
@@ -259,6 +336,32 @@ pub fn probe_readiness_response(response: &str) -> ReadinessProbeResult {
     }
 }
 
+/// 宿主环境里允许透传给 sidecar 的变量键。
+///
+/// sidecar 必须隔离宿主配置（NODE_TYPE、UPDATE_TASK、TRUSTED_PROXIES、
+/// HTTP(S)_PROXY 等一旦继承会改变网关行为或把流量导向宿主代理），因此启动
+/// 前先 env_clear。但完全空环境会破坏时区、临时目录和系统证书链，所以只把
+/// 这几类与运行环境强相关、又不影响业务配置的变量原样带回。
+pub fn sidecar_passthrough_env_keys() -> &'static [&'static str] {
+    &[
+        "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "TZ", "LANG", "LC_ALL", "LC_CTYPE",
+        "SSL_CERT_FILE", "SSL_CERT_DIR",
+    ]
+}
+
+/// 从给定的环境读取器里挑出允许透传的键值对。
+///
+/// 以「键 -> 值」的闭包注入，方便在不依赖进程全局环境的情况下测试。
+pub fn sidecar_passthrough_env<F>(read: F) -> Vec<(String, String)>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    sidecar_passthrough_env_keys()
+        .iter()
+        .filter_map(|key| read(key).map(|value| ((*key).to_string(), value)))
+        .collect()
+}
+
 fn load_existing_desktop_secrets(secret_file: &Path) -> Result<DesktopSecrets, String> {
     let persisted = fs::read_to_string(secret_file)
         .map_err(|err| format!("failed to read desktop secret file: {err}"))?;
@@ -307,6 +410,7 @@ fn persist_desktop_secrets(secret_file: &Path, secrets: &DesktopSecrets) -> Resu
     })?;
     fs::create_dir_all(parent_dir)
         .map_err(|err| format!("failed to create desktop secret directory: {err}"))?;
+    restrict_directory_permissions(parent_dir)?;
 
     let payload = PersistedDesktopSecrets {
         version: DESKTOP_SECRET_FILE_VERSION,
@@ -317,10 +421,51 @@ fn persist_desktop_secrets(secret_file: &Path, secrets: &DesktopSecrets) -> Resu
         .map_err(|err| format!("failed to serialize desktop secrets: {err}"))?;
 
     let temp_path = temp_secret_file_path(secret_file);
-    fs::write(&temp_path, serialized)
+    write_private_file(&temp_path, &serialized)
         .map_err(|err| format!("failed to write desktop secret temp file: {err}"))?;
     fs::rename(&temp_path, secret_file)
         .map_err(|err| format!("failed to finalize desktop secret file: {err}"))?;
+    Ok(())
+}
+
+/// Write `contents` to `path` so the file is only readable by its owner and
+/// the bytes are on disk before a rename makes them visible.
+///
+/// The default umask (022) makes a freshly written file world-readable, and a
+/// plain write leaves it in the page cache: a crash right after the rename can
+/// leave a zero-length secrets file, which costs the user the CRYPTO_SECRET.
+fn write_private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // mode() only applies when the file is created; an existing temp file
+        // from an interrupted write keeps its old mode, so set it again below.
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(contents)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_directory_permissions(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        .map_err(|err| format!("failed to restrict desktop data directory permissions: {err}"))
+}
+
+#[cfg(not(unix))]
+fn restrict_directory_permissions(_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 

@@ -257,6 +257,7 @@ func (p *JWTDirectProvider) resolveIdentityFromClaimsJSON(claimsJSON []byte) (*J
 			Username:       username,
 			DisplayName:    displayName,
 			Email:          email,
+			EmailVerified:  ParseEmailVerifiedClaim(string(claimsJSON)),
 			Extra: map[string]any{
 				"provider": p.config.Slug,
 			},
@@ -401,7 +402,7 @@ func (p *JWTDirectProvider) performTicketAcquireRequest(ctx context.Context, tic
 		return nil, err
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("ticket acquire failed: %s %s", resp.Status, strings.TrimSpace(string(responseBody)))
+		return nil, fmt.Errorf("ticket acquire failed: %s %s", resp.Status, sanitizeOAuthUpstreamErrorBody(string(responseBody)))
 	}
 	return responseBody, nil
 }
@@ -440,7 +441,7 @@ func (p *JWTDirectProvider) fetchUserInfoClaims(ctx context.Context, tokenString
 		return nil, err
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("userinfo request failed: %s %s", resp.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("userinfo request failed: %s %s", resp.Status, sanitizeOAuthUpstreamErrorBody(string(body)))
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, errors.New("userinfo response is empty")
@@ -455,7 +456,11 @@ func (p *JWTDirectProvider) parseAndValidateClaims(ctx context.Context, tokenStr
 			return nil, errors.New("unsupported jwt signing algorithm")
 		}
 		return p.resolveVerificationKey(ctx, token)
-	})
+	},
+		// jwt v5 默认不要求 exp：IdP 若签发不带 exp 的 token，它会永久有效，
+		// 一次泄漏即可长期重放。这里强制要求过期时间。
+		jwt.WithExpirationRequired(),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("jwt verification failed: %w", err)
 	}
@@ -793,7 +798,7 @@ func fetchJWKSDocument(ctx context.Context, jwksURL string) (*jwksDocument, erro
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("jwks request failed: %s %s", resp.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("jwks request failed: %s %s", resp.Status, sanitizeOAuthUpstreamErrorBody(string(body)))
 	}
 
 	var doc jwksDocument

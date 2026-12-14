@@ -32,8 +32,20 @@ func buildResponsesUsageFromChat(resp *dto.OpenAITextResponse) *dto.Usage {
 	if usage.OutputTokens == 0 {
 		usage.OutputTokens = usage.CompletionTokens
 	}
+	// 部分 chat 兼容层按 Responses 拼写回报 usage（input_tokens/output_tokens
+	// 加 *_tokens_details）。结算读的是 PromptTokens/CompletionTokens 与
+	// PromptTokensDetails，只补一个方向会让这类上游整笔请求按 0 计费。
+	if usage.PromptTokens == 0 {
+		usage.PromptTokens = usage.InputTokens
+	}
+	if usage.CompletionTokens == 0 {
+		usage.CompletionTokens = usage.OutputTokens
+	}
 	if usage.TotalTokens == 0 {
-		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		if usage.TotalTokens == 0 {
+			usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+		}
 	}
 	if usage.InputTokensDetails == nil {
 		usage.InputTokensDetails = &dto.InputTokenDetails{
@@ -41,8 +53,41 @@ func buildResponsesUsageFromChat(resp *dto.OpenAITextResponse) *dto.Usage {
 			ImageTokens:  usage.PromptTokensDetails.ImageTokens,
 			AudioTokens:  usage.PromptTokensDetails.AudioTokens,
 		}
+	} else {
+		// 逐字段补齐，不能拿某一个字段是否为 0 当作整个对象的缺失判据：上游
+		// 可能只在 chat 拼写里报了 cached_tokens、把 image/audio 放在 Responses
+		// 拼写里，整段跳过会让结算侧（读 PromptTokensDetails）漏掉图像与音频
+		// token，按文本全价计费。
+		if usage.PromptTokensDetails.CachedTokens == 0 {
+			usage.PromptTokensDetails.CachedTokens = usage.InputTokensDetails.CachedTokens
+		}
+		if usage.PromptTokensDetails.ImageTokens == 0 {
+			usage.PromptTokensDetails.ImageTokens = usage.InputTokensDetails.ImageTokens
+		}
+		if usage.PromptTokensDetails.AudioTokens == 0 {
+			usage.PromptTokensDetails.AudioTokens = usage.InputTokensDetails.AudioTokens
+		}
+	}
+	if usage.OutputTokensDetails == nil {
+		usage.OutputTokensDetails = &dto.OutputTokenDetails{
+			TextTokens:      usage.CompletionTokenDetails.TextTokens,
+			AudioTokens:     usage.CompletionTokenDetails.AudioTokens,
+			ImageTokens:     usage.CompletionTokenDetails.ImageTokens,
+			ReasoningTokens: usage.CompletionTokenDetails.ReasoningTokens,
+		}
 	}
 	return &usage
+}
+
+func responsesStatusFromChatFinishReason(finishReason string) (common.RawMessage, *dto.IncompleteDetails) {
+	switch strings.ToLower(strings.TrimSpace(finishReason)) {
+	case "length":
+		return common.RawMessage(`"incomplete"`), &dto.IncompleteDetails{Reason: "max_output_tokens"}
+	case "content_filter":
+		return common.RawMessage(`"incomplete"`), &dto.IncompleteDetails{Reason: "content_filter"}
+	default:
+		return common.RawMessage(`"completed"`), nil
+	}
 }
 
 func parseChatCustomToolPayload(raw []byte) (string, string, error) {
@@ -109,7 +154,20 @@ func ChatCompletionsResponseToResponsesResponseWithOptionsAndState(resp *dto.Ope
 
 	choice := resp.Choices[0]
 	message := choice.Message
-	output := make([]dto.ResponsesOutput, 0, 2)
+	output := make([]dto.ResponsesOutput, 0, 3)
+
+	if message.ReasoningContent != nil || message.ThinkingContent != nil || message.Reasoning != nil {
+		reasoning := message.GetReasoningContent()
+		output = append(output, dto.ResponsesOutput{
+			Type:   "reasoning",
+			ID:     "rs_0",
+			Status: "completed",
+			Content: []dto.ResponsesOutputContent{{
+				Type: "reasoning_text",
+				Text: reasoning,
+			}},
+		})
+	}
 
 	if message.Content != nil {
 		if message.IsStringContent() {
@@ -129,7 +187,10 @@ func ChatCompletionsResponseToResponsesResponseWithOptionsAndState(resp *dto.Ope
 				})
 			}
 		} else {
-			parts := message.ParseContent()
+			parts, parseErr := message.ParseContentStrict()
+			if parseErr != nil {
+				return nil, nil, fmt.Errorf("assistant content: %w", parseErr)
+			}
 			textParts := make([]dto.ResponsesOutputContent, 0, len(parts))
 			for _, part := range parts {
 				if part.Type != dto.ContentTypeText {
@@ -152,7 +213,11 @@ func ChatCompletionsResponseToResponsesResponseWithOptionsAndState(resp *dto.Ope
 		}
 	}
 
-	for index, toolCall := range message.ParseToolCalls() {
+	toolCalls, parseErr := message.ParseToolCallsStrict()
+	if parseErr != nil {
+		return nil, nil, fmt.Errorf("assistant tool_calls: %w", parseErr)
+	}
+	for index, toolCall := range toolCalls {
 		toolType := strings.TrimSpace(toolCall.Type)
 		name := strings.TrimSpace(toolCall.Function.Name)
 		callID := strings.TrimSpace(toolCall.ID)
@@ -252,17 +317,18 @@ func ChatCompletionsResponseToResponsesResponseWithOptionsAndState(resp *dto.Ope
 		responseID = "resp_" + common.GetUUID()
 	}
 
-	statusRaw, _ := common.Marshal("completed")
+	statusRaw, incompleteDetails := responsesStatusFromChatFinishReason(choice.FinishReason)
 	usage := buildResponsesUsageFromChat(resp)
 
 	out := &dto.OpenAIResponsesResponse{
-		ID:        responseID,
-		Object:    "response",
-		CreatedAt: chatResponseCreatedAt(resp.Created),
-		Status:    statusRaw,
-		Model:     resp.Model,
-		Output:    output,
-		Usage:     usage,
+		ID:                responseID,
+		Object:            "response",
+		CreatedAt:         chatResponseCreatedAt(resp.Created),
+		Status:            statusRaw,
+		IncompleteDetails: incompleteDetails,
+		Model:             resp.Model,
+		Output:            output,
+		Usage:             usage,
 	}
 
 	return out, usage, nil

@@ -35,6 +35,11 @@ export const DEFAULT_CONFIG: PlaygroundConfig = {
   presence_penalty: 0,
   seed: null,
   stream: true,
+  imageEnabled: false,
+  imageUrls: [],
+  customRequestMode: false,
+  customRequestBody: '',
+  showDebugPanel: false,
 }
 
 export const DEFAULT_PARAMETER_ENABLED: ParameterEnabled = {
@@ -61,6 +66,8 @@ export const ERROR_MESSAGES = {
   STREAM_START_ERROR: 'Error establishing connection',
   CONNECTION_CLOSED: 'Connection closed',
   INTERRUPTED: 'Generation was interrupted',
+  INVALID_CUSTOM_REQUEST_BODY:
+    'Custom request body must be a JSON object before it can be sent',
 } as const
 
 // Message action button styles
@@ -71,6 +78,8 @@ export const MESSAGE_ACTION_BUTTON_STYLES = {
 } as const
 
 // Message action labels
+// 值是 i18n 键（与英文文案同形）：按钮与 toast 必须经 t() 渲染，
+// 否则中文界面会原样显示英文。
 export const MESSAGE_ACTION_LABELS = {
   COPY: 'Copy',
   COPIED: 'Copied!',

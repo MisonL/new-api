@@ -39,7 +39,11 @@ func GetAllTokens(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	total, _ := model.CountUserTokens(userId)
+	total, err := model.CountUserTokens(userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
 	common.ApiSuccess(c, pageInfo)
@@ -201,6 +205,12 @@ func AddToken(c *gin.Context) {
 		})
 		return
 	}
+	// 分组校验在写入前执行：一个用户无权使用的分组过去会被存库并列表返回，
+	// 然后每次请求都在 TokenAuth 处以"无权访问"失败。
+	if err := validateTokenGroup(c, token.Group); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	key, err := common.GenerateKey()
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgTokenGenerateFailed)
@@ -247,36 +257,57 @@ func DeleteToken(c *gin.Context) {
 	})
 }
 
+// tokenUpdateRequest maps to the API contract for /api/token/ PUT.
+// RemainQuota is *int so we can distinguish "client omitted the field" from "explicit 0".
+// This enables safe edits that don't touch quota columns, preventing stale snapshots
+// from restoring consumed balances (the drawer loads once on open; saving without changes
+// must not revert quota).
+type tokenUpdateRequest struct {
+	Id                 int     `json:"id"`
+	Name               string  `json:"name"`
+	Status             int     `json:"status"`
+	ExpiredTime        int64   `json:"expired_time"`
+	RemainQuotaPtr     *int    `json:"remain_quota"`
+	UnlimitedQuota     bool    `json:"unlimited_quota"`
+	ModelLimitsEnabled bool    `json:"model_limits_enabled"`
+	ModelLimits        string  `json:"model_limits"`
+	AllowIps           *string `json:"allow_ips"`
+	Group              string  `json:"group"`
+	CrossGroupRetry    bool    `json:"cross_group_retry"`
+}
+
 func UpdateToken(c *gin.Context) {
 	userId := c.GetInt("id")
 	statusOnly := c.Query("status_only")
-	token := model.Token{}
-	err := c.ShouldBindJSON(&token)
+	var req tokenUpdateRequest
+	err := c.ShouldBindJSON(&req)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if len(token.Name) > 50 {
+	if len(req.Name) > 50 {
 		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
 		return
 	}
-	if !token.UnlimitedQuota {
-		if token.RemainQuota < 0 {
+	// 余额校验：只有当客户端显式提交 remain_quota 时才有意义（指针非空）。
+	if req.RemainQuotaPtr != nil && !req.UnlimitedQuota {
+		quotaVal := *req.RemainQuotaPtr
+		if quotaVal < 0 {
 			common.ApiErrorI18n(c, i18n.MsgTokenQuotaNegative)
 			return
 		}
 		maxQuotaValue := int((1000000000 * common.QuotaPerUnit))
-		if token.RemainQuota > maxQuotaValue {
+		if quotaVal > maxQuotaValue {
 			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
 			return
 		}
 	}
-	cleanToken, err := model.GetTokenByIds(token.Id, userId)
+	cleanToken, err := model.GetTokenByIds(req.Id, userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if token.Status == common.TokenStatusEnabled {
+	if req.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
 			common.ApiErrorI18n(c, i18n.MsgTokenExpiredCannotEnable)
 			return
@@ -287,20 +318,30 @@ func UpdateToken(c *gin.Context) {
 		}
 	}
 	if statusOnly != "" {
-		cleanToken.Status = token.Status
+		cleanToken.Status = req.Status
 	} else {
 		// If you add more fields, please also update token.Update()
-		cleanToken.Name = token.Name
-		cleanToken.ExpiredTime = token.ExpiredTime
-		cleanToken.RemainQuota = token.RemainQuota
-		cleanToken.UnlimitedQuota = token.UnlimitedQuota
-		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
-		cleanToken.ModelLimits = token.ModelLimits
-		cleanToken.AllowIps = token.AllowIps
-		cleanToken.Group = token.Group
-		cleanToken.CrossGroupRetry = token.CrossGroupRetry
+		if err := validateTokenGroup(c, req.Group); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		cleanToken.Name = req.Name
+		cleanToken.ExpiredTime = req.ExpiredTime
+		if req.RemainQuotaPtr != nil {
+			cleanToken.RemainQuota = *req.RemainQuotaPtr
+		}
+		cleanToken.UnlimitedQuota = req.UnlimitedQuota
+		cleanToken.ModelLimitsEnabled = req.ModelLimitsEnabled
+		cleanToken.ModelLimits = req.ModelLimits
+		cleanToken.AllowIps = req.AllowIps
+		cleanToken.Group = req.Group
+		cleanToken.CrossGroupRetry = req.CrossGroupRetry
 	}
-	err = cleanToken.Update()
+	if req.RemainQuotaPtr != nil && statusOnly == "" {
+		err = cleanToken.UpdateWithExplicitRemainQuota()
+	} else {
+		err = cleanToken.Update()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -320,6 +361,10 @@ func DeleteTokenBatch(c *gin.Context) {
 	tokenBatch := TokenBatch{}
 	if err := c.ShouldBindJSON(&tokenBatch); err != nil || len(tokenBatch.Ids) == 0 {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	if len(tokenBatch.Ids) > 100 {
+		common.ApiErrorI18n(c, i18n.MsgBatchTooMany, map[string]any{"Max": 100})
 		return
 	}
 	userId := c.GetInt("id")

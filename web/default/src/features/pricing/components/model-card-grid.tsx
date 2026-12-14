@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 import { Button } from '@/components/ui/button'
 import { PageJumpInput } from '@/components/data-table/page-jump-input'
 import { getPerfMetricsSummary } from '../api'
@@ -26,9 +27,14 @@ export function ModelCardGrid(props: ModelCardGridProps) {
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const totalPages = Math.max(1, Math.ceil(props.models.length / pageSize))
   const safePage = Math.min(page, totalPages)
+  const perfMetricsEnabled = useSystemConfigStore(
+    (state) => state.config.perfMetricsEnabled
+  )
   const perfQuery = useQuery({
     queryKey: ['perf-metrics-summary'],
     queryFn: () => getPerfMetricsSummary(24),
+    // 管理端关闭性能指标时后端直接 404，前端不再发请求。
+    enabled: perfMetricsEnabled !== false,
     retry: false,
     staleTime: 60 * 1000,
   })

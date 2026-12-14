@@ -2,14 +2,18 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/channel_routing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/log_retention_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -17,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"gorm.io/gorm"
 )
 
 type Option struct {
@@ -57,11 +62,11 @@ func InitOptionMap() {
 	common.OptionMap["DisplayTokenStatEnabled"] = strconv.FormatBool(common.DisplayTokenStatEnabled)
 	common.OptionMap["DrawingEnabled"] = strconv.FormatBool(common.DrawingEnabled)
 	common.OptionMap["TaskEnabled"] = strconv.FormatBool(common.TaskEnabled)
-	common.OptionMap["DataExportEnabled"] = strconv.FormatBool(common.DataExportEnabled)
+	common.OptionMap["DataExportEnabled"] = strconv.FormatBool(common.DataExportEnabled.Load())
 	common.OptionMap["ChannelDisableThreshold"] = strconv.FormatFloat(common.ChannelDisableThreshold, 'f', -1, 64)
 	common.OptionMap["EmailDomainRestrictionEnabled"] = strconv.FormatBool(common.EmailDomainRestrictionEnabled)
 	common.OptionMap["EmailAliasRestrictionEnabled"] = strconv.FormatBool(common.EmailAliasRestrictionEnabled)
-	common.OptionMap["EmailDomainWhitelist"] = strings.Join(common.EmailDomainWhitelist, ",")
+	common.OptionMap["EmailDomainWhitelist"] = strings.Join(common.EmailDomainWhitelistSnapshot(), ",")
 	common.OptionMap["SMTPServer"] = ""
 	common.OptionMap["SMTPFrom"] = ""
 	common.OptionMap["SMTPPort"] = strconv.Itoa(common.SMTPPort)
@@ -179,6 +184,10 @@ func InitOptionMap() {
 	common.OptionMap["DemoSiteEnabled"] = strconv.FormatBool(operation_setting.DemoSiteEnabled)
 	common.OptionMap["SelfUseModeEnabled"] = strconv.FormatBool(operation_setting.SelfUseModeEnabled)
 	common.OptionMap["ModelRequestRateLimitEnabled"] = strconv.FormatBool(setting.ModelRequestRateLimitEnabled)
+	// Seed the admin exemption from the environment on first run. A stored
+	// option value overrides this through loadOptionsFromDatabase() below.
+	operation_setting.SetRateLimitAdminExempt(common.RateLimitAdminExemptDefault)
+	common.OptionMap["GlobalRateLimitAdminExemptEnabled"] = strconv.FormatBool(operation_setting.GetRateLimitAdminExempt())
 	common.OptionMap["CheckSensitiveOnPromptEnabled"] = strconv.FormatBool(setting.CheckSensitiveOnPromptEnabled)
 	common.OptionMap["StopOnSensitiveEnabled"] = strconv.FormatBool(setting.StopOnSensitiveEnabled)
 	common.OptionMap["SensitiveWords"] = setting.SensitiveWordsToString()
@@ -213,9 +222,16 @@ func SyncOptions(frequency int) {
 	for {
 		time.Sleep(time.Duration(frequency) * time.Second)
 		common.SysLog("syncing options from database")
-		loadOptionsFromDatabase()
+		common.RunMaintenanceTickSafely("options sync", loadOptionsFromDatabase)
 	}
 }
+
+// optionWriteMutex serializes option writers: the database row and the
+// in-memory snapshots (OptionMap and the ConfigManager modules) must move
+// together. Without it, two writers of the same key can interleave (A commits,
+// B commits, B publishes, A publishes) and leave the process serving a value
+// the database no longer holds until the next periodic reload.
+var optionWriteMutex sync.Mutex
 
 func UpdateOption(key string, value string) error {
 	normalizedValue, err := normalizeOptionValueForInMemoryConfig(key, value)
@@ -225,6 +241,9 @@ func UpdateOption(key string, value string) error {
 	if err := validateOptionValue(key, normalizedValue); err != nil {
 		return err
 	}
+
+	optionWriteMutex.Lock()
+	defer optionWriteMutex.Unlock()
 
 	// Save to database first
 	option := Option{
@@ -245,6 +264,110 @@ func UpdateOption(key string, value string) error {
 	return updateOptionMap(key, normalizedValue)
 }
 
+// UpdateOptions persists several related options in one transaction and only
+// publishes them to the in-memory configuration after the commit. Writing them
+// one by one (UpdateOption) leaves mutually dependent values half-applied when
+// a later write fails, or briefly mixed for concurrent readers.
+func UpdateOptions(updates map[string]string) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(updates))
+	normalized := make(map[string]string, len(updates))
+	for key, value := range updates {
+		normalizedValue, err := normalizeOptionValueForInMemoryConfig(key, value)
+		if err != nil {
+			return err
+		}
+		if err := validateOptionValue(key, normalizedValue); err != nil {
+			return err
+		}
+		keys = append(keys, key)
+		normalized[key] = normalizedValue
+	}
+	sort.Strings(keys)
+	optionWriteMutex.Lock()
+	defer optionWriteMutex.Unlock()
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		for _, key := range keys {
+			option := Option{Key: key}
+			if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
+				return err
+			}
+			option.Value = normalized[key]
+			if err := tx.Save(&option).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Publish module-scoped keys as one snapshot per module: the underlying
+	// ConfigManager.Update applies the whole map under one write lock, so a
+	// concurrent module reader (ReadLive, the routing hot path) observes either
+	// the previous configuration or the complete batch, never a mix.
+	moduleSnapshots := make(map[string]map[string]string)
+	for _, key := range keys {
+		configName, configKey, ok := splitRegisteredConfigKey(key)
+		if !ok {
+			continue
+		}
+		if moduleSnapshots[configName] == nil {
+			moduleSnapshots[configName] = make(map[string]string)
+		}
+		moduleSnapshots[configName][configKey] = normalized[key]
+	}
+	moduleNames := make([]string, 0, len(moduleSnapshots))
+	for name := range moduleSnapshots {
+		moduleNames = append(moduleNames, name)
+	}
+	sort.Strings(moduleNames)
+	if len(moduleNames) > 0 {
+		common.OptionMapRWMutex.Lock()
+		for _, key := range keys {
+			if _, _, ok := splitRegisteredConfigKey(key); ok {
+				common.OptionMap[key] = normalized[key]
+			}
+		}
+		common.OptionMapRWMutex.Unlock()
+	}
+	for _, name := range moduleNames {
+		if err := config.GlobalConfig.Update(name, moduleSnapshots[name]); err != nil {
+			// The batch is already durable; mirror handleConfigUpdate: log and
+			// keep publishing the remaining keys rather than reporting a false
+			// total failure.
+			common.SysError("failed to update config module " + name + ": " + err.Error())
+			continue
+		}
+		postProcessConfigModuleUpdate(name)
+	}
+	for _, key := range keys {
+		if _, _, ok := splitRegisteredConfigKey(key); ok {
+			continue // published with its module snapshot above
+		}
+		if err := updateOptionMap(key, normalized[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pricingAffectingOptions 列出 updateOptionMap 会改动定价快照内容的配置项。
+//
+// pricingMap 是进程内快照、TTL 一分钟；这些键更新后若不主动失效，/api/pricing
+// 会继续展示旧倍率，而计费侧已按新值执行。
+var pricingAffectingOptions = map[string]struct{}{
+	"ModelRatio":           {},
+	"CompletionRatio":      {},
+	"ModelPrice":           {},
+	"CacheRatio":           {},
+	"CreateCacheRatio":     {},
+	"ImageRatio":           {},
+	"AudioRatio":           {},
+	"AudioCompletionRatio": {},
+}
+
 func updateOptionMap(key string, value string) (err error) {
 	value, err = normalizeOptionValueForInMemoryConfig(key, value)
 	if err != nil {
@@ -253,6 +376,7 @@ func updateOptionMap(key string, value string) (err error) {
 
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
+	previousValue, existed := common.OptionMap[key]
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理
@@ -314,8 +438,8 @@ func updateOptionMap(key string, value string) (err error) {
 			if !boolValue {
 				newVal = "TOKENS"
 			}
-			if cfg := config.GlobalConfig.Get("general_setting"); cfg != nil {
-				_ = config.UpdateConfigFromMap(cfg, map[string]string{"quota_display_type": newVal})
+			if err := config.GlobalConfig.Update("general_setting", map[string]string{"quota_display_type": newVal}); err != nil {
+				common.SysError("failed to sync DisplayInCurrencyEnabled to general_setting: " + err.Error())
 			}
 		case "DisplayTokenStatEnabled":
 			common.DisplayTokenStatEnabled = boolValue
@@ -324,7 +448,7 @@ func updateOptionMap(key string, value string) (err error) {
 		case "TaskEnabled":
 			common.TaskEnabled = boolValue
 		case "DataExportEnabled":
-			common.DataExportEnabled = boolValue
+			common.DataExportEnabled.Store(boolValue)
 		case "DefaultCollapseSidebar":
 			common.DefaultCollapseSidebar = boolValue
 		case "MjNotifyEnabled":
@@ -346,7 +470,9 @@ func updateOptionMap(key string, value string) (err error) {
 		case "CheckSensitiveOnPromptEnabled":
 			setting.CheckSensitiveOnPromptEnabled = boolValue
 		case "ModelRequestRateLimitEnabled":
-			setting.ModelRequestRateLimitEnabled = boolValue
+			setting.SetModelRequestRateLimitEnabled(boolValue)
+		case "GlobalRateLimitAdminExemptEnabled":
+			operation_setting.SetRateLimitAdminExempt(boolValue)
 		case "StopOnSensitiveEnabled":
 			setting.StopOnSensitiveEnabled = boolValue
 		case "SMTPSSLEnabled":
@@ -363,7 +489,7 @@ func updateOptionMap(key string, value string) (err error) {
 	}
 	switch key {
 	case "EmailDomainWhitelist":
-		common.EmailDomainWhitelist = strings.Split(value, ",")
+		common.SetEmailDomainWhitelist(strings.Split(value, ","))
 	case "SMTPServer":
 		common.SMTPServer = value
 	case "SMTPPort":
@@ -518,11 +644,14 @@ func updateOptionMap(key string, value string) (err error) {
 	case "PreConsumedQuota":
 		common.PreConsumedQuota, _ = strconv.Atoi(value)
 	case "ModelRequestRateLimitCount":
-		setting.ModelRequestRateLimitCount, _ = strconv.Atoi(value)
+		intValue, _ := strconv.Atoi(value)
+		setting.SetModelRequestRateLimitScalars(nil, &intValue, nil)
 	case "ModelRequestRateLimitDurationMinutes":
-		setting.ModelRequestRateLimitDurationMinutes, _ = strconv.Atoi(value)
+		intValue, _ := strconv.Atoi(value)
+		setting.SetModelRequestRateLimitScalars(&intValue, nil, nil)
 	case "ModelRequestRateLimitSuccessCount":
-		setting.ModelRequestRateLimitSuccessCount, _ = strconv.Atoi(value)
+		intValue, _ := strconv.Atoi(value)
+		setting.SetModelRequestRateLimitScalars(nil, nil, &intValue)
 	case "ModelRequestRateLimitGroup":
 		err = setting.UpdateModelRequestRateLimitGroupByJSONString(value)
 	case "RetryTimes":
@@ -531,7 +660,14 @@ func updateOptionMap(key string, value string) (err error) {
 		limit, _ := strconv.Atoi(value)
 		operation_setting.SetUpstreamRateLimitRetryLimit(limit)
 	case "DataExportInterval":
-		common.DataExportInterval, _ = strconv.Atoi(value)
+		// 刷盘间隔必须为正整数分钟：0/负数让 UpdateQuotaData 的 Sleep 立即
+		// 返回，变成持续持锁打数据库的紧循环；非数字被 Atoi 吞成 0 同理。
+		interval, parseErr := strconv.Atoi(strings.TrimSpace(value))
+		if parseErr != nil || interval <= 0 {
+			common.SysLog("invalid DataExportInterval ignored: " + value)
+			break
+		}
+		common.DataExportInterval = interval
 	case "DataExportDefaultTime":
 		common.DataExportDefaultTime = value
 	case "ModelRatio":
@@ -583,13 +719,22 @@ func updateOptionMap(key string, value string) (err error) {
 		// The value is already stored in OptionMap at the top of this function (line: common.OptionMap[key] = value).
 		// No additional in-memory variable to update.
 	}
+	if err == nil && (!existed || previousValue != value) {
+		if _, affectsPricing := pricingAffectingOptions[key]; affectsPricing {
+			InvalidatePricingCache()
+		}
+	}
 	return err
 }
 
 func normalizeOptionValueForInMemoryConfig(key string, value string) (string, error) {
+	if strings.HasPrefix(key, log_retention_setting.ConfigName+".") {
+		return log_retention_setting.NormalizeValue(strings.TrimPrefix(key, log_retention_setting.ConfigName+"."), value)
+	}
+	if strings.HasPrefix(key, channel_routing_setting.ConfigName+".") {
+		return channel_routing_setting.NormalizeValue(strings.TrimPrefix(key, channel_routing_setting.ConfigName+"."), value)
+	}
 	switch key {
-	case "AutomaticDisableStatusCodes", "AutomaticRetryStatusCodes":
-		return operation_setting.NormalizeHTTPStatusCodeRanges(value)
 	case "global.chat_completions_to_responses_policy":
 		return model_setting.NormalizeChatCompletionsToResponsesPolicyJSON(value)
 	case "RequestHeaderPolicyAuxiliaryRequestsEnabled":
@@ -602,9 +747,60 @@ func normalizeOptionValueForInMemoryConfig(key string, value string) (string, er
 		return normalizeInviteRebateRate(value)
 	case "UpstreamRateLimitRetryLimit":
 		return operation_setting.NormalizeUpstreamRateLimitRetryLimit(value)
+	case "general_setting.channel_health_enabled":
+		return operation_setting.NormalizeChannelHealthEnabled(value)
+	case "general_setting.channel_health_cooldown_seconds":
+		return operation_setting.NormalizeChannelHealthCooldownSeconds(value)
+	case "general_setting.channel_health_probe_lease_seconds":
+		return operation_setting.NormalizeChannelHealthProbeLeaseSeconds(value)
+	case "GlobalRateLimitAdminExemptEnabled":
+		return operation_setting.NormalizeRateLimitAdminExempt(value)
 	default:
-		return value, nil
+		if isBooleanOptionKey(key) {
+			enabled, err := strconv.ParseBool(strings.TrimSpace(value))
+			if err != nil {
+				return "", errors.New(key + " 值不合法")
+			}
+			return strconv.FormatBool(enabled), nil
+		}
+		// Every other branch returns a canonical form, and the consumers of a
+		// plain value parse it with strconv without trimming: the layered config
+		// system uses ParseBool/ParseInt and skips the field on failure, and
+		// updateOptionMap uses Atoi/ParseFloat and discards the error. A value
+		// that arrives with surrounding whitespace therefore passes validation,
+		// is stored as-is, and then silently fails to apply. Trim here so the
+		// stored value is the one the consumer can actually parse.
+		return strings.TrimSpace(value), nil
 	}
+}
+
+// isBooleanOptionKey reports whether updateOptionMap treats this key as a
+// switch, so that normalization and consumption agree on the same set. The
+// predicate mirrors the branch there: any "Enabled" suffix, plus the few
+// explicitly named switches that do not carry it.
+func isBooleanOptionKey(key string) bool {
+	// model_deployment.ionet.enabled is the one dotted key that is consumed
+	// with a literal-true comparison instead of through the layered config
+	// system: controller/deployment.go reads it straight out of OptionMap.
+	// It therefore needs the same canonicalization as the top-level switches.
+	if key == "model_deployment.ionet.enabled" {
+		return true
+	}
+	// Every other dotted key belongs to the layered config system, which
+	// reflects it into its own struct and does not use the literal-true
+	// comparison.
+	if strings.Contains(key, ".") {
+		return false
+	}
+	if strings.HasSuffix(key, "Enabled") {
+		return true
+	}
+	switch key {
+	case "DefaultCollapseSidebar", "DefaultUseAutoGroup", "SMTPForceAuthLogin",
+		"CreemTestMode", "WaffoSandbox", "WaffoPancakeSandbox":
+		return true
+	}
+	return false
 }
 
 func normalizeInviteRebateRate(value string) (string, error) {
@@ -622,7 +818,16 @@ func validateOptionValue(key string, value string) error {
 	if strings.HasPrefix(key, log_retention_setting.ConfigName+".") {
 		return log_retention_setting.ValidateValue(strings.TrimPrefix(key, log_retention_setting.ConfigName+"."), value)
 	}
+	if strings.HasPrefix(key, channel_routing_setting.ConfigName+".") {
+		return channel_routing_setting.ValidateValue(strings.TrimPrefix(key, channel_routing_setting.ConfigName+"."), value)
+	}
 	switch key {
+	// 这两个值是金额换算与通道延迟判定的除数/阈值，非有限值或非正值会让
+	// 全部计价与自动禁用判定失真（NaN 阈值使每次测试都判超时）。
+	case "QuotaPerUnit":
+		return validatePositiveFiniteFloat(key, value, false)
+	case "ChannelDisableThreshold":
+		return validatePositiveFiniteFloat(key, value, true)
 	case "billing_setting.billing_mode":
 		return billing_setting.ValidateBillingModeJSON(value)
 	case "billing_setting.billing_expr":
@@ -645,8 +850,80 @@ func validateOptionValue(key string, value string) error {
 	case "InviteRebateRate":
 		_, err := normalizeInviteRebateRate(value)
 		return err
+	case "checkin_setting.min_quota", "checkin_setting.max_quota":
+		// 签到奖励直接加到用户 quota 上：负值是扣钱，min > max 会让实际发放
+		// 退化成固定 min。ConfigManager 对整数字段本身不做非负校验，前端
+		// 表单的 min(0) 也只保护 UI。
+		_, err := operation_setting.NormalizeCheckinQuota(strings.TrimPrefix(key, "checkin_setting."), value)
+		return err
+	case "general_setting.channel_health_enabled":
+		_, err := operation_setting.NormalizeChannelHealthEnabled(value)
+		return err
+	case "general_setting.channel_health_cooldown_seconds":
+		_, err := operation_setting.NormalizeChannelHealthCooldownSeconds(value)
+		return err
+	case "general_setting.channel_health_probe_lease_seconds":
+		_, err := operation_setting.NormalizeChannelHealthProbeLeaseSeconds(value)
+		return err
+	case "GlobalRateLimitAdminExemptEnabled":
+		_, err := operation_setting.NormalizeRateLimitAdminExempt(value)
+		return err
+	case "DataExportInterval":
+		// 在写库之前拒绝坏值：只靠 updateOptionMap 的兜底会让坏值持久化，
+		// 重启后仍被读回。
+		interval, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || interval <= 0 {
+			return errors.New("DataExportInterval 必须为正整数分钟")
+		}
+		return nil
+	case "ModelRatio", "ModelPrice", "CompletionRatio", "CacheRatio", "CreateCacheRatio",
+		"ImageRatio", "AudioRatio", "AudioCompletionRatio", "GroupRatio":
+		// These run before the DB write so a rejected payload never lands in the
+		// options table. Validation in the ratio_setting setters alone is too
+		// late: UpdateOption persists first and dispatches second, leaving the
+		// bad value stored and only the in-memory table untouched.
+		return ratio_setting.ValidateNonNegativeRatioJSON(value)
+	case "GroupGroupRatio":
+		return ratio_setting.ValidateNonNegativeNestedRatioJSON(value)
+	case "group_ratio_setting.group_ratio":
+		// The dotted key bypasses UpdateGroupRatioByJSONString: the generic
+		// dispatch hands it to the layered config system, which unmarshals
+		// straight into the RWMap field. Without this case the same negative
+		// ratio that the top-level key rejects lands in the live table.
+		return ratio_setting.ValidateNonNegativeRatioJSON(value)
+	case "group_ratio_setting.group_group_ratio":
+		return ratio_setting.ValidateNonNegativeNestedRatioJSON(value)
 	default:
 		return nil
+	}
+}
+
+// splitRegisteredConfigKey reports whether key names a field of a registered
+// layered config module ("<module>.<field>") and returns its parts.
+func splitRegisteredConfigKey(key string) (configName, configKey string, ok bool) {
+	parts := strings.SplitN(key, ".", 2)
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	if config.GlobalConfig.Get(parts[0]) == nil {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+// postProcessConfigModuleUpdate runs the per-module side effects that must
+// follow a config module update.
+func postProcessConfigModuleUpdate(configName string) {
+	switch configName {
+	case "performance_setting":
+		performance_setting.UpdateAndSync()
+	case "tool_price_setting":
+		operation_setting.RebuildToolPriceIndex()
+	case "billing_setting":
+		InvalidatePricingCache()
+		ratio_setting.InvalidateExposedDataCache()
+	case "theme":
+		system_setting.UpdateAndSyncTheme()
 	}
 }
 
@@ -666,23 +943,29 @@ func handleConfigUpdate(key, value string) bool {
 		return false // 未注册的配置
 	}
 
-	// 更新配置
+	// 更新配置（写入必须经 ConfigManager.Update 持锁，否则与热路径读取竞争）
 	configMap := map[string]string{
 		configKey: value,
 	}
-	config.UpdateConfigFromMap(cfg, configMap)
-
-	// 特定配置的后处理
-	if configName == "performance_setting" {
-		performance_setting.UpdateAndSync()
-	} else if configName == "tool_price_setting" {
-		operation_setting.RebuildToolPriceIndex()
-	} else if configName == "billing_setting" {
-		InvalidatePricingCache()
-		ratio_setting.InvalidateExposedDataCache()
-	} else if configName == "theme" {
-		system_setting.UpdateAndSyncTheme()
+	if err := config.GlobalConfig.Update(configName, configMap); err != nil {
+		common.SysError("failed to update config " + configName + "." + configKey + ": " + err.Error())
+		return true
 	}
 
+	postProcessConfigModuleUpdate(configName)
+
 	return true // 已处理
+}
+
+// validatePositiveFiniteFloat 校验数值型系统选项：必须是有限数，且大于 0；
+// allowZero 时允许 0（ChannelDisableThreshold=0 表示按默认逻辑处理）。
+func validatePositiveFiniteFloat(key, value string, allowZero bool) error {
+	parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+		return fmt.Errorf("%s 必须是有限数值", key)
+	}
+	if parsed < 0 || (!allowZero && parsed == 0) {
+		return fmt.Errorf("%s 必须大于 0", key)
+	}
+	return nil
 }

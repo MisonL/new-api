@@ -5,8 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/QuantumNous/new-api/types"
+	"sync/atomic"
 )
 
 type StatusCodeRange struct {
@@ -14,31 +13,77 @@ type StatusCodeRange struct {
 	End   int
 }
 
-var AutomaticDisableStatusCodeRanges = []StatusCodeRange{{Start: 401, End: 401}}
+// 这两个规则切片在中继热路径上被 ShouldRetryByStatusCode /
+// ShouldDisableByStatusCode 无锁读取，而管理端保存设置会通过
+// Automatic*StatusCodesFromString 整体替换。切片头是三字（指针/长度/容量），
+// 直接赋值与并发读取构成数据竞争，撕裂读可能把新指针和旧长度拼在一起。
+//
+// 写方解析出一份新切片后原子发布，读者只 Load 当前指针，旧切片在替换后不再
+// 被改写，因此读取端无需加锁。这与 tool_price_setting 的索引发布方式一致。
+//
+// default* 两份是出厂规则，只在包初始化时构造、之后不再改写，供尚未发布过
+// 任何规则时兜底；显式发布空规则会存成空切片而不是留在 nil，因此空切片不会被
+// 误当成"未配置"而回退到出厂规则。
+//
+// 出厂重试范围覆盖除 2xx 之外的全部状态码。上游任何非成功响应都可能只是这一条
+// 线路或这一个 key 的问题，换一个渠道就能成功；把它钉死在单渠道上只会让一次
+// 可恢复的失败变成终态错误。超时类（408/504/524）尤其如此：它们大多由链路或
+// 代理在固定超时点切断连接造成，换渠道往往立刻恢复。
+//
+// 这里不再为超时状态码保留任何代码级硬挡。曾经 504/524 是不可配置的重试禁区
+// （理由是上游可能已受理并计费，重放会有双重计费），但那等于把"是否重放"这一
+// 运营取舍写死在代码里，管理员既看不到也改不了。现在取舍完全由
+// AutomaticRetryStatusCodes 表达，管理员可随时收窄。
+var (
+	defaultAutomaticRetryStatusCodeRanges = []StatusCodeRange{
+		{Start: 100, End: 199},
+		{Start: 300, End: 599},
+	}
+	defaultAutomaticDisableStatusCodeRanges = []StatusCodeRange{{Start: 401, End: 401}}
 
-// Default behavior matches legacy hardcoded retry rules in controller/relay.go shouldRetry:
-// retry for 1xx, 3xx, 4xx(except 400/408), 5xx(except 504/524), and no retry for 2xx.
-var AutomaticRetryStatusCodeRanges = []StatusCodeRange{
-	{Start: 100, End: 199},
-	{Start: 300, End: 399},
-	{Start: 401, End: 407},
-	{Start: 409, End: 499},
-	{Start: 500, End: 503},
-	{Start: 505, End: 523},
-	{Start: 525, End: 599},
+	automaticRetryStatusCodeRanges   atomic.Pointer[[]StatusCodeRange]
+	automaticDisableStatusCodeRanges atomic.Pointer[[]StatusCodeRange]
+)
+
+func storeStatusCodeRanges(target *atomic.Pointer[[]StatusCodeRange], ranges []StatusCodeRange) {
+	if ranges == nil {
+		ranges = []StatusCodeRange{}
+	}
+	target.Store(&ranges)
 }
 
-var alwaysSkipRetryStatusCodes = map[int]struct{}{
-	504: {},
-	524: {},
+func loadStatusCodeRanges(source *atomic.Pointer[[]StatusCodeRange], fallback []StatusCodeRange) []StatusCodeRange {
+	if published := source.Load(); published != nil {
+		return *published
+	}
+	return fallback
 }
 
-var alwaysSkipRetryCodes = map[types.ErrorCode]struct{}{
-	types.ErrorCodeBadResponseBody: {},
+// AutomaticRetryStatusCodeRanges 返回当前生效的重试状态码规则。返回值是已发布
+// 切片本身，读者只能读取，不能改写。
+func AutomaticRetryStatusCodeRanges() []StatusCodeRange {
+	return loadStatusCodeRanges(&automaticRetryStatusCodeRanges, defaultAutomaticRetryStatusCodeRanges)
+}
+
+// SetAutomaticRetryStatusCodeRanges 原子发布一份新的重试状态码规则。
+// 生产写入走 AutomaticRetryStatusCodesFromString；此函数供需要直接播种规则的
+// 调用方使用（例如渠道自愈相关用例）。
+func SetAutomaticRetryStatusCodeRanges(ranges []StatusCodeRange) {
+	storeStatusCodeRanges(&automaticRetryStatusCodeRanges, append([]StatusCodeRange(nil), ranges...))
+}
+
+// AutomaticDisableStatusCodeRanges 返回当前生效的自动禁用状态码规则。
+func AutomaticDisableStatusCodeRanges() []StatusCodeRange {
+	return loadStatusCodeRanges(&automaticDisableStatusCodeRanges, defaultAutomaticDisableStatusCodeRanges)
+}
+
+// SetAutomaticDisableStatusCodeRanges 原子发布一份新的自动禁用状态码规则。
+func SetAutomaticDisableStatusCodeRanges(ranges []StatusCodeRange) {
+	storeStatusCodeRanges(&automaticDisableStatusCodeRanges, append([]StatusCodeRange(nil), ranges...))
 }
 
 func AutomaticDisableStatusCodesToString() string {
-	return statusCodeRangesToString(AutomaticDisableStatusCodeRanges)
+	return statusCodeRangesToString(AutomaticDisableStatusCodeRanges())
 }
 
 func AutomaticDisableStatusCodesFromString(s string) error {
@@ -46,16 +91,16 @@ func AutomaticDisableStatusCodesFromString(s string) error {
 	if err != nil {
 		return err
 	}
-	AutomaticDisableStatusCodeRanges = ranges
+	SetAutomaticDisableStatusCodeRanges(ranges)
 	return nil
 }
 
 func ShouldDisableByStatusCode(code int) bool {
-	return shouldMatchStatusCodeRanges(AutomaticDisableStatusCodeRanges, code)
+	return shouldMatchStatusCodeRanges(AutomaticDisableStatusCodeRanges(), code)
 }
 
 func AutomaticRetryStatusCodesToString() string {
-	return statusCodeRangesToString(AutomaticRetryStatusCodeRanges)
+	return statusCodeRangesToString(AutomaticRetryStatusCodeRanges())
 }
 
 func AutomaticRetryStatusCodesFromString(s string) error {
@@ -63,25 +108,18 @@ func AutomaticRetryStatusCodesFromString(s string) error {
 	if err != nil {
 		return err
 	}
-	AutomaticRetryStatusCodeRanges = ranges
+	SetAutomaticRetryStatusCodeRanges(ranges)
 	return nil
 }
 
-func IsAlwaysSkipRetryStatusCode(code int) bool {
-	_, exists := alwaysSkipRetryStatusCodes[code]
-	return exists
-}
-
-func IsAlwaysSkipRetryCode(errorCode types.ErrorCode) bool {
-	_, exists := alwaysSkipRetryCodes[errorCode]
-	return exists
+// DefaultAutomaticRetryStatusCodes 返回出厂重试规则的规范化字符串，与设置页
+// 保存时的格式一致，供迁移判断与升级数据库中的旧出厂值。
+func DefaultAutomaticRetryStatusCodes() string {
+	return statusCodeRangesToString(defaultAutomaticRetryStatusCodeRanges)
 }
 
 func ShouldRetryByStatusCode(code int) bool {
-	if IsAlwaysSkipRetryStatusCode(code) {
-		return false
-	}
-	return shouldMatchStatusCodeRanges(AutomaticRetryStatusCodeRanges, code)
+	return shouldMatchStatusCodeRanges(AutomaticRetryStatusCodeRanges(), code)
 }
 
 func statusCodeRangesToString(ranges []StatusCodeRange) string {
@@ -116,9 +154,7 @@ func shouldMatchStatusCodeRanges(ranges []StatusCodeRange, code int) bool {
 
 func ParseHTTPStatusCodeRanges(input string) ([]StatusCodeRange, error) {
 	input = strings.TrimSpace(input)
-	// Older installations persisted an empty rule list as a JSON array.
-	// Treat only the exact empty form as no rules; non-empty JSON remains invalid.
-	if input == "" || input == "[]" {
+	if input == "" {
 		return nil, nil
 	}
 
@@ -168,14 +204,6 @@ func ParseHTTPStatusCodeRanges(input string) ([]StatusCodeRange, error) {
 	}
 
 	return merged, nil
-}
-
-func NormalizeHTTPStatusCodeRanges(input string) (string, error) {
-	ranges, err := ParseHTTPStatusCodeRanges(input)
-	if err != nil {
-		return "", err
-	}
-	return statusCodeRangesToString(ranges), nil
 }
 
 func parseHTTPStatusCodeToken(token string) (StatusCodeRange, error) {

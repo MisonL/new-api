@@ -165,7 +165,7 @@ func TestDetectAndMarkOpaqueResponsesReplay(t *testing.T) {
 			wantOpaque: false,
 		},
 		{
-			name: "stored local synthetic compact marker",
+			name: "stored local native opaque compact marker",
 			request: &dto.OpenAIResponsesRequest{
 				Model: "gpt-5.6-sol",
 			},
@@ -186,7 +186,7 @@ func TestDetectAndMarkOpaqueResponsesReplay(t *testing.T) {
 					Input: common.RawMessage(`[{"type":"compaction","encrypted_content":"newapi.synthetic.compact:` + state.ID + `"}]`),
 				}
 			},
-			wantOpaque: false,
+			wantOpaque: true,
 		},
 		{
 			name: "malformed input",
@@ -572,4 +572,19 @@ func parsedEncryptedResponsesRouteInfoForTest() *relaycommon.RelayInfo {
 			Input: common.RawMessage(`[{"type":"reasoning","encrypted_content":"opaque-reasoning-state"}]`),
 		},
 	}
+}
+
+// 预扣费按 meta.MaxTokens 估算输出。两个输出上限字段同时存在时必须以
+// max_completion_tokens 为准（与 GetMaxTokens 一致），取最大值会按更大的
+// max_tokens 预扣，余额不足的请求会被错误拒绝。
+func TestFastTokenCountMetaForPricingPrefersMaxCompletionTokens(t *testing.T) {
+	request := &dto.GeneralOpenAIRequest{
+		Model:               "gpt-5",
+		MaxTokens:           common.GetPointer(uint(1000)),
+		MaxCompletionTokens: common.GetPointer(uint(100)),
+	}
+	meta := fastTokenCountMetaForPricing(request)
+	require.Equal(t, 100, meta.MaxTokens)
+	require.Equal(t, meta.MaxTokens, int(request.GetMaxTokens()))
+	require.Equal(t, 100, request.GetTokenCountMeta().MaxTokens)
 }

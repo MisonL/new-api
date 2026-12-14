@@ -8,7 +8,13 @@ import type {
   BatchSetTagParams,
   Channel,
   ChannelBalanceResponse,
+  ChannelCapabilityResponse,
   ChannelTestResponse,
+  ChannelRouteScope,
+  ChannelRouteScopeDetailResponse,
+  ChannelRouteScopeMetricsResponse,
+  ChannelRouteScopeResponse,
+  ChannelRoutingConfigResponse,
   CopyChannelParams,
   CopyChannelResponse,
   FetchModelsResponse,
@@ -28,6 +34,11 @@ export interface ExtendedApiConfig extends AxiosRequestConfig {
   skipErrorHandler?: boolean
   disableDuplicate?: boolean
 }
+
+// 渠道操作里有一类会真实等待上游：连通性测试、余额刷新、拉取模型列表。
+// 它们可能远超请求层 30s 的默认超时，统一放到这个更宽的窗口，其余渠道
+// 操作仍用默认值。
+export const CHANNEL_UPSTREAM_TIMEOUT_MS = 120_000
 
 export const channelActionConfig = (
   config: ExtendedApiConfig = {}
@@ -116,6 +127,29 @@ export async function getChannel(id: number): Promise<GetChannelResponse> {
   return res.data
 }
 
+/**
+ * Get resolved encrypted reasoning replay capability and 24h skip counters
+ */
+export async function getChannelCapability(
+  id: number
+): Promise<ChannelCapabilityResponse> {
+  const res = await api.get(`/api/channel/${id}/capability`)
+  return res.data
+}
+
+/**
+ * Clear observed encrypted reasoning replay evidence for a channel
+ */
+export async function clearChannelEncryptedReplayObservation(
+  id: number
+): Promise<ChannelCapabilityResponse> {
+  const res = await api.delete(
+    `/api/channel/${id}/capability/observation`,
+    channelActionConfig()
+  )
+  return res.data
+}
+
 export async function getTopChannelPriorities(): Promise<{
   success: boolean
   message?: string
@@ -125,8 +159,167 @@ export async function getTopChannelPriorities(): Promise<{
   return res.data
 }
 
+export async function getTopChannelPinOrders(): Promise<{
+  success: boolean
+  message?: string
+  data?: Array<Pick<Channel, 'id' | 'pin_order'>>
+}> {
+  const res = await api.get('/api/channel/pins')
+  return res.data
+}
+
+export async function getChannelRouteScopes(
+  params: {
+    group?: string
+    model?: string
+  } = {}
+): Promise<ChannelRouteScopeResponse> {
+  const res = await api.get('/api/channel-route-scopes', { params })
+  return res.data
+}
+
+export async function getChannelRoutingConfig(): Promise<ChannelRoutingConfigResponse> {
+  const res = await api.get('/api/channel-route-scopes/config')
+  return res.data
+}
+
+export async function getChannelRouteScopeMetrics(
+  scopeId: string
+): Promise<ChannelRouteScopeMetricsResponse> {
+  const res = await api.get(`/api/channel-route-scopes/${scopeId}/metrics`)
+  return res.data
+}
+
+export async function getChannelRouteScope(
+  scopeId: string
+): Promise<ChannelRouteScopeDetailResponse> {
+  const res = await api.get(`/api/channel-route-scopes/${scopeId}`)
+  return res.data
+}
+
+export async function updateChannelRouteScopeWeights(
+  scopeId: string,
+  payload: {
+    version: string
+    mode?: string
+    items: Array<{ channel_id: number; route_weight_bps: number }>
+  }
+): Promise<{
+  success: boolean
+  message?: string
+  data?: { scope: ChannelRouteScope; scope_version: string }
+}> {
+  const res = await api.put(
+    `/api/channel-route-scopes/${scopeId}/weights`,
+    payload,
+    channelActionConfig()
+  )
+  return res.data
+}
+
+export async function updateChannelRouteScopePriority(
+  scopeId: string,
+  payload: { version: string; route_priority: number }
+): Promise<{
+  success: boolean
+  message?: string
+  data?: { scope: ChannelRouteScope; scope_version: string }
+}> {
+  const res = await api.put(
+    `/api/channel-route-scopes/${scopeId}/priority`,
+    payload,
+    channelActionConfig()
+  )
+  return res.data
+}
+
 export async function getUserHeaderProfiles(): Promise<UserHeaderProfilesResponse> {
   const res = await api.get('/api/user/header_profiles')
+  return res.data
+}
+
+/**
+ * Payload for creating or updating a user header profile.
+ * Mirrors controller.userHeaderProfileUpsertRequest.
+ */
+export interface HeaderProfilePayload {
+  name: string
+  category: string
+  headers: Record<string, string>
+  description: string
+}
+
+export async function createUserHeaderProfile(
+  payload: HeaderProfilePayload
+): Promise<UserHeaderProfilesResponse> {
+  const res = await api.post('/api/user/header_profiles', payload)
+  return res.data
+}
+
+export async function updateUserHeaderProfile(
+  id: string,
+  payload: HeaderProfilePayload
+): Promise<UserHeaderProfilesResponse> {
+  const res = await api.put(
+    `/api/user/header_profiles/${encodeURIComponent(id)}`,
+    payload
+  )
+  return res.data
+}
+
+/**
+ * Legacy header_override template. Mirrors controller.buildUserHeaderTemplateResponse.
+ */
+export interface UserHeaderTemplate {
+  id: number
+  name: string
+  content: string
+  created_at: number
+  updated_at: number
+}
+
+export type UserHeaderTemplateResponse = {
+  success: boolean
+  message?: string
+  data?: UserHeaderTemplate
+}
+
+export type UserHeaderTemplateListResponse = {
+  success: boolean
+  message?: string
+  data?: UserHeaderTemplate[]
+}
+
+export async function getUserHeaderTemplates(): Promise<UserHeaderTemplateListResponse> {
+  const res = await api.get('/api/user/header-templates')
+  return res.data
+}
+
+export async function createUserHeaderTemplate(payload: {
+  name: string
+  content: string
+}): Promise<UserHeaderTemplateResponse> {
+  const res = await api.post('/api/user/header-templates', payload)
+  return res.data
+}
+
+export async function updateUserHeaderTemplate(
+  id: number,
+  payload: { name: string; content: string }
+): Promise<UserHeaderTemplateResponse> {
+  const res = await api.put(
+    `/api/user/header-templates/${encodeURIComponent(String(id))}`,
+    payload
+  )
+  return res.data
+}
+
+export async function deleteUserHeaderTemplate(
+  id: number
+): Promise<{ success: boolean; message?: string }> {
+  const res = await api.delete(
+    `/api/user/header-templates/${encodeURIComponent(String(id))}`
+  )
   return res.data
 }
 
@@ -164,6 +357,13 @@ export async function updateChannelPriorities(
     updates,
     channelActionConfig()
   )
+  return res.data
+}
+
+export async function updateChannelPinOrders(
+  updates: Array<{ id: number; pin_order: number }>
+): Promise<{ success: boolean; message?: string; data?: number }> {
+  const res = await api.put('/api/channel/pins', updates, channelActionConfig())
   return res.data
 }
 
@@ -214,7 +414,7 @@ export async function testChannel(
 ): Promise<ChannelTestResponse> {
   const res = await api.get(
     `/api/channel/test/${id}`,
-    channelActionConfig({ params })
+    channelActionConfig({ params, timeout: CHANNEL_UPSTREAM_TIMEOUT_MS })
   )
   return res.data
 }
@@ -227,7 +427,7 @@ export async function updateChannelBalance(
 ): Promise<ChannelBalanceResponse> {
   const res = await api.get(
     `/api/channel/update_balance/${id}`,
-    channelActionConfig()
+    channelActionConfig({ timeout: CHANNEL_UPSTREAM_TIMEOUT_MS })
   )
   return res.data
 }
@@ -240,7 +440,7 @@ export async function fetchUpstreamModels(
 ): Promise<FetchModelsResponse> {
   const res = await api.get(
     `/api/channel/fetch_models/${id}`,
-    channelActionConfig()
+    channelActionConfig({ timeout: CHANNEL_UPSTREAM_TIMEOUT_MS })
   )
   return res.data
 }
@@ -506,6 +706,18 @@ export async function editTagChannels(
 }
 
 /**
+ * Get the groups shared by every channel carrying a tag. The tag endpoints
+ * overwrite the whole group column, so callers must show the current value
+ * instead of an empty list.
+ */
+export async function getTagGroups(
+  tag: string
+): Promise<{ success: boolean; message?: string; data?: string[] }> {
+  const res = await api.get('/api/channel/tag/groups', { params: { tag } })
+  return res.data
+}
+
+/**
  * Get models for a specific tag
  */
 export async function getTagModels(
@@ -556,7 +768,10 @@ export async function testAllChannels(): Promise<{
   success: boolean
   message?: string
 }> {
-  const res = await api.get('/api/channel/test', channelActionConfig())
+  const res = await api.get(
+    '/api/channel/test',
+    channelActionConfig({ timeout: CHANNEL_UPSTREAM_TIMEOUT_MS })
+  )
   return res.data
 }
 
@@ -569,7 +784,7 @@ export async function updateAllChannelsBalance(): Promise<{
 }> {
   const res = await api.get(
     '/api/channel/update_balance',
-    channelActionConfig()
+    channelActionConfig({ timeout: CHANNEL_UPSTREAM_TIMEOUT_MS })
   )
   return res.data
 }

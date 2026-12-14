@@ -132,13 +132,13 @@ const formatRemainingMinutes = (minutes, t) => {
   const parts = [];
 
   if (days > 0) {
-    parts.push(`${days}${t('天')}`);
+    parts.push(t('{{count}} 天', { count: days }));
   }
   if (hours > 0) {
-    parts.push(`${hours}${t('小时')}`);
+    parts.push(t('{{count}} 小时', { count: hours }));
   }
   if (parts.length === 0 || mins > 0) {
-    parts.push(`${mins}${t('分钟')}`);
+    parts.push(t('{{count}} 分钟', { count: mins }));
   }
 
   return parts.join(' ');
@@ -242,7 +242,9 @@ const renderResourceConfig = (resource, t) => {
       {memory && (
         <div className='flex items-center gap-1 text-xs'>
           <FaMemory className='text-green-500' />
-          <span>内存: {memory}</span>
+          <span>
+            {t('内存:')} {memory}
+          </span>
         </div>
       )}
       {gpu && (
@@ -272,8 +274,6 @@ const renderInstanceCount = (count, record, t) => {
 export const getDeploymentsColumns = ({
   t,
   COLUMN_KEYS,
-  startDeployment,
-  restartDeployment,
   deleteDeployment,
   setEditingDeployment,
   setShowEdit,
@@ -398,20 +398,22 @@ export const getDeploymentsColumns = ({
                 {humanReadable && (
                   <span className='flex items-center gap-1'>
                     <FaClock className='text-[11px]' />
-                    {t('约')} {humanReadable}
+                    {t('约 {{duration}}', { duration: humanReadable })}
                   </span>
                 )}
                 {percentUsed !== null && (
                   <span className='flex items-center gap-1'>
                     <FaCheckCircle className='text-[11px]' />
-                    {t('已用')} {percentUsed}%
+                    {t('已用 {{percent}}%', { percent: percentUsed })}
                   </span>
                 )}
               </div>
             )}
             {showProgress && showRemainingMeta && (
               <div className='text-[10px]' style={{ color: theme.textColor }}>
-                {t('剩余')} {record.compute_minutes_remaining} {t('分钟')}
+                {t('剩余 {{count}} 分钟', {
+                  count: record.compute_minutes_remaining,
+                })}
               </div>
             )}
           </div>
@@ -477,19 +479,19 @@ export const getDeploymentsColumns = ({
             case 'failed':
             case 'error':
               return {
-                icon: <FaPlay className='text-xs' />,
-                text: t('重试'),
-                onClick: () => startDeployment(id),
-                type: 'primary',
-                theme: 'solid',
+                icon: <FaInfoCircle className='text-xs' />,
+                text: t('查看详情'),
+                onClick: () => onViewDetails?.(record),
+                type: 'secondary',
+                theme: 'borderless',
               };
             case 'stopped':
               return {
-                icon: <FaPlay className='text-xs' />,
-                text: t('启动'),
-                onClick: () => startDeployment(id),
-                type: 'primary',
-                theme: 'solid',
+                icon: <FaInfoCircle className='text-xs' />,
+                text: t('查看详情'),
+                onClick: () => onViewDetails?.(record),
+                type: 'secondary',
+                theme: 'borderless',
               };
             case 'deployment requested':
             case 'deploying':
@@ -590,29 +592,6 @@ export const getDeploymentsColumns = ({
             );
           }
         }
-        if (normalizedStatus === 'failed' || normalizedStatus === 'error') {
-          managementItems.push(
-            <Dropdown.Item
-              key='retry'
-              onClick={() => startDeployment(id)}
-              icon={<FaPlay />}
-            >
-              {t('重试')}
-            </Dropdown.Item>,
-          );
-        }
-        if (normalizedStatus === 'stopped') {
-          managementItems.push(
-            <Dropdown.Item
-              key='start'
-              onClick={() => startDeployment(id)}
-              icon={<FaPlay />}
-            >
-              {t('启动')}
-            </Dropdown.Item>,
-          );
-        }
-
         if (managementItems.length > 0) {
           dropdownItems.push(<Dropdown.Divider key='management-divider' />);
           dropdownItems.push(...managementItems);

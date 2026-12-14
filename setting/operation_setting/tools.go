@@ -98,14 +98,23 @@ func ValidateToolPriceJSON(raw string) error {
 // RebuildToolPriceIndex rebuilds the lookup index from the current config.
 // Called on init and after config updates. Not on the billing hot path.
 func RebuildToolPriceIndex() {
-	merged := make(map[string]float64, len(defaultToolPrices)+len(defaultToolPriceOverrides)+len(toolPriceSetting.Prices))
+	// 在配置管理器读锁内取 prices：这个函数在 Update 返回之后才被调用，此时
+	// 另一个并发 Update 可能正在改写包级结构体，直接遍历 map 是数据竞争。
+	var prices map[string]float64
+	if snapshot, ok := config.SnapshotOf[ToolPriceSetting]("tool_price_setting"); ok {
+		prices = snapshot.Prices
+	} else {
+		prices = toolPriceSetting.Prices
+	}
+
+	merged := make(map[string]float64, len(defaultToolPrices)+len(defaultToolPriceOverrides)+len(prices))
 	for k, v := range defaultToolPrices {
 		merged[k] = v
 	}
 	for k, v := range defaultToolPriceOverrides {
 		merged[k] = v
 	}
-	for k, v := range toolPriceSetting.Prices {
+	for k, v := range prices {
 		merged[k] = v
 	}
 
@@ -247,6 +256,18 @@ const (
 	Gemini25FlashNativeAudioInputAudioPrice = 3.00
 	Gemini20FlashInputAudioPrice            = 0.70
 	GeminiRoboticsER15InputAudioPrice       = 1.00
+	Gemini35FlashInputAudioPrice            = 1.50
+	Gemini35FlashLiteInputAudioPrice        = 0.30
+	Gemini36FlashInputAudioPrice            = 0.75
+	Gemini37FlashInputAudioPrice            = 0.75
+	Gemini31FlashLiteInputAudioPrice        = 0.50
+	GeminiOmniFlashInputAudioPrice          = 1.50
+	Gemini31FlashLiveInputAudioPrice        = 3.00
+	Gemini35LiveTranslateInputAudioPrice    = 3.50
+	Gemini3FlashInputAudioPrice             = 1.00
+	GeminiEmbedding2InputAudioPrice         = 6.50
+	GeminiRoboticsER16InputAudioPrice       = 2.00
+	GeminiRoboticsER2InputAudioPrice        = 2.00
 )
 
 func GetGeminiInputAudioPricePerMillionTokens(modelName string) float64 {
@@ -262,6 +283,30 @@ func GetGeminiInputAudioPricePerMillionTokens(modelName string) float64 {
 		return Gemini20FlashInputAudioPrice
 	} else if strings.HasPrefix(modelName, "gemini-robotics-er-1.5") {
 		return GeminiRoboticsER15InputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-3-flash") {
+		return Gemini3FlashInputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-3.5-flash-lite") {
+		return Gemini35FlashLiteInputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-3.5-flash") {
+		return Gemini35FlashInputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-3.6-flash") {
+		return Gemini36FlashInputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-3.7-flash") {
+		return Gemini37FlashInputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-3.1-flash-lite") {
+		return Gemini31FlashLiteInputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-omni-flash") {
+		return GeminiOmniFlashInputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-3.1-flash-live") {
+		return Gemini31FlashLiveInputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-3.5-live-translate") {
+		return Gemini35LiveTranslateInputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-embedding-2") {
+		return GeminiEmbedding2InputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-robotics-er-1.6") {
+		return GeminiRoboticsER16InputAudioPrice
+	} else if strings.HasPrefix(modelName, "gemini-robotics-er-2") {
+		return GeminiRoboticsER2InputAudioPrice
 	}
 	return 0
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-contrib/sessions"
@@ -54,15 +55,13 @@ func LinuxDoBind(c *gin.Context) {
 		return
 	}
 
-	session := sessions.Default(c)
-	id := session.Get("id")
-	user.Id = id.(int)
-
-	err = user.FillUserById()
+	// 绑定是公开回调：复读用户状态，被禁用账号的旧会话不得再绑定新身份。
+	sessionUser, err := resolveEnabledBindUser(c)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	user = *sessionUser
 
 	user.LinuxDOId = strconv.Itoa(linuxdoUser.Id)
 	err = user.Update(false)
@@ -71,6 +70,8 @@ func LinuxDoBind(c *gin.Context) {
 		return
 	}
 
+	// 绑定成功即消费一次性 state，封住会话存活期内的重放窗口。
+	consumeOAuthState(c)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "bind",
@@ -226,10 +227,14 @@ func LinuxdoOAuth(c *gin.Context) {
 				user.Role = common.RoleCommonUser
 				user.Status = common.UserStatusEnabled
 
-				affCode := session.Get("aff")
-				inviterId := 0
-				if affCode != nil {
-					inviterId, _ = model.GetUserIdByAffCode(affCode.(string))
+				affCode, _ := session.Get("aff").(string)
+				inviterId, err := model.ResolveInviterIdByAffCode(affCode)
+				if err != nil {
+					c.JSON(http.StatusOK, gin.H{
+						"success": false,
+						"message": common.TranslateMessage(c, i18n.MsgDatabaseError),
+					})
+					return
 				}
 
 				if err := user.Insert(inviterId); err != nil {

@@ -441,6 +441,9 @@ export function UsersMutateDrawer({
             open={quotaDialogOpen}
             onOpenChange={setQuotaDialogOpen}
             userId={retainedQuotaUser.id}
+            // quota_dollars 是显示单位（quotaUnitsToDollars 的结果），弹窗按额度
+            // 单位比较与展示，必须先换算回去，否则预览把 $10 显示成 $0.0001，
+            // 扣减判断也会因 250 万 > 10 而拒绝任何扣减。
             currentQuota={parseQuotaFromDollars(currentQuotaRaw || 0)}
             onSuccess={refreshUserData}
           />

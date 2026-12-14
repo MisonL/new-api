@@ -1,11 +1,13 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
@@ -18,7 +20,8 @@ const (
 	secureVerificationMethod2FA        = "2fa"
 	secureVerificationMethodPasskey    = "passkey"
 	// PasskeyReadySessionKey means WebAuthn finished and /api/verify can finalize step-up verification.
-	PasskeyReadySessionKey = "secure_passkey_ready_at"
+	// 由 middleware 统一定义，登录切换时与其它 step-up 标记一起清除。
+	PasskeyReadySessionKey = middleware.SecurePasskeyReadySessionKey
 	// SecureVerificationTimeout 验证有效期（秒）
 	SecureVerificationTimeout = 300 // 5分钟
 	// PasskeyReadyTimeout passkey ready 标记有效期（秒）
@@ -65,11 +68,21 @@ func UniversalVerify(c *gin.Context) {
 		return
 	}
 
-	// 检查用户的验证方式
-	twoFA, _ := model.GetTwoFAByUserId(userId)
+	// 检查用户的验证方式。两个 getter 都把「未绑定」归一化为 (nil, nil)/
+	// ErrPasskeyNotFound；其余错误是数据库故障，不能当成「用户未启用」，
+	// 否则验证门被读故障绕过。
+	twoFA, twoFAErr := model.GetTwoFAByUserId(userId)
+	if twoFAErr != nil {
+		common.ApiError(c, fmt.Errorf("获取 2FA 设置失败: %w", twoFAErr))
+		return
+	}
 	has2FA := twoFA != nil && twoFA.IsEnabled
 
 	passkey, passkeyErr := model.GetPasskeyByUserID(userId)
+	if passkeyErr != nil && !errors.Is(passkeyErr, model.ErrPasskeyNotFound) {
+		common.ApiError(c, fmt.Errorf("获取 Passkey 失败: %w", passkeyErr))
+		return
+	}
 	hasPasskey := passkeyErr == nil && passkey != nil
 
 	if !has2FA && !hasPasskey {

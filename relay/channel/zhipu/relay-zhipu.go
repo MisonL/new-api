@@ -2,7 +2,7 @@ package zhipu
 
 import (
 	"bufio"
-	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -12,11 +12,11 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
-	"github.com/samber/lo"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -30,6 +30,12 @@ import (
 var zhipuTokens sync.Map
 var expSeconds int64 = 24 * 3600
 
+// invalidZhipuKeyLogMessage 描述格式错误的 key 但不回显其内容：它可能是
+// 用户误粘的其它厂商有效密钥，完整落盘等于把凭据写进日志。
+func invalidZhipuKeyLogMessage(apikey string) string {
+	return fmt.Sprintf("invalid zhipu key: length=%d masked=%s", len(apikey), common.MaskSensitiveInfo(apikey))
+}
+
 func getZhipuToken(apikey string) string {
 	data, ok := zhipuTokens.Load(apikey)
 	if ok {
@@ -41,7 +47,7 @@ func getZhipuToken(apikey string) string {
 
 	split := strings.Split(apikey, ".")
 	if len(split) != 2 {
-		common.SysLog("invalid zhipu key: " + apikey)
+		common.SysLog(invalidZhipuKeyLogMessage(apikey))
 		return ""
 	}
 
@@ -77,13 +83,35 @@ func getZhipuToken(apikey string) string {
 	return tokenString
 }
 
-func requestOpenAI2Zhipu(request dto.GeneralOpenAIRequest) *ZhipuRequest {
+func requestOpenAI2Zhipu(request dto.GeneralOpenAIRequest) (*ZhipuRequest, error) {
+	if err := channel.RejectUnsupportedTextRequestFields(request, "智谱旧版 ChatGLM"); err != nil {
+		return nil, err
+	}
+	if request.MaxTokens != nil || request.MaxCompletionTokens != nil || request.Stop != nil || request.TopK != nil ||
+		request.FrequencyPenalty != nil || request.PresencePenalty != nil || request.N != nil || request.StreamOptions != nil ||
+		len(request.ExtraBody) > 0 || len(request.WebSearch) > 0 || len(request.EnableSearch) > 0 {
+		return nil, fmt.Errorf("request contains options that are not supported by 智谱旧版 ChatGLM")
+	}
 	messages := make([]ZhipuMessage, 0, len(request.Messages))
-	for _, message := range request.Messages {
-		if message.Role == "system" {
+	roles := map[string]string{
+		"system":    "system",
+		"developer": "system",
+		"user":      "user",
+		"assistant": "assistant",
+	}
+	seenConversation := false
+	for messageIndex, message := range request.Messages {
+		role, text, err := channel.OpenAIMessageRoleText(message, "智谱旧版 ChatGLM", roles)
+		if err != nil {
+			return nil, fmt.Errorf("messages[%d]: %w", messageIndex, err)
+		}
+		if role == "system" {
+			if seenConversation {
+				return nil, fmt.Errorf("messages[%d]: system/developer messages must be first for 智谱旧版 ChatGLM", messageIndex)
+			}
 			messages = append(messages, ZhipuMessage{
 				Role:    "system",
-				Content: message.StringContent(),
+				Content: text,
 			})
 			messages = append(messages, ZhipuMessage{
 				Role:    "user",
@@ -91,17 +119,21 @@ func requestOpenAI2Zhipu(request dto.GeneralOpenAIRequest) *ZhipuRequest {
 			})
 		} else {
 			messages = append(messages, ZhipuMessage{
-				Role:    message.Role,
-				Content: message.StringContent(),
+				Role:    role,
+				Content: text,
 			})
+			seenConversation = true
 		}
+	}
+	if !seenConversation {
+		return nil, fmt.Errorf("at least one user or assistant message is required by 智谱旧版 ChatGLM")
 	}
 	return &ZhipuRequest{
 		Prompt:      messages,
 		Temperature: request.Temperature,
-		TopP:        lo.FromPtrOr(request.TopP, 0),
+		TopP:        request.TopP,
 		Incremental: false,
-	}
+	}, nil
 }
 
 func responseZhipu2OpenAI(response *ZhipuResponse) *dto.OpenAITextResponse {
@@ -157,76 +189,151 @@ func streamMetaResponseZhipu2OpenAI(zhipuResponse *ZhipuStreamMetaResponse) (*dt
 
 func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	var usage *dto.Usage
+	sawMeta := false
+	// 末尾的 Close 在 c.Stream 之后执行；客户端提前断开或写盘 panic 会跳过它，
+	// 而读取协程此时仍挂在 dataChan 的发送上。defer 覆盖所有退出路径。
+	defer service.CloseResponseBodyGracefully(resp)
+	// 上游发完响应头后静默挂死时，裸 scanner 会永久阻塞在 Scan，请求、
+	// 上游连接与渠道并发租约都不释放。把 body 套上空闲超时：超过
+	// StreamingTimeout 没有任何字节就关闭底层连接，扫描以错误收尾。
+	// Close 幂等，与既有的 CloseResponseBodyGracefully 并存不会双关。
+	resp.Body = helper.NewStreamIdleTimeoutBody(resp.Body, helper.StreamingTimeoutDuration())
+	defer func() { _ = resp.Body.Close() }()
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Split(bufio.ScanLines)
+	// 与共享扫描器同一行上限：裸 NewScanner 的 token 上限是 64KiB，上游一帧
+	// 超过它就会停在 ErrTooLong，meta 终止事件再也读不到。
+	scanner.Buffer(make([]byte, helper.InitialScannerBufferSize), helper.GetScannerBufferSize())
 	dataChan := make(chan string)
 	metaChan := make(chan string)
 	stopChan := make(chan bool)
+	errChan := make(chan error, 1)
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
 		for scanner.Scan() {
-			data := scanner.Text()
+			data := helper.StripLeadingBOM(scanner.Text())
 			lines := strings.Split(data, "\n")
 			for i, line := range lines {
 				if len(line) < 5 {
 					continue
 				}
 				if line[:5] == "data:" {
-					dataChan <- line[5:]
+					select {
+					case dataChan <- line[5:]:
+					case <-done:
+						return
+					}
 					if i != len(lines)-1 {
-						dataChan <- "\n"
+						select {
+						case dataChan <- "\n":
+						case <-done:
+							return
+						}
 					}
 				} else if line[:5] == "meta:" {
-					metaChan <- line[5:]
+					select {
+					case metaChan <- line[5:]:
+					case <-done:
+						return
+					}
 				}
 			}
 		}
-		stopChan <- true
+		// 读取失败（ErrTooLong、RST、中途截断）不是正常结束：把错误交给
+		// c.Stream 返回，避免把中断当成功记账。
+		if err := scanner.Err(); err != nil {
+			select {
+			case errChan <- err:
+			case <-done:
+			}
+			return
+		}
+		select {
+		case stopChan <- true:
+		case <-done:
+		}
 	}()
 	helper.SetEventStreamHeaders(c)
+	var streamErr error
+	upstreamEnded := false
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
 			response := streamResponseZhipu2OpenAI(data)
-			jsonResponse, err := json.Marshal(response)
+			jsonResponse, err := common.Marshal(response)
 			if err != nil {
 				common.SysLog("error marshalling stream response: " + err.Error())
 				return true
 			}
 			c.Render(-1, &common.CustomEvent{Data: "data: " + string(jsonResponse)})
+			helper.RecordStreamFrame(info)
 			return true
 		case data := <-metaChan:
 			var zhipuResponse ZhipuStreamMetaResponse
-			err := json.Unmarshal([]byte(data), &zhipuResponse)
+			err := common.Unmarshal([]byte(data), &zhipuResponse)
 			if err != nil {
 				common.SysLog("error unmarshalling stream response: " + err.Error())
 				return true
 			}
 			response, zhipuUsage := streamMetaResponseZhipu2OpenAI(&zhipuResponse)
-			jsonResponse, err := json.Marshal(response)
+			jsonResponse, err := common.Marshal(response)
 			if err != nil {
 				common.SysLog("error marshalling stream response: " + err.Error())
 				return true
 			}
 			usage = zhipuUsage
+			// meta 事件携带 usage，是智谱流式的终止信号。
+			sawMeta = true
 			c.Render(-1, &common.CustomEvent{Data: "data: " + string(jsonResponse)})
+			helper.RecordStreamFrame(info)
 			return true
 		case <-stopChan:
-			c.Render(-1, &common.CustomEvent{Data: "data: [DONE]"})
+			// 上游 EOF 不一定是正常结束：缺 meta 终包时这是截断流。终止帧
+			// 必须等 RecordStreamEnd 判定后再写，否则截断流也带着 [DONE]
+			// 让客户端误以为收得完整。
+			upstreamEnded = true
+			return false
+		case err := <-errChan:
+			upstreamEnded = true
+			streamErr = err
 			return false
 		}
 	})
-	service.CloseResponseBodyGracefully(resp)
+	if !upstreamEnded {
+		// c.Stream 提前返回是客户端断开：上游没发完是客户端离开的结果。
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+		return usage, nil
+	}
+	helper.RecordStreamEnd(c, info, sawMeta && streamErr == nil)
+	if streamErr != nil {
+		common.SysLog("error reading zhipu stream: " + streamErr.Error())
+		if newAPIError := relaycommon.RetryableUpstreamStreamInterruptedError(c, info); newAPIError != nil {
+			return usage, newAPIError
+		}
+		return usage, types.NewError(
+			fmt.Errorf("zhipu stream interrupted after content was delivered: %w", streamErr),
+			types.ErrorCodeBadResponseBody,
+		)
+	}
+	// 干净 EOF 但缺 meta 终包同样是截断流，不能按成功收尾。
+	if newAPIError := relaycommon.UpstreamStreamInterruptedError(c, info); newAPIError != nil {
+		return usage, newAPIError
+	}
+	if sawMeta {
+		c.Render(-1, &common.CustomEvent{Data: "data: [DONE]"})
+	}
 	return usage, nil
 }
 
 func zhipuHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	var zhipuResponse ZhipuResponse
-	responseBody, err := io.ReadAll(resp.Body)
+	defer service.CloseResponseBodyGracefully(resp)
+	responseBody, err := common.ReadAllWithLimit(resp.Body, common.UpstreamJSONResponseLimit)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
-	service.CloseResponseBodyGracefully(resp)
-	err = json.Unmarshal(responseBody, &zhipuResponse)
+	err = common.Unmarshal(responseBody, &zhipuResponse)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -237,7 +344,7 @@ func zhipuHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respon
 		}, resp.StatusCode)
 	}
 	fullTextResponse := responseZhipu2OpenAI(&zhipuResponse)
-	jsonResponse, err := json.Marshal(fullTextResponse)
+	jsonResponse, err := common.Marshal(fullTextResponse)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}

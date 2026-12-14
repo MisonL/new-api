@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Search } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import {
   flexRender,
   getCoreRowModel,
@@ -7,9 +9,7 @@ import {
   useReactTable,
   type ColumnDef,
   type RowSelectionState,
-} from '@tanstack/react-table'
-import { Search } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
+} from '@/lib/table-compat'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -288,6 +288,7 @@ export function ChannelSelectorDialog({
     getPaginationRowModel: getPaginationRowModel(),
     initialState: {
       pagination: {
+        pageIndex: 0,
         pageSize: 10,
       },
     },

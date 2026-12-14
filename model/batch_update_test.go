@@ -12,6 +12,9 @@ func resetBatchUpdateStoresForTest() {
 		batchUpdateStores[i] = make(map[int]int)
 		batchUpdateLocks[i].Unlock()
 	}
+	pendingCycleMu.Lock()
+	pendingBatchRetry = nil
+	pendingCycleMu.Unlock()
 }
 
 func TestBatchUpdateMergesUserCounters(t *testing.T) {

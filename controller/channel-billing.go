@@ -1,16 +1,18 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -145,18 +147,36 @@ func GetAuthHeader(token string) http.Header {
 	return h
 }
 
-// GetClaudeAuthHeader get claude auth header
+// GetClaudeAuthHeader builds the auth headers for a Claude (Anthropic native)
+// channel request. It delegates to the shared builder used by relay traffic,
+// so this path and the claude adaptor cannot diverge.
 func GetClaudeAuthHeader(token string) http.Header {
-	h := http.Header{}
-	h.Add("x-api-key", token)
-	h.Add("anthropic-version", "2023-06-01")
-	return h
+	return relaychannel.AnthropicAuthHeaders(token)
 }
 
+// maxUpstreamJSONResponseBodyBytes bounds the JSON bodies fetched from channel
+// endpoints (balance, usage, model lists). The model-sync and ratio-sync paths
+// already cap the same kind of upstream JSON at 10 MB.
+const maxUpstreamJSONResponseBodyBytes int64 = 10 << 20
+
 func GetResponseBody(method, url string, channel *model.Channel, headers http.Header) ([]byte, error) {
+	return GetResponseBodyWithTimeout(method, url, channel, headers, 0)
+}
+
+// GetResponseBodyWithTimeout 与 GetResponseBody 相同，但为单次请求设置上限。
+// 默认共享客户端在 RELAY_TIMEOUT=0（默认值）时没有 Timeout，transport 也未设
+// ResponseHeaderTimeout：上游接受连接后不发响应头，请求会一直挂住。后台巡检
+// 用运行标志做 CompareAndSwap，一旦卡住就再也不会被调度，单个挂起的上游即可
+// 让全局模型巡检停摆。timeout<=0 表示沿用旧行为。
+func GetResponseBodyWithTimeout(method, url string, channel *model.Channel, headers http.Header, timeout time.Duration) ([]byte, error) {
 	req, err := http.NewRequest(method, url, nil)
 	if err != nil {
 		return nil, err
+	}
+	if timeout > 0 {
+		ctx, cancel := context.WithTimeout(req.Context(), timeout)
+		defer cancel()
+		req = req.WithContext(ctx)
 	}
 	service.ApplyRuntimeRequestHeaders(req, headers)
 	client, err := service.NewProxyHttpClient(channel.GetSetting().Proxy)
@@ -167,14 +187,11 @@ func GetResponseBody(method, url string, channel *model.Channel, headers http.He
 	if err != nil {
 		return nil, err
 	}
+	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status code: %d", res.StatusCode)
 	}
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, err
-	}
-	err = res.Body.Close()
+	body, err := common.ReadAllWithLimit(res.Body, maxUpstreamJSONResponseBodyBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -202,12 +219,18 @@ func updateChannelCloseAIBalance(channel *model.Channel) (float64, error) {
 }
 
 func updateChannelOpenAISBBalance(channel *model.Channel) (float64, error) {
-	url := fmt.Sprintf("https://api.openai-sb.com/sb-api/user/status?api_key=%s", channel.Key)
+	if channel == nil {
+		return 0, errors.New("channel is nil")
+	}
+	statusURL, err := buildOpenAISBBalanceURL(channel.Key)
+	if err != nil {
+		return 0, err
+	}
 	headers, err := service.BuildChannelRuntimeRequestHeaders(channel, channel.Key, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
-	body, err := GetResponseBody("GET", url, channel, headers)
+	body, err := GetResponseBody("GET", statusURL, channel, headers)
 	if err != nil {
 		return 0, err
 	}
@@ -225,6 +248,17 @@ func updateChannelOpenAISBBalance(channel *model.Channel) (float64, error) {
 	}
 	channel.UpdateBalance(balance)
 	return balance, nil
+}
+
+func buildOpenAISBBalanceURL(apiKey string) (string, error) {
+	statusURL, err := url.Parse("https://api.openai-sb.com/sb-api/user/status")
+	if err != nil {
+		return "", err
+	}
+	query := statusURL.Query()
+	query.Set("api_key", apiKey)
+	statusURL.RawQuery = query.Encode()
+	return statusURL.String(), nil
 }
 
 func updateChannelAIProxyBalance(channel *model.Channel) (float64, error) {
@@ -408,7 +442,13 @@ func updateChannelMoonshotBalance(channel *model.Channel) (float64, error) {
 }
 
 func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) {
-	baseURL := constant.ChannelBaseURLs[channel.Type]
+	if channel == nil {
+		return channelBalanceResult{}, errors.New("channel is nil")
+	}
+	baseURL, ok := constant.ChannelBaseURL(channel.Type)
+	if !ok {
+		return channelBalanceResult{}, fmt.Errorf("渠道类型无效: %d", channel.Type)
+	}
 	if channel.GetBaseURL() == "" {
 		channel.BaseURL = &baseURL
 	}
@@ -569,7 +609,7 @@ func AutomaticallyUpdateChannels(frequency int) {
 	for {
 		time.Sleep(time.Duration(frequency) * time.Minute)
 		common.SysLog("updating all channels")
-		_ = updateAllChannelsBalance()
+		common.RunMaintenanceTickSafely("channel balance update", func() { _ = updateAllChannelsBalance() })
 		common.SysLog("channels update done")
 	}
 }

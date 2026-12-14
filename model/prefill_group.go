@@ -45,7 +45,7 @@ func (j *JSONValue) Scan(value interface{}) error {
 		return nil
 	default:
 		// 其他类型尝试序列化为 JSON
-		b, err := json.Marshal(v)
+		b, err := common.Marshal(v)
 		if err != nil {
 			return err
 		}
@@ -103,10 +103,32 @@ func IsPrefillGroupNameDuplicated(id int, name string) (bool, error) {
 	return cnt > 0, err
 }
 
-// Update 更新组
+// Update 更新组。调用方只提交部分字段（前端 update 类型为 optional），
+// DB.Save 会按零值覆盖未提交的列，因此先读出存量行、只合并本次显式给出的
+// 字段。Items 为 nil 表示未提交，非 nil（含显式 null）才覆盖。
 func (g *PrefillGroup) Update() error {
-	g.UpdatedTime = common.GetTimestamp()
-	return DB.Save(g).Error
+	var existing PrefillGroup
+	if err := DB.First(&existing, g.Id).Error; err != nil {
+		return err
+	}
+	if g.Name != "" {
+		existing.Name = g.Name
+	}
+	if g.Type != "" {
+		existing.Type = g.Type
+	}
+	if g.Items != nil {
+		existing.Items = g.Items
+	}
+	if g.Description != "" {
+		existing.Description = g.Description
+	}
+	existing.UpdatedTime = common.GetTimestamp()
+	if err := DB.Save(&existing).Error; err != nil {
+		return err
+	}
+	*g = existing
+	return nil
 }
 
 // DeleteByID 根据 ID 删除组

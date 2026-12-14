@@ -15,6 +15,8 @@ export async function sendChatCompletion(
 ): Promise<ChatCompletionResponse> {
   const res = await api.post(API_ENDPOINTS.CHAT_COMPLETIONS, payload, {
     skipErrorHandler: true,
+    // 上游渠道的 401 不是本地会话过期，不能触发全局登出。
+    skipAuthReset: true,
   } as Record<string, unknown>)
   return res.data
 }

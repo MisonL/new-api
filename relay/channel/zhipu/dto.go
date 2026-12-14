@@ -14,9 +14,10 @@ type ZhipuMessage struct {
 type ZhipuRequest struct {
 	Prompt      []ZhipuMessage `json:"prompt"`
 	Temperature *float64       `json:"temperature,omitempty"`
-	TopP        float64        `json:"top_p,omitempty"`
-	RequestId   string         `json:"request_id,omitempty"`
-	Incremental bool           `json:"incremental,omitempty"`
+	// 指针保留客户端显式 top_p:0。
+	TopP        *float64 `json:"top_p,omitempty"`
+	RequestId   string   `json:"request_id,omitempty"`
+	Incremental bool     `json:"incremental,omitempty"`
 }
 
 type ZhipuResponseData struct {

@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
+	"gorm.io/gorm"
 )
 
 const (
@@ -30,6 +33,11 @@ const (
 	channelUpstreamModelUpdateNotifyMaxChannelDetails     = 8
 	channelUpstreamModelUpdateNotifyMaxModelDetails       = 12
 	channelUpstreamModelUpdateNotifyMaxFailedChannelIDs   = 10
+	// 单次上游模型拉取的超时。共享客户端在 RELAY_TIMEOUT=0（默认）时没有
+	// Timeout，transport 也没有 ResponseHeaderTimeout；上游接受连接后不发
+	// 响应头会让请求一直挂住。后台巡检用运行标志做 CompareAndSwap，一旦
+	// 卡住就再也不会被调度，单个挂起的上游即可让全局巡检停摆。
+	channelUpstreamModelFetchTimeout = 30 * time.Second
 )
 
 var channelUpstreamModelUpdateSelectFields = []string{
@@ -260,7 +268,13 @@ func getUpstreamModelUpdateMinCheckIntervalSeconds() int64 {
 }
 
 func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
-	baseURL := constant.ChannelBaseURLs[channel.Type]
+	if channel == nil {
+		return nil, errors.New("channel is nil")
+	}
+	baseURL, ok := constant.ChannelBaseURL(channel.Type)
+	if !ok {
+		return nil, fmt.Errorf("渠道类型无效: %d", channel.Type)
+	}
 	if channel.GetBaseURL() != "" {
 		baseURL = channel.GetBaseURL()
 	}
@@ -271,7 +285,9 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("构建 Ollama 模型同步请求头失败 channel_id=%d: %w", channel.Id, err)
 		}
-		models, err := ollama.FetchOllamaModels(baseURL, key, headers)
+		// 渠道 base_url 属管理员配置（非用户请求可控的 fetch URL），
+		// 与 relay 请求一致不套用抓取 SSRF 边界。
+		models, err := ollama.FetchOllamaModels(context.Background(), baseURL, key, headers)
 		if err != nil {
 			return nil, fmt.Errorf("获取 Ollama 上游模型失败 channel_id=%d base_url=%s: %w", channel.Id, baseURL, err)
 		}
@@ -290,7 +306,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("构建 Gemini 模型同步请求头失败 channel_id=%d: %w", channel.Id, err)
 		}
-		models, err := gemini.FetchGeminiModels(baseURL, key, channel.GetSetting().Proxy, headers)
+		models, err := gemini.FetchGeminiModels(context.Background(), baseURL, key, channel.GetSetting().Proxy, headers)
 		if err != nil {
 			return nil, fmt.Errorf("获取 Gemini 上游模型失败 channel_id=%d base_url=%s: %w", channel.Id, baseURL, err)
 		}
@@ -334,7 +350,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		return nil, err
 	}
 
-	body, err := GetResponseBody(http.MethodGet, url, channel, headers)
+	body, err := GetResponseBodyWithTimeout(http.MethodGet, url, channel, headers, channelUpstreamModelFetchTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -354,6 +370,11 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	return normalizeModelNames(ids), nil
 }
 
+// updateChannelUpstreamModelSettings 保存上游模型同步的结果。模型列表变更时
+// 与能力表重建放在同一个事务里：此前两步分别提交，channels.models 已更新、
+// UpdateAbilities 失败回滚（或进程在两步之间退出）时，能力表仍停在旧集合，
+// 而下一轮巡检用已更新的 models 计算差集，pendingAdd 为空、不再触发重建，
+// 新模型永远不会获得路由能力。
 func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.ChannelOtherSettings, updateModels bool) error {
 	channel.SetOtherSettings(settings)
 	updates := map[string]interface{}{
@@ -362,7 +383,15 @@ func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.Cha
 	if updateModels {
 		updates["models"] = channel.Models
 	}
-	return model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error; err != nil {
+			return err
+		}
+		if updateModels {
+			return channel.UpdateAbilities(tx)
+		}
+		return nil
+	})
 }
 
 func checkAndPersistChannelUpstreamModelUpdates(
@@ -405,11 +434,6 @@ func checkAndPersistChannelUpstreamModelUpdates(
 
 	if err = updateChannelUpstreamModelSettings(channel, *settings, modelsChanged); err != nil {
 		return false, autoAdded, err
-	}
-	if modelsChanged {
-		if err = channel.UpdateAbilities(nil); err != nil {
-			return true, autoAdded, err
-		}
 	}
 	return modelsChanged, autoAdded, nil
 }
@@ -678,11 +702,13 @@ func StartChannelUpstreamModelUpdateTask() {
 
 		go func() {
 			common.SysLog(fmt.Sprintf("upstream model update task started: interval=%s", interval))
-			runChannelUpstreamModelUpdateTaskOnce()
+			// 首轮与后续轮同样要兜 panic：裸调用时任意一次巡检 panic 会按
+			// Go 语义终止整个进程（后续轮已有 RunMaintenanceTickSafely）。
+			common.RunMaintenanceTickSafely("channel upstream model update", runChannelUpstreamModelUpdateTaskOnce)
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for range ticker.C {
-				runChannelUpstreamModelUpdateTaskOnce()
+				common.RunMaintenanceTickSafely("channel upstream model update", runChannelUpstreamModelUpdateTaskOnce)
 			}
 		}()
 	})
@@ -825,12 +851,6 @@ func applyChannelUpstreamModelUpdates(
 
 	if err := updateChannelUpstreamModelSettings(channel, settings, modelsChanged); err != nil {
 		return nil, nil, nil, nil, false, err
-	}
-
-	if modelsChanged {
-		if err := channel.UpdateAbilities(nil); err != nil {
-			return addModels, removeModels, remainingModels, remainingRemoveModels, true, err
-		}
 	}
 	return addModels, removeModels, remainingModels, remainingRemoveModels, modelsChanged, nil
 }

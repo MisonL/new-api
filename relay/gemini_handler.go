@@ -52,6 +52,36 @@ func trimModelThinking(modelName string) string {
 	return modelName
 }
 
+// applyGeminiNoThinkingBillingModel selects the no-thinking billing variant
+// without replacing an upstream model that was already resolved by
+// model_mapping. An unmapped request keeps the historical behavior of sending
+// the no-thinking suffix through the Gemini adaptor, which strips it from the
+// provider request while preserving the billing model name.
+func applyGeminiNoThinkingBillingModel(info *relaycommon.RelayInfo, hasBillingConfig func(string) bool) {
+	if info == nil || hasBillingConfig == nil {
+		return
+	}
+
+	originModelName := strings.TrimSpace(info.OriginModelName)
+	if originModelName == "" || strings.HasSuffix(originModelName, "-nothinking") {
+		return
+	}
+
+	noThinkingModelName := originModelName + "-nothinking"
+	if !hasBillingConfig(noThinkingModelName) {
+		return
+	}
+
+	info.OriginModelName = noThinkingModelName
+	// ModelMappedHelper has already established the provider route. Do not
+	// replace that route with a client-facing billing alias. For an unmapped
+	// request, retain the historical suffix so the Gemini adaptor can configure
+	// an explicit zero thinking budget.
+	if !info.IsModelMapped && strings.TrimSpace(info.UpstreamModelName) == originModelName {
+		info.UpstreamModelName = noThinkingModelName
+	}
+}
+
 func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
@@ -71,18 +101,9 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
 
-	if model_setting.GetGeminiSettings().ThinkingAdapterEnabled {
+	if model_setting.GeminiSettingsSnapshot().ThinkingAdapterEnabled {
 		if isNoThinkingRequest(request) {
-			// check is thinking
-			if !strings.Contains(info.OriginModelName, "-nothinking") {
-				// try to get no thinking model price
-				noThinkingModelName := info.OriginModelName + "-nothinking"
-				containPrice := helper.HasModelBillingConfig(noThinkingModelName)
-				if containPrice {
-					info.OriginModelName = noThinkingModelName
-					info.UpstreamModelName = noThinkingModelName
-				}
-			}
+			applyGeminiNoThinkingBillingModel(info, helper.HasModelBillingConfig)
 		}
 		if request.GenerationConfig.ThinkingConfig == nil {
 			gemini.ThinkingAdaptor(request, info)
@@ -137,16 +158,21 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var requestBody io.Reader
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if model_setting.GlobalSettingsSnapshot().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		info.UpstreamRequestBodySize = storage.Size()
+		info.UpstreamRequestGetBody = func() (io.ReadCloser, error) { return common.NewBodyStorageReader(storage) }
 		requestBody = common.ReaderOnly(storage)
 	} else {
 		// 使用 ConvertGeminiRequest 转换请求格式
 		convertedRequest, err := adaptor.ConvertGeminiRequest(c, info, request)
 		if err != nil {
+			if apiErr, ok := EndpointProtocolUnsupportedAPIError(err); ok {
+				return apiErr
+			}
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
@@ -190,11 +216,13 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	usage, openaiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
 	if openaiErr != nil {
+		settleUsageAfterResponseError(c, info, usage)
 		service.ResetStatusCode(openaiErr, statusCodeMappingStr)
 		return openaiErr
 	}
 
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	textUsage, _ := usage.(*dto.Usage)
+	service.PostTextConsumeQuota(c, info, textUsage, nil)
 	return nil
 }
 
@@ -206,7 +234,6 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 
 	var req dto.Request
 	var err error
-	var inputTexts []string
 
 	if isBatch {
 		batchRequest := &dto.GeminiBatchEmbeddingRequest{}
@@ -215,13 +242,6 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 		req = batchRequest
-		for _, r := range batchRequest.Requests {
-			for _, part := range r.Content.Parts {
-				if part.Text != "" {
-					inputTexts = append(inputTexts, part.Text)
-				}
-			}
-		}
 	} else {
 		singleRequest := &dto.GeminiEmbeddingRequest{}
 		err = common.UnmarshalBodyReusable(c, singleRequest)
@@ -229,11 +249,6 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 		req = singleRequest
-		for _, part := range singleRequest.Content.Parts {
-			if part.Text != "" {
-				inputTexts = append(inputTexts, part.Text)
-			}
-		}
 	}
 
 	err = helper.ModelMappedHelper(c, info, req)
@@ -284,10 +299,13 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 
 	usage, openaiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
 	if openaiErr != nil {
+		// 已观测 usage 随错误返回时先结算，避免整笔预扣被退还。
+		settleUsageAfterResponseError(c, info, usage)
 		service.ResetStatusCode(openaiErr, statusCodeMappingStr)
 		return openaiErr
 	}
 
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	textUsage, _ := usage.(*dto.Usage)
+	service.PostTextConsumeQuota(c, info, textUsage, nil)
 	return nil
 }

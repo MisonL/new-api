@@ -20,6 +20,11 @@ type OAuthUser struct {
 	DisplayName string
 	// Email is the email from the OAuth provider
 	Email string
+	// EmailVerified 是 IdP 对邮箱验证状态的明确断言。nil 表示该来源没有给出
+	// 这个信号（例如可信代理头）；false 表示 IdP 明确说邮箱未验证——按邮箱
+	// 自动合并账户时不能把未验证邮箱当成身份凭据，否则任何能在 IdP 侧填一个
+	// 受害者邮箱的人都能并进对方本地账户。
+	EmailVerified *bool
 	// Extra contains any additional provider-specific data
 	Extra map[string]any
 }

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -77,7 +76,7 @@ func InitEnv() {
 	SessionSecret = sessionSecret
 	CryptoSecret = cryptoSecret
 	if os.Getenv("SQLITE_PATH") != "" {
-		SQLitePath = os.Getenv("SQLITE_PATH")
+		SQLitePath = NormalizeSQLitePath(os.Getenv("SQLITE_PATH"))
 	}
 	if *LogDir != "" {
 		var err error
@@ -86,7 +85,7 @@ func InitEnv() {
 			log.Fatal(err)
 		}
 		if _, err := os.Stat(*LogDir); os.IsNotExist(err) {
-			err = os.Mkdir(*LogDir, 0777)
+			err = os.Mkdir(*LogDir, 0750)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -100,6 +99,8 @@ func InitEnv() {
 	IsMasterNode = os.Getenv("NODE_TYPE") != "slave"
 	NodeName = os.Getenv("NODE_NAME")
 	TLSInsecureSkipVerify = GetEnvOrDefaultBool("TLS_INSECURE_SKIP_VERIFY", false)
+	// SMTP 隐式 TLS 默认校验证书；自签证书部署需显式设置该变量。
+	SMTPSkipTLSVerify = GetEnvOrDefaultBool("SMTP_TLS_INSECURE_SKIP_VERIFY", false)
 	if TLSInsecureSkipVerify {
 		if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
 			if tr.TLSClientConfig != nil {
@@ -110,12 +111,16 @@ func InitEnv() {
 		}
 	}
 
-	// Parse requestInterval and set RequestInterval
-	requestInterval, _ = strconv.Atoi(os.Getenv("POLLING_INTERVAL"))
+	// Parse requestInterval and set RequestInterval。解析失败不能静默变成 0：
+	// RequestInterval 为 0 时批量渠道操作（余额刷新、渠道测试、上游模型同步）
+	// 的请求间隔被取消，部署者配置的上游节流失效且没有任何提示。
+	requestInterval = parseRequestIntervalSeconds(os.Getenv("POLLING_INTERVAL"))
 	RequestInterval = time.Duration(requestInterval) * time.Second
 
 	// Initialize variables with GetEnvOrDefault
-	SyncFrequency = GetEnvOrDefault("SYNC_FREQUENCY", 60)
+	// 非正的同步间隔会让 SyncChannelCache/SyncOptions 变成无休眠紧循环
+	// （每秒全量重读 channels/abilities 与全部 options），兜回默认 60 秒。
+	SyncFrequency = NormalizePositiveSeconds(GetEnvOrDefault("SYNC_FREQUENCY", 60), 60, "SYNC_FREQUENCY")
 	BatchUpdateInterval = GetEnvOrDefault("BATCH_UPDATE_INTERVAL", 5)
 	RelayTimeout = GetEnvOrDefault("RELAY_TIMEOUT", 0)
 	RelayMaxIdleConns = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS", 500)
@@ -149,6 +154,10 @@ func InitEnv() {
 	SuggestionRateLimitEnable = GetEnvOrDefaultBool("SUGGESTION_RATE_LIMIT_ENABLE", true)
 	SuggestionRateLimitNum = GetEnvOrDefault("SUGGESTION_RATE_LIMIT", 60)
 	SuggestionRateLimitDuration = int64(GetEnvOrDefault("SUGGESTION_RATE_LIMIT_DURATION", 60))
+
+	// Seeds the GlobalRateLimitAdminExemptEnabled option on first run only; an existing
+	// database option keeps its stored value.
+	RateLimitAdminExemptDefault = GetEnvOrDefaultBool("GLOBAL_RATE_LIMIT_ADMIN_EXEMPT", false)
 	initConstantEnv()
 }
 
@@ -184,6 +193,12 @@ func initConstantEnv() {
 	constant.StreamScannerMaxBufferMB = GetEnvOrDefault("STREAM_SCANNER_MAX_BUFFER_MB", 128)
 	// MaxRequestBodyMB 请求体最大大小（解压后），用于防止超大请求/zip bomb导致内存暴涨
 	constant.MaxRequestBodyMB = GetEnvOrDefault("MAX_REQUEST_BODY_MB", 128)
+	// RelayResponseHeaderTimeout 共享中继 Transport 等待上游响应头的上限（秒）。
+	// RELAY_TIMEOUT=0 时 client 没有整体超时，流式扫描器的超时又要等响应到达才
+	// 开始，没有这个上限时上游接受连接后不发响应会永久占用连接；0 表示不设。
+	constant.RelayResponseHeaderTimeout = GetEnvOrDefaultAllowZero("RELAY_RESPONSE_HEADER_TIMEOUT", 300)
+	// AnonymousRequestBodyLimitKB 未鉴权端点（登录、注册、支付回调等）的请求体上限（KB）；0 表示关闭该上限
+	constant.AnonymousRequestBodyLimitKB = GetEnvOrDefaultAllowZero("ANONYMOUS_REQUEST_BODY_LIMIT_KB", 512)
 	// ForceStreamOption 覆盖请求参数，强制返回usage信息
 	constant.ForceStreamOption = GetEnvOrDefaultBool("FORCE_STREAM_OPTION", true)
 	constant.CountToken = GetEnvOrDefaultBool("CountToken", true)

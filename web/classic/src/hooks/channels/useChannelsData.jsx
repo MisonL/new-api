@@ -29,11 +29,15 @@ import {
   toBoolean,
   getDisabledRowProps,
   isUnlimitedChannelBalance,
+  isAdmin,
+  isRoot,
 } from '../../helpers';
 import { CHANNEL_OPTIONS, MODEL_TABLE_PAGE_SIZE } from '../../constants';
 import { useIsMobile } from '../common/useIsMobile';
 import { useTableCompactMode } from '../common/useTableCompactMode';
 import { useChannelUpstreamUpdates } from './useChannelUpstreamUpdates';
+import { useChannelHealthRuntime } from './useChannelHealthRuntime';
+import { getChannelHealthRuntimeEntrySearchCriteria } from '../../helpers/channelHealthRuntime';
 import { parseUpstreamUpdateMeta } from './upstreamUpdateUtils';
 import { Modal, Button } from '@douyinfe/semi-ui';
 import { openCodexUsageModal } from '../../components/table/channels/modals/CodexUsageModal';
@@ -42,6 +46,10 @@ import {
   DEFAULT_MODEL_TEST_ENDPOINT_TYPE,
   DEFAULT_MODEL_TEST_RUNTIME_CONFIG,
 } from '../../components/table/channels/modelTestRuntimeConfig';
+import {
+  getChannelPinOrderMoveUpdates,
+  getNextChannelPinOrder,
+} from '../../helpers/channelPinOrder';
 
 const CHANNEL_PAGE_SIZE_STORAGE_KEY = 'channel-page-size';
 const LEGACY_PAGE_SIZE_STORAGE_KEY = 'page-size';
@@ -87,6 +95,11 @@ const getStoredChannelPageSize = () => {
 export const useChannelsData = () => {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const canViewChannelHealthRuntime = isAdmin();
+  const canConfigureChannelHealthRuntime = isRoot();
+  const channelHealthRuntime = useChannelHealthRuntime({
+    enabled: canViewChannelHealthRuntime,
+  });
 
   // Basic states
   const [channels, setChannels] = useState([]);
@@ -97,6 +110,7 @@ export const useChannelsData = () => {
   const [pageSize, setPageSize] = useState(() => getStoredChannelPageSize());
   const [channelCount, setChannelCount] = useState(0);
   const [groupOptions, setGroupOptions] = useState([]);
+  const [topChannels, setTopChannels] = useState([]);
 
   // UI states
   const [showEdit, setShowEdit] = useState(false);
@@ -146,6 +160,20 @@ export const useChannelsData = () => {
     requestHeaderPolicyAuxiliaryRequestsEnabled,
     setRequestHeaderPolicyAuxiliaryRequestsEnabled,
   ] = useState(true);
+  const [channelRoutingConfig, setChannelRoutingConfig] = useState(null);
+
+  const fetchChannelRoutingConfig = async () => {
+    try {
+      const res = await API.get('/api/channel-route-scopes/config');
+      if (res?.data?.success && res.data.data) {
+        setChannelRoutingConfig(res.data.data);
+      }
+    } catch (error) {
+      // Older deployments may not expose the additive config endpoint. The
+      // backend remains the final guard, so keep the legacy UI usable there.
+      setChannelRoutingConfig(null);
+    }
+  };
 
   const fetchRuntimePolicyOptions = async () => {
     try {
@@ -242,6 +270,8 @@ export const useChannelsData = () => {
     fetchGroups().then();
     loadChannelModels().then();
     fetchRuntimePolicyOptions().then();
+    fetchChannelRoutingConfig().then();
+    fetchTopChannels().then();
   }, []);
 
   // Column visibility management
@@ -405,7 +435,8 @@ export const useChannelsData = () => {
 
     const { searchKeyword, searchGroup, searchModel } = getFormValues();
     if (searchKeyword !== '' || searchGroup !== '' || searchModel !== '') {
-      setLoading(true);
+      // 不能在进入 searchChannels 前 setLoading(true)：withSearch 分支会在
+      // finally 里 setSearching(false)，loading 只属于本函数的列表请求。
       await searchChannels(
         enableTagMode,
         typeKey,
@@ -422,30 +453,40 @@ export const useChannelsData = () => {
     setLoading(true);
     const typeParam = typeKey !== 'all' ? `&type=${typeKey}` : '';
     const statusParam = statusF !== 'all' ? `&status=${statusF}` : '';
-    const res = await API.get(
-      `/api/channel/?p=${page}&page_size=${pageSize}&id_sort=${idSort}&tag_mode=${enableTagMode}${typeParam}${statusParam}`,
-    );
+    try {
+      const res = await API.get(
+        `/api/channel/?p=${page}&page_size=${pageSize}&id_sort=${idSort}&tag_mode=${enableTagMode}${typeParam}${statusParam}`,
+      );
 
-    if (res === undefined || reqId !== requestCounter.current) {
-      return;
-    }
-
-    const { success, message, data } = res.data;
-    if (success) {
-      const { items, total, type_counts } = data;
-      if (type_counts) {
-        const sumAll = Object.values(type_counts).reduce(
-          (acc, v) => acc + v,
-          0,
-        );
-        setTypeCounts({ ...type_counts, all: sumAll });
+      if (res === undefined || reqId !== requestCounter.current) {
+        return;
       }
-      setChannelFormat(items, enableTagMode);
-      setChannelCount(total);
-    } else {
-      showError(message);
+
+      const { success, message, data } = res.data;
+      if (success) {
+        const { items, total, type_counts } = data;
+        if (type_counts) {
+          const sumAll = Object.values(type_counts).reduce(
+            (acc, v) => acc + v,
+            0,
+          );
+          setTypeCounts({ ...type_counts, all: sumAll });
+        }
+        setChannelFormat(items, enableTagMode);
+        setChannelCount(total);
+      } else {
+        showError(message);
+      }
+    } catch (error) {
+      // 请求失败原先不复位 loading，表格会一直停在加载态。保持原数据并提示错误。
+      if (reqId === requestCounter.current) {
+        showError(error?.message || t('请求失败'));
+      }
+    } finally {
+      if (reqId === requestCounter.current) {
+        setLoading(false);
+      }
     }
-    setLoading(false);
   };
 
   // Search channels
@@ -456,8 +497,10 @@ export const useChannelsData = () => {
     page = 1,
     pageSz = pageSize,
     sortFlag = idSort,
+    searchCriteria,
   ) => {
-    const { searchKeyword, searchGroup, searchModel } = getFormValues();
+    const { searchKeyword, searchGroup, searchModel } =
+      searchCriteria || getFormValues();
     setSearching(true);
     try {
       if (searchKeyword === '' && searchGroup === '' && searchModel === '') {
@@ -474,9 +517,15 @@ export const useChannelsData = () => {
 
       const typeParam = typeKey !== 'all' ? `&type=${typeKey}` : '';
       const statusParam = statusF !== 'all' ? `&status=${statusF}` : '';
+      // 与 loadChannels 共用请求序号：快速切换分组/关键字时，先发出的搜索若
+      // 后返回，会把旧结果盖到新筛选上。序号过期即丢弃。
+      const searchReqId = ++requestCounter.current;
       const res = await API.get(
         `/api/channel/search?keyword=${searchKeyword}&group=${searchGroup}&model=${searchModel}&id_sort=${sortFlag}&tag_mode=${enableTagMode}&p=${page}&page_size=${pageSz}${typeParam}${statusParam}`,
       );
+      if (res === undefined || searchReqId !== requestCounter.current) {
+        return;
+      }
       const { success, message, data } = res.data;
       if (success) {
         const { items = [], total = 0, type_counts = {} } = data;
@@ -511,12 +560,94 @@ export const useChannelsData = () => {
         idSort,
       );
     }
+    await fetchTopChannels();
+  };
+
+  const fetchTopChannels = async () => {
+    try {
+      const res = await API.get('/api/channel/pins');
+      if (!res?.data?.success) {
+        throw new Error(res?.data?.message || t('获取置顶渠道失败'));
+      }
+      const items = Array.isArray(res.data.data) ? res.data.data : [];
+      setTopChannels(items);
+      return items;
+    } catch (error) {
+      showError(error?.message || t('获取置顶渠道失败'));
+      return [];
+    }
+  };
+
+  const updateChannelPinOrders = async (updates, successMessage) => {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      showInfo(t('没有可移动的置顶渠道'));
+      return false;
+    }
+    try {
+      const res = await API.put('/api/channel/pins', updates);
+      if (!res?.data?.success) {
+        throw new Error(res?.data?.message || t('更新置顶顺序失败'));
+      }
+      showSuccess(successMessage);
+      await refresh();
+      return true;
+    } catch (error) {
+      showError(error?.message || t('更新置顶顺序失败'));
+      return false;
+    }
+  };
+
+  const pinChannel = async (record) => {
+    await updateChannelPinOrders(
+      [{ id: record.id, pin_order: getNextChannelPinOrder(topChannels) }],
+      t('渠道已置顶'),
+    );
+  };
+
+  const unpinChannel = async (record) => {
+    await updateChannelPinOrders(
+      [{ id: record.id, pin_order: 0 }],
+      t('已取消渠道置顶'),
+    );
+  };
+
+  const movePinnedChannel = async (record, direction) => {
+    const authoritativeRecord =
+      topChannels.find((channel) => channel.id === record.id) || record;
+    const updates = getChannelPinOrderMoveUpdates(
+      authoritativeRecord,
+      topChannels,
+      direction,
+    );
+    await updateChannelPinOrders(updates, t('置顶顺序已更新'));
+  };
+
+  const locateChannelHealthRuntimeEntry = async (entry) => {
+    const criteria = getChannelHealthRuntimeEntrySearchCriteria(entry);
+    if (!criteria || !formApi) {
+      return;
+    }
+
+    formApi.setValues(criteria);
+    setActiveTypeKey('all');
+    setStatusFilter('all');
+    // A runtime entry targets one concrete channel. Keep the persisted
+    // preference unchanged, but flatten this view so the row is visible.
+    setEnableTagMode(false);
+    await searchChannels(false, 'all', 'all', 1, pageSize, idSort, criteria);
   };
 
   const upstreamUpdates = useChannelUpstreamUpdates({ t, refresh });
 
   // Channel management
   const manageChannel = async (id, action, record, value) => {
+    if (
+      channelRoutingConfig?.strict_writes === true &&
+      (action === 'priority' || action === 'weight')
+    ) {
+      showInfo(t('新路由模式下 priority/weight 请在路由 Scope 工作台调整。'));
+      return;
+    }
     let data = { id };
     let res;
     switch (action) {
@@ -693,10 +824,17 @@ export const useChannelsData = () => {
 
   // Tag edit
   const submitTagEdit = async (type, data) => {
+    if (
+      channelRoutingConfig?.strict_writes === true &&
+      (type === 'priority' || type === 'weight')
+    ) {
+      showInfo(t('新路由模式下 priority/weight 请在路由 Scope 工作台调整。'));
+      return;
+    }
     switch (type) {
       case 'priority':
         if (data.priority === undefined || data.priority === '') {
-          showInfo('优先级必须是整数！');
+          showInfo(t('优先级必须是整数！'));
           return;
         }
         data.priority = parseInt(data.priority);
@@ -707,7 +845,7 @@ export const useChannelsData = () => {
           data.weight < 0 ||
           data.weight === ''
         ) {
-          showInfo('权重必须是非负整数！');
+          showInfo(t('权重必须是非负整数！'));
           return;
         }
         data.weight = parseInt(data.weight);
@@ -717,7 +855,7 @@ export const useChannelsData = () => {
     try {
       const res = await API.put('/api/channel/tag', data);
       if (res?.data?.success) {
-        showSuccess('更新成功！');
+        showSuccess(t('更新成功！'));
         await refresh();
       }
     } catch (error) {
@@ -794,7 +932,7 @@ export const useChannelsData = () => {
 
   // Channel operations
   const testAllChannels = async () => {
-    const res = await API.get(`/api/channel/test`);
+    const res = await API.get(`/api/channel/test`, { timeout: 300000 });
     const { success, message } = res.data;
     if (success) {
       showInfo(t('已成功开始测试所有已启用通道，请刷新页面查看结果。'));
@@ -817,7 +955,9 @@ export const useChannelsData = () => {
   };
 
   const updateAllChannelsBalance = async () => {
-    const res = await API.get(`/api/channel/update_balance`);
+    const res = await API.get(`/api/channel/update_balance`, {
+      timeout: 300000,
+    });
     const { success, message } = res.data;
     if (success) {
       showInfo(t('已更新完毕所有已启用通道余额！'));
@@ -840,7 +980,9 @@ export const useChannelsData = () => {
       return;
     }
 
-    const res = await API.get(`/api/channel/update_balance/${record.id}/`);
+    const res = await API.get(`/api/channel/update_balance/${record.id}/`, {
+      timeout: 120000,
+    });
     const {
       success,
       message,
@@ -1236,6 +1378,11 @@ export const useChannelsData = () => {
     compactMode,
     globalPassThroughEnabled,
     requestHeaderPolicyAuxiliaryRequestsEnabled,
+    channelRoutingConfig,
+    fetchChannelRoutingConfig,
+    canViewChannelHealthRuntime,
+    canConfigureChannelHealthRuntime,
+    channelHealthRuntime,
 
     // UI states
     showEdit,
@@ -1309,6 +1456,7 @@ export const useChannelsData = () => {
     // Functions
     loadChannels,
     searchChannels,
+    locateChannelHealthRuntimeEntry,
     refresh,
     manageChannel,
     manageTag,
@@ -1337,6 +1485,13 @@ export const useChannelsData = () => {
     handleSelectAll,
     initDefaultColumns,
     getDefaultColumnVisibility,
+
+    // Pinned channels
+    topChannels,
+    fetchTopChannels,
+    pinChannel,
+    unpinChannel,
+    movePinnedChannel,
 
     // Setters
     setIdSort,

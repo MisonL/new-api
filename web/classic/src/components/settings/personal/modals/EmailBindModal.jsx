@@ -80,6 +80,18 @@ const EmailBindModal = ({
         </div>
 
         <Input
+          placeholder={t('原密码')}
+          name='original_password'
+          value={inputs.original_password}
+          onChange={(value) => handleInputChange('original_password', value)}
+          type='password'
+          autoComplete='current-password'
+          size='large'
+          className='!rounded-lg'
+          prefix={<IconKey />}
+        />
+
+        <Input
           placeholder={t('验证码')}
           name='email_verification_code'
           value={inputs.email_verification_code}

@@ -3,6 +3,7 @@ package router
 import (
 	"embed"
 	"net/http"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -77,11 +78,43 @@ func SetWebRouter(router *gin.Engine, assets ThemeAssets) {
 	})
 }
 
+// shouldReturnRelayNotFound decides whether an unmatched path answers with
+// the relay 404 JSON instead of the SPA index page. It classifies both the
+// raw request URI and the normalized path, because a probe spelling like
+// "//api/status", "/./api/status" or "/%2f%2fapi/status" matches no route and
+// would otherwise get a 200 HTML SPA body, breaking the /api and /v1 JSON 404
+// contract and misleading status-code-only clients. The union keeps paths
+// such as "/assets/../console" on the branch they already take. Matching
+// stays case-sensitive because routes are.
+//
+// The static-file check runs on the path without the query string: RequestURI
+// carries the query, so classifying the raw URI would read a SPA route such as
+// "/sign-in?next=a.png" as a missing ".png" file and answer 404 JSON. Prefix
+// checks are safe on either form (a query cannot precede the path), but the
+// extension check is not, so both the raw URI and the normalized path are
+// stripped of their query before the static-file test.
 func shouldReturnRelayNotFound(requestURI string, requestPath string) bool {
-	return strings.HasPrefix(requestURI, "/v1") ||
-		strings.HasPrefix(requestURI, "/api") ||
-		middleware.IsWebStaticResourcePath(requestPath) ||
-		isRootWebStaticFilePath(requestPath)
+	normalizedPath := path.Clean(requestPath)
+	return isRelayNotFoundPath(stripQuery(requestURI)) || isRelayNotFoundPath(normalizedPath)
+}
+
+// stripQuery removes the query and fragment from a request URI or path so the
+// static-file extension check sees only the path component.
+func stripQuery(rawPath string) string {
+	if idx := strings.IndexAny(rawPath, "?#"); idx >= 0 {
+		return rawPath[:idx]
+	}
+	return rawPath
+}
+
+// isRelayNotFoundPath reports whether a path or request URI belongs to a
+// route family that must answer with the relay 404 JSON rather than the SPA
+// fallback.
+func isRelayNotFoundPath(pathOrURI string) bool {
+	return strings.HasPrefix(pathOrURI, "/v1") ||
+		strings.HasPrefix(pathOrURI, "/api") ||
+		middleware.IsWebStaticResourcePath(pathOrURI) ||
+		isRootWebStaticFilePath(pathOrURI)
 }
 
 func isRootWebStaticFilePath(requestPath string) bool {

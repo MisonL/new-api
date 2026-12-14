@@ -24,6 +24,10 @@ build_frontend() {
     bun install --frozen-lockfile
     DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION="$build_version" bun run build
   )
+  # 门禁先于 metadata：与 Dockerfile 一致。产物不合格时不写发布元数据，
+  # 避免在中止的构建里留下看似有效的 release 描述。frontend_dir 即 CHECKS
+  # 里的 label（web/default、web/classic），dist 路径用脚本内默认值。
+  bun scripts/frontend-bundle-versions.mjs --only "$frontend_dir"
   sh scripts/write-frontend-release-metadata.sh \
     "${frontend_dir#web/}" \
     "$frontend_dir/dist" \

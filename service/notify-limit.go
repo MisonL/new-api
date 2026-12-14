@@ -1,8 +1,8 @@
 package service
 
 import (
+	"context"
 	"fmt"
-	"strconv"
 	"sync"
 	"time"
 
@@ -24,6 +24,11 @@ type limitCount struct {
 
 func getDuration() time.Duration {
 	minute := constant.NotificationLimitDurationMinute
+	if minute <= 0 {
+		// 过期时间为 0 时 SETNX 写入的计数永不过期，计数器填满后会永久
+		// 阻断配额通知；回退默认窗口。
+		minute = 10
+	}
 	return time.Duration(minute) * time.Minute
 }
 
@@ -32,14 +37,18 @@ func startCleanupTask() {
 	gopool.Go(func() {
 		for {
 			time.Sleep(time.Hour)
-			now := time.Now()
-			notifyLimitStore.Range(func(key, value interface{}) bool {
-				if limit, ok := value.(limitCount); ok {
-					if now.Sub(limit.Timestamp) >= getDuration() {
-						notifyLimitStore.Delete(key)
+			// 清理协程一旦因 panic 退出，过期计数将永久留在内存里，
+			// 受限通知类型会一直被限流。单轮异常只记录，下一轮继续。
+			common.RunMaintenanceTickSafely("notify limit cleanup", func() {
+				now := time.Now()
+				notifyLimitStore.Range(func(key, value interface{}) bool {
+					if limit, ok := value.(limitCount); ok {
+						if now.Sub(limit.Timestamp) >= getDuration() {
+							notifyLimitStore.Delete(key)
+						}
 					}
-				}
-				return true
+					return true
+				})
 			})
 		}
 	})
@@ -55,64 +64,62 @@ func CheckNotificationLimit(userId int, notifyType string) (bool, error) {
 }
 
 func checkRedisLimit(userId int, notifyType string) (bool, error) {
-	key := fmt.Sprintf("notify_limit:%d:%s:%s", userId, notifyType, time.Now().Format("2006010215"))
+	ctx := context.Background()
+	// key 不带小时后缀：带上会让窗口在整点重置，NOTIFICATION_LIMIT_DURATION_MINUTE
+	// 大于 60 时设置根本不生效。
+	key := fmt.Sprintf("notify_limit:%d:%s", userId, notifyType)
 
-	// Get current count
-	count, err := common.RedisGet(key)
-	if err != nil && err.Error() != "redis: nil" {
-		return false, fmt.Errorf("failed to get notification count: %w", err)
-	}
-
-	// If key doesn't exist, initialize it
-	if count == "" {
-		err = common.RedisSet(key, "1", getDuration())
-		return true, err
-	}
-
-	currentCount, _ := strconv.Atoi(count)
-	limit := constant.NotifyLimitCount
-
-	// Check if limit is already reached
-	if currentCount >= limit {
-		return false, nil
-	}
-
-	// Only increment if under limit
-	err = common.RedisIncr(key, 1)
-	if err != nil {
+	// SETNX 只在窗口开始时写入过期时间，INCR 会保留原 TTL；放在同一事务里，
+	// 避免首次并发请求产生永不过期的计数。
+	pipe := common.RDB.TxPipeline()
+	pipe.SetNX(ctx, key, 0, getDuration())
+	incr := pipe.Incr(ctx, key)
+	if _, err := pipe.Exec(ctx); err != nil {
 		return false, fmt.Errorf("failed to increment notification count: %w", err)
 	}
 
-	return true, nil
+	return incr.Val() <= int64(constant.NotifyLimitCount), nil
 }
 
 func checkMemoryLimit(userId int, notifyType string) (bool, error) {
 	// Ensure cleanup task is started
 	cleanupOnce.Do(startCleanupTask)
 
-	key := fmt.Sprintf("%d:%s:%s", userId, notifyType, time.Now().Format("2006010215"))
-	now := time.Now()
-
-	// Get current limit count or initialize new one
-	var currentLimit limitCount
-	if value, ok := notifyLimitStore.Load(key); ok {
-		currentLimit = value.(limitCount)
-		// Check if the entry has expired
-		if now.Sub(currentLimit.Timestamp) >= getDuration() {
-			currentLimit = limitCount{Count: 0, Timestamp: now}
-		}
-	} else {
-		currentLimit = limitCount{Count: 0, Timestamp: now}
-	}
-
-	// Increment count
-	currentLimit.Count++
-
-	// Check against limits
+	key := fmt.Sprintf("%d:%s", userId, notifyType)
 	limit := constant.NotifyLimitCount
 
-	// Store updated count
-	notifyLimitStore.Store(key, currentLimit)
+	// Load -> 加一 -> Store 在并发下会互相覆盖：两个通知各自读到同一个旧
+	//计数、各自写回，一次通知被计成零次，窗口限流形同虚设。改成对快照的
+	// CompareAndSwap 重试循环：计数与窗口判定原子推进。
+	for {
+		now := time.Now()
+		var snapshot limitCount
+		found := false
+		if value, ok := notifyLimitStore.Load(key); ok {
+			entry, isLimitCount := value.(limitCount)
+			if !isLimitCount {
+				notifyLimitStore.Delete(key)
+				continue
+			}
+			snapshot = entry
+			found = true
+		}
 
-	return currentLimit.Count <= limit, nil
+		next := snapshot
+		if !found || now.Sub(snapshot.Timestamp) >= getDuration() {
+			next = limitCount{Count: 0, Timestamp: now}
+		}
+		next.Count++
+
+		if found {
+			if notifyLimitStore.CompareAndSwap(key, snapshot, next) {
+				return next.Count <= limit, nil
+			}
+			continue
+		}
+		if _, loaded := notifyLimitStore.LoadOrStore(key, next); !loaded {
+			return next.Count <= limit, nil
+		}
+		// 另一协程先建了条目：下一轮以它为快照重试。
+	}
 }

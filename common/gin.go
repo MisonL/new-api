@@ -20,6 +20,12 @@ import (
 const KeyRequestBody = "key_request_body"
 const KeyBodyStorage = "key_body_storage"
 
+const ResponsesOpaqueReplayIngressMaxMB = 768
+
+// CodexLocalResponsesCompactionIngressMaxMB is retained for compatibility
+// with callers that used the former local-compaction-only name.
+const CodexLocalResponsesCompactionIngressMaxMB = ResponsesOpaqueReplayIngressMaxMB
+
 var ErrRequestBodyTooLarge = errors.New("request body too large")
 
 func IsRequestBodyTooLargeError(err error) bool {
@@ -31,6 +37,38 @@ func IsRequestBodyTooLargeError(err error) bool {
 	}
 	var mbe *http.MaxBytesError
 	return errors.As(err, &mbe)
+}
+
+// RequestBodyIngressLimit returns the decompressed limit applied before route
+// middleware runs. It must not trust request metadata because this stage runs
+// before token authentication. Opaque Responses replay candidates use a
+// deferred body wrapper and receive their larger bounded limit only after
+// authentication.
+func RequestBodyIngressLimit(c *gin.Context) int64 {
+	return defaultRequestBodyIngressMaxBytes()
+}
+
+func defaultRequestBodyIngressMaxBytes() int64 {
+	maxMB := constant.MaxRequestBodyMB
+	if maxMB <= 0 {
+		maxMB = 32
+	}
+	return int64(maxMB) << 20
+}
+
+func defaultRequestBodyMaxBytes() int64 {
+	maxMB := constant.MaxRequestBodyMB
+	if maxMB <= 0 {
+		maxMB = 128
+	}
+	return int64(maxMB) << 20
+}
+
+func IsCodexLocalResponsesCompactionContext(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	return IsCodexLocalResponsesCompactionRequest(c.Request)
 }
 
 func GetRequestBody(c *gin.Context) (io.Seeker, error) {
@@ -59,13 +97,20 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 		}
 	}
 
-	maxMB := constant.MaxRequestBodyMB
-	if maxMB <= 0 {
-		maxMB = 128 // 默认 128MB
-	}
-	maxBytes := int64(maxMB) << 20
+	maxBytes := defaultRequestBodyMaxBytes()
+	maxMB := maxBytes >> 20
 
 	contentLength := c.Request.ContentLength
+
+	// 请求体读取必须有截止时间：http.Server 的 ReadHeaderTimeout 只管头部、
+	// IdleTimeout 只管请求之间，读完头部后不发送正文的认证连接会一直挂着，
+	// 而本路径按 Content-Length 预分配最多 8MiB。超时后读取失败，按普通
+	// 请求体错误返回；读完立即清除截止时间，避免影响同连接的下一个请求。
+	if bodyReadTimeout := time.Duration(GetEnvOrDefault("REQUEST_BODY_READ_TIMEOUT_SECONDS", 120)) * time.Second; bodyReadTimeout > 0 {
+		responseController := http.NewResponseController(c.Writer)
+		_ = responseController.SetReadDeadline(time.Now().Add(bodyReadTimeout))
+		defer func() { _ = responseController.SetReadDeadline(time.Time{}) }()
+	}
 
 	// 使用新的存储系统
 	storage, err := CreateBodyStorageFromReader(c.Request.Body, contentLength, maxBytes)
@@ -148,7 +193,7 @@ func UnmarshalBodyReusable(c *gin.Context, v any) error {
 		return err
 	}
 	if strings.HasPrefix(contentType, "application/json") {
-		err = Unmarshal(requestBody, v)
+		err = SanitizeJSONDecodeError(Unmarshal(requestBody, v))
 	} else if strings.Contains(contentType, gin.MIMEPOSTForm) {
 		err = parseFormData(requestBody, v)
 	} else if strings.Contains(contentType, gin.MIMEMultipartPOSTForm) {
@@ -214,10 +259,50 @@ func GetContextKeyType[T any](c *gin.Context, key constant.ContextKey) (T, bool)
 	return t, false
 }
 
+// databaseErrorSignatures 是数据库驱动错误的可辨识片段。
+// 这些文案只对运维有意义，返回给调用方会泄露表名、列名和数据库文件路径。
+var databaseErrorSignatures = []string{
+	"unable to open database file",
+	"no such table",
+	"no such column",
+	"SQLSTATE",
+	"SQLITE_BUSY",
+	"SQLITE_LOCKED",
+	"database is locked",
+	"Error 1146",
+	"Error 1054",
+	"Error 1064",
+	"Duplicate entry",
+	// 连接层错误会带出 DSN、主机与端口（pgx: failed to connect to
+	// `user=root database=...` / 10.0.0.5:5432），同样只属于运维侧。
+	"failed to connect to `",
+	"dial tcp",
+	"connection refused",
+	"driver: bad connection",
+	"server closed the connection unexpectedly",
+	"i/o timeout",
+	"tls error",
+}
+
+// ApiErrorMessage 返回可以安全回写给客户端的错误文案。
+// 数据库驱动错误统一替换为固定文案（原始错误仍由调用方写入系统日志）。
+func ApiErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := err.Error()
+	for _, signature := range databaseErrorSignatures {
+		if strings.Contains(message, signature) {
+			return "服务暂时不可用，请稍后重试"
+		}
+	}
+	return message
+}
+
 func ApiError(c *gin.Context, err error) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": false,
-		"message": err.Error(),
+		"message": ApiErrorMessage(err),
 	})
 }
 
@@ -297,11 +382,18 @@ func ParseMultipartFormReusable(c *gin.Context) (*multipart.Form, error) {
 	reader := multipart.NewReader(bytes.NewReader(requestBody), boundary)
 	form, err := reader.ReadForm(multipartMemoryLimit())
 	if err != nil {
+		// ReadForm may return a partially populated form together with an error.
+		// Remove its temporary files before returning so malformed or oversized
+		// multipart requests cannot leak disk storage.
+		if form != nil {
+			_ = form.RemoveAll()
+		}
 		return nil, err
 	}
 
 	// Reset request body
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
+		_ = form.RemoveAll()
 		return nil, seekErr
 	}
 	c.Request.Body = io.NopCloser(storage)
@@ -358,6 +450,9 @@ func parseMultipartFormData(c *gin.Context, data []byte, v any) error {
 	reader := multipart.NewReader(bytes.NewReader(data), boundary)
 	form, err := reader.ReadForm(multipartMemoryLimit())
 	if err != nil {
+		if form != nil {
+			_ = form.RemoveAll()
+		}
 		return err
 	}
 	defer form.RemoveAll()

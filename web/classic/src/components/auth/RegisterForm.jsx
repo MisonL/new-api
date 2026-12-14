@@ -40,6 +40,7 @@ import {
   onCustomOAuthClicked,
   isDesktopApp,
   consumeAuthRedirectTarget,
+  getOAuthState,
 } from '../../helpers';
 import Turnstile from '../common/lazy/LazyTurnstile';
 import {
@@ -69,6 +70,7 @@ import OIDCIcon from '../common/logo/OIDCIcon';
 import LinuxDoIcon from '../common/logo/LinuxDoIcon';
 import WeChatIcon from '../common/logo/WeChatIcon';
 import TelegramLoginButton from '../common/lazy/LazyTelegramLoginButton';
+import TwoFAVerification from './TwoFAVerification';
 import { UserContext } from '../../context/User';
 import { StatusContext } from '../../context/Status';
 import { useTranslation } from 'react-i18next';
@@ -110,6 +112,7 @@ const RegisterForm = () => {
   const [otherRegisterOptionsLoading, setOtherRegisterOptionsLoading] =
     useState(false);
   const [wechatCodeSubmitLoading, setWechatCodeSubmitLoading] = useState(false);
+  const [showTwoFA, setShowTwoFA] = useState(false);
   const [customOAuthLoading, setCustomOAuthLoading] = useState({});
   const [disableButton, setDisableButton] = useState(false);
   const [countdown, setCountdown] = useState(30);
@@ -151,12 +154,12 @@ const RegisterForm = () => {
   );
   const hasOAuthRegisterOptions = Boolean(
     status.github_oauth ||
-      status.discord_oauth ||
-      status.oidc_enabled ||
-      status.wechat_login ||
-      status.linuxdo_oauth ||
-      status.telegram_oauth ||
-      hasCustomOAuthProviders,
+    status.discord_oauth ||
+    status.oidc_enabled ||
+    status.wechat_login ||
+    status.linuxdo_oauth ||
+    status.telegram_oauth ||
+    hasCustomOAuthProviders,
   );
 
   const [showEmailVerification, setShowEmailVerification] = useState(false);
@@ -202,28 +205,38 @@ const RegisterForm = () => {
 
   const onSubmitWeChatVerificationCode = async () => {
     if (turnstileEnabled && turnstileToken === '') {
-      showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
+      showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
       return;
     }
     setWechatCodeSubmitLoading(true);
     try {
-      const res = await API.get(
-        `/api/oauth/wechat?code=${inputs.wechat_verification_code}`,
-      );
+      const state = await getOAuthState();
+      if (!state) {
+        showError(t('无法发起微信登录，请刷新页面重试'));
+        return;
+      }
+      const res = await API.get('/api/oauth/wechat', {
+        params: { code: inputs.wechat_verification_code, state },
+      });
       const { success, message, data } = res.data;
       if (success) {
+        if (data && data.require_2fa) {
+          setShowTwoFA(true);
+          setShowWeChatLoginModal(false);
+          return;
+        }
         userDispatch({ type: 'login', payload: data });
         localStorage.setItem('user', JSON.stringify(data));
         setUserData(data);
         updateAPI();
         navigate('/');
-        showSuccess('登录成功！');
+        showSuccess(t('登录成功！'));
         setShowWeChatLoginModal(false);
       } else {
         showError(message);
       }
     } catch (error) {
-      showError('登录失败，请重试');
+      showError(t('登录失败，请重试'));
     } finally {
       setWechatCodeSubmitLoading(false);
     }
@@ -235,16 +248,16 @@ const RegisterForm = () => {
 
   async function handleSubmit(e) {
     if (password.length < 8) {
-      showInfo('密码长度不得小于 8 位！');
+      showInfo(t('密码长度不得小于 8 位！'));
       return;
     }
     if (password !== password2) {
-      showInfo('两次输入的密码不一致');
+      showInfo(t('两次输入的密码不一致'));
       return;
     }
     if (username && password) {
       if (turnstileEnabled && turnstileToken === '') {
-        showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
+        showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
         return;
       }
       setRegisterLoading(true);
@@ -260,12 +273,12 @@ const RegisterForm = () => {
         const { success, message } = res.data;
         if (success) {
           navigate('/login');
-          showSuccess('注册成功！');
+          showSuccess(t('注册成功！'));
         } else {
           showError(message);
         }
       } catch (error) {
-        showError('注册失败，请重试');
+        showError(t('注册失败，请重试'));
       } finally {
         setRegisterLoading(false);
       }
@@ -275,7 +288,7 @@ const RegisterForm = () => {
   const sendVerificationCode = async () => {
     if (inputs.email === '') return;
     if (turnstileEnabled && turnstileToken === '') {
-      showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
+      showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
       return;
     }
     setVerificationCodeLoading(true);
@@ -285,21 +298,39 @@ const RegisterForm = () => {
       );
       const { success, message } = res.data;
       if (success) {
-        showSuccess('验证码发送成功，请检查你的邮箱！');
+        showSuccess(t('验证码发送成功，请检查你的邮箱！'));
         setDisableButton(true); // 发送成功后禁用按钮，开始倒计时
       } else {
         showError(message);
       }
     } catch (error) {
-      showError('发送验证码失败，请重试');
+      showError(t('发送验证码失败，请重试'));
     } finally {
       setVerificationCodeLoading(false);
     }
   };
 
+  // The server answers a two-factor account with {require_2fa:true} and no
+  // session. Opening the challenge modal keeps the pending session cookie;
+  // once the code verifies, the server issues the session and this handler
+  // dispatches it exactly like a normal login.
+  const handle2FASuccess = (data) => {
+    const postLoginTarget = getPostLoginTarget('/console/token');
+    userDispatch({ type: 'login', payload: data });
+    localStorage.setItem('user', JSON.stringify(data));
+    setUserData(data);
+    updateAPI();
+    showSuccess(t('登录成功！'));
+    navigate(postLoginTarget);
+  };
+
   const handleBrowserOAuthResult = (result) => {
     if (!result?.user) {
       return false;
+    }
+    if (result.user.require_2fa) {
+      setShowTwoFA(true);
+      return true;
     }
 
     const postLoginTarget = getPostLoginTarget('/console/token');
@@ -446,12 +477,24 @@ const RegisterForm = () => {
       }
     });
     try {
+      // 绑定发起登录的浏览器：签名 payload 不能证明它来自本浏览器，
+      // 缺少 state 时后端会拒绝。
+      const state = await getOAuthState();
+      if (!state) {
+        showError(t('无法发起 Telegram 登录，请刷新页面重试'));
+        return;
+      }
+      params.state = state;
       const res = await API.get(`/api/oauth/telegram/login`, { params });
       const { success, message, data } = res.data;
       if (success) {
+        if (data && data.require_2fa) {
+          setShowTwoFA(true);
+          return;
+        }
         userDispatch({ type: 'login', payload: data });
         localStorage.setItem('user', JSON.stringify(data));
-        showSuccess('登录成功！');
+        showSuccess(t('登录成功！'));
         setUserData(data);
         updateAPI();
         navigate('/');
@@ -459,7 +502,7 @@ const RegisterForm = () => {
         showError(message);
       }
     } catch (error) {
-      showError('登录失败，请重试');
+      showError(t('登录失败，请重试'));
     }
   };
 
@@ -826,7 +869,11 @@ const RegisterForm = () => {
         }}
       >
         <div className='flex flex-col items-center'>
-          <img src={status.wechat_qrcode} alt='微信二维码' className='mb-4' />
+          <img
+            src={status.wechat_qrcode}
+            alt={t('微信二维码')}
+            className='mb-4'
+          />
         </div>
 
         <div className='text-center mb-4'>
@@ -866,6 +913,20 @@ const RegisterForm = () => {
           ? renderEmailRegisterForm()
           : renderOAuthOptions()}
         {renderWeChatLoginModal()}
+        <Modal
+          title={t('两步验证')}
+          visible={showTwoFA}
+          onCancel={() => setShowTwoFA(false)}
+          footer={null}
+          width={450}
+          centered
+        >
+          <TwoFAVerification
+            onSuccess={handle2FASuccess}
+            onBack={() => setShowTwoFA(false)}
+            isModal={true}
+          />
+        </Modal>
 
         {turnstileEnabled && (
           <div className='flex justify-center mt-6'>

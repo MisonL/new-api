@@ -38,7 +38,7 @@ func setupResponsesReasoningEffortMappingTestDB(t *testing.T) {
 	previousRedisEnabled := common.RedisEnabled
 	previousBatchUpdateEnabled := common.BatchUpdateEnabled
 	previousLogConsumeEnabled := common.LogConsumeEnabled
-	previousDataExportEnabled := common.DataExportEnabled
+	previousDataExportEnabled := common.DataExportEnabled.Load()
 
 	common.UsingSQLite = true
 	common.UsingMySQL = false
@@ -46,7 +46,7 @@ func setupResponsesReasoningEffortMappingTestDB(t *testing.T) {
 	common.RedisEnabled = false
 	common.BatchUpdateEnabled = false
 	common.LogConsumeEnabled = true
-	common.DataExportEnabled = false
+	common.DataExportEnabled.Store(false)
 
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
@@ -76,7 +76,7 @@ func setupResponsesReasoningEffortMappingTestDB(t *testing.T) {
 		common.RedisEnabled = previousRedisEnabled
 		common.BatchUpdateEnabled = previousBatchUpdateEnabled
 		common.LogConsumeEnabled = previousLogConsumeEnabled
-		common.DataExportEnabled = previousDataExportEnabled
+		common.DataExportEnabled.Store(previousDataExportEnabled)
 		model.DB = previousDB
 		model.LOG_DB = previousLogDB
 		sqlDB, err := db.DB()

@@ -27,8 +27,9 @@ use crate::{
         load_or_create_desktop_runtime_config, load_or_create_desktop_secrets,
         probe_readiness_response, DesktopRuntimeConfig, ReadinessProbeResult,
     },
+    sidecar_exit,
     state::{
-        clear_sidecar, clear_starting, clear_startup_error, clear_stopping_sidecar,
+        clear_sidecar_if_pid, clear_starting, clear_startup_error, clear_stopping_sidecar,
         has_running_sidecar, is_quitting, is_starting, is_stopping_sidecar, mark_quitting,
         mark_stopping_sidecar, push_error_log, set_startup_error, snapshot_error_logs,
         snapshot_startup_error, try_mark_starting, DesktopState,
@@ -45,13 +46,17 @@ pub fn spawn_bootstrap_desktop_runtime<R: Runtime>(app: AppHandle<R>) {
 
     thread::spawn(move || {
         let result = bootstrap_desktop_runtime(app.clone());
-        clear_starting(&app);
 
         match result {
             Ok(()) => {
+                clear_starting(&app);
                 clear_startup_error(&app);
                 close_service_management_window(&app);
             }
+            // 失败路径不能先清 starting：handle_bootstrap_failure 里的
+            // stop_sidecar 会无条件取走当前句柄，而它内部才清 starting。
+            // 提前清标记会给重试留出一个窗口，让重试刚起的新 sidecar 被
+            // 这次失败清理顺手杀掉。
             Err(err) => handle_bootstrap_failure(&app, err),
         }
     });
@@ -85,21 +90,40 @@ pub fn bootstrap_desktop_runtime<R: Runtime>(app: AppHandle<R>) -> Result<(), St
     ensure_local_server_port_available(&runtime_config)?;
 
     let sqlite_path = data_dir.join(SQLITE_FILE_NAME);
+    let passthrough_env =
+        crate::runtime_support::sidecar_passthrough_env(|key| std::env::var(key).ok());
     let sidecar_command = app
         .shell()
         .sidecar("new-api")
         .map_err(|err| err.to_string())?
         .current_dir(&app_data_dir)
+        // 先清空宿主环境再挑选透传：宿主配置（NODE_TYPE、UPDATE_TASK、
+        // TRUSTED_PROXIES、HTTP(S)_PROXY 等）若被继承会悄悄改变网关行为，
+        // 或把出站流量导向宿主代理。只保留时区、临时目录、语言与证书链
+        // 这类运行环境变量。
+        .env_clear()
+        .envs(passthrough_env)
         .env("PORT", runtime_config.port.to_string())
+        // 只绑回环。桌面端的探针、窗口和预检全部假设 127.0.0.1，而
+        // Go 服务不设 HOST 时绑全部网卡：在公共网络里会把整个控制台
+        // （包括无鉴权的首次 /api/setup）暴露给同网段其他人。
+        .env("HOST", DEFAULT_LOCAL_SERVER_HOST)
         .env("NEW_API_SKIP_DOTENV", "true")
         .env("SQL_DSN", "local")
         .env("LOG_SQL_DSN", "")
         .env("REDIS_CONN_STRING", "")
         .env("SESSION_SECRET", desktop_secrets.session_secret)
         .env("CRYPTO_SECRET", desktop_secrets.crypto_secret)
-        .env("SQLITE_PATH", sqlite_path.to_string_lossy().to_string());
+        .env("SQLITE_PATH", sqlite_path.to_string_lossy().to_string())
+        // 独立进程组：插件层的 kill 走 killpg，能把 sidecar 自己派生的
+        // 子进程一起回收，也避免终端信号误伤。注意这不能解决"父进程被
+        // SIGKILL 后 sidecar 变孤儿"——那需要子进程侧监听父进程退出。
+        .set_process_group(true);
 
     let (rx, child) = sidecar_command.spawn().map_err(|err| err.to_string())?;
+    // 监控线程收到的 Terminated 只属于这个 pid；stop+重试换新进程后，
+    // 旧事件不得再清掉新进程的句柄。
+    let sidecar_pid = child.pid();
     store_sidecar(&app, child);
 
     let sidecar_monitor_handle = app.clone();
@@ -123,7 +147,7 @@ pub fn bootstrap_desktop_runtime<R: Runtime>(app: AppHandle<R>) -> Result<(), St
                     push_error_log(&sidecar_monitor_handle, format!("sidecar error: {message}"));
                 }
                 CommandEvent::Terminated(payload) => {
-                    clear_sidecar(&sidecar_monitor_handle);
+                    clear_sidecar_if_pid(&sidecar_monitor_handle, sidecar_pid);
 
                     let exit_code = payload
                         .code
@@ -227,10 +251,10 @@ pub fn stop_sidecar<R: Runtime>(app_handle: &AppHandle<R>) {
         .expect("sidecar state lock poisoned");
 
     if let Some(child) = guard.take() {
-        if let Err(err) = child.kill() {
-            eprintln!("failed to stop sidecar: {err}");
-            clear_stopping_sidecar(app_handle);
-        }
+        // SIGTERM first: the Go sidecar flushes batch deltas and dashboard
+        // aggregates only from its signal handler, and the plugin's kill is
+        // SIGKILL on Unix.
+        sidecar_exit::stop(child);
     } else {
         clear_stopping_sidecar(app_handle);
     }

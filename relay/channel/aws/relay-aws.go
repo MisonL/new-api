@@ -2,7 +2,6 @@ package aws
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
@@ -28,6 +28,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	bedrockruntimeTypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 	"github.com/aws/smithy-go/auth/bearer"
+	smithymiddleware "github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // getAwsErrorStatusCode extracts HTTP status code from AWS SDK error
@@ -41,11 +43,26 @@ func getAwsErrorStatusCode(err error) int {
 	return http.StatusInternalServerError
 }
 
-func newAwsInvokeContext() (context.Context, context.CancelFunc) {
-	if common.RelayTimeout <= 0 {
-		return context.Background(), func() {}
+// requestContextOf 取 gin 请求的 context。真实请求里 Request 永远非空；
+// 仅为 gin 测试上下文（CreateTestContext 不设置 Request）保留空值兜底。
+func requestContextOf(c *gin.Context) context.Context {
+	if c == nil || c.Request == nil {
+		return context.Background()
 	}
-	return context.WithTimeout(context.Background(), time.Duration(common.RelayTimeout)*time.Second)
+	return c.Request.Context()
+}
+
+// newAwsInvokeContext 在调用方 context 上派生 relay 超时。AWS SDK 只认
+// 传进去的 context：用 context.Background() 会让客户端断开、上游取消
+// 都无法传到 Bedrock 调用，请求会一直挂到 SDK 自己的重试耗尽。
+func newAwsInvokeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if common.RelayTimeout <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Duration(common.RelayTimeout)*time.Second)
 }
 
 type awsRateLimitAwareRetryer struct {
@@ -65,6 +82,9 @@ func newAwsRateLimitAwareRetryer() aws.Retryer {
 }
 
 func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.Client, error) {
+	if info == nil || info.ChannelMeta == nil {
+		return nil, errors.New("AWS relay info or channel metadata is nil")
+	}
 	var (
 		httpClient *http.Client
 		err        error
@@ -79,6 +99,17 @@ func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.
 	}
 
 	awsSecret := strings.Split(info.ApiKey, "|")
+	var apiOptions []func(*smithymiddleware.Stack) error
+	isApiKey := info != nil && info.ChannelMeta != nil && info.ChannelOtherSettings.AwsKeyType == dto.AwsKeyTypeApiKey
+	if isApiKey {
+		headerOverride, resolveErr := channel.ResolveHeaderOverride(info, c)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		if len(headerOverride) > 0 {
+			apiOptions = append(apiOptions, newAwsHeaderOverrideAPIOption(headerOverride))
+		}
+	}
 	var client *bedrockruntime.Client
 	switch len(awsSecret) {
 	case 2:
@@ -89,6 +120,7 @@ func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.
 			BearerAuthTokenProvider: bearer.StaticTokenProvider{Token: bearer.Token{Value: apiKey}},
 			HTTPClient:              httpClient,
 			Retryer:                 newAwsRateLimitAwareRetryer(),
+			APIOptions:              apiOptions,
 		})
 	case 3:
 		ak := awsSecret[0]
@@ -99,6 +131,7 @@ func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.
 			Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(ak, sk, "")),
 			HTTPClient:  httpClient,
 			Retryer:     newAwsRateLimitAwareRetryer(),
+			APIOptions:  apiOptions,
 		})
 	default:
 		return nil, errors.New("invalid aws secret key")
@@ -107,12 +140,53 @@ func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.
 	return client, nil
 }
 
+func newAwsHeaderOverrideAPIOption(headers map[string]string) func(*smithymiddleware.Stack) error {
+	return func(stack *smithymiddleware.Stack) error {
+		return stack.Finalize.Add(smithymiddleware.FinalizeMiddlewareFunc("new-api-header-override", func(ctx context.Context, in smithymiddleware.FinalizeInput, next smithymiddleware.FinalizeHandler) (smithymiddleware.FinalizeOutput, smithymiddleware.Metadata, error) {
+			request, ok := in.Request.(*smithyhttp.Request)
+			if !ok {
+				return smithymiddleware.FinalizeOutput{}, smithymiddleware.Metadata{}, fmt.Errorf("AWS request has unexpected transport type %T", in.Request)
+			}
+			if err := applyAwsHeaderOverrides(request, headers); err != nil {
+				return smithymiddleware.FinalizeOutput{}, smithymiddleware.Metadata{}, err
+			}
+			return next.HandleFinalize(ctx, in)
+		}), smithymiddleware.After)
+	}
+}
+
+func applyAwsHeaderOverrides(request *smithyhttp.Request, headers map[string]string) error {
+	if request == nil || request.Request == nil {
+		return errors.New("AWS request is nil while applying header overrides")
+	}
+	if request.Header == nil {
+		request.Header = make(http.Header)
+	}
+	for key, value := range headers {
+		request.Header.Set(key, value)
+		if strings.EqualFold(key, "Host") {
+			request.Host = value
+		}
+	}
+	return nil
+}
+
 func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor, requestBody io.Reader) (any, error) {
+	if info == nil || info.ChannelMeta == nil {
+		return nil, types.NewError(errors.New("AWS relay info or channel metadata is nil"), types.ErrorCodeBadRequestBody)
+	}
+	if a == nil {
+		return nil, types.NewError(errors.New("AWS adaptor is nil"), types.ErrorCodeBadRequestBody)
+	}
 	awsCli, err := newAwsClient(c, info)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeChannelAwsClientError)
 	}
 	a.AwsClient = awsCli
+
+	if a.ClientMode == ClientModeApiKey {
+		return doAwsConverseRequest(c, info, a, requestBody)
+	}
 
 	// 获取对应的AWS模型ID
 	awsModelId := getAwsModelID(info.UpstreamModelName)
@@ -125,7 +199,9 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 
 	// init empty request.header
 	requestHeader := http.Header{}
-	a.SetupRequestHeader(c, &requestHeader, info)
+	if err := a.SetupRequestHeader(c, &requestHeader, info); err != nil {
+		return nil, types.NewError(err, types.ErrorCodeBadRequestBody)
+	}
 	headerOverride, err := channel.ResolveHeaderOverride(info, c)
 	if err != nil {
 		return nil, err
@@ -191,7 +267,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 
 // buildAwsRequestBody prepares the payload for AWS requests, applying passthrough rules when enabled.
 func buildAwsRequestBody(c *gin.Context, info *relaycommon.RelayInfo, awsClaudeReq any) ([]byte, error) {
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if model_setting.GlobalSettingsSnapshot().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return nil, errors.Wrap(err, "get request body for pass-through fail")
@@ -222,11 +298,30 @@ func getAwsRegionPrefix(awsRegionId string) string {
 
 func awsModelCanCrossRegion(awsModelId, awsRegionPrefix string) bool {
 	regionSet, exists := awsModelCanCrossRegionMap[awsModelId]
-	return exists && regionSet[awsRegionPrefix]
+	if !exists {
+		return false
+	}
+	if regionSet[awsRegionPrefix] {
+		return true
+	}
+	// AWS uses both "ap" (the region id prefix, for example
+	// ap-southeast-1) and "apac" (the inference-profile prefix). Keep
+	// the lookup tolerant of either spelling so Nova and Claude models use
+	// the same cross-region routing rule.
+	if awsRegionPrefix == "ap" {
+		return regionSet["apac"]
+	}
+	if awsRegionPrefix == "apac" {
+		return regionSet["ap"]
+	}
+	return false
 }
 
 func awsModelCrossRegion(awsModelId, awsRegionPrefix string) string {
 	modelPrefix, find := awsRegionCrossModelPrefixMap[awsRegionPrefix]
+	if !find && awsRegionPrefix == "apac" {
+		modelPrefix, find = awsRegionCrossModelPrefixMap["ap"]
+	}
 	if !find {
 		return awsModelId
 	}
@@ -242,7 +337,7 @@ func getAwsModelID(requestModel string) string {
 
 func awsHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
 
-	ctx, cancel := newAwsInvokeContext()
+	ctx, cancel := newAwsInvokeContext(requestContextOf(c))
 	defer cancel()
 
 	if !service.StartUpstreamRateLimitRetryFollowup(c) {
@@ -275,7 +370,7 @@ func awsHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types
 }
 
 func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
-	ctx, cancel := newAwsInvokeContext()
+	ctx, cancel := newAwsInvokeContext(requestContextOf(c))
 	defer cancel()
 
 	if !service.StartUpstreamRateLimitRetryFollowup(c) {
@@ -297,31 +392,76 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 		Usage:        &dto.Usage{},
 	}
 
+	// 与 ClaudeStreamHandler 一致：入口先认为「尚未提交内容」。客户端此时
+	// 最多只收到 ping，上游在首个数据帧前断流仍可安全换渠道。首个
+	// message_start / 内容帧到达后由 HandleStreamResponseData 细化。
+	common.SetContextKey(c, constant.ContextKeyResponsesStreamPreludeRetrySafe, true)
+	// ReceivedResponseCount 是 attempt 级计数（StreamScannerHandler 在每次
+	// 扫描结束时按本轮计数赋值）。重试复用同一个 RelayInfo，这里必须先从零
+	// 开始，否则上一轮的帧数会累积到本轮。
+	info.ReceivedResponseCount = 0
+
+	watchdog := newAwsStreamWatchdog(ctx, func() { _ = stream.Close() })
 	for event := range stream.Events() {
+		watchdog.touch()
 		switch v := event.(type) {
 		case *bedrockruntimeTypes.ResponseStreamMemberChunk:
 			info.SetFirstResponseTime()
+			// 自管扫描器不经过 StreamScannerHandler，需自行累计，供
+			// RetryableUpstreamStreamInterruptedError 判断下游是否已收到内容。
+			info.ReceivedResponseCount++
 			respErr := claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes))
 			if respErr != nil {
+				_ = watchdog.stop()
 				return respErr, nil
 			}
 		case *bedrockruntimeTypes.UnknownUnionMember:
 			fmt.Println("unknown tag:", v.Tag)
+			_ = watchdog.stop()
 			return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
 		default:
 			fmt.Println("union is nil or unknown type")
+			_ = watchdog.stop()
 			return types.NewError(errors.New("nil or unknown response type"), types.ErrorCodeInvalidRequest), nil
 		}
 	}
 
+	// 看门狗主动结束的流不会在 stream.Err() 上留痕，错误要由看门狗提供；
+	// 流自己出错时 stream.Err() 才是根因，优先保留。
+	watchErr := watchdog.stop()
+	streamReadErr := stream.Err()
+	if streamReadErr == nil {
+		streamReadErr = watchErr
+	}
+	if newAPIError := finishAwsStream(c, info, claudeInfo, streamReadErr); newAPIError != nil {
+		return newAPIError, claudeInfo.Usage
+	}
 	claude.HandleStreamFinalResponse(c, info, claudeInfo)
 	return nil, claudeInfo.Usage
+}
+
+// finishAwsStream 收尾 AKSK InvokeModelWithResponseStream 的自管扫描循环。
+// 与 converse 的 finishConverseStream 同理：handler 本体需要真实的
+// *bedrockruntime.Client，无法在单测里构造，终止判定提取出来直接驱动。
+//
+// 判据跟随 ClaudeStreamHandler：见过 message_stop 即正常结束；未见终止标记
+// 则按上游中断处理，只有在客户端尚未收到内容帧（prelude 阶段）时才转成可
+// 重试错误，内容帧已下发则退回部分成功，避免重放产生重复内容。
+func finishAwsStream(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *claude.ClaudeResponseInfo, streamErr error) *types.NewAPIError {
+	if info != nil && info.StreamStatus != nil && streamErr != nil && !claudeInfo.SawMessageStop {
+		// 保留 SDK 事件流的真实错误，RecordStreamEnd 只在 EndReason 为空时
+		// 写入通用错误，这里先写可以保住根因。
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonUpstreamInterrupted,
+			errors.Wrap(streamErr, "AWS InvokeModelWithResponseStream"))
+	}
+	helper.RecordStreamEnd(c, info, claudeInfo.SawMessageStop)
+	return relaycommon.RetryableUpstreamStreamInterruptedError(c, info)
 }
 
 // Nova模型处理函数
 func handleNovaRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
 
-	ctx, cancel := newAwsInvokeContext()
+	ctx, cancel := newAwsInvokeContext(requestContextOf(c))
 	defer cancel()
 
 	if !service.StartUpstreamRateLimitRetryFollowup(c) {
@@ -349,11 +489,18 @@ func handleNovaRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) 
 		} `json:"usage"`
 	}
 
-	if err := json.Unmarshal(awsResp.Body, &novaResp); err != nil {
+	if err := common.Unmarshal(awsResp.Body, &novaResp); err != nil {
 		return types.NewError(errors.Wrap(err, "unmarshal nova response"), types.ErrorCodeBadResponseBody), nil
 	}
 
 	// 构造OpenAI格式响应
+	if len(novaResp.Output.Message.Content) == 0 {
+		return types.NewError(errors.New("Nova response contains no message content"), types.ErrorCodeBadResponseBody), nil
+	}
+	var responseText strings.Builder
+	for _, content := range novaResp.Output.Message.Content {
+		responseText.WriteString(content.Text)
+	}
 	response := dto.OpenAITextResponse{
 		Id:      helper.GetResponseID(c),
 		Object:  "chat.completion",
@@ -363,7 +510,7 @@ func handleNovaRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) 
 			Index: 0,
 			Message: dto.Message{
 				Role:    "assistant",
-				Content: novaResp.Output.Message.Content[0].Text,
+				Content: responseText.String(),
 			},
 			FinishReason: "stop",
 		}},

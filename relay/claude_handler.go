@@ -47,8 +47,12 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 	adaptor.Init(info)
 
+	// 一次请求取一份配置快照：三次读取若各取一次，热更新可能让同一次请求用上
+	// 两代配置，max_tokens 与 thinking 预算就会对不同版本的系数。
+	claudeSettings := model_setting.ClaudeSettingsSnapshot()
+
 	if request.MaxTokens == nil || *request.MaxTokens == 0 {
-		defaultMaxTokens := uint(model_setting.GetClaudeSettings().GetDefaultMaxTokens(request.Model))
+		defaultMaxTokens := uint(claudeSettings.GetDefaultMaxTokens(request.Model))
 		request.MaxTokens = &defaultMaxTokens
 	}
 
@@ -70,7 +74,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			request.Temperature = common.GetPointer[float64](1.0)
 		}
 		info.UpstreamModelName = request.Model
-	} else if model_setting.GetClaudeSettings().ThinkingAdapterEnabled &&
+	} else if claudeSettings.ThinkingAdapterEnabled &&
 		strings.HasSuffix(request.Model, "-thinking") {
 		if request.Thinking == nil {
 			baseModel := strings.TrimSuffix(request.Model, "-thinking")
@@ -90,7 +94,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 				// BudgetTokens 为 max_tokens 的 80%
 				request.Thinking = &dto.Thinking{
 					Type:         "enabled",
-					BudgetTokens: common.GetPointer[int](int(float64(*request.MaxTokens) * model_setting.GetClaudeSettings().ThinkingAdapterBudgetTokensPercentage)),
+					BudgetTokens: common.GetPointer[int](int(float64(*request.MaxTokens) * claudeSettings.ThinkingAdapterBudgetTokensPercentage)),
 				}
 				// Extended thinking requires default sampling knobs except temperature=1.0.
 				// See Anthropic extended-thinking important considerations.
@@ -128,16 +132,19 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
-	if !model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+	if !model_setting.GlobalSettingsSnapshot().PassThroughRequestEnabled &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&
 		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
 		openAIRequest, convErr := service.ClaudeToOpenAIRequest(*request, info)
 		if convErr != nil {
-			return types.NewError(convErr, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+			return types.NewErrorWithStatusCode(convErr, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 
 		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, openAIRequest)
 		if newApiErr != nil {
+			// 桥接路径内部已把部分可观测 usage 随错误返回；与 OpenAI 文本
+			// 路径同一口径：先按已观测 usage 结算，再由控制器决定退款/重试。
+			settleUsageAfterResponseError(c, info, usage)
 			return newApiErr
 		}
 
@@ -146,16 +153,20 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var requestBody io.Reader
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if model_setting.GlobalSettingsSnapshot().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+		// Body is forwarded verbatim; the repair never rewrites pass-through.
+		recordToolHistoryRepairSkipped(info, toolHistoryRepairEntryClaudeChat, relaycommon.ToolHistoryRepairReasonPassthrough)
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		info.UpstreamRequestBodySize = storage.Size()
+		info.UpstreamRequestGetBody = func() (io.ReadCloser, error) { return common.NewBodyStorageReader(storage) }
 		requestBody = common.ReaderOnly(storage)
 	} else {
 		convertedRequest, err := adaptor.ConvertClaudeRequest(c, info, request)
 		if err != nil {
-			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 		jsonData, err := common.Marshal(convertedRequest)
@@ -176,6 +187,14 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 				return newAPIErrorFromParamOverride(err)
 			}
 		}
+
+		// Only OpenAI-shaped outbound bodies can carry orphan tool history.
+		// Claude-native bodies are skipped inside the repair (claude_shape).
+		jsonData, repairErr := applyToolHistoryRepair(c, info, toolHistoryRepairEntryClaudeChat, jsonData)
+		if repairErr != nil {
+			return repairErr
+		}
+		mountOutboundBodyForAudit(info, jsonData)
 
 		if common.DebugEnabled {
 			println("requestBody: ", string(jsonData))
@@ -204,11 +223,18 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	//log.Printf("usage: %v", usage)
 	if newAPIError != nil {
+		// 上游已回报 usage 后失败（流中断、终止帧缺失、写客户端失败等）：
+		// 先按已观测 usage 结算；否则控制器错误 defer 会把整笔预扣退还，
+		// 上游消耗与已交付内容变成免费。与 OpenAI 文本路径同一门禁语义。
+		settleUsageAfterResponseError(c, info, usage)
 		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return newAPIError
 	}
 
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	// 成功响应也可能没有 usage（例如部分渠道流式缺少终止事件），
+	// PostTextConsumeQuota 的 nil 分支会按估算 token 计费；这里不能解引用。
+	textUsage, _ := usage.(*dto.Usage)
+	service.PostTextConsumeQuota(c, info, textUsage, nil)
 	return nil
 }

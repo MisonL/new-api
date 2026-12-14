@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { api } from '@/lib/api'
+import { clearOAuthIntent } from '@/lib/oauth'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,6 +18,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { removeUserId } from '@/features/auth/lib/storage'
 import { deleteUserAccount } from '../../api'
 
 // ============================================================================
@@ -60,8 +62,12 @@ export function DeleteAccountDialog({
           // Ignore logout errors
         }
 
+        // 与登出保持一致：残留的 uid 与下一个会话的用户 ID 不一致时，
+        // middleware 会对每个请求回 401；残留的 OAuth 绑定意图会在下一次
+        // 登录被当作绑定回调。
         reset()
-        localStorage.removeItem('user')
+        removeUserId()
+        clearOAuthIntent()
         navigate({ to: '/sign-in' })
       } else {
         toast.error(response.message || t('Failed to delete account'))

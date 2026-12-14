@@ -1,6 +1,10 @@
 package operation_setting
 
-import "github.com/QuantumNous/new-api/setting/config"
+import (
+	"strings"
+
+	"github.com/QuantumNous/new-api/setting/config"
+)
 
 const (
 	ResponsesEncryptedContentAffinityRuleName       = "responses encrypted content"
@@ -41,18 +45,42 @@ type ChannelAffinitySetting struct {
 }
 
 var CodexCliPassThroughHeaders = []string{
-	"User-Agent",
 	"Originator",
 	"Session_id",
 	"Session-Id",
 	"Thread-Id",
 	"X-Codex-Beta-Features",
+	"X-Codex-Exclude",
+	"X-Codex-Exclude-Stream-Fields",
+	"X-Codex-Installation-Id",
+	"X-Codex-Parent-Thread-Id",
 	"X-Codex-Turn-Metadata",
+	"X-Codex-Turn-State",
 	"X-Codex-Window-Id",
 	"X-Client-Request-Id",
+	// Forward every future x-codex-* dynamic header without another config
+	// change; exact names above keep the intent readable.
+	"X-Codex-*",
 }
 
 var CodexDesktopPassThroughHeaders = append([]string(nil), CodexCliPassThroughHeaders...)
+
+// IsCodexDynamicRequestHeader identifies request metadata that must be
+// forwarded from the real Codex client when a Codex header profile is used.
+// Originator is intentionally excluded: it is a static profile identity, while
+// session/thread/request identifiers and X-Codex-* values are per-request.
+func IsCodexDynamicRequestHeader(headerName string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(headerName))
+	if strings.HasPrefix(normalized, "x-codex-") {
+		return true
+	}
+	switch normalized {
+	case "session_id", "session-id", "thread-id", "x-client-request-id":
+		return true
+	default:
+		return false
+	}
+}
 
 var ClaudeCliPassThroughHeaders = []string{
 	"X-Claude-Code-Session-Id",
@@ -192,6 +220,17 @@ func init() {
 	config.GlobalConfig.Register("channel_affinity_setting", &channelAffinitySetting)
 }
 
+// GetChannelAffinitySetting 指针 getter 只保留给测试播种配置；生产代码读
+// ChannelAffinitySettingSnapshot，避免与写锁内的逐字段重写构成数据竞争。
 func GetChannelAffinitySetting() *ChannelAffinitySetting {
 	return &channelAffinitySetting
+}
+
+// ChannelAffinitySettingSnapshot 返回当前渠道亲和配置的浅拷贝。Rules 切片在
+// 写入时整体替换，旧切片不再被改写，浅拷贝足以让调用方在锁外安全读取。
+func ChannelAffinitySettingSnapshot() ChannelAffinitySetting {
+	if snapshot, ok := config.SnapshotOf[ChannelAffinitySetting]("channel_affinity_setting"); ok {
+		return snapshot
+	}
+	return channelAffinitySetting
 }

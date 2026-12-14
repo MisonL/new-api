@@ -1,8 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
+import { clearOAuthIntent } from '@/lib/oauth'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { logout } from '@/features/auth/api'
+import { removeUserId } from '@/features/auth/lib/storage'
 
 interface SignOutDialogProps {
   open: boolean
@@ -20,13 +22,10 @@ export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
       /* empty */
     }
     auth.reset()
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.removeItem('uid')
-      }
-    } catch {
-      /* empty */
-    }
+    // A pending bind intent must not survive the session: the next sign-in
+    // would otherwise be treated as a bind callback.
+    clearOAuthIntent()
+    removeUserId()
     toast.success(t('Signed out'))
     // Refresh the page to clear all state and update UI
     if (typeof window !== 'undefined') {

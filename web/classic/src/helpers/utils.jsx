@@ -21,6 +21,7 @@ import { Toast, Pagination } from '@douyinfe/semi-ui';
 import { toastConstants, BILLING_VARS, BILLING_VAR_REGEX } from '../constants';
 import React from 'react';
 import { toast } from 'react-toastify';
+import i18next from 'i18next';
 import {
   THINK_TAG_REGEX,
   MESSAGE_ROLES,
@@ -28,9 +29,12 @@ import {
 import { TABLE_COMPACT_MODES_KEY } from '../constants';
 import { MOBILE_BREAKPOINT } from '../hooks/common/useIsMobile';
 import { handleAuthExpired } from './authRedirect';
+import { sanitizeHtml } from './sanitizeHtml';
 
 const HTMLToastContent = ({ htmlContent }) => {
-  return <div dangerouslySetInnerHTML={{ __html: htmlContent }} />;
+  return (
+    <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(htmlContent) }} />
+  );
 };
 export default HTMLToastContent;
 export function isAdmin() {
@@ -59,12 +63,9 @@ export function getLogo() {
   return logo;
 }
 
-export function getUserIdFromLocalStorage() {
-  let user = localStorage.getItem('user');
-  if (!user) return -1;
-  user = JSON.parse(user);
-  return user.id;
-}
+// apiCore.js 在模块顶层用它构造默认请求头；损坏的 localStorage 不能让
+// 模块加载失败（白屏），解析失败一律降级成未登录。实现见 userStorage.js。
+export { getUserIdFromLocalStorage } from './userStorage';
 
 export function getFooterHTML() {
   return localStorage.getItem('footer_html');
@@ -120,31 +121,64 @@ if (isMobileScreen) {
   // showNoticeOptions.transition = 'flip';
 }
 
+// The backend serialises failures as {message, success}, which is more useful
+// than axios' "Request failed with status code N". A network-level AxiosError
+// carries no `response` at all, so the status read must stay behind a guard.
+//
+// The API interceptor already calls showError before rejecting, and callers
+// commonly call it again in their own catch block; without this the same
+// failure produces two identical toasts. The marker lives on the error object,
+// so distinct failures still each report once.
+const SHOW_ERROR_REPORTED = Symbol.for('new-api.showErrorReported');
+
 export function showError(error) {
+  if (error !== null && typeof error === 'object') {
+    if (error[SHOW_ERROR_REPORTED]) {
+      return;
+    }
+    try {
+      Object.defineProperty(error, SHOW_ERROR_REPORTED, {
+        value: true,
+        enumerable: false,
+        configurable: true,
+      });
+    } catch (markerError) {
+      // A frozen error object still deserves its one toast.
+    }
+  }
   console.error(error);
   if (error.message) {
     if (error.name === 'AxiosError') {
-      switch (error.response.status) {
+      const response = error.response;
+      if (!response) {
+        Toast.error(i18next.t('错误：') + error.message);
+        return;
+      }
+      const backendMessage =
+        response.data && typeof response.data.message === 'string'
+          ? response.data.message
+          : '';
+      switch (response.status) {
         case 401:
           handleAuthExpired(window.location);
           break;
         case 429:
-          Toast.error('错误：请求次数过多，请稍后再试！');
+          Toast.error(i18next.t('错误：请求次数过多，请稍后再试！'));
           break;
         case 500:
-          Toast.error('错误：服务器内部错误，请联系管理员！');
+          Toast.error(i18next.t('错误：服务器内部错误，请联系管理员！'));
           break;
         case 405:
-          Toast.info('本站仅作演示之用，无服务端！');
+          Toast.info(i18next.t('本站仅作演示之用，无服务端！'));
           break;
         default:
-          Toast.error('错误：' + error.message);
+          Toast.error(i18next.t('错误：') + (backendMessage || error.message));
       }
       return;
     }
-    Toast.error('错误：' + error.message);
+    Toast.error(i18next.t('错误：') + error.message);
   } else {
-    Toast.error('错误：' + error);
+    Toast.error(i18next.t('错误：') + error);
   }
 }
 
@@ -525,19 +559,19 @@ export const getRelativeTime = (publishDate) => {
 
   // 根据时间差返回相应的描述
   if (diffSeconds < 60) {
-    return '刚刚';
+    return i18next.t('刚刚');
   } else if (diffMinutes < 60) {
-    return `${diffMinutes} 分钟前`;
+    return i18next.t('{{count}} 分钟前', { count: diffMinutes });
   } else if (diffHours < 24) {
-    return `${diffHours} 小时前`;
+    return i18next.t('{{count}} 小时前', { count: diffHours });
   } else if (diffDays < 7) {
-    return `${diffDays} 天前`;
+    return i18next.t('{{count}} 天前', { count: diffDays });
   } else if (diffWeeks < 4) {
-    return `${diffWeeks} 周前`;
+    return i18next.t('{{count}} 周前', { count: diffWeeks });
   } else if (diffMonths < 12) {
-    return `${diffMonths} 个月前`;
+    return i18next.t('{{count}} 个月前', { count: diffMonths });
   } else if (diffYears < 2) {
-    return '1 年前';
+    return i18next.t('1 年前');
   } else {
     // 超过2年显示具体日期
     return formatDateString(pubDate);

@@ -20,8 +20,14 @@ import type {
 export async function getUsers(
   params: GetUsersParams = {}
 ): Promise<GetUsersResponse> {
-  const { p = 1, page_size = 10 } = params
-  const res = await api.get(`/api/user/?p=${p}&page_size=${page_size}`)
+  const { status, role, group, p = 1, page_size = 10 } = params
+  const res = await api.get('/api/user/', {
+    // 状态/角色/分组筛选由服务端执行，分页总数才与筛选一致。
+    params: { status, role, group, p, page_size },
+    // axios 默认把数组序列化成 status[]=1&status[]=2，Go 的 c.QueryArray
+    // 只认重复键 status=1&status=2；indexes: null 走后者。
+    paramsSerializer: { indexes: null },
+  })
   return res.data
 }
 
@@ -31,10 +37,21 @@ export async function getUsers(
 export async function searchUsers(
   params: SearchUsersParams
 ): Promise<GetUsersResponse> {
-  const { keyword = '', group = '', p = 1, page_size = 10 } = params
-  const res = await api.get(
-    `/api/user/search?keyword=${keyword}&group=${group}&p=${p}&page_size=${page_size}`
-  )
+  const {
+    keyword = '',
+    group = '',
+    status,
+    role,
+    p = 1,
+    page_size = 10,
+  } = params
+  const res = await api.get('/api/user/search', {
+    // 关键词与分组来自用户输入，可能含 & # + 等字符，必须交由 axios 编码，
+    // 手拼查询串会让搜索条件被截断或改写。status/role 是数组，同样交给
+    // axios 序列化。
+    params: { keyword, group, status, role, p, page_size },
+    paramsSerializer: { indexes: null },
+  })
   return res.data
 }
 
@@ -124,10 +141,15 @@ export async function getGroups(): Promise<ApiResponse<string[]>> {
 // ============================================================================
 
 export interface OAuthBinding {
-  provider_id: string
+  // 后端 UserOAuthBindingResponse 里 provider_id 是 int，身份标识字段名
+  // 是 provider_user_id（不是 external_id）。按实际载荷声明，避免把
+  // 数字 id 当字符串比较、或永远读不到绑定的外部身份。
+  provider_id: number
   provider_name: string
+  provider_slug?: string
+  provider_icon?: string
+  provider_user_id?: string
   user_id?: number
-  external_id?: string
 }
 
 /**
@@ -156,7 +178,7 @@ export async function adminClearUserBinding(
  */
 export async function adminUnbindCustomOAuth(
   userId: number,
-  providerId: string
+  providerId: number | string
 ): Promise<ApiResponse> {
   const res = await api.delete(
     `/api/user/${userId}/oauth/bindings/${providerId}`

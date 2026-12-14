@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,6 +12,18 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 )
+
+// notifyTransportError 把发送失败的错误文案收敛到一个地方。
+//
+// Go 的 url.Error 默认带完整 URL：Bark 把设备 key 放在路径里，Gotify 把
+// token 放在 query 里。调用方会把错误写进系统日志，因此这里必须先脱敏，
+// 否则每次发送失败都会把用户的推送凭据打进日志。
+func notifyTransportError(channel string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("failed to send %s request: %s", channel, common.MaskSensitiveInfo(err.Error()))
+}
 
 func NotifyRootUser(t string, subject string, content string) {
 	user := model.GetRootUser().ToBaseUser()
@@ -144,7 +155,7 @@ func sendBarkNotify(barkURL string, data dto.Notify) error {
 
 		resp, err = DoWorkerRequest(workerReq)
 		if err != nil {
-			return fmt.Errorf("failed to send bark request through worker: %v", err)
+			return notifyTransportError("bark", err)
 		}
 		defer resp.Body.Close()
 
@@ -153,17 +164,12 @@ func sendBarkNotify(barkURL string, data dto.Notify) error {
 			return fmt.Errorf("bark request failed with status code: %d", resp.StatusCode)
 		}
 	} else {
-		// SSRF防护：验证Bark URL（非Worker模式）
-		fetchSetting := system_setting.GetFetchSetting()
-		if err := common.ValidateURLWithFetchSetting(finalURL, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain); err != nil {
-			return fmt.Errorf("request reject: %v", err)
-		}
-
 		// 直接发送请求
 		req, err = http.NewRequest(http.MethodGet, finalURL, nil)
 		if err != nil {
 			return fmt.Errorf("failed to create bark request: %v", err)
 		}
+		req = req.WithContext(common.WithSSRFValidation(req.Context()))
 
 		// 设置User-Agent
 		req.Header.Set("User-Agent", "OneAPI-Bark-Notify/1.0")
@@ -172,7 +178,7 @@ func sendBarkNotify(barkURL string, data dto.Notify) error {
 		client := GetHttpClient()
 		resp, err = client.Do(req)
 		if err != nil {
-			return fmt.Errorf("failed to send bark request: %v", err)
+			return notifyTransportError("bark", err)
 		}
 		defer resp.Body.Close()
 
@@ -215,7 +221,7 @@ func sendGotifyNotify(gotifyUrl string, gotifyToken string, priority int, data d
 	}
 
 	// 序列化为 JSON
-	payloadBytes, err := json.Marshal(payload)
+	payloadBytes, err := common.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal gotify payload: %v", err)
 	}
@@ -238,7 +244,7 @@ func sendGotifyNotify(gotifyUrl string, gotifyToken string, priority int, data d
 
 		resp, err = DoWorkerRequest(workerReq)
 		if err != nil {
-			return fmt.Errorf("failed to send gotify request through worker: %v", err)
+			return notifyTransportError("gotify", err)
 		}
 		defer resp.Body.Close()
 
@@ -247,17 +253,12 @@ func sendGotifyNotify(gotifyUrl string, gotifyToken string, priority int, data d
 			return fmt.Errorf("gotify request failed with status code: %d", resp.StatusCode)
 		}
 	} else {
-		// SSRF防护：验证Gotify URL（非Worker模式）
-		fetchSetting := system_setting.GetFetchSetting()
-		if err := common.ValidateURLWithFetchSetting(finalURL, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain); err != nil {
-			return fmt.Errorf("request reject: %v", err)
-		}
-
 		// 直接发送请求
 		req, err = http.NewRequest(http.MethodPost, finalURL, bytes.NewBuffer(payloadBytes))
 		if err != nil {
 			return fmt.Errorf("failed to create gotify request: %v", err)
 		}
+		req = req.WithContext(common.WithSSRFValidation(req.Context()))
 
 		// 设置请求头
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
@@ -267,7 +268,7 @@ func sendGotifyNotify(gotifyUrl string, gotifyToken string, priority int, data d
 		client := GetHttpClient()
 		resp, err = client.Do(req)
 		if err != nil {
-			return fmt.Errorf("failed to send gotify request: %v", err)
+			return notifyTransportError("gotify", err)
 		}
 		defer resp.Body.Close()
 

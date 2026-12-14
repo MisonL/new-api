@@ -1,11 +1,6 @@
-import {
-  flexRender,
-  type Cell,
-  type Row,
-  type Table,
-} from '@tanstack/react-table'
 import { Database } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { flexRender, type Cell, type Row, type Table } from '@/lib/table-compat'
 import { cn } from '@/lib/utils'
 import {
   Empty,
@@ -21,6 +16,9 @@ interface MobileCardListProps<TData> {
   isLoading?: boolean
   emptyTitle?: string
   emptyDescription?: string
+  /** 请求失败时的渲染分支。区分「没有数据」与「加载失败」，避免把服务端故障
+   *  显示成空列表、引导用户去改筛选。 */
+  errorState?: React.ReactNode
   getRowKey?: (row: Row<TData>) => string | number
   getRowClassName?: (row: Row<TData>) => string | undefined
 }
@@ -111,13 +109,13 @@ function CompactRow<TData>({ row }: { row: Row<TData> }) {
     .filter((cell) => cell.column.id !== 'select')
 
   const titleCell = allCells.find((c) => getCellMeta(c)?.mobileTitle)
-  const badgeCell = allCells.find((c) => getCellMeta(c)?.mobileBadge)
+  const badgeCells = allCells.filter((c) => getCellMeta(c)?.mobileBadge)
   const actionsCell = allCells.find((c) => c.column.id === 'actions')
 
   const fieldCells = allCells.filter(
     (c) =>
       c !== titleCell &&
-      c !== badgeCell &&
+      !badgeCells.includes(c) &&
       c !== actionsCell &&
       !getCellMeta(c)?.mobileHidden
   )
@@ -131,8 +129,12 @@ function CompactRow<TData>({ row }: { row: Row<TData> }) {
             {renderCellContent(titleCell)}
           </div>
         )}
-        {badgeCell && (
-          <div className='shrink-0'>{renderCellContent(badgeCell)}</div>
+        {badgeCells.length > 0 && (
+          <div className='flex shrink-0 flex-wrap justify-end gap-1'>
+            {badgeCells.map((cell) => (
+              <div key={cell.id}>{renderCellContent(cell)}</div>
+            ))}
+          </div>
         )}
       </div>
 
@@ -239,6 +241,7 @@ export function MobileCardList<TData>(props: MobileCardListProps<TData>) {
     isLoading = false,
     emptyTitle,
     emptyDescription,
+    errorState,
     getRowKey,
     getRowClassName,
   } = props
@@ -254,6 +257,10 @@ export function MobileCardList<TData>(props: MobileCardListProps<TData>) {
 
   if (isLoading) {
     return hasCompactMeta ? <ListSkeleton /> : <FallbackListSkeleton />
+  }
+
+  if (errorState) {
+    return errorState
   }
 
   const rows = table.getRowModel().rows

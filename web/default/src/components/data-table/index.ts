@@ -6,6 +6,7 @@ export { DataTableToolbar } from './toolbar'
 export { DataTableBulkActions } from './bulk-actions'
 export { TableSkeleton } from './table-skeleton'
 export { TableEmpty } from './table-empty'
+export { TableError } from './table-error'
 export { MobileCardList } from './mobile-card-list'
 
 export const DISABLED_ROW_DESKTOP =

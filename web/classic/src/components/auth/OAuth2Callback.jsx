@@ -75,9 +75,27 @@ const OAuth2Callback = (props) => {
   };
 
   const handleCallbackSuccess = (data) => {
+    if (data?.confirm_required && data?.confirm_url) {
+      // 桌面端登录/绑定需要浏览器侧确认：后端只登记了待确认状态，必须由
+      // 完成授权的这台浏览器打开确认页并输入桌面端显示的确认码。
+      window.location.assign(data.confirm_url);
+      return;
+    }
+    if (data?.desktop_handoff) {
+      // 桌面端 login 的回调跑在系统浏览器里，后端不在这里签发会话；
+      // 会话由桌面应用自己轮询 handoff 拿到。提示用户切回应用即可。
+      showSuccess(t('授权完成，请返回桌面应用'));
+      return;
+    }
     if (data?.action === 'bind') {
       showSuccess(t('绑定成功！'));
       navigate('/console/personal');
+      return;
+    }
+
+    if (data?.require_2fa) {
+      // 两步验证：没有会话可言，去登录页完成验证码
+      navigate('/login', { state: { require_2fa: true } });
       return;
     }
 

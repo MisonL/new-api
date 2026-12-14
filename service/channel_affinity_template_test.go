@@ -24,15 +24,20 @@ func buildChannelAffinityTemplateContextForTest(meta channelAffinityMeta) *gin.C
 
 func TestCliHeaderPassthroughTemplateDefinitions(t *testing.T) {
 	require.Equal(t, []string{
-		"User-Agent",
 		"Originator",
 		"Session_id",
 		"Session-Id",
 		"Thread-Id",
 		"X-Codex-Beta-Features",
+		"X-Codex-Exclude",
+		"X-Codex-Exclude-Stream-Fields",
+		"X-Codex-Installation-Id",
+		"X-Codex-Parent-Thread-Id",
 		"X-Codex-Turn-Metadata",
+		"X-Codex-Turn-State",
 		"X-Codex-Window-Id",
 		"X-Client-Request-Id",
+		"X-Codex-*",
 	}, operation_setting.CodexCliPassThroughHeaders)
 	require.Equal(t, operation_setting.CodexCliPassThroughHeaders, operation_setting.CodexDesktopPassThroughHeaders)
 	require.Equal(t, []string{

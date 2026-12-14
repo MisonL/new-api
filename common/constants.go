@@ -47,7 +47,9 @@ var DisplayInCurrencyEnabled = true
 var DisplayTokenStatEnabled = true
 var DrawingEnabled = true
 var TaskEnabled = true
-var DataExportEnabled = true
+
+// DataExportEnabled 由管理员运行时修改，必须原子读写。
+var DataExportEnabled = NewAtomicFlag(true)
 var DataExportInterval = 5         // unit: minute
 var DataExportDefaultTime = "hour" // unit: minute
 var DefaultCollapseSidebar = false // default value of collapse sidebar
@@ -75,17 +77,6 @@ var RegisterEnabled = true
 
 var EmailDomainRestrictionEnabled = false // 是否启用邮箱域名限制
 var EmailAliasRestrictionEnabled = false  // 是否启用邮箱别名限制
-var EmailDomainWhitelist = []string{
-	"gmail.com",
-	"163.com",
-	"126.com",
-	"qq.com",
-	"outlook.com",
-	"hotmail.com",
-	"icloud.com",
-	"yahoo.com",
-	"foxmail.com",
-}
 var EmailLoginAuthServerList = []string{
 	"smtp.sendcloud.net",
 	"smtp.azurecomm.net",
@@ -104,6 +95,10 @@ var SMTPServer = ""
 var SMTPPort = 587
 var SMTPSSLEnabled = false
 var SMTPForceAuthLogin = false
+
+// SMTPSkipTLSVerify 显式放弃隐式 TLS 的证书校验，只用于自签证书的 SMTP
+// 服务器。默认关闭：密码重置链接与邮箱验证码都会经过这条连接。
+var SMTPSkipTLSVerify = false
 var SMTPAccount = ""
 var SMTPFrom = ""
 var SMTPToken = ""
@@ -139,7 +134,11 @@ const (
 	InviteRebateRateMax = 100.0
 )
 
-var RetryTimes = 0
+// RetryTimes 是渠道 failover 的默认重试预算。必须 >= 1：shouldRetry 在
+// retryTimes <= 0 时直接放弃，0 会让自动重试状态码、402/400 可重试等整条链路
+// 在全新安装上空转。与生产环境校准过的取值一致（3）；数据库里保存过
+// RetryTimes 的存量部署不受代码默认值影响。
+var RetryTimes = 3
 
 //var RootUserEmail = ""
 
@@ -225,6 +224,11 @@ var (
 	SuggestionRateLimitNum            = 60
 	SuggestionRateLimitDuration int64 = 60
 )
+
+// RateLimitAdminExemptDefault carries the GLOBAL_RATE_LIMIT_ADMIN_EXEMPT
+// environment value. It seeds the GlobalRateLimitAdminExemptEnabled option on first
+// run; once the option exists in the database, the stored value wins.
+var RateLimitAdminExemptDefault bool
 
 var RateLimitKeyExpirationDuration = 20 * time.Minute
 

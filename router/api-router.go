@@ -19,9 +19,19 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))
 	apiRouter.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
+	// The relay routes get their request-body ceiling from
+	// DecompressRequestMiddleware, which SetRelayRouter installs after this
+	// router is built; /api therefore never receives it. Install the same
+	// ingress limit here. It is lazy: nothing is read or allocated until a
+	// handler reads the body.
+	apiRouter.Use(middleware.RequestBodyIngressLimit())
+	// Routes that are reachable without authentication get a much tighter
+	// ceiling (ANONYMOUS_REQUEST_BODY_LIMIT_KB, default 512KB) because they
+	// buffer a body any client can send.
+	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
-		apiRouter.POST("/setup", controller.PostSetup)
+		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)
 		apiRouter.GET("/status", controller.GetStatus)
 		apiRouter.GET("/uptime/status", controller.GetUptimeKumaStatus)
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
@@ -42,45 +52,74 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		apiRouter.GET("/verification", middleware.EmailVerificationRateLimit(), middleware.TurnstileCheck(), controller.SendEmailVerification)
 		apiRouter.GET("/reset_password", middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.SendPasswordResetEmail)
-		apiRouter.POST("/user/reset", middleware.CriticalRateLimit(), controller.ResetPassword)
+		apiRouter.POST("/user/reset", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.ResetPassword)
 		// OAuth routes - specific routes must come before :provider wildcard
-		apiRouter.GET("/oauth/state", middleware.CriticalRateLimit(), controller.GenerateOAuthCode)
-		apiRouter.GET("/oauth/desktop/start", middleware.CriticalRateLimit(), controller.StartDesktopOAuth)
-		apiRouter.GET("/oauth/desktop/poll", middleware.DesktopOAuthPollRateLimit(), controller.PollDesktopOAuth)
-		apiRouter.POST("/oauth/email/bind", middleware.CriticalRateLimit(), controller.EmailBind)
+		// 这些端点会写入或消费会话（state 种 cookie、desktop poll 签发会话、
+		// 回调写登录态），响应一律不得被共享代理或浏览器缓存。
+		apiRouter.GET("/oauth/state", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.GenerateOAuthCode)
+		apiRouter.GET("/oauth/desktop/start", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.StartDesktopOAuth)
+		apiRouter.GET("/oauth/desktop/poll", middleware.DisableCache(), middleware.DesktopOAuthPollRateLimit(), controller.PollDesktopOAuth)
+		apiRouter.GET("/oauth/desktop/confirm", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.DesktopOAuthConfirmPage)
+		apiRouter.POST("/oauth/desktop/confirm", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.DesktopOAuthConfirmSubmit)
+		apiRouter.POST("/oauth/email/bind", middleware.CriticalRateLimit(), middleware.UserAuth(), anonymousRequestBodyLimit, controller.EmailBind)
 		// Non-standard OAuth (WeChat, Telegram) - keep original routes
-		apiRouter.GET("/oauth/wechat", middleware.CriticalRateLimit(), controller.WeChatAuth)
-		apiRouter.POST("/oauth/wechat/bind", middleware.CriticalRateLimit(), controller.WeChatBind)
-		apiRouter.GET("/oauth/telegram/login", middleware.CriticalRateLimit(), controller.TelegramLogin)
-		apiRouter.GET("/oauth/telegram/bind", middleware.CriticalRateLimit(), controller.TelegramBind)
+		// 这些端点同样会通过 setupLogin 签发会话 cookie（登录 / 绑定后登录），
+		// 与上面标准 OAuth 回调一致，禁用缓存，避免共享代理或浏览器复用登录态。
+		apiRouter.GET("/oauth/wechat", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.WeChatAuth)
+		apiRouter.POST("/oauth/wechat/bind", middleware.DisableCache(), middleware.CriticalRateLimit(), middleware.UserAuth(), anonymousRequestBodyLimit, controller.WeChatBind)
+		apiRouter.GET("/oauth/telegram/login", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.TelegramLogin)
+		apiRouter.GET("/oauth/telegram/bind", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.TelegramBind)
 		// Standard OAuth providers (GitHub, Discord, OIDC, LinuxDO) - unified route
-		apiRouter.GET("/oauth/:provider", middleware.CriticalRateLimit(), controller.HandleOAuth)
-		apiRouter.POST("/auth/external/:provider/jwt/login", middleware.CriticalRateLimit(), controller.HandleCustomOAuthJWTLogin)
-		apiRouter.POST("/auth/external/:provider/header/login", middleware.CriticalRateLimit(), controller.HandleCustomOAuthHeaderLogin)
-		apiRouter.GET("/auth/external/:provider/cas/start", middleware.CriticalRateLimit(), controller.HandleCustomOAuthCASStart)
-		apiRouter.GET("/auth/external/:provider/cas/callback", middleware.CriticalRateLimit(), controller.HandleCustomOAuthCASCallback)
+		apiRouter.GET("/oauth/:provider", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.HandleOAuth)
+		// 企业认证：登录与 CAS 回调通过 setupLoginWithResult 签发会话，start 跳转
+		// 写 state 会话，与标准 OAuth 同一契约，先禁缓存再限流。
+		apiRouter.POST("/auth/external/:provider/jwt/login", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.HandleCustomOAuthJWTLogin)
+		apiRouter.POST("/auth/external/:provider/header/login", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.HandleCustomOAuthHeaderLogin)
+		apiRouter.GET("/auth/external/:provider/cas/start", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.HandleCustomOAuthCASStart)
+		apiRouter.GET("/auth/external/:provider/cas/callback", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.HandleCustomOAuthCASCallback)
 		apiRouter.GET("/ratio_config", middleware.CriticalRateLimit(), controller.GetRatioConfig)
 
-		apiRouter.POST("/stripe/webhook", controller.StripeWebhook)
-		apiRouter.POST("/creem/webhook", controller.CreemWebhook)
-		apiRouter.POST("/waffo/webhook", controller.WaffoWebhook)
+		apiRouter.POST("/stripe/webhook", anonymousRequestBodyLimit, controller.StripeWebhook)
+		apiRouter.POST("/creem/webhook", anonymousRequestBodyLimit, controller.CreemWebhook)
+		apiRouter.POST("/waffo/webhook", anonymousRequestBodyLimit, controller.WaffoWebhook)
+		// Re-enabling this route also means mounting anonymousRequestBodyLimit
+		// on it: WaffoPancakeWebhook buffers the client body, and the /api group
+		// only backstops it at MAX_REQUEST_BODY_MB (default 128MB).
 		//apiRouter.POST("/waffo-pancake/webhook", controller.WaffoPancakeWebhook)
 
 		// Universal secure verification routes
-		apiRouter.POST("/verify", middleware.UserAuth(), middleware.CriticalRateLimit(), controller.UniversalVerify)
+		// 成功后 setSecureVerificationSession 写会话，与登录端点同一契约：响应
+		// 一律 no-store。必须排在校验链路最前，被拒绝的响应才同样带 no-store。
+		apiRouter.POST("/verify", middleware.DisableCache(), middleware.UserAuth(), middleware.CriticalRateLimit(), controller.UniversalVerify)
 
 		userRoute := apiRouter.Group("/user")
 		{
-			userRoute.POST("/register", middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.Register)
-			userRoute.POST("/login", middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.Login)
-			userRoute.POST("/login/2fa", middleware.CriticalRateLimit(), controller.Verify2FALogin)
-			userRoute.POST("/passkey/login/begin", middleware.CriticalRateLimit(), controller.PasskeyLoginBegin)
-			userRoute.POST("/passkey/login/finish", middleware.CriticalRateLimit(), controller.PasskeyLoginFinish)
+			userRoute.POST("/register", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Register)
+			userRoute.POST("/login", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Login)
+			userRoute.POST("/login/2fa", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.Verify2FALogin)
+			userRoute.POST("/passkey/login/begin", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.PasskeyLoginBegin)
+			userRoute.POST("/passkey/login/finish", middleware.DisableCache(), middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.PasskeyLoginFinish)
 			//userRoute.POST("/tokenlog", middleware.CriticalRateLimit(), controller.TokenLog)
-			userRoute.GET("/logout", controller.Logout)
-			userRoute.POST("/epay/notify", controller.EpayNotify)
+			// DisableCache 必须排在 Logout 之前：登出响应会下发清空的会话 cookie，
+			// 可缓存即可能被重放。不能挂 UserAuth——登出要对未登录访客幂等返回
+			// 200，身份由 Logout 自己从已验签的会话里取。
+			userRoute.GET("/logout", middleware.DisableCache(), controller.Logout)
+			userRoute.POST("/epay/notify", anonymousRequestBodyLimit, controller.EpayNotify)
 			userRoute.GET("/epay/notify", controller.EpayNotify)
-			userRoute.GET("/groups", controller.GetUserGroups)
+			userRoute.GET("/groups", middleware.TryUserAuth(), controller.GetUserGroups)
+
+			// Passkey 的各 begin/finish 都会 SaveSessionData/PopSessionData
+			// 改写会话，finish 成功还会 setupLogin 签发会话。DisableCache 必须
+			// 排在鉴权之前，被拒绝（401）的响应才同样带 no-store，不会留下可
+			// 缓存的中间态——这也是它与 selfRoute 分开注册的原因。
+			passkeySelfRoute := userRoute.Group("/")
+			passkeySelfRoute.Use(middleware.DisableCache(), middleware.UserAuth())
+			{
+				passkeySelfRoute.POST("/passkey/register/begin", controller.PasskeyRegisterBegin)
+				passkeySelfRoute.POST("/passkey/register/finish", controller.PasskeyRegisterFinish)
+				passkeySelfRoute.POST("/passkey/verify/begin", controller.PasskeyVerifyBegin)
+				passkeySelfRoute.POST("/passkey/verify/finish", controller.PasskeyVerifyFinish)
+			}
 
 			selfRoute := userRoute.Group("/")
 			selfRoute.Use(middleware.UserAuth())
@@ -90,12 +129,8 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/models", controller.GetUserModels)
 				selfRoute.PUT("/self", controller.UpdateSelf)
 				selfRoute.DELETE("/self", controller.DeleteSelf)
-				selfRoute.GET("/token", controller.GenerateAccessToken)
+				selfRoute.GET("/token", middleware.DisableCache(), controller.GenerateAccessToken)
 				selfRoute.GET("/passkey", controller.PasskeyStatus)
-				selfRoute.POST("/passkey/register/begin", controller.PasskeyRegisterBegin)
-				selfRoute.POST("/passkey/register/finish", controller.PasskeyRegisterFinish)
-				selfRoute.POST("/passkey/verify/begin", controller.PasskeyVerifyBegin)
-				selfRoute.POST("/passkey/verify/finish", controller.PasskeyVerifyFinish)
 				selfRoute.DELETE("/passkey", controller.PasskeyDelete)
 				selfRoute.GET("/aff", controller.GetAffCode)
 				selfRoute.GET("/topup/info", controller.GetTopUpInfo)
@@ -193,10 +228,10 @@ func SetApiRouter(router *gin.Engine) {
 		}
 
 		// Subscription payment callbacks (no auth)
-		apiRouter.POST("/subscription/epay/notify", controller.SubscriptionEpayNotify)
+		apiRouter.POST("/subscription/epay/notify", anonymousRequestBodyLimit, controller.SubscriptionEpayNotify)
 		apiRouter.GET("/subscription/epay/notify", controller.SubscriptionEpayNotify)
 		apiRouter.GET("/subscription/epay/return", controller.SubscriptionEpayReturn)
-		apiRouter.POST("/subscription/epay/return", controller.SubscriptionEpayReturn)
+		apiRouter.POST("/subscription/epay/return", anonymousRequestBodyLimit, controller.SubscriptionEpayReturn)
 		optionRoute := apiRouter.Group("/option")
 		optionRoute.Use(middleware.RootAuth())
 		{
@@ -207,6 +242,7 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.POST("/rest_model_ratio", controller.ResetModelRatio)
 			optionRoute.POST("/migrate_console_setting", controller.MigrateConsoleSetting) // 用于迁移检测的旧键，下个版本会删除
 		}
+		apiRouter.GET("/option/channel_health_status", middleware.AdminAuth(), controller.GetChannelHealthRuntimeStatus)
 
 		// Custom OAuth provider management (root only)
 		customOAuthRoute := apiRouter.Group("/custom-oauth-provider")
@@ -246,6 +282,7 @@ func SetApiRouter(router *gin.Engine) {
 			channelRoute.GET("/npm_version_options/diagnostics", middleware.CriticalRateLimit(), controller.GetChannelNpmVersionDiagnostics)
 			channelRoute.POST("/npm_version_options/refresh", middleware.CriticalRateLimit(), controller.RefreshChannelNpmVersionOptions)
 			channelRoute.GET("/priorities", controller.GetTopChannelPriorities)
+			channelRoute.GET("/pins", controller.GetTopChannelPinOrders)
 			channelRoute.POST("/:id/key", middleware.RootAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.SecureVerificationRequired(), controller.GetChannelKey)
 			channelRoute.GET("/test", controller.TestAllChannels)
 			channelRoute.GET("/test/:id", controller.TestChannel)
@@ -254,6 +291,7 @@ func SetApiRouter(router *gin.Engine) {
 			channelRoute.POST("/", controller.AddChannel)
 			channelRoute.PUT("/", controller.UpdateChannel)
 			channelRoute.PUT("/priorities", controller.UpdateChannelPriorities)
+			channelRoute.PUT("/pins", controller.UpdateChannelPinOrders)
 			channelRoute.DELETE("/disabled", controller.DeleteDisabledChannel)
 			channelRoute.POST("/tag/disabled", controller.DisableTagChannels)
 			channelRoute.POST("/tag/enabled", controller.EnableTagChannels)
@@ -262,6 +300,8 @@ func SetApiRouter(router *gin.Engine) {
 			channelRoute.PUT("/tag-policy", controller.UpsertTagHeaderPolicy)
 			channelRoute.DELETE("/tag-policy", controller.DeleteTagHeaderPolicy)
 			channelRoute.GET("/:id", controller.GetChannel)
+			channelRoute.GET("/:id/capability", controller.GetChannelCapability)
+			channelRoute.DELETE("/:id/capability/observation", controller.ClearChannelEncryptedReplayObservation)
 			channelRoute.DELETE("/:id", controller.DeleteChannel)
 			channelRoute.POST("/batch", controller.DeleteChannelBatch)
 			channelRoute.POST("/fix", controller.FixChannelsAbilities)
@@ -279,12 +319,26 @@ func SetApiRouter(router *gin.Engine) {
 			channelRoute.GET("/ollama/version/:id", controller.OllamaVersion)
 			channelRoute.POST("/batch/tag", controller.BatchSetChannelTag)
 			channelRoute.GET("/tag/models", controller.GetTagModels)
+			channelRoute.GET("/tag/groups", controller.GetTagGroups)
 			channelRoute.POST("/copy/:id", controller.CopyChannel)
 			channelRoute.POST("/multi_key/manage", controller.ManageMultiKeys)
 			channelRoute.POST("/upstream_updates/apply", controller.ApplyChannelUpstreamModelUpdates)
 			channelRoute.POST("/upstream_updates/apply_all", controller.ApplyAllChannelUpstreamModelUpdates)
 			channelRoute.POST("/upstream_updates/detect", controller.DetectChannelUpstreamModelUpdates)
 			channelRoute.POST("/upstream_updates/detect_all", controller.DetectAllChannelUpstreamModelUpdates)
+		}
+		routeScopeRoute := apiRouter.Group("/channel-route-scopes")
+		routeScopeRoute.Use(middleware.AdminAuth())
+		{
+			routeScopeRoute.GET("/config", controller.GetChannelRoutingConfig)
+			routeScopeRoute.PUT("/mode-setting", controller.UpdateChannelRoutingModeSetting)
+			routeScopeRoute.GET("", controller.GetChannelRouteScopes)
+			routeScopeRoute.GET("/migration/preview", controller.PreviewChannelRouteScopeMigration)
+			routeScopeRoute.POST("/migration/apply", controller.ApplyChannelRouteScopeMigration)
+			routeScopeRoute.GET("/:scope_id", controller.GetChannelRouteScope)
+			routeScopeRoute.GET("/:scope_id/metrics", controller.GetChannelRouteScopeMetrics)
+			routeScopeRoute.PUT("/:scope_id/weights", controller.UpdateChannelRouteScopeWeights)
+			routeScopeRoute.PUT("/:scope_id/priority", controller.UpdateChannelRouteScopePriority)
 		}
 		tokenRoute := apiRouter.Group("/token")
 		tokenRoute.Use(middleware.UserAuth())

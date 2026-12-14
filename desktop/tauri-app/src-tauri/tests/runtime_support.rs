@@ -9,7 +9,8 @@ use new_api_tauri_desktop_lib::runtime_support::{
     analyze_startup_error, is_ready_status_response, is_service_management_recoverable_error,
     load_or_create_desktop_runtime_config, load_or_create_desktop_secrets,
     probe_readiness_response, resolve_single_instance_focus_target, save_desktop_runtime_config,
-    DesktopRuntimeConfig, ReadinessProbeResult, SingleInstanceFocusTarget,
+    sidecar_passthrough_env, sidecar_passthrough_env_keys, DesktopRuntimeConfig,
+    ReadinessProbeResult, SingleInstanceFocusTarget,
 };
 
 fn desktop_port_env_lock() -> MutexGuard<'static, ()> {
@@ -58,6 +59,26 @@ fn load_or_create_desktop_secrets_persists_stable_values() {
     assert!(secret_file.exists());
     assert_eq!(first.session_secret.len(), 64);
     assert_eq!(first.crypto_secret.len(), 64);
+
+    cleanup_test_dir(&test_dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn desktop_secret_file_is_not_world_readable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let test_dir = unique_test_dir("desktop-secrets-permissions");
+    let secret_file = test_dir.join("desktop-secrets.json");
+
+    load_or_create_desktop_secrets(&secret_file).expect("secret load must work");
+
+    let mode = fs::metadata(&secret_file)
+        .expect("secret file metadata must be readable")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "secret file mode must be 0600, got {mode:o}");
 
     cleanup_test_dir(&test_dir);
 }
@@ -214,21 +235,92 @@ fn load_or_create_desktop_runtime_config_prefers_existing_file_over_env() {
     cleanup_test_dir(&test_dir);
 }
 
+// /api/status 的实际响应把 version 放在 data 下：
+// {"success":true,"message":"","data":{"version":"v0.0.0",...}}
+// 只看顶层 version 会让桌面端永远等不到就绪。
 #[test]
-fn is_ready_status_response_accepts_success_payload() {
-    let response =
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"success\":true,\"version\":\"1.0.0\"}";
+fn is_ready_status_response_accepts_real_api_status_payload() {
+    let response = concat!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+        "{\"success\":true,\"message\":\"\",\"data\":{\"version\":\"v0.0.0\",\"start_time\":1}}"
+    );
     assert!(is_ready_status_response(response));
 }
 
 #[test]
+fn is_ready_status_response_rejects_success_without_data_version() {
+    let no_data = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"success\":true,\"message\":\"\"}";
+    let empty_data =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"success\":true,\"data\":{}}";
+    let null_data =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"success\":true,\"data\":null}";
+    let empty_version = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"success\":true,\"data\":{\"version\":\"\"}}";
+    let top_level_only =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"success\":true,\"version\":\"1.0.0\"}";
+
+    assert!(!is_ready_status_response(no_data));
+    assert!(!is_ready_status_response(empty_data));
+    assert!(!is_ready_status_response(null_data));
+    assert!(!is_ready_status_response(empty_version));
+    assert!(!is_ready_status_response(top_level_only));
+}
+
+// 真实 /api/status 的响应体超过 Go 的 bufferBeforeChunkingSize（2048 字节），
+// 服务器用 Transfer-Encoding: chunked 分帧，body 前面多出十六进制长度行。
+// 探针走裸 socket，拿到的是未解帧的原始报文，必须自己拆 chunk。
+#[test]
+fn is_ready_status_response_accepts_chunked_transfer_encoding() {
+    let payload =
+        "{\"success\":true,\"message\":\"\",\"data\":{\"version\":\"v1.1.0\",\"start_time\":1}}";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+        payload.len(),
+        payload
+    );
+    assert!(
+        is_ready_status_response(&response),
+        "chunked responses must be de-chunked before JSON parsing"
+    );
+}
+
+#[test]
+fn is_ready_status_response_accepts_chunked_response_split_across_chunks() {
+    let head = "{\"success\":true,\"message\":\"\",";
+    let tail = "\"data\":{\"version\":\"v1.1.0\"}}";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+        head.len(),
+        head,
+        tail.len(),
+        tail
+    );
+    assert!(is_ready_status_response(&response));
+}
+
+#[test]
+fn is_ready_status_response_rejects_truncated_chunked_response() {
+    let payload = "{\"success\":true,\"data\":{\"version\":\"v1.1.0\"}}";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}",
+        payload.len(),
+        payload
+    );
+    assert!(
+        !is_ready_status_response(&response),
+        "a chunked body without its terminating chunk is incomplete and must not count as ready"
+    );
+}
+
+#[test]
 fn is_ready_status_response_rejects_non_ready_payload() {
-    let non_200 =
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\r\n{\"success\":true,\"version\":\"1.0.0\"}";
+    let non_200 = concat!(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\r\n",
+        "{\"success\":true,\"data\":{\"version\":\"1.0.0\"}}"
+    );
     let missing_version =
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"success\":true}";
     let missing_success =
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"version\":\"1.0.0\"}";
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"data\":{\"version\":\"1.0.0\"}}";
 
     assert!(!is_ready_status_response(non_200));
     assert!(!is_ready_status_response(missing_version));
@@ -270,6 +362,30 @@ fn analyze_startup_error_identifies_invalid_runtime_config() {
 
     assert_eq!(diagnosis.title, "Desktop runtime config is invalid");
     assert!(diagnosis.summary.contains("runtime configuration"));
+}
+
+#[test]
+fn analyze_startup_error_identifies_corrupt_desktop_secret_file() {
+    let diagnosis = analyze_startup_error(
+        "failed to bootstrap desktop runtime: failed to parse desktop secret file: expected value at line 1 column 1",
+        &[],
+    );
+
+    assert_eq!(diagnosis.title, "Desktop secret file is invalid");
+    assert!(diagnosis.summary.contains("secret"));
+    // 用户必须知道该改哪个文件，以及删除它会作废已加密的渠道凭证。
+    assert!(diagnosis.detail.contains("desktop-secrets.json"));
+    assert!(diagnosis.detail.contains("CRYPTO_SECRET"));
+}
+
+#[test]
+fn analyze_startup_error_identifies_secret_file_with_empty_secret() {
+    let diagnosis = analyze_startup_error(
+        "failed to bootstrap desktop runtime: desktop secret file is invalid: /tmp/x/desktop-secrets.json",
+        &[],
+    );
+
+    assert_eq!(diagnosis.title, "Desktop secret file is invalid");
 }
 
 #[test]
@@ -351,6 +467,59 @@ fn resolve_single_instance_focus_target_noops_without_existing_windows() {
         resolve_single_instance_focus_target(false, false),
         SingleInstanceFocusTarget::None,
     );
+}
+
+#[test]
+fn sidecar_passthrough_env_keeps_only_runtime_keys() {
+    // 宿主环境里的业务配置（NODE_TYPE / UPDATE_TASK / TRUSTED_PROXIES）
+    // 与代理变量都不得出现在透传集合里。
+    let fake: Vec<(&str, &str)> = vec![
+        ("PATH", "/usr/bin"),
+        ("HOME", "/Users/probe"),
+        ("TZ", "Asia/Shanghai"),
+        ("SSL_CERT_FILE", "/etc/ssl/cert.pem"),
+        ("HTTP_PROXY", "http://host.docker.internal:7890"),
+        ("HTTPS_PROXY", "http://host.docker.internal:7890"),
+        ("NODE_TYPE", "slave"),
+        ("UPDATE_TASK", "true"),
+        ("TRUSTED_PROXIES", "10.0.0.1"),
+    ];
+    let env = sidecar_passthrough_env(|key| {
+        fake.iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| (*value).to_string())
+    });
+    let keys: Vec<&str> = env.iter().map(|(key, _)| key.as_str()).collect();
+
+    assert!(keys.contains(&"PATH"));
+    assert!(keys.contains(&"HOME"));
+    assert!(keys.contains(&"TZ"));
+    assert!(keys.contains(&"SSL_CERT_FILE"));
+    for forbidden in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NODE_TYPE",
+        "UPDATE_TASK",
+        "TRUSTED_PROXIES",
+    ] {
+        assert!(
+            !keys.contains(&forbidden),
+            "{forbidden} must not be passed through to the sidecar"
+        );
+    }
+    assert_eq!(
+        env.iter()
+            .find(|(key, _)| key == "TZ")
+            .map(|(_, value)| value.as_str()),
+        Some("Asia/Shanghai"),
+    );
+}
+
+#[test]
+fn sidecar_passthrough_env_skips_unset_keys() {
+    let env = sidecar_passthrough_env(|_| None);
+    assert!(env.is_empty());
+    assert!(sidecar_passthrough_env_keys().contains(&"PATH"));
 }
 
 fn unique_test_dir(prefix: &str) -> PathBuf {

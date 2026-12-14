@@ -59,6 +59,7 @@ var compileEnvPrototypeV1 = map[string]interface{}{
 	"weekday": func(string) int { return 0 },
 	"month":   func(string) int { return 0 },
 	"day":     func(string) int { return 0 },
+	"year":    func(string) int { return 0 },
 	"max":     math.Max,
 	"min":     math.Min,
 	"abs":     math.Abs,
@@ -187,4 +188,31 @@ func InvalidateCache() {
 	cacheMu.Lock()
 	cache = make(map[string]*cachedEntry, 64)
 	cacheMu.Unlock()
+}
+
+// UsesRequestParam reports whether an expression calls param(path), the only
+// built-in that reads the request body. Expressions restricted to token
+// variables and header() can be evaluated without the body, which matters for
+// opaque encrypted Responses replays where the body is intentionally not
+// decodable.
+func UsesRequestParam(exprStr string) bool {
+	if exprStr == "" {
+		return false
+	}
+	prog, err := CompileFromCache(exprStr)
+	if err != nil || prog == nil {
+		return false
+	}
+	found := false
+	ast.Find(prog.Node(), func(n ast.Node) bool {
+		call, ok := n.(*ast.CallNode)
+		if !ok {
+			return false
+		}
+		if id, ok := call.Callee.(*ast.IdentifierNode); ok && id.Value == "param" {
+			found = true
+		}
+		return false
+	})
+	return found
 }

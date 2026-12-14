@@ -203,6 +203,8 @@ export function RatioSettingsCard({
       if (data.success) {
         toast.success(t('Model prices reset successfully'))
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
+        // 重置改写了全部模型倍率，定价页查询必须一并失效（见 use-update-option）。
+        queryClient.invalidateQueries({ queryKey: ['pricing'] })
         setConfirmOpen(false)
       } else {
         toast.error(data.message || t('Failed to reset model ratios'))
@@ -451,10 +453,7 @@ export function RatioSettingsCard({
         </TabsContent>
 
         <TabsContent value='tool-prices'>
-          <ToolPriceSettings
-            key={toolPricesDefault}
-            defaultValue={toolPricesDefault}
-          />
+          <ToolPriceSettings defaultValue={toolPricesDefault} />
         </TabsContent>
 
         <TabsContent value='upstream-sync'>

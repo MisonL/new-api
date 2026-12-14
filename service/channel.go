@@ -25,7 +25,9 @@ func DisableChannel(channelError types.ChannelError, reason string) {
 		return
 	}
 
-	success := model.UpdateChannelStatus(channelError.ChannelId, channelError.UsingKey, common.ChannelStatusAutoDisabled, reason)
+	success := model.UpdateChannelStatusWithActor(channelError.ChannelId, channelError.UsingKey, common.ChannelStatusAutoDisabled, reason, model.ChannelStatusActor{
+		Source: "auto_ban",
+	})
 	if success {
 		subject := fmt.Sprintf("通道「%s」（#%d）已被禁用", channelError.ChannelName, channelError.ChannelId)
 		content := fmt.Sprintf("通道「%s」（#%d）已被禁用，原因：%s", channelError.ChannelName, channelError.ChannelId, reason)
@@ -34,7 +36,11 @@ func DisableChannel(channelError types.ChannelError, reason string) {
 }
 
 func EnableChannel(channelId int, usingKey string, channelName string) {
-	success := model.UpdateChannelStatus(channelId, usingKey, common.ChannelStatusEnabled, "")
+	// 启用与禁用同权：状态变更决定流量走向，两侧都必须可归因，否则
+	// "禁用有记录、启用无归因"会让审计链可被半绕过。
+	success := model.UpdateChannelStatusWithActor(channelId, usingKey, common.ChannelStatusEnabled, "", model.ChannelStatusActor{
+		Source: "channel_enable",
+	})
 	if success {
 		subject := fmt.Sprintf("通道「%s」（#%d）已被启用", channelName, channelId)
 		content := fmt.Sprintf("通道「%s」（#%d）已被启用", channelName, channelId)
@@ -49,9 +55,8 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 	if err == nil {
 		return false
 	}
-	// A transport interruption is a transient upstream failure. It remains
-	// eligible for request-level failover, but must not auto-disable the channel
-	// even when an administrator configured a broad 5xx disable range.
+	// A transport interruption is transient and should remain eligible for
+	// request-level failover without auto-disabling the channel.
 	if err.GetErrorCode() == types.ErrorCodeUpstreamTransportInterrupted {
 		return false
 	}
@@ -66,7 +71,7 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 	}
 
 	lowerMessage := strings.ToLower(err.Error())
-	search, _ := AcSearch(lowerMessage, operation_setting.AutomaticDisableKeywords, true)
+	search, _ := AcSearch(lowerMessage, operation_setting.AutomaticDisableKeywordsSnapshot(), true)
 	return search
 }
 

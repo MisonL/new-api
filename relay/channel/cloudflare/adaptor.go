@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
@@ -26,8 +27,7 @@ func (a *Adaptor) ConvertGeminiRequest(*gin.Context, *relaycommon.RelayInfo, *dt
 }
 
 func (a *Adaptor) ConvertClaudeRequest(*gin.Context, *relaycommon.RelayInfo, *dto.ClaudeRequest) (any, error) {
-	//TODO implement me
-	panic("implement me")
+	return nil, errors.New("Claude Messages conversion is not supported by Cloudflare channel")
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
@@ -58,7 +58,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	}
 	switch info.RelayMode {
 	case constant.RelayModeCompletions:
-		return convertCf2CompletionsRequest(*request), nil
+		return convertCf2CompletionsRequest(*request)
 	default:
 		return request, nil
 	}
@@ -81,16 +81,24 @@ func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.Rela
 }
 
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
-	// 添加文件字段
-	file, _, err := c.Request.FormFile("file")
+	// 从请求体缓存自行解析表单并负责清理：c.Request.FormFile 会按 net/http
+	// 默认的 32MB 阈值隐式解析出临时文件，而这里没有人调用 RemoveAll，请求体
+	// 上限（128MB）与之之间的每一次大文件转写都会在 TMPDIR 留下完整音频。
+	form, err := common.ParseMultipartFormReusable(c)
 	if err != nil {
+		return nil, err
+	}
+	defer form.RemoveAll()
+	fileHeaders := form.File["file"]
+	if len(fileHeaders) == 0 {
 		return nil, errors.New("file is required")
 	}
+	file, err := fileHeaders[0].Open()
+	if err != nil {
+		return nil, err
+	}
 	defer file.Close()
-	// 打开临时文件用于保存上传的文件内容
 	requestBody := &bytes.Buffer{}
-
-	// 将上传的文件内容复制到临时文件
 	if _, err := io.Copy(requestBody, file); err != nil {
 		return nil, err
 	}
@@ -112,6 +120,14 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		} else {
 			err, usage = cfHandler(c, info, resp)
 		}
+	case constant.RelayModeCompletions:
+		// 请求侧已支持 /v1/completions（ConvertOpenAIRequest 有
+		// RelayModeCompletions 分支）。响应侧缺失会让这里裸 return nil usage，
+		// 调用方在 compatible_handler 里对 nil 接口断言直接 panic。这里显式
+		// 拒绝，返回明确错误而不是崩溃。
+		return nil, types.NewErrorWithStatusCode(errors.New(
+			"Cloudflare channel does not support /v1/completions responses"),
+			types.ErrorCodeInvalidRequest, http.StatusNotImplemented)
 	case constant.RelayModeResponses:
 		if info.IsStream {
 			usage, err = openai.OaiResponsesStreamHandler(c, info, resp)

@@ -1,6 +1,12 @@
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
+// Enforced by scripts/i18nDefaultCoverageGate.mjs: every entry here must exist
+// in en.json (the fallback locale), so a registered-but-missing key fails CI.
 export const STATIC_I18N_KEYS = [
+  // Playground message actions（MESSAGE_ACTION_LABELS，运行时经 t()）
+  'Please wait for the current generation to complete',
+  // Playground message actions（MESSAGE_ACTION_LABELS，运行时经 t()）
+  'No content to copy',
   // Header navigation
   'Home',
   'Console',
@@ -58,6 +64,83 @@ export const STATIC_I18N_KEYS = [
   'Upstream first byte',
   'Upstream timing',
   'Upstream total',
+
+  // Channel health runtime and routing diagnostics are selected dynamically.
+  'Awaiting half-open probe',
+  'Channel Cooling',
+  'Health Gate Active',
+  'Health Gate Passed',
+  'Health Gate Unavailable',
+  'Cooling down',
+  'Configure temporary channel cooling and recovery probes',
+  'Half-open Probe',
+  'Half-open Probe Busy',
+  'Half-open Probe Released',
+  'Half-open Recovered',
+  'Half-open probe active',
+  'Health routing active',
+  'Health routing decision',
+  'Health routing disabled',
+  'Loading runtime state',
+  'Next transition',
+  'Probe Recovery Superseded',
+  'Redis unavailable: routing fails open',
+  'Routing impact',
+  'Routing scope: {{group}} / {{model}}',
+  'Runtime status unavailable',
+  'Unknown runtime state',
+  'A qualifying failure started or renewed cooldown for matching requests.',
+  'A successful probe clears the temporary exclusion; a qualifying failure restarts cooldown.',
+  'A successful recovery probe cleared the temporary exclusion for matching requests.',
+  'A health-routing action was recorded for this request.',
+  'A newer qualifying failure kept the temporary exclusion, so this probe did not restore the channel.',
+  'A newer qualifying failure kept the temporary exclusion, so the prior recovery probe did not restore the channel.',
+  'Channel affinity was bypassed because the selected channel had an active health exclusion.',
+  'Cooldown has ended and this channel is waiting for a recovery probe.',
+  'Health filtering was unavailable, so routing continued without temporary health exclusions.',
+  'Matching group and model requests bypass this channel while cooldown remains.',
+  'No active temporary health exclusion affected this channel at selection time.',
+  'No active temporary health exclusion affected the selected channel at this decision point.',
+  'One matching request is probing this channel while competing requests bypass it.',
+  'The current runtime state does not define a routing exclusion.',
+  'The next matching request may acquire the single recovery probe.',
+  'The next transition is not available for this runtime state.',
+  'The recovery probe succeeded and cleared the temporary exclusion for matching requests.',
+  'The recovery probe was released without changing the prior failure history.',
+  'This health-routing action has no defined request impact.',
+  'This request bypassed a channel while another matching request owned its recovery probe.',
+  'This request bypassed the channel because another request owns its recovery probe.',
+  'This request owns a recovery probe while competing matching requests bypass the channel.',
+  'This request owns the recovery probe. Competing matching requests bypass the channel until it finishes.',
+  'This request released the recovery probe without changing the prior failure history.',
+  'When cooldown expires, the next matching request may acquire a recovery probe.',
+
+  // Usage logs - Responses routing diagnostics
+  'Applied',
+  'Attempted',
+  'Auto Fallback Activated',
+  'Auto Fallback Window',
+  'Capability Observed',
+  'Codex Compaction',
+  'Compaction Context Fallback',
+  'Fallback Reason: {{reason}}',
+  'Implementation: {{value}}',
+  'Native Compaction Attempt',
+  'Native Passthrough',
+  'Path: {{path}}',
+  'Phase: {{value}}',
+  'Previous Response Fallback',
+  'Reason: {{value}}',
+  'Responses Compact',
+  'Retry Window: {{hours}}h until {{time}}',
+  'Status: {{status}}',
+  'Strategy: {{value}}',
+  'Summary Model',
+  'Summary Model Fallback',
+  'Summary Models',
+  'Supported',
+  'Synthetic Compaction',
+  'Trigger: {{value}}',
 
   // Roles
   'Super Admin',
@@ -346,6 +429,7 @@ export const STATIC_I18N_KEYS = [
   'High-risk status code retry risk check 2',
   'High-risk status code retry risk check 3',
   'High-risk status code retry risk check 4',
+  'High-risk status code retry risk notice markdown',
   'High-risk operation confirmation',
   'High-risk status code retry risk disclaimer',
   'Detected high-risk status code redirect rules',
@@ -408,6 +492,9 @@ export const STATIC_I18N_KEYS = [
   'Enable',
   'Pin to Top',
   'Pinning...',
+  'Unpin',
+  'Unpinning...',
+  'Channel unpinned',
   'Failed to pin channel',
   'Failed to load pinned channels',
   'Failed to update pinned channel order',
@@ -421,6 +508,12 @@ export const STATIC_I18N_KEYS = [
   'No pinned channel to move',
   'Only pinned channels can be moved',
   'Pinned channel order updated',
+
+  // Channel health runtime feedback
+  'Channel health routing',
+  'Runtime scope is channel, group, and model.',
+  'No active channel exclusions.',
+  'Configure health routing',
 
   // User subscription management
   'User Subscription Management',
@@ -510,6 +603,23 @@ export const STATIC_I18N_KEYS = [
   'Detection complete: {{add}} to add, {{remove}} to remove',
   'Batch detection failed',
   'Batch detection complete: {{channels}} channels, {{add}} to add, {{remove}} to remove, {{fails}} failed',
+
+  // Playground status and error messages passed through t() at runtime
+  'Request error occurred',
+  'Network connection failed or server not responding',
+  'Error parsing response data',
+  'Error establishing connection',
+  'Connection closed',
+  'Generation was interrupted',
+  'Custom request body must be a JSON object before it can be sent',
+
+  // Playground request parameter labels
+  'Temperature',
+  'Top P',
+  'Frequency penalty',
+  'Presence penalty',
+  'Max tokens',
+  'Seed',
 
   // Misc
   'Cancel',

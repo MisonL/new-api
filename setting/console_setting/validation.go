@@ -1,8 +1,8 @@
 package console_setting
 
 import (
-	"encoding/json"
 	"fmt"
+	"github.com/QuantumNous/new-api/common"
 	"net/url"
 	"regexp"
 	"sort"
@@ -24,7 +24,7 @@ var (
 
 func parseJSONArray(jsonStr string, typeName string) ([]map[string]interface{}, error) {
 	var list []map[string]interface{}
-	if err := json.Unmarshal([]byte(jsonStr), &list); err != nil {
+	if err := common.Unmarshal([]byte(jsonStr), &list); err != nil {
 		return nil, fmt.Errorf("%s格式错误：%s", typeName, err.Error())
 	}
 	return list, nil
@@ -55,7 +55,7 @@ func getJSONList(jsonStr string) []map[string]interface{} {
 		return []map[string]interface{}{}
 	}
 	var list []map[string]interface{}
-	json.Unmarshal([]byte(jsonStr), &list)
+	common.Unmarshal([]byte(jsonStr), &list)
 	return list
 }
 
@@ -135,7 +135,7 @@ func validateApiInfo(apiInfoStr string) error {
 }
 
 func GetApiInfo() []map[string]interface{} {
-	return getJSONList(GetConsoleSetting().ApiInfo)
+	return getJSONList(ConsoleSettingSnapshot().ApiInfo)
 }
 
 func validateAnnouncements(announcementsStr string) error {
@@ -223,7 +223,7 @@ func getPublishTime(item map[string]interface{}) time.Time {
 }
 
 func GetAnnouncements() []map[string]interface{} {
-	list := getJSONList(GetConsoleSetting().Announcements)
+	list := getJSONList(ConsoleSettingSnapshot().Announcements)
 	sort.SliceStable(list, func(i, j int) bool {
 		return getPublishTime(list[i]).After(getPublishTime(list[j]))
 	})
@@ -231,7 +231,7 @@ func GetAnnouncements() []map[string]interface{} {
 }
 
 func GetFAQ() []map[string]interface{} {
-	return getJSONList(GetConsoleSetting().FAQ)
+	return getJSONList(ConsoleSettingSnapshot().FAQ)
 }
 
 func validateUptimeKumaGroups(groupsStr string) error {
@@ -300,5 +300,5 @@ func validateUptimeKumaGroups(groupsStr string) error {
 }
 
 func GetUptimeKumaGroups() []map[string]interface{} {
-	return getJSONList(GetConsoleSetting().UptimeKumaGroups)
+	return getJSONList(ConsoleSettingSnapshot().UptimeKumaGroups)
 }

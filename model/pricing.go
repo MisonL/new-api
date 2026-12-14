@@ -1,7 +1,6 @@
 package model
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -64,17 +63,15 @@ var (
 )
 
 func GetPricing() []Pricing {
+	updatePricingLock.Lock()
 	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		updatePricingLock.Lock()
-		defer updatePricingLock.Unlock()
-		// Double check after acquiring the lock
-		if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-			modelSupportEndpointsLock.Lock()
-			defer modelSupportEndpointsLock.Unlock()
-			updatePricing()
-		}
+		modelSupportEndpointsLock.Lock()
+		updatePricing()
+		modelSupportEndpointsLock.Unlock()
 	}
-	return pricingMap
+	result := pricingMap
+	updatePricingLock.Unlock()
+	return result
 }
 
 func InvalidatePricingCache() {
@@ -88,11 +85,15 @@ func InvalidatePricingCache() {
 
 // GetVendors 返回当前定价接口使用到的供应商信息
 func GetVendors() []PricingVendor {
+	updatePricingLock.Lock()
 	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		// 保证先刷新一次
-		GetPricing()
+		modelSupportEndpointsLock.Lock()
+		updatePricing()
+		modelSupportEndpointsLock.Unlock()
 	}
-	return vendorsList
+	result := vendorsList
+	updatePricingLock.Unlock()
+	return result
 }
 
 func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
@@ -128,16 +129,33 @@ func resolvePricing(model string) Pricing {
 	return pricing
 }
 
+// recordPricingRefreshFailure 记录一次失败的刷新尝试。缓存本身保持不动：失败
+// 的刷新不该覆盖上一份正确数据。时间戳前进，使已发布过缓存的实例按正常 TTL
+// （1 分钟）重试，而不是每个请求都重打一次数据库。
+//
+// 调用方已持有 updatePricingLock（GetPricing/GetVendors/RefreshPricing 都在
+// 锁内调用 updatePricing），这里不能再取锁，否则自死锁。
+func recordPricingRefreshFailure() {
+	lastGetPricingTime = time.Now()
+}
+
 func updatePricing() {
 	//modelRatios := common.GetModelRatios()
 	enableAbilities, err := GetAllEnableAbilityWithChannels()
 	if err != nil {
 		common.SysLog(fmt.Sprintf("GetAllEnableAbilityWithChannels error: %v", err))
+		recordPricingRefreshFailure()
 		return
 	}
-	// 预加载模型元数据与供应商一次，避免循环查询
+	// 预加载模型元数据与供应商一次，避免循环查询。
+	// 查询失败不能当成"没有元数据"继续构建：那样会用一份缺少描述与供应商的
+	// 列表覆盖上一份正确缓存。失败时保留旧缓存，只记录错误。
 	var allMeta []Model
-	_ = DB.Find(&allMeta).Error
+	if err := DB.Find(&allMeta).Error; err != nil {
+		common.SysLog(fmt.Sprintf("failed to load model metadata for pricing: %v", err))
+		recordPricingRefreshFailure()
+		return
+	}
 	metaMap := make(map[string]*Model)
 	prefixList := make([]*Model, 0)
 	suffixList := make([]*Model, 0)
@@ -189,7 +207,11 @@ func updatePricing() {
 
 	// 预加载供应商
 	var vendors []Vendor
-	_ = DB.Find(&vendors).Error
+	if err := DB.Find(&vendors).Error; err != nil {
+		common.SysLog(fmt.Sprintf("failed to load vendors for pricing: %v", err))
+		recordPricingRefreshFailure()
+		return
+	}
 	vendorMap := make(map[int]*Vendor)
 	for i := range vendors {
 		vendorMap[vendors[i].Id] = &vendors[i]
@@ -241,7 +263,7 @@ func updatePricing() {
 			continue
 		}
 		var raw map[string]interface{}
-		if err := json.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
+		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
 			endpoints := make([]string, 0, len(raw))
 			for k, v := range raw {
 				switch v.(type) {
@@ -257,24 +279,26 @@ func updatePricing() {
 		}
 	}
 
-	modelSupportEndpointTypes = make(map[string][]constant.EndpointType)
+	// 先在局部变量里构建，全部完成后才一次性发布到包级缓存。
+	// 直接把半成品赋给包级 map 会让并发读者看到只填了一半的状态。
+	newModelSupportEndpointTypes := make(map[string][]constant.EndpointType)
 	for model, endpoints := range modelSupportEndpointsStr {
 		supportedEndpoints := make([]constant.EndpointType, 0)
 		for _, endpointStr := range endpoints {
 			endpointType := constant.EndpointType(endpointStr)
 			supportedEndpoints = append(supportedEndpoints, endpointType)
 		}
-		modelSupportEndpointTypes[model] = supportedEndpoints
+		newModelSupportEndpointTypes[model] = supportedEndpoints
 	}
 
 	// 构建全局 supportedEndpointMap（默认 + 自定义覆盖）
-	supportedEndpointMap = make(map[string]common.EndpointInfo)
+	newSupportedEndpointMap := make(map[string]common.EndpointInfo)
 	// 1. 默认端点
-	for _, endpoints := range modelSupportEndpointTypes {
+	for _, endpoints := range newModelSupportEndpointTypes {
 		for _, et := range endpoints {
 			if info, ok := common.GetDefaultEndpointInfo(et); ok {
-				if _, exists := supportedEndpointMap[string(et)]; !exists {
-					supportedEndpointMap[string(et)] = info
+				if _, exists := newSupportedEndpointMap[string(et)]; !exists {
+					newSupportedEndpointMap[string(et)] = info
 				}
 			}
 		}
@@ -285,11 +309,11 @@ func updatePricing() {
 			continue
 		}
 		var raw map[string]interface{}
-		if err := json.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
+		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
 			for k, v := range raw {
 				switch val := v.(type) {
 				case string:
-					supportedEndpointMap[k] = common.EndpointInfo{Path: val, Method: "POST"}
+					newSupportedEndpointMap[k] = common.EndpointInfo{Path: val, Method: "POST"}
 				case map[string]interface{}:
 					ep := common.EndpointInfo{Method: "POST"}
 					if p, ok := val["path"].(string); ok {
@@ -298,7 +322,7 @@ func updatePricing() {
 					if m, ok := val["method"].(string); ok {
 						ep.Method = strings.ToUpper(m)
 					}
-					supportedEndpointMap[k] = ep
+					newSupportedEndpointMap[k] = ep
 				default:
 					// ignore unsupported types
 				}
@@ -306,12 +330,12 @@ func updatePricing() {
 		}
 	}
 
-	pricingMap = make([]Pricing, 0)
+	newPricingMap := make([]Pricing, 0)
 	for model, groups := range modelGroupsMap {
 		pricing := Pricing{
 			ModelName:              model,
 			EnableGroup:            groups.Items(),
-			SupportedEndpointTypes: modelSupportEndpointTypes[model],
+			SupportedEndpointTypes: newModelSupportEndpointTypes[model],
 		}
 
 		// 补充模型元数据（描述、标签、供应商、状态）
@@ -353,28 +377,40 @@ func updatePricing() {
 				pricing.BillingExpr = expr
 			}
 		}
-		pricingMap = append(pricingMap, pricing)
+		newPricingMap = append(newPricingMap, pricing)
 	}
 
 	// 防止大更新后数据不通用
-	if len(pricingMap) > 0 {
-		pricingMap[0].PricingVersion = "5a90f2b86c08bd983a9a2e6d66c255f4eaef9c4bc934386d2b6ae84ef0ff1f1f"
+	if len(newPricingMap) > 0 {
+		newPricingMap[0].PricingVersion = "5a90f2b86c08bd983a9a2e6d66c255f4eaef9c4bc934386d2b6ae84ef0ff1f1f"
 	}
 
 	// 刷新缓存映射，供高并发快速查询
-	modelEnableGroupsLock.Lock()
-	modelEnableGroups = make(map[string][]string)
-	modelQuotaTypeMap = make(map[string]int)
-	for _, p := range pricingMap {
-		modelEnableGroups[p.ModelName] = p.EnableGroup
-		modelQuotaTypeMap[p.ModelName] = p.QuotaType
+	newModelEnableGroups := make(map[string][]string, len(newPricingMap))
+	newModelQuotaTypeMap := make(map[string]int, len(newPricingMap))
+	for _, p := range newPricingMap {
+		newModelEnableGroups[p.ModelName] = p.EnableGroup
+		newModelQuotaTypeMap[p.ModelName] = p.QuotaType
 	}
+	modelEnableGroupsLock.Lock()
+	modelEnableGroups = newModelEnableGroups
+	modelQuotaTypeMap = newModelQuotaTypeMap
 	modelEnableGroupsLock.Unlock()
 
+	// 所有构建完成后再一次性发布，读者永远看不到半成品。
+	modelSupportEndpointTypes = newModelSupportEndpointTypes
+	supportedEndpointMap = newSupportedEndpointMap
+	pricingMap = newPricingMap
 	lastGetPricingTime = time.Now()
 }
 
 // GetSupportedEndpointMap 返回全局端点到路径的映射
+//
+// 该 map 与 pricingMap 在同一把锁下整体替换并填充；读者不取锁会在填充过程中
+// 遍历到并发写，触发 Go 运行时的 fatal error。返回值在锁内取快照，发布后的
+// map 不再被修改。
 func GetSupportedEndpointMap() map[string]common.EndpointInfo {
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
 	return supportedEndpointMap
 }

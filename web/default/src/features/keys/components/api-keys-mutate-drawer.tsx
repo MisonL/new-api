@@ -53,7 +53,7 @@ import {
   transformFormDataToPayload,
   transformApiKeyToFormDefaults,
 } from '../lib'
-import { type ApiKey } from '../types'
+import { type ApiKey, type ApiKeyFormData } from '../types'
 import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
@@ -169,10 +169,17 @@ export function ApiKeysMutateDrawer({
       const basePayload = transformFormDataToPayload(data)
 
       if (isUpdate && currentRow) {
-        const result = await updateApiKey({
+        const payload: ApiKeyFormData & { id: number } = {
           ...basePayload,
           id: currentRow.id,
-        })
+        }
+        // 未改动额度：不提交该字段，服务端保持当前余额（含已消耗部分）。
+        // 判定只看额度字段本身是否被改动：此前额外要求「非无限额度」，
+        // 无限额度的密钥在手动填写额度后仍被删掉该字段，编辑被静默忽略。
+        if (!form.formState.dirtyFields.remain_quota_dollars) {
+          delete (payload as Partial<typeof payload>).remain_quota
+        }
+        const result = await updateApiKey(payload)
         if (result.success) {
           toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
           onOpenChange(false)
@@ -184,7 +191,10 @@ export function ApiKeysMutateDrawer({
         // Create mode - handle batch creation
         const count = data.tokenCount || 1
         let successCount = 0
+        let firstError: string | undefined
 
+        // 单个创建失败不中断整批，成功与失败分别如实汇报：此前首个失败即
+        // break，其余密钥被静默放弃，同时又弹出成功提示，结果不可预期。
         for (let i = 0; i < count; i++) {
           const result = await createApiKey({
             ...basePayload,
@@ -195,9 +205,8 @@ export function ApiKeysMutateDrawer({
           })
           if (result.success) {
             successCount++
-          } else {
-            toast.error(result.message || t(ERROR_MESSAGES.CREATE_FAILED))
-            break
+          } else if (firstError == null) {
+            firstError = result.message || t(ERROR_MESSAGES.CREATE_FAILED)
           }
         }
 
@@ -209,6 +218,14 @@ export function ApiKeysMutateDrawer({
           )
           onOpenChange(false)
           triggerRefresh()
+        }
+        if (successCount < count) {
+          toast.error(
+            firstError ||
+              t('Failed to create {{count}} API Key(s)', {
+                count: count - successCount,
+              })
+          )
         }
       }
     } catch (_error) {
@@ -441,10 +458,14 @@ export function ApiKeysMutateDrawer({
                       <FormLabel>{quotaLabel}</FormLabel>
                       <FormControl>
                         <Input
-                          {...field}
                           type='number'
-                          step={tokensOnly ? 1 : 0.01}
+                          step={tokensOnly ? 1 : 'any'}
+                          min={0}
                           placeholder={quotaPlaceholder}
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value}
                           onChange={(e) =>
                             field.onChange(parseFloat(e.target.value) || 0)
                           }

@@ -195,10 +195,13 @@ const TopupHistoryModal = ({ visible, onCancel, t }) => {
               </Tag>
             );
           }
+          // TOKENS 模式下 amount 是折算后的整数美元，展示会失真；下单时
+          // 记录的精确额度优先。
+          const quota = record?.requested_quota || amount;
           return (
             <span className='flex items-center gap-1'>
               <Coins size={16} />
-              <Text>{amount}</Text>
+              <Text>{quota}</Text>
             </span>
           );
         },

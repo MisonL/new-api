@@ -2,6 +2,12 @@ import axios from 'axios'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
+import { markToastShown } from '@/lib/handle-server-error'
+import {
+  applyReadonlyRequestGuard,
+  installReadonlyFetchGuard,
+  installReadonlyXHRGuard,
+} from '@/lib/readonly-guard'
 
 // ============================================================================
 // Axios Instance Configuration
@@ -10,14 +16,31 @@ import { useAuthStore } from '@/stores/auth-store'
 // Base URL: empty string for same-origin API requests
 const baseURL = ''
 
+// 默认 30s 超时：上游或网关挂住时请求必须有终点，否则页面既拿不到错误
+// 也没有重试机会。确实更慢的端点（渠道测试、拉取模型、上游同步等）在
+// 调用点用 timeout 显式放宽，见 features/channels/api.ts 等。
+export const DEFAULT_API_TIMEOUT_MS = 30_000
+
 // Create axios instance with default config
 export const api = axios.create({
   baseURL,
   withCredentials: true, // Include cookies in cross-origin requests
+  timeout: DEFAULT_API_TIMEOUT_MS,
   headers: {
     'Cache-Control': 'no-store', // Prevent caching
   },
 })
+
+// Read-only frontend guard. AGENTS.md section 7 requires the request layer to
+// block unsafe methods and high-risk entry points itself, because the nginx
+// read-only proxy only sees the HTTP method and several gateway endpoints are
+// registered as GET while writing state. No-op unless the read-only mode env
+// var is set. The global fetch patch covers call sites that do not go through
+// this instance (the Ollama pull stream, the status bootstrap) so a future
+// direct fetch cannot silently reopen the hole.
+applyReadonlyRequestGuard(api)
+installReadonlyFetchGuard()
+installReadonlyXHRGuard()
 
 // ============================================================================
 // Request Deduplication
@@ -33,6 +56,15 @@ api.get = ((url: string, config = {}) => {
     ?.disableDuplicate
   if (disableDuplicate) return originalGet(url, config)
 
+  // A request carrying an AbortSignal must keep its own lifecycle. A shared
+  // promise cannot honour two independent abort lifecycles: the joiner's
+  // signal never reaches the request, and the creator's abort cancels every
+  // joiner with it. Callers that opt into cancellation therefore skip the
+  // dedup map entirely; signal-less duplicates (the case the map exists for)
+  // are still merged.
+  if ((config as { signal?: AbortSignal }).signal)
+    return originalGet(url, config)
+
   const params = (config as unknown as Record<string, unknown>)?.params
     ? JSON.stringify((config as unknown as Record<string, unknown>).params)
     : '{}'
@@ -46,6 +78,19 @@ api.get = ((url: string, config = {}) => {
   inFlightGet.set(key, req)
   return req
 }) as typeof api.get
+
+// ============================================================================
+// Session Expiry
+// ============================================================================
+
+// 401 只重置 store 不导航时，页面上的轮询接口会继续 401，用户留在已登录布局的
+// 空壳里，只有下一次导航才会被踢出。main.tsx 注册的处理器负责离开受保护页面；
+// 由 api 层回调而不是直接 import router，避免 axios 实例与路由模块互相依赖。
+let sessionExpiredHandler: (() => void) | null = null
+
+export function setSessionExpiredHandler(handler: (() => void) | null) {
+  sessionExpiredHandler = handler
+}
 
 // ============================================================================
 // Response Interceptor
@@ -74,24 +119,35 @@ api.interceptors.response.use(
   },
   (error) => {
     const skip = error?.config?.skipErrorHandler
+    // 中继请求（/pg/chat/completions 等）的 401 来自上游渠道，不是本地会话
+    // 过期：调用方用 skipAuthReset 标记，避免把正常用户踢回登录页。
+    const skipAuthReset = error?.config?.skipAuthReset === true
     const status = error?.response?.status
 
-    if (status === 401) {
+    if (status === 401 && !skipAuthReset) {
       try {
         useAuthStore.getState().auth.reset()
       } catch (resetError) {
         // eslint-disable-next-line no-console
         console.error('Auth reset failed:', resetError)
       }
+      // 会话已失效与是否弹提示无关：静默请求同样要离开受保护页面。
+      sessionExpiredHandler?.()
       if (!skip) {
+        markToastShown(error)
         toast.error(i18next.t('Session expired!'))
       }
     } else if (!skip) {
-      // Other errors: show error message from response or default
+      // Other errors: show error message from response or default.
+      // 304 carries no body, so axios' status text would surface verbatim;
+      // give it the specific not-modified wording instead.
       const msg =
-        error?.response?.data?.message ||
-        error?.message ||
-        i18next.t('Request failed')
+        status === 304
+          ? i18next.t('Content not modified!')
+          : error?.response?.data?.message ||
+            error?.message ||
+            i18next.t('Request failed')
+      markToastShown(error)
       toast.error(msg)
     }
     return Promise.reject(error)

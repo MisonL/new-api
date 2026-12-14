@@ -56,6 +56,11 @@ export interface ApiResponse<T = unknown> {
 }
 
 export interface GetUsersParams {
+  /** 状态筛选："1" 启用 / "2" 禁用 / "deleted" 已删除；多选为 OR。 */
+  status?: string[]
+  /** 角色筛选："1" / "10" / "100"；多选为 OR。 */
+  role?: string[]
+  group?: string
   p?: number
   page_size?: number
 }
@@ -74,6 +79,8 @@ export interface GetUsersResponse {
 export interface SearchUsersParams {
   keyword?: string
   group?: string
+  status?: string[]
+  role?: string[]
   p?: number
   page_size?: number
 }
@@ -89,12 +96,7 @@ export interface UserFormData {
 }
 
 export type ManageUserAction =
-  | 'promote'
-  | 'demote'
-  | 'enable'
-  | 'disable'
-  | 'delete'
-  | 'add_quota'
+  'promote' | 'demote' | 'enable' | 'disable' | 'delete' | 'add_quota'
 
 export type QuotaAdjustMode = 'add' | 'subtract' | 'override'
 

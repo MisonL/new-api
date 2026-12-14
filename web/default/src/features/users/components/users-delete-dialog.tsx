@@ -12,7 +12,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { deleteUser } from '../api'
-import { ERROR_MESSAGES } from '../constants'
+import { ERROR_MESSAGES, isUserDeleted } from '../constants'
 import { getUserActionMessage } from '../lib'
 import { useUsers } from './users-provider'
 
@@ -41,6 +41,18 @@ export function UsersDeleteDialog() {
     }
   }
 
+  // 后端 DeleteUser 一律是硬删除：直接物理删除账号行并释放它占用的邮箱 /
+  // OAuth 绑定。软删行（墓碑）和正常行都要明说这一点，否则一次常规的
+  // 「删除用户」会被误当成可恢复的注销。
+  const title = t('Permanently delete this account?')
+  const leading =
+    currentRow != null && isUserDeleted(currentRow)
+      ? t('This will permanently delete the account record')
+      : t('This will permanently delete user')
+  const trailing = t(
+    '. It also releases the email address and third-party bindings this account still holds. This action cannot be undone.'
+  )
+
   return (
     <AlertDialog
       open={open === 'delete'}
@@ -48,11 +60,11 @@ export function UsersDeleteDialog() {
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('Are you sure?')}</AlertDialogTitle>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>
-            {t('This will permanently delete user')}{' '}
+            {leading}{' '}
             <span className='font-semibold'>{currentRow?.username}</span>
-            {t('. This action cannot be undone.')}
+            {trailing}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -64,7 +76,7 @@ export function UsersDeleteDialog() {
             disabled={isDeleting}
             className='bg-destructive text-destructive-foreground hover:bg-destructive/90'
           >
-            {isDeleting ? 'Deleting...' : 'Delete'}
+            {isDeleting ? t('Deleting...') : t('Delete')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
 	"github.com/stripe/stripe-go/v81/webhook"
@@ -71,8 +72,8 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("充值数量不能小于 %d", getStripeMinTopup()), "data": 10})
 		return
 	}
-	if req.Amount > 10000 {
-		c.JSON(http.StatusOK, gin.H{"message": "充值数量不能大于 10000", "data": 10})
+	if req.Amount > getStripeMaxTopup() {
+		c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("充值数量不能大于 %d", getStripeMaxTopup()), "data": 10})
 		return
 	}
 
@@ -88,7 +89,14 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 
 	id := c.GetInt("id")
 	user, _ := model.GetUserById(id, false)
-	chargedMoney := GetChargedAmount(float64(req.Amount), *user)
+	group, groupErr := model.GetUserGroup(id, true)
+	if groupErr != nil {
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "获取用户分组失败"})
+		return
+	}
+	// 订单金额取网关实际收费口径：genStripeLink 只收 StripePriceId × 数量，
+	// 不扣后台配置的 AmountDiscount，订单里也不能扣。
+	chargedMoney := getStripeGatewayPrice(req.Amount, group)
 
 	reference := fmt.Sprintf("new-api-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
 	referenceId := "ref_" + common.Sha1([]byte(reference))
@@ -161,7 +169,7 @@ func StripeWebhook(c *gin.Context) {
 	}
 
 	signature := c.GetHeader("Stripe-Signature")
-	logger.LogInfo(ctx, fmt.Sprintf("Stripe webhook 收到请求 path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, string(payload)))
+	logger.LogInfo(ctx, fmt.Sprintf("Stripe webhook 收到请求 path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, common.LocalLogPreview(common.MaskSensitiveInfo(string(payload)))))
 	event, err := webhook.ConstructEventWithOptions(payload, signature, setting.StripeWebhookSecret, webhook.ConstructEventOptions{
 		IgnoreAPIVersionMismatch: true,
 	})
@@ -174,48 +182,57 @@ func StripeWebhook(c *gin.Context) {
 
 	callerIp := c.ClientIP()
 	logger.LogInfo(ctx, fmt.Sprintf("Stripe webhook 验签成功 event_type=%s client_ip=%s path=%q", string(event.Type), callerIp, c.Request.RequestURI))
+	// fulfilled 表示本事件确实把资金落账了。落账失败时必须回 5xx 让 Stripe
+	// 重试：无条件 200 会让 Stripe 认为事件已处理，事务回滚后这笔支付再没有
+	// 重试入口。忽略的事件与已处理过的幂等重复仍回 200。
+	fulfilled, err := true, error(nil)
 	switch event.Type {
 	case stripe.EventTypeCheckoutSessionCompleted:
-		sessionCompleted(ctx, event, callerIp)
+		fulfilled, err = sessionCompleted(ctx, event, callerIp)
 	case stripe.EventTypeCheckoutSessionExpired:
 		sessionExpired(ctx, event)
 	case stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded:
-		sessionAsyncPaymentSucceeded(ctx, event, callerIp)
+		fulfilled, err = sessionAsyncPaymentSucceeded(ctx, event, callerIp)
 	case stripe.EventTypeCheckoutSessionAsyncPaymentFailed:
 		sessionAsyncPaymentFailed(ctx, event, callerIp)
 	default:
 		logger.LogInfo(ctx, fmt.Sprintf("Stripe webhook 忽略事件 event_type=%s client_ip=%s", string(event.Type), callerIp))
 	}
 
+	if !fulfilled {
+		logger.LogError(ctx, fmt.Sprintf("Stripe webhook 入账未完成，返回 500 等待重试 event_type=%s client_ip=%s error=%v", string(event.Type), callerIp, err))
+		c.Status(http.StatusInternalServerError)
+		return
+	}
 	c.Status(http.StatusOK)
 }
 
-func sessionCompleted(ctx context.Context, event stripe.Event, callerIp string) {
+func sessionCompleted(ctx context.Context, event stripe.Event, callerIp string) (bool, error) {
 	customerId := event.GetObjectValue("customer")
 	referenceId := event.GetObjectValue("client_reference_id")
 	status := event.GetObjectValue("status")
 	if "complete" != status {
 		logger.LogWarn(ctx, fmt.Sprintf("Stripe checkout.completed 状态异常，忽略处理 trade_no=%s status=%s client_ip=%s", referenceId, status, callerIp))
-		return
+		return true, nil
 	}
 
 	paymentStatus := event.GetObjectValue("payment_status")
 	if paymentStatus != "paid" {
 		logger.LogInfo(ctx, fmt.Sprintf("Stripe Checkout 支付未完成，等待异步结果 trade_no=%s payment_status=%s client_ip=%s", referenceId, paymentStatus, callerIp))
-		return
+		return true, nil
 	}
 
-	fulfillOrder(ctx, event, referenceId, customerId, callerIp)
+	return fulfillOrder(ctx, event, referenceId, customerId, callerIp)
 }
 
 // sessionAsyncPaymentSucceeded handles delayed payment methods (bank transfer, SEPA, etc.)
 // that confirm payment after the checkout session completes.
-func sessionAsyncPaymentSucceeded(ctx context.Context, event stripe.Event, callerIp string) {
+func sessionAsyncPaymentSucceeded(ctx context.Context, event stripe.Event, callerIp string) (bool, error) {
 	customerId := event.GetObjectValue("customer")
 	referenceId := event.GetObjectValue("client_reference_id")
 	logger.LogInfo(ctx, fmt.Sprintf("Stripe 异步支付成功 trade_no=%s client_ip=%s", referenceId, callerIp))
 
-	fulfillOrder(ctx, event, referenceId, customerId, callerIp)
+	return fulfillOrder(ctx, event, referenceId, customerId, callerIp)
 }
 
 // sessionAsyncPaymentFailed marks orders as failed when delayed payment methods
@@ -257,10 +274,11 @@ func sessionAsyncPaymentFailed(ctx context.Context, event stripe.Event, callerIp
 }
 
 // fulfillOrder is the shared logic for crediting quota after payment is confirmed.
-func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, customerId string, callerIp string) {
+// 返回值 fulfilled=false 表示资金没有落账，调用方必须让 Stripe 重试。
+func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, customerId string, callerIp string) (bool, error) {
 	if len(referenceId) == 0 {
 		logger.LogWarn(ctx, fmt.Sprintf("Stripe 完成订单时缺少订单号 client_ip=%s", callerIp))
-		return
+		return false, errors.New("missing client_reference_id")
 	}
 
 	LockOrder(referenceId)
@@ -273,21 +291,49 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 	}
 	if err := model.CompleteSubscriptionOrder(referenceId, common.GetJsonString(payload), model.PaymentProviderStripe, ""); err == nil {
 		logger.LogInfo(ctx, fmt.Sprintf("Stripe 订阅订单处理成功 trade_no=%s event_type=%s client_ip=%s", referenceId, string(event.Type), callerIp))
-		return
+		return true, nil
 	} else if err != nil && !errors.Is(err, model.ErrSubscriptionOrderNotFound) {
 		logger.LogError(ctx, fmt.Sprintf("Stripe 订阅订单处理失败 trade_no=%s event_type=%s client_ip=%s error=%q", referenceId, string(event.Type), callerIp, err.Error()))
-		return
+		return false, err
 	}
 
-	err := model.Recharge(referenceId, customerId, callerIp)
+	// 促销码会让实收低于订单金额：按 amount_total（Stripe 的最小货币单位）换算
+	// 实收美元入账，而不是按订单金额。金额缺失时按订单金额入账（与旧行为一致），
+	// 但留日志便于核对。
+	paidAmount, paidKnown := stripePaidAmountUSD(event.GetObjectValue("amount_total"), event.GetObjectValue("currency"))
+	if !paidKnown {
+		logger.LogWarn(ctx, fmt.Sprintf("Stripe 回调缺少可用金额，按订单金额入账 trade_no=%s amount_total=%q currency=%q", referenceId, event.GetObjectValue("amount_total"), event.GetObjectValue("currency")))
+		paidAmount = -1
+	}
+
+	err := model.RechargeWithPaidAmount(referenceId, customerId, callerIp, paidAmount)
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("Stripe 充值处理失败 trade_no=%s event_type=%s client_ip=%s error=%q", referenceId, string(event.Type), callerIp, err.Error()))
-		return
+		return false, err
 	}
 
 	total, _ := strconv.ParseFloat(event.GetObjectValue("amount_total"), 64)
 	currency := strings.ToUpper(event.GetObjectValue("currency"))
 	logger.LogInfo(ctx, fmt.Sprintf("Stripe 充值成功 trade_no=%s amount_total=%.2f currency=%s event_type=%s client_ip=%s", referenceId, total/100, currency, string(event.Type), callerIp))
+	return true, nil
+}
+
+// stripePaidAmountUSD 把 Stripe 的 amount_total（最小货币单位）换算成美元。
+// 只接受零小数与两位小数币种；其他币种或非法值返回 paidKnown=false，由调用方
+// 回退到订单金额入账，而不是按错误汇率计算。
+func stripePaidAmountUSD(rawTotal string, rawCurrency string) (float64, bool) {
+	total, err := strconv.ParseInt(strings.TrimSpace(rawTotal), 10, 64)
+	if err != nil || total < 0 {
+		return 0, false
+	}
+	switch strings.ToUpper(strings.TrimSpace(rawCurrency)) {
+	case "USD":
+		return float64(total) / 100, true
+	case "JPY", "KRW", "VND", "IDR":
+		return 0, false
+	default:
+		return 0, false
+	}
 }
 
 func sessionExpired(ctx context.Context, event stripe.Event) {
@@ -386,15 +432,6 @@ func genStripeLink(referenceId string, customerId string, email string, amount i
 	return result.URL, nil
 }
 
-func GetChargedAmount(count float64, user model.User) float64 {
-	topUpGroupRatio := common.GetTopupGroupRatio(user.Group)
-	if topUpGroupRatio == 0 {
-		topUpGroupRatio = 1
-	}
-
-	return count * topUpGroupRatio
-}
-
 func getStripePayMoney(amount float64, group string) float64 {
 	originalAmount := amount
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
@@ -407,13 +444,42 @@ func getStripePayMoney(amount float64, group string) float64 {
 	}
 	// apply optional preset discount by the original request amount (if configured), default 1.0
 	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(originalAmount)]; ok {
+	if ds, ok := operation_setting.PaymentSettingSnapshot().AmountDiscount[int(originalAmount)]; ok {
 		if ds > 0 {
 			discount = ds
 		}
 	}
 	payMoney := amount * setting.StripeUnitPrice * topupGroupRatio * discount
 	return payMoney
+}
+
+// getStripeGatewayPrice 是 Stripe 实际收取的金额：genStripeLink 只按
+// StripePriceId × 数量收费，不读取后台配置的 AmountDiscount。订单金额必须
+// 用这个口径，否则配置了折扣时用户按原价付款、系统只按折后价入账。
+func getStripeGatewayPrice(amount int64, group string) float64 {
+	topupGroupRatio := common.GetTopupGroupRatio(group)
+	if topupGroupRatio == 0 {
+		topupGroupRatio = 1
+	}
+	baseAmount := float64(amount)
+	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+		baseAmount = baseAmount / common.QuotaPerUnit
+	}
+	return baseAmount * setting.StripeUnitPrice * topupGroupRatio
+}
+
+// stripeMaxTopupCurrency 是单笔充值的上限（货币数量）。
+const stripeMaxTopupCurrency int64 = 10000
+
+// getStripeMaxTopup 与 getStripeMinTopup 同口径：TOKENS 模式下前端提交的是
+// token 数量，上限必须一起换算。此前只换算了最小值，500000 的下限配上 10000
+// 的上限让 TOKENS 模式下任何一笔 Stripe 充值都被拒绝。
+func getStripeMaxTopup() int64 {
+	maxTopup := stripeMaxTopupCurrency
+	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+		return int64(decimal.NewFromInt(maxTopup).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart())
+	}
+	return maxTopup
 }
 
 func getStripeMinTopup() int64 {

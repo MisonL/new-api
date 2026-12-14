@@ -45,15 +45,49 @@ func loadSessionUserIdentity(session sessions.Session) (*model.User, error) {
 
 	userCache, err := model.GetUserCache(id)
 	if err == nil && userCache != nil && validUserInfo(userCache.Username, userCache.Role) {
+		if sessionUserEpochStale(session, userCache.SessionEpoch) {
+			return nil, errSessionRevoked
+		}
 		return &model.User{
-			Id:       userCache.Id,
-			Username: userCache.Username,
-			Role:     userCache.Role,
-			Status:   userCache.Status,
-			Group:    userCache.Group,
+			Id:           userCache.Id,
+			Username:     userCache.Username,
+			Role:         userCache.Role,
+			Status:       userCache.Status,
+			Group:        userCache.Group,
+			SessionEpoch: userCache.SessionEpoch,
 		}, nil
 	}
-	return model.GetUserIdentityById(id)
+	identity, err := model.GetUserIdentityById(id)
+	if err != nil {
+		return nil, err
+	}
+	if sessionUserEpochStale(session, identity.SessionEpoch) {
+		return nil, errSessionRevoked
+	}
+	return identity, nil
+}
+
+// errSessionRevoked 表示会话签发的世代落后于用户当前世代：密码已经修改或
+// 重置，这个 Cookie 即使还在有效期内也不得继续使用。
+var errSessionRevoked = errors.New("session revoked by password change")
+
+// sessionUserEpochStale 判断会话记录的世代是否落后于用户当前的会话世代。
+// 密码修改/重置会递增世代，因此旧 Cookie 上记录的世代小于当前值即视为已
+// 吊销。旧会话没有世代字段（上线前签发）按 0 处理；只要用户从未改过密码
+// 世代仍是 0，就不误杀现有在线用户。
+func sessionUserEpochStale(session sessions.Session, currentEpoch int64) bool {
+	stored := int64(0)
+	if raw, ok := session.Get(constant.SessionKeyIDEpoch).(int64); ok {
+		stored = raw
+	}
+	return stored != currentEpoch
+}
+
+// SessionRevokedByEpoch 是给不走 authHelper 的会话路径（绑定回调、Passkey
+// 自助操作等）复用的世代判定：它们直接读会话 id 再查库，必须用与 authHelper
+// 相同的规则拒绝已吊销的会话，否则改密码后旧会话换一条路仍能接管账号。
+func SessionRevokedByEpoch(session sessions.Session, currentEpoch int64) bool {
+	return sessionUserEpochStale(session, currentEpoch)
 }
 
 func syncSessionUserIdentity(session sessions.Session, user *model.User) error {
@@ -146,6 +180,17 @@ func authHelper(c *gin.Context, minRole int) {
 	} else {
 		user, err := loadSessionUserIdentity(session)
 		if err != nil {
+			if errors.Is(err, errSessionRevoked) {
+				// 会话已吊销：清掉会话并让浏览器丢弃这个 Cookie，避免之后每个
+				// 请求继续携带它，也让前端能识别"需要重新登录"。
+				session.Clear()
+				opts := SessionCookieOptions(RequestIsHTTPS(c))
+				opts.MaxAge = -1
+				session.Options(opts)
+				if saveErr := session.Save(); saveErr != nil {
+					logger.LogInfo(c, "failed to expire revoked session cookie: "+saveErr.Error())
+				}
+			}
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"success": false,
 				"message": "无权进行此操作，会话信息无效",
@@ -233,10 +278,17 @@ func authHelper(c *gin.Context, minRole int) {
 
 func TryUserAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		// 与 TokenOrUserAuth 同理：会话里的身份只是登录时的快照，禁用必须即时
+		// 生效。这里挂的接口本身是公开的（/api/pricing 等），所以身份无效时不
+		// 中断请求，只是不再把 id 交给后续 handler，按未登录处理。
 		session := sessions.Default(c)
-		id := session.Get("id")
-		if id != nil {
-			c.Set("id", id)
+		if id := session.Get("id"); id != nil {
+			if userID, ok := id.(int); ok && userID > 0 {
+				user, err := loadSessionUserIdentity(session)
+				if err == nil && user != nil && user.Status == common.UserStatusEnabled {
+					c.Set("id", userID)
+				}
+			}
 		}
 		c.Next()
 	}
@@ -268,16 +320,22 @@ func WssAuth(c *gin.Context) {
 // Used for endpoints that need to be accessible from both the dashboard and API clients.
 func TokenOrUserAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
-		// Try session auth first (dashboard users)
+		// Try session auth first (dashboard users). 会话里的 status 只是登录时的
+		// 快照：管理员禁用用户后，只要该用户不再触发 UserAuth 路径刷新会话，
+		// 快照会一直停在 enabled。这里必须回读用户身份，禁用即时生效。
 		session := sessions.Default(c)
 		if id := session.Get("id"); id != nil {
-			if status, ok := session.Get("status").(int); ok && status == common.UserStatusEnabled {
-				c.Set("id", id)
-				c.Next()
-				return
+			if userID, ok := id.(int); ok && userID > 0 {
+				user, err := loadSessionUserIdentity(session)
+				if err == nil && user != nil && user.Status == common.UserStatusEnabled {
+					c.Set("id", userID)
+					c.Next()
+					return
+				}
 			}
 		}
-		// Fall back to token auth (API clients)
+		// Fall back to token auth (API clients). TokenAuth 自身会再检查用户状态，
+		// 因此禁用用户的会话不会因为落到这里而被放行。
 		TokenAuth()(c)
 	}
 }
@@ -285,7 +343,7 @@ func TokenOrUserAuth() func(c *gin.Context) {
 // TokenAuthReadOnly 宽松版本的令牌认证中间件，用于只读查询接口。
 // 只验证令牌 key 是否存在，不检查令牌状态、过期时间和额度。
 // 即使令牌已过期、已耗尽或已禁用，也允许访问。
-// 仍然检查用户是否被封禁。
+// 仍然检查用户是否被封禁，以及令牌的 IP 白名单。
 func TokenAuthReadOnly() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		key := c.Request.Header.Get("Authorization")
@@ -301,8 +359,11 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			key = strings.TrimSpace(key[7:])
 		}
 		key = strings.TrimPrefix(key, "sk-")
-		parts := strings.Split(key, "-")
-		key = parts[0]
+		// 只取第一个 "-" 之前的部分。Split 会把整个头拆成切片：Authorization
+		// 头上限可达 1MB，超大头部为取首段白白放大分配。
+		if idx := strings.IndexByte(key, '-'); idx >= 0 {
+			key = key[:idx]
+		}
 
 		token, err := model.GetTokenByKey(key, false)
 		if err != nil {
@@ -319,6 +380,12 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 				})
 			}
 			c.Abort()
+			return
+		}
+		// 只读不改变「谁能用这把 key」：IP 白名单是令牌的访问边界，跳过它
+		// 等于让受限 key 从任意地址读取用量与日志。状态与额度白名单不在这里
+		// 校验（只读接口不消耗额度），IP 必须校验。
+		if abortIfTokenIPRestricted(c, token) {
 			return
 		}
 
@@ -346,6 +413,27 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		c.Set("token_key", token.Key)
 		c.Next()
 	}
+}
+
+// abortIfTokenIPRestricted 在令牌配置了 IP 白名单而客户端不在名单内时写出
+// 拒绝并中止请求。只读鉴权与完整鉴权共用同一判定，避免两者对「谁能用这把
+// key」给出不同答案。
+func abortIfTokenIPRestricted(c *gin.Context, token *model.Token) bool {
+	allowIps := token.GetIpLimits()
+	if len(allowIps) == 0 {
+		return false
+	}
+	clientIp := c.ClientIP()
+	ip := net.ParseIP(clientIp)
+	if ip == nil {
+		abortWithOpenAiMessage(c, http.StatusForbidden, "无法解析客户端 IP 地址")
+		return true
+	}
+	if !common.IsIpInCIDRList(ip, allowIps) {
+		abortWithOpenAiMessage(c, http.StatusForbidden, "您的 IP 不在令牌允许访问的列表中", types.ErrorCodeAccessDenied)
+		return true
+	}
+	return false
 }
 
 func TokenAuth() func(c *gin.Context) {
@@ -387,7 +475,7 @@ func TokenAuth() func(c *gin.Context) {
 			}
 		}
 		key := c.Request.Header.Get("Authorization")
-		parts := make([]string, 0)
+		parts := []string{}
 		if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
 			key = strings.TrimSpace(key[7:])
 		}
@@ -396,13 +484,9 @@ func TokenAuth() func(c *gin.Context) {
 			if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
 				key = strings.TrimSpace(key[7:])
 			}
-			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
+			key, parts = splitTokenKey(key)
 		} else {
-			key = strings.TrimPrefix(key, "sk-")
-			parts = strings.Split(key, "-")
-			key = parts[0]
+			key, parts = splitTokenKey(key)
 		}
 		token, err := model.ValidateUserToken(key)
 		if token != nil {
@@ -455,7 +539,10 @@ func TokenAuth() func(c *gin.Context) {
 		userCache.WriteContext(c)
 
 		userGroup := userCache.Group
-		tokenGroup := token.Group
+		tokenGroup := strings.TrimSpace(token.Group)
+		if common.IsAutoGroup(tokenGroup) {
+			tokenGroup = "auto"
+		}
 		if tokenGroup != "" {
 			// check common.UserUsableGroups[userGroup]
 			if _, ok := service.GetUserUsableGroups(userGroup)[tokenGroup]; !ok {
@@ -464,7 +551,7 @@ func TokenAuth() func(c *gin.Context) {
 			}
 			// check group in common.GroupRatio
 			if !ratio_setting.ContainsGroupRatio(tokenGroup) {
-				if tokenGroup != "auto" {
+				if !common.IsAutoGroup(tokenGroup) {
 					abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("分组 %s 已被弃用", tokenGroup))
 					return
 				}
@@ -479,6 +566,22 @@ func TokenAuth() func(c *gin.Context) {
 		}
 		c.Next()
 	}
+}
+
+// splitTokenKey 解析 "sk-<key>[-<specific_channel_id>]"：返回 key 与至多两段，
+// 第二段供管理员指定渠道（SetupContextForToken 用 parts[1]）。手写 IndexByte
+// 而不是 strings.Split：Authorization 头可达 1MB，只需前两段即可。
+func splitTokenKey(raw string) (string, []string) {
+	key := strings.TrimPrefix(raw, "sk-")
+	first := strings.IndexByte(key, '-')
+	if first < 0 {
+		return key, []string{key}
+	}
+	rest := key[first+1:]
+	if second := strings.IndexByte(rest, '-'); second >= 0 {
+		rest = rest[:second]
+	}
+	return key[:first], []string{key[:first], rest}
 }
 
 func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) error {
@@ -499,7 +602,11 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 	} else {
 		c.Set("token_model_limit_enabled", false)
 	}
-	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
+	tokenGroup := strings.TrimSpace(token.Group)
+	if common.IsAutoGroup(tokenGroup) {
+		tokenGroup = "auto"
+	}
+	common.SetContextKey(c, constant.ContextKeyTokenGroup, tokenGroup)
 	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, token.CrossGroupRetry)
 	if len(parts) > 1 {
 		if model.IsAdmin(token.UserId) {

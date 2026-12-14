@@ -18,7 +18,11 @@ func GetAllVendors(c *gin.Context) {
 		return
 	}
 	var total int64
-	model.DB.Model(&model.Vendor{}).Count(&total)
+	if err := model.DB.Model(&model.Vendor{}).Count(&total).Error; err != nil {
+		// 计数失败不能以 total=0 成功返回：前端会显示「无数据」，而 items 可能非空。
+		common.ApiError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(vendors)
 	common.ApiSuccess(c, pageInfo)

@@ -30,7 +30,9 @@ import {
   buildRegistrationResult,
   isPasskeySupported,
   setUserData,
+  updateAPI,
 } from '../../helpers';
+import { clearPlaygroundStorage } from '../../helpers/playgroundStorage';
 import { UserContext } from '../../context/User';
 import { Modal } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
@@ -303,6 +305,9 @@ const PersonalSetting = () => {
       await API.get('/api/user/logout');
       userDispatch({ type: 'logout' });
       localStorage.removeItem('user');
+      clearPlaygroundStorage();
+      // 与退出登录一致：不重建 axios 实例，New-API-User 头会保留已删除账号的 id。
+      updateAPI();
       navigate('/login');
     } else {
       showError(message);
@@ -386,6 +391,8 @@ const PersonalSetting = () => {
     const res = await API.post('/api/oauth/email/bind', {
       email: inputs.email,
       code: inputs.email_verification_code,
+      //密码账户必须再次验证当前密码；OAuth账户没有密码，留空即可。
+      password: inputs.original_password,
     });
     const { success, message } = res.data;
     if (success) {
@@ -549,6 +556,7 @@ const PersonalSetting = () => {
                 handleSystemTokenClick={handleSystemTokenClick}
                 setShowChangePasswordModal={setShowChangePasswordModal}
                 setShowAccountDeleteModal={setShowAccountDeleteModal}
+                onTelegramBindSuccess={getUserData}
                 passkeyStatus={passkeyStatus}
                 passkeySupported={passkeySupported}
                 passkeyRegisterLoading={passkeyRegisterLoading}

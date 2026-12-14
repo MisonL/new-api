@@ -104,8 +104,12 @@ export const Route = createRootRouteWithContext<{
       if (status?.success && status.data && !status.data.status) {
         throw redirect({ to: '/setup' })
       }
-      setupStatusChecked = true
-      setSetupStatusCache(true)
+      // 只有拿到明确答复才缓存。请求失败时把 checked 写成 true，会把未初始化
+      // 的实例永久钉在登录页：后端恢复后也不会再检查，用户只能手动打开 /setup。
+      if (status?.success && status.data) {
+        setupStatusChecked = true
+        setSetupStatusCache(true)
+      }
     }
     // 用户认证状态完全依赖 localStorage 缓存
     // 如果用户有有效 session 但 localStorage 被清空，会被重定向到登录页重新登录

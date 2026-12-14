@@ -1,8 +1,10 @@
 package service
 
 import (
+	"fmt"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -37,7 +39,9 @@ func (w *WalletFunding) PreConsume(amount int) error {
 	if amount <= 0 {
 		return nil
 	}
-	if err := model.DecreaseUserQuota(w.userId, amount, false); err != nil {
+	// 预扣费必须带 SQL 余额守卫：准入检查（NewBillingSession 里读余额再比较）
+	// 与扣减是两步，并发请求都能通过判定，随后各自扣减把余额扣成负数。
+	if err := model.DecreaseUserQuotaGuarded(w.userId, amount); err != nil {
 		return err
 	}
 	w.consumed = amount
@@ -93,8 +97,11 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 	s.preConsumed = res.PreConsumed
 	s.AmountTotal = res.AmountTotal
 	s.AmountUsedAfter = res.AmountUsedAfter
-	// 获取订阅计划信息
-	if planInfo, err := model.GetSubscriptionPlanInfoByUserSubscriptionId(res.UserSubscriptionId); err == nil && planInfo != nil {
+	// 获取订阅计划信息。查询失败不能让预扣失败，但必须留痕：静默忽略会让
+	// 结算与消费日志里的计划归因永远为空。
+	if planInfo, planErr := model.GetSubscriptionPlanInfoByUserSubscriptionId(res.UserSubscriptionId); planErr != nil {
+		common.SysLog(fmt.Sprintf("load subscription plan info failed (userSubscriptionId=%d): %s", res.UserSubscriptionId, planErr.Error()))
+	} else if planInfo != nil {
 		s.PlanId = planInfo.PlanId
 		s.PlanTitle = planInfo.PlanTitle
 	}
@@ -105,7 +112,9 @@ func (s *SubscriptionFunding) Settle(delta int) error {
 	if delta == 0 {
 		return nil
 	}
-	return model.PostConsumeUserSubscriptionDelta(s.subscriptionId, int64(delta))
+	// 结算发生在请求已执行完之后：超额必须落账（剩余额度变负，由下一次
+	// 预扣的准入检查拦截），不能让整笔差额失败而白送这次请求。
+	return model.SettleUserSubscriptionDeltaForRequest(s.requestId, s.subscriptionId, int64(delta))
 }
 
 func (s *SubscriptionFunding) Refund() error {

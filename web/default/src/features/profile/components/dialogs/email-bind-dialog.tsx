@@ -38,6 +38,7 @@ export function EmailBindDialog({
   const [sendingCode, setSendingCode] = useState(false)
   const [email, setEmail] = useState('')
   const [code, setCode] = useState('')
+  const [password, setPassword] = useState('')
   const {
     secondsLeft,
     isActive,
@@ -78,7 +79,7 @@ export function EmailBindDialog({
 
     try {
       setLoading(true)
-      const response = await bindEmail(email, code)
+      const response = await bindEmail(email, code, password)
 
       if (response.success) {
         toast.success(t('Email bound successfully!'))
@@ -87,6 +88,7 @@ export function EmailBindDialog({
         // Reset form
         setEmail('')
         setCode('')
+        setPassword('')
         resetCountdown()
       } else {
         toast.error(response.message || t('Failed to bind email'))
@@ -105,6 +107,7 @@ export function EmailBindDialog({
         // Reset form when closing
         setEmail('')
         setCode('')
+        setPassword('')
         resetCountdown()
       }
     }
@@ -133,6 +136,19 @@ export function EmailBindDialog({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder={t('Enter your email')}
+              disabled={loading}
+            />
+          </div>
+
+          <div className='space-y-2'>
+            <Label htmlFor='bind-password'>{t('Password')}</Label>
+            <Input
+              id='bind-password'
+              type='password'
+              autoComplete='current-password'
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={t('Please enter your current password')}
               disabled={loading}
             />
           </div>

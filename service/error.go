@@ -10,12 +10,19 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/types"
 )
+
+// ErrProtocolConversionUnsupported identifies a request/response conversion
+// that cannot be represented faithfully by the selected protocol. Callers
+// should surface this as a client error instead of retrying or forwarding a
+// payload using a different schema.
+var ErrProtocolConversionUnsupported = errors.New("protocol conversion unsupported")
 
 func MidjourneyErrorWrapper(code int, desc string) *dto.MidjourneyResponse {
 	return &dto.MidjourneyResponse{
@@ -58,18 +65,44 @@ func MidjourneyErrorWithStatusCodeWrapper(code int, desc string, statusCode int)
 //	return openaiErr
 //}
 
+// anthropicErrorTypeName maps an HTTP status onto the Anthropic error type
+// vocabulary that Claude clients switch on.
+func anthropicErrorTypeName(statusCode int) string {
+	switch {
+	case statusCode == http.StatusTooManyRequests:
+		return "rate_limit_error"
+	case statusCode == http.StatusRequestTimeout:
+		return "timeout_error"
+	case statusCode == http.StatusNotFound:
+		return "not_found_error"
+	case statusCode == http.StatusRequestEntityTooLarge:
+		return "request_too_large"
+	case statusCode >= 400 && statusCode < 500:
+		return "invalid_request_error"
+	case statusCode >= 500:
+		return "api_error"
+	}
+	return "api_error"
+}
+
 func ClaudeErrorWrapper(err error, code string, statusCode int) *dto.ClaudeErrorWithStatusCode {
-	text := err.Error()
+	if err == nil {
+		err = errors.New("upstream request failed")
+	}
+	text := common.MaskSensitiveInfo(err.Error())
 	lowerText := strings.ToLower(text)
 	if !strings.HasPrefix(lowerText, "get file base64 from url") {
 		if strings.Contains(lowerText, "post") || strings.Contains(lowerText, "dial") || strings.Contains(lowerText, "http") {
-			common.SysLog(fmt.Sprintf("error: %s", text))
+			common.SysLog(fmt.Sprintf("error: %s", common.LocalLogPreview(text)))
 			text = "请求上游地址失败"
 		}
 	}
 	claudeError := types.ClaudeError{
 		Message: text,
-		Type:    "new_api_error",
+		// Claude 客户端按 Anthropic 错误词汇分发：5xx 是 api_error，
+		// 429 是 rate_limit_error 等。内部标记 new_api_error 不属于任何
+		// Anthropic 客户端的 switch。
+		Type: anthropicErrorTypeName(statusCode),
 	}
 	return &dto.ClaudeErrorWithStatusCode{
 		Error:      claudeError,
@@ -84,6 +117,19 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 }
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
+	if resp == nil {
+		return types.NewOpenAIError(
+			errors.New("upstream response is nil"),
+			types.ErrorCodeEmptyResponse,
+			http.StatusBadGateway,
+		)
+	}
+	retryAfterSeconds := parseRetryAfterSeconds(resp)
+	defer func() {
+		if newApiErr != nil {
+			newApiErr.RetryAfterSeconds = retryAfterSeconds
+		}
+	}()
 	statusErrorCode := types.ErrorCodeBadResponseStatusCode
 	if code, ok := types.UpstreamHTTPStatusErrorCode(resp.StatusCode); ok {
 		statusErrorCode = code
@@ -91,19 +137,33 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	statusMessage := types.UpstreamHTTPStatusErrorMessage(statusErrorCode, resp.StatusCode)
 	newApiErr = types.InitOpenAIError(statusErrorCode, resp.StatusCode)
 
-	responseBody, err := io.ReadAll(resp.Body)
+	if resp.Body == nil {
+		newApiErr = types.NewOpenAIError(
+			fmt.Errorf("upstream response body is nil (status %d)", resp.StatusCode),
+			types.ErrorCodeEmptyResponse,
+			resp.StatusCode,
+		)
+		return
+	}
+	defer CloseResponseBodyGracefully(resp)
+
+	// 上游错误页可能达到 MB 级（Ollama 8MB、Dify 1MB）。日志与消息只用到
+	// 前 2KB/512B，全量读取只是给错误路径放大内存。超过上限的部分截断丢弃，
+	// 与 LocalLogPreview/LocalUpstreamErrorPreview 的截断语义一致。
+	const relayErrorBodyReadLimit = 1 << 20
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, relayErrorBodyReadLimit))
 	if err != nil {
 		return
 	}
-	CloseResponseBodyGracefully(resp)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
-	responseBodyPreview := common.LocalLogPreview(responseBodyText)
+	responseBodyPreview := common.LocalLogPreview(common.MaskSensitiveInfo(responseBodyText))
 	buildErrWithBody := func(message string) error {
+		message = common.LocalLogPreview(common.MaskSensitiveInfo(message))
 		if message == "" {
-			return fmt.Errorf("%s, body: %s", statusMessage, responseBodyText)
+			return fmt.Errorf("%s, body: %s", statusMessage, responseBodyPreview)
 		}
-		return fmt.Errorf("%s, message: %s, body: %s", statusMessage, message, responseBodyText)
+		return fmt.Errorf("%s, message: %s, body: %s", statusMessage, message, responseBodyPreview)
 	}
 
 	err = common.Unmarshal(responseBody, &errResponse)
@@ -121,6 +181,10 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		// General format error (OpenAI, Anthropic, Gemini, etc.)
 		oaiError := errResponse.TryToOpenAIError()
 		if oaiError != nil {
+			// 上游可能带来自家词汇的 type（如 internal_server_error、Python SDK
+			// 类名）。这里统一映射到 OpenAI 标准词汇，消息与 code 不动。
+			standardized := types.StandardizeErrorType(*oaiError, resp.StatusCode)
+			oaiError = &standardized
 			options := make([]types.NewAPIErrorOptions, 0, 3)
 			if statusErrorCode != types.ErrorCodeBadResponseStatusCode {
 				options = append(options, types.ErrOptionWithErrorCode(statusErrorCode))
@@ -129,6 +193,13 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 				options = append(options, types.ErrOptionWithStatusCode(http.StatusBadRequest), types.ErrOptionWithSkipRetry())
 			}
 			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode, options...)
+			// A status rewrite must leave the upstream status discoverable:
+			// downstream classifiers (capability evidence, retry decisions)
+			// tell an upstream 5xx that merely looks like a parameter error apart
+			// from a genuine client 4xx via OriginalStatusCode.
+			if newApiErr.StatusCode != resp.StatusCode && newApiErr.OriginalStatusCode == 0 {
+				newApiErr.OriginalStatusCode = resp.StatusCode
+			}
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
 			}
@@ -140,6 +211,29 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		newApiErr.Err = buildErrWithBody(newApiErr.Error())
 	}
 	return
+}
+
+func parseRetryAfterSeconds(resp *http.Response) int {
+	if resp == nil || resp.Header == nil {
+		return 0
+	}
+	value := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		return seconds
+	}
+	if retryAt, err := http.ParseTime(value); err == nil {
+		remaining := time.Until(retryAt)
+		if remaining > 0 {
+			seconds := int((remaining + time.Second - 1) / time.Second)
+			if seconds > 0 {
+				return seconds
+			}
+		}
+	}
+	return 0
 }
 
 func ResetStatusCode(newApiErr *types.NewAPIError, statusCodeMappingStr string) {
@@ -206,12 +300,13 @@ func TaskErrorWrapperLocal(err error, code string, statusCode int) *dto.TaskErro
 }
 
 func TaskErrorWrapper(err error, code string, statusCode int) *dto.TaskError {
-	text := err.Error()
+	if err == nil {
+		err = errors.New("task request failed")
+	}
+	text := common.MaskSensitiveInfo(err.Error())
 	lowerText := strings.ToLower(text)
 	if strings.Contains(lowerText, "post") || strings.Contains(lowerText, "dial") || strings.Contains(lowerText, "http") {
-		common.SysLog(fmt.Sprintf("error: %s", text))
-		//text = "请求上游地址失败"
-		text = common.MaskSensitiveInfo(text)
+		common.SysLog(fmt.Sprintf("error: %s", common.LocalLogPreview(text)))
 	}
 	//避免暴露内部错误
 	taskError := &dto.TaskError{
@@ -231,7 +326,7 @@ func TaskErrorFromAPIError(apiErr *types.NewAPIError) *dto.TaskError {
 	}
 	return &dto.TaskError{
 		Code:       string(apiErr.GetErrorCode()),
-		Message:    apiErr.Err.Error(),
+		Message:    common.MaskSensitiveInfo(apiErr.Error()),
 		StatusCode: apiErr.StatusCode,
 		Error:      apiErr.Err,
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/samber/hot"
 	"github.com/tidwall/gjson"
 )
@@ -84,7 +85,7 @@ type ChannelAffinityCacheStats struct {
 
 func getChannelAffinityCache() *cachex.HybridCache[int] {
 	channelAffinityCacheOnce.Do(func() {
-		setting := operation_setting.GetChannelAffinitySetting()
+		setting := operation_setting.ChannelAffinitySettingSnapshot()
 		capacity := setting.MaxEntries
 		if capacity <= 0 {
 			capacity = 100_000
@@ -96,9 +97,14 @@ func getChannelAffinityCache() *cachex.HybridCache[int] {
 
 		channelAffinityCache = cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
 			Namespace: cachex.Namespace(channelAffinityCacheNamespace),
-			Redis:     common.RDB,
-			RedisEnabled: func() bool {
-				return common.RedisEnabled && common.RDB != nil
+			// 缓存进程内只建一次，Redis 客户端必须每次操作时解析。若在构造时
+			// 抓 common.RDB，测试替换 RDB（或生产重连）后旧客户端已被关闭，
+			// 后续读写要么命中残留数据要么报 "redis: client is closed"。
+			RedisFunc: func() *redis.Client {
+				if !common.RedisEnabled {
+					return nil
+				}
+				return common.RDB
 			},
 			RedisCodec: cachex.IntCodec{},
 			Memory: func() *hot.HotCache[string, int] {
@@ -113,15 +119,7 @@ func getChannelAffinityCache() *cachex.HybridCache[int] {
 }
 
 func GetChannelAffinityCacheStats() ChannelAffinityCacheStats {
-	setting := operation_setting.GetChannelAffinitySetting()
-	if setting == nil {
-		return ChannelAffinityCacheStats{
-			Enabled:    false,
-			Total:      0,
-			Unknown:    0,
-			ByRuleName: map[string]int{},
-		}
-	}
+	setting := operation_setting.ChannelAffinitySettingSnapshot()
 
 	cache := getChannelAffinityCache()
 	mainCap, _ := cache.Capacity()
@@ -220,10 +218,7 @@ func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
 		return 0, fmt.Errorf("rule_name 不能为空")
 	}
 
-	setting := operation_setting.GetChannelAffinitySetting()
-	if setting == nil {
-		return 0, fmt.Errorf("channel_affinity_setting 未初始化")
-	}
+	setting := operation_setting.ChannelAffinitySettingSnapshot()
 
 	var matchedRule *operation_setting.ChannelAffinityRule
 	for i := range setting.Rules {
@@ -310,7 +305,7 @@ func extractChannelAffinityValue(c *gin.Context, src operation_setting.ChannelAf
 		if src.Path == "" {
 			return ""
 		}
-		if hasOpaqueResponsesReplayMetadata(c) {
+		if metadata, ok := common.GetResponsesRequestMetadata(c); ok && metadata.HasOpaqueEncryptedContent {
 			return ""
 		}
 		storage, err := common.GetBodyStorage(c)
@@ -612,8 +607,8 @@ func ApplyChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[stri
 }
 
 func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup string) (int, bool) {
-	setting := operation_setting.GetChannelAffinitySetting()
-	if setting == nil || !setting.Enabled {
+	setting := operation_setting.ChannelAffinitySettingSnapshot()
+	if !setting.Enabled {
 		return 0, false
 	}
 	path := ""
@@ -669,9 +664,9 @@ func getPreferredChannelByAffinityValue(c *gin.Context, rule operation_setting.C
 		return 0, false
 	}
 	sourceType := strings.TrimSpace(usedSource.Type)
-	setting := operation_setting.GetChannelAffinitySetting()
+	setting := operation_setting.ChannelAffinitySettingSnapshot()
 	ttlSeconds := rule.TTLSeconds
-	if setting != nil && ttlSeconds <= 0 {
+	if ttlSeconds <= 0 {
 		ttlSeconds = setting.DefaultTTLSeconds
 	}
 	cacheKeySuffix := buildChannelAffinityCacheKeySuffix(rule, modelName, usingGroup, affinityValue)
@@ -779,8 +774,8 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	if channelID <= 0 {
 		return
 	}
-	setting := operation_setting.GetChannelAffinitySetting()
-	if setting == nil || !setting.Enabled {
+	setting := operation_setting.ChannelAffinitySettingSnapshot()
+	if !setting.Enabled {
 		return
 	}
 	if setting.SwitchOnSuccess && c != nil {
@@ -815,8 +810,8 @@ func RecordResponsesEncryptedContentAffinityWithStatus(c *gin.Context, responseB
 	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
 		return
 	}
-	setting := operation_setting.GetChannelAffinitySetting()
-	if setting == nil || !setting.Enabled {
+	setting := operation_setting.ChannelAffinitySettingSnapshot()
+	if !setting.Enabled {
 		return
 	}
 	requestPath := ""
@@ -860,10 +855,6 @@ func RecordResponsesEncryptedContentAffinityWithStatus(c *gin.Context, responseB
 	}
 }
 
-// responsesEncryptedContentAffinityRecordPath returns the affinity-rule path
-// for outputs that can later be replayed as native Responses requests. Direct
-// compact outputs are consumed through /v1/responses, so they intentionally
-// reuse that existing rule path instead of expanding operator-configured regexes.
 func responsesEncryptedContentAffinityRecordPath(requestPath string) (string, bool) {
 	switch requestPath {
 	case "/v1/responses":
@@ -880,7 +871,7 @@ func responsesEncryptedContentAffinityUsingGroup(c *gin.Context) string {
 	if usingGroup == "" {
 		return channelAffinityDefaultUsingGroup
 	}
-	if usingGroup != "auto" {
+	if !common.IsAutoGroup(usingGroup) {
 		return usingGroup
 	}
 	selectedGroup := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyAutoGroup))
@@ -946,7 +937,7 @@ func responsesEncryptedContentValues(value gjson.Result) []string {
 	return values
 }
 
-func recordResponsesEncryptedContentAffinityValue(setting *operation_setting.ChannelAffinitySetting, modelName string, usingGroup string, path string, userAgent string, valueFingerprint string, channelID int) {
+func recordResponsesEncryptedContentAffinityValue(setting operation_setting.ChannelAffinitySetting, modelName string, usingGroup string, path string, userAgent string, valueFingerprint string, channelID int) {
 	if valueFingerprint == "" {
 		return
 	}
@@ -1208,16 +1199,14 @@ func usageTotalTokens(usage *dto.Usage) int {
 
 func getChannelAffinityUsageCacheStatsCache() *cachex.HybridCache[ChannelAffinityUsageCacheCounters] {
 	channelAffinityUsageCacheStatsOnce.Do(func() {
-		setting := operation_setting.GetChannelAffinitySetting()
+		setting := operation_setting.ChannelAffinitySettingSnapshot()
 		capacity := 100_000
 		defaultTTLSeconds := 3600
-		if setting != nil {
-			if setting.MaxEntries > 0 {
-				capacity = setting.MaxEntries
-			}
-			if setting.DefaultTTLSeconds > 0 {
-				defaultTTLSeconds = setting.DefaultTTLSeconds
-			}
+		if setting.MaxEntries > 0 {
+			capacity = setting.MaxEntries
+		}
+		if setting.DefaultTTLSeconds > 0 {
+			defaultTTLSeconds = setting.DefaultTTLSeconds
 		}
 
 		channelAffinityUsageCacheStatsCache = cachex.NewHybridCache[ChannelAffinityUsageCacheCounters](cachex.HybridCacheConfig[ChannelAffinityUsageCacheCounters]{

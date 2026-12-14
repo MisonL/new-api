@@ -3,8 +3,10 @@ import test from 'node:test'
 import type { Channel } from '../types'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
+  clearEncryptedReplayObservationInSettings,
   mergeChannelSubmitFormValues,
   transformChannelToFormDefaults,
+  transformFormDataToCreatePayload,
   transformFormDataToUpdatePayload,
   type ChannelFormValues,
 } from './channel-form'
@@ -147,6 +149,99 @@ test('generic OpenAI Responses profile survives form transform and keeps auto co
     getResponsesCompactMode(payload.settings),
     RESPONSES_COMPACT_MODE_AUTO
   )
+})
+
+test('max concurrency is preserved by channel form transforms', () => {
+  const values = makeChannelFormValues({ max_concurrency: 7 })
+  const createPayload = transformFormDataToCreatePayload(values)
+  const updatePayload = transformFormDataToUpdatePayload(values, 123)
+
+  assert.equal(createPayload.channel.max_concurrency, 7)
+  assert.equal(updatePayload.max_concurrency, 7)
+
+  const defaults = transformChannelToFormDefaults({
+    ...({} as Channel),
+    type: 1,
+    name: 'channel-a',
+    max_concurrency: 9,
+    channel_info: {
+      is_multi_key: false,
+      multi_key_size: 0,
+      multi_key_polling_index: 0,
+      multi_key_mode: 'random',
+    },
+  })
+  assert.equal(defaults.max_concurrency, 9)
+})
+
+test('Codex folded SSE setting is read and written only for Codex channels', () => {
+  const codexChannel = {
+    type: 57,
+    name: 'codex-channel',
+    settings: JSON.stringify({ codex_folded_sse_enabled: true }),
+    channel_info: {
+      is_multi_key: false,
+      multi_key_size: 0,
+      multi_key_polling_index: 0,
+      multi_key_mode: 'random',
+    },
+  } as Channel
+  const codexValues = transformChannelToFormDefaults(codexChannel)
+  assert.equal(codexValues.codex_folded_sse_enabled, true)
+  const codexSettings = JSON.parse(
+    String(transformFormDataToUpdatePayload(codexValues, 123).settings)
+  )
+  assert.equal(codexSettings.codex_folded_sse_enabled, true)
+
+  const nonCodexChannel = {
+    ...codexChannel,
+    type: 1,
+  } as Channel
+  const nonCodexValues = transformChannelToFormDefaults(nonCodexChannel)
+  assert.equal(nonCodexValues.codex_folded_sse_enabled, false)
+  const nonCodexSettings = JSON.parse(
+    String(transformFormDataToUpdatePayload(nonCodexValues, 123).settings)
+  )
+  assert.equal(nonCodexSettings.codex_folded_sse_enabled, undefined)
+})
+
+test('clearing the replay observation removes it from the settings snapshot', () => {
+  const settingsJson = JSON.stringify({
+    responses_capability_registry: {
+      source: 'observed_calls',
+      encrypted_replay: {
+        status: 'rejected',
+        evidence_count: 2,
+        evidence_users: [101, 102],
+      },
+    },
+    responses_upstream_profile: RESPONSES_UPSTREAM_PROFILE_GENERIC_OPENAI,
+  })
+
+  const cleared = clearEncryptedReplayObservationInSettings(settingsJson)
+  const settings = JSON.parse(String(cleared))
+  assert.equal(
+    settings.responses_capability_registry.encrypted_replay,
+    undefined
+  )
+  assert.equal(
+    settings.responses_capability_registry.source,
+    'observed_calls',
+    'other registry fields must stay untouched'
+  )
+  assert.equal(
+    settings.responses_upstream_profile,
+    RESPONSES_UPSTREAM_PROFILE_GENERIC_OPENAI
+  )
+
+  assert.equal(
+    clearEncryptedReplayObservationInSettings('not-json'),
+    'not-json',
+    'unparsable settings are left alone'
+  )
+  assert.equal(clearEncryptedReplayObservationInSettings(undefined), undefined)
+  const plain = JSON.stringify({ codex_folded_sse_enabled: true })
+  assert.equal(clearEncryptedReplayObservationInSettings(plain), plain)
 })
 
 test('channel settings transform preserves capability registry observations', () => {
@@ -315,4 +410,32 @@ test('remote compaction first data timeout is bounded for OpenAI and removed els
     nonOpenAISettings.responses_remote_compaction_first_data_timeout_seconds,
     undefined
   )
+})
+
+test('repair tool history setting round trips through the channel form', () => {
+  const values = makeChannelFormValues({ repair_tool_history: true })
+  const createPayload = transformFormDataToCreatePayload(values)
+  assert.equal(
+    JSON.parse(String(createPayload.channel.setting)).repair_tool_history,
+    true
+  )
+
+  const updatePayload = transformFormDataToUpdatePayload(values, 123)
+  assert.equal(
+    JSON.parse(String(updatePayload.setting)).repair_tool_history,
+    true
+  )
+
+  const restored = transformChannelToFormDefaults({
+    type: 1,
+    name: 'channel-a',
+    setting: JSON.stringify({ repair_tool_history: true }),
+    channel_info: {
+      is_multi_key: false,
+      multi_key_size: 0,
+      multi_key_polling_index: 0,
+      multi_key_mode: 'random',
+    },
+  } as Channel)
+  assert.equal(restored.repair_tool_history, true)
 })

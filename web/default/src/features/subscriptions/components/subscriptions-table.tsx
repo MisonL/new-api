@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useMediaQuery } from '@/hooks'
+import { useTranslation } from 'react-i18next'
 import {
   type SortingState,
   type VisibilityState,
@@ -8,9 +10,7 @@ import {
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
-} from '@tanstack/react-table'
-import { useMediaQuery } from '@/hooks'
-import { useTranslation } from 'react-i18next'
+} from '@/lib/table-compat'
 import {
   Table,
   TableBody,
@@ -23,8 +23,10 @@ import {
   DataTablePagination,
   TableSkeleton,
   TableEmpty,
+  TableError,
   MobileCardList,
 } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { PageFooterPortal } from '@/components/layout'
 import { getAdminPlans } from '../api'
 import { useSubscriptionsColumns } from './subscriptions-columns'
@@ -38,10 +40,17 @@ export function SubscriptionsTable() {
   const [sorting, setSorting] = useState<SortingState>([])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['admin-subscription-plans', refreshTrigger],
     queryFn: async () => {
       const result = await getAdminPlans()
+      // 业务失败必须抛出：返回空数组会让「请求失败」和「还没有任何计划」
+      // 渲染成同一个空态。拦截器已统一弹过 toast。
+      if (!result.success) {
+        throw new Error(
+          result.message || t('Failed to load subscription plans')
+        )
+      }
       return result.data || []
     },
     placeholderData: (prev) => prev,
@@ -67,6 +76,11 @@ export function SubscriptionsTable() {
           <MobileCardList
             table={table}
             isLoading={isLoading}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
             emptyTitle={t('No subscription plans yet')}
             emptyDescription={t(
               'Click "Create Plan" to create your first subscription plan'
@@ -96,6 +110,12 @@ export function SubscriptionsTable() {
                   <TableSkeleton
                     table={table}
                     keyPrefix='subscriptions-skeleton'
+                  />
+                ) : isError ? (
+                  <TableError
+                    colSpan={columns.length}
+                    onRetry={() => refetch()}
+                    error={error}
                   />
                 ) : table.getRowModel().rows.length === 0 ? (
                   <TableEmpty

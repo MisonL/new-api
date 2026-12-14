@@ -58,6 +58,11 @@ import { LazyMount } from '@/components/lazy-mount'
 import { StatusBadge } from '@/components/status-badge'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import {
+  allocateAnnouncementId,
+  readAnnouncementIdWatermark,
+  writeAnnouncementIdWatermark,
+} from './announcement-id'
 
 type Announcement = {
   id: number
@@ -135,6 +140,10 @@ export function AnnouncementsSection({
   const [editingAnnouncement, setEditingAnnouncement] =
     useState<Announcement | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<'single' | 'batch'>('single')
+  // 单调递增的本地 id 水位。用「现有最大 id + 1」会在删除末尾条目后
+  // 复用已删除的 id，而已读状态按 id:<n> 记录（use-notifications），新公告
+  // 会被误判为已读。水位只升不降并持久化，刷新后仍从上次分配处继续。
+  const [idWatermark, setIdWatermark] = useState(readAnnouncementIdWatermark)
 
   const form = useForm<AnnouncementFormValues>({
     resolver: zodResolver(announcementSchema),
@@ -161,6 +170,9 @@ export function AnnouncementsSection({
     }
     queueMicrotask(() => {
       setAnnouncements(nextAnnouncements)
+      setIdWatermark((prev) =>
+        nextAnnouncements.reduce((max, item) => Math.max(max, item.id), prev)
+      )
     })
   }, [data])
 
@@ -252,7 +264,14 @@ export function AnnouncementsSection({
       )
       toast.success(t('Announcement updated. Click "Save Settings" to apply.'))
     } else {
-      const newId = Math.max(...announcements.map((item) => item.id), 0) + 1
+      // id 只增不复用：删除末尾条目后新增不会撞上已删除条目的 id，避免
+      // 新公告因 id 相同被判为已读（见 announcement-id.ts）。
+      const newId = allocateAnnouncementId(
+        idWatermark,
+        announcements.map((item) => item.id)
+      )
+      setIdWatermark(newId)
+      writeAnnouncementIdWatermark(newId)
       setAnnouncements((prev) => [...prev, { id: newId, ...values }])
       toast.success(t('Announcement added. Click "Save Settings" to apply.'))
     }

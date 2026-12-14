@@ -16,11 +16,12 @@
 - 每次只处理一个原子任务。若发现无关问题，只记录或说明，不顺手扩大修改范围。
 - 修改前先读相关代码和文档；修改后必须做最小充分验证。
 - 工作区可能已有用户改动。不得回退、覆盖或整理与当前任务无关的改动。
+- 工作区位于 `/Volumes`（SMB 挂载），禁止无界递归扫描：不要 `find /`、`find ..`、从构建产物目录向上遍历或全仓无界 `rg`；优先 `git ls-files`、`rg --files -g`，并限定目录和 `maxdepth`。
 
 ## 2. 技术栈和目录
 
-- 后端：Go 1.25+、Gin、GORM v2
-- 前端：React 18、Vite、Semi Design，默认包管理器为 `bun`
+- 后端：Go 1.27.4、Gin、GORM v2
+- 前端：React 19（两个前端一致），包管理器 `bun`（版本见 `.bun-version`）；`web/default` 使用 Rsbuild + Tailwind/Radix，`web/classic` 使用 Vite + Semi Design
 - 数据库：SQLite、MySQL、PostgreSQL，三者必须兼容
 - 缓存：Redis + 内存缓存
 - 鉴权：JWT、Passkey、OAuth、OIDC、CAS、Trusted Header
@@ -38,8 +39,8 @@
 - `dto/`、`types/`、`constant/`：结构体、类型和常量
 - `oauth/`：OAuth 与桌面端 handoff 相关实现
 - `pkg/`：内部通用包
-- `web/default/`：当前重点维护的前端
-- `web/classic/`：classic 前端入口，仍可能被系统配置加载
+- `web/default/`：新版前端（Rsbuild + Tailwind/Radix），默认开发入口
+- `web/classic/`：经典前端（Vite + Semi Design）；正式环境主题由 `theme.frontend` 控制，默认值为 `classic`
 - `desktop/`：Tauri 2 桌面客户端
 - `deploy/compose/`、`deploy/env/`：隔离开发、只读联调和部署编排
 - `docs/reviews/`、`docs/architecture/`、`docs/operations/`：审计、架构与运维文档
@@ -60,7 +61,7 @@
 ## 4. 前端约束
 
 - 前端默认在 `web/default` 下工作，命令使用 `bun`。
-- Web UI 改动必须服从现有系统视觉语言，优先复用 Semi Design 和本仓库已有页面模式。
+- Web UI 改动必须服从目标前端现有视觉语言：`web/default` 复用 Radix/Tailwind 与既有页面模式，`web/classic` 复用 Semi Design 与既有页面模式。
 - Dashboard、弹窗、表格、筛选区、表单、按钮、标签、卡片等不要为单个功能引入割裂样式。
 - 新入口或详情展示先判断是否应复用现有弹窗、抽屉、展开区、描述列表或表格工具栏。
 - 样式改动必须检查亮色主题、暗色主题、桌面端和移动端。
@@ -70,6 +71,10 @@
 cd web/default
 VITE_REACT_APP_SERVER_URL=http://127.0.0.1:3001 bun run dev --host 127.0.0.1 --port 5176
 ```
+
+- `web/classic` 的 lint 包含 prettier 与 eslint `no-undef`，改动后必须运行 `bun run lint`；构建链本身不校验未定义标识符，构建通过不代表页面可渲染，UI 改动要用真实浏览器加载受影响路由并检查控制台错误。
+- 禁止运行 `i18next-cli extract` 写语言文件：会把 `{"translation": …}` 重写成扁平结构并清空翻译。classic 新词条手工补齐后用 `bun run i18n:coverage` 与 `bun run i18n:complete` 校验；`web/default` 新增文案用 `bun run i18n:sync` 对齐语言文件。
+- classic 设置页组件由 `web/classic/src/components/settings/OperationSetting.jsx` 装配；新增设置项前先检查是否已有未装配的组件，避免重复实现。
 
 ## 5. 计费、请求头和认证专项
 
@@ -94,16 +99,29 @@ go test ./controller ./model ./relay/common ./relay/helper ./service
 ```bash
 cd web/default
 bun run lint
+bun run typecheck
 bun run build
 ```
 
-必要时补充：
+classic 改动运行：
 
 ```bash
-cd web/default
-bun run i18n:sync
-bun run typecheck
+cd web/classic
+bun run lint
+bun test
+bun run test:node
+bun run build
 ```
+
+i18n 词条校验：
+
+```bash
+cd web/classic
+bun run i18n:coverage
+bun run i18n:complete
+```
+
+CI 门禁见 `.github/workflows/repo-gates.yml`：两前端的 lint/format/typecheck/build/单测、classic 的 eslint 与 i18n 门禁都会执行。本地通过不等于 CI 通过，提交前检查未跟踪文件、环境变量和 CI 专属依赖。
 
 验证规则：
 
@@ -133,11 +151,16 @@ docker exec new-api-dev-isolated-new-api-1 /new-api --build-info
 curl -fsS http://127.0.0.1:3001/api/status
 ```
 
+构建容器不继承宿主代理环境：外网不可直连时用
+`HTTPS_PROXY=http://host.docker.internal:7890 scripts/build-docker-local.sh ...`
+把代理显式传进 build（脚本会转发 HTTP_PROXY/HTTPS_PROXY/NO_PROXY），
+`GOPROXY` 仍可用同名环境变量覆盖。
+
 判断开发环境是否为最新版本时，必须比对：
 
 ```bash
 git rev-parse HEAD
-git rev-parse origin/main
+git rev-parse origin/dev
 docker exec new-api-dev-isolated-new-api-1 /new-api --build-info
 ```
 
@@ -153,10 +176,21 @@ docker exec new-api-dev-isolated-new-api-1 /new-api --build-info
 cp deploy/env/frontend-readonly.env.example deploy/env/frontend-readonly.env
 docker compose -f deploy/compose/frontend-readonly-proxy.yml --env-file deploy/env/frontend-readonly.env up -d
 cd web/default
-VITE_DEV_PROXY_TARGET=http://127.0.0.1:3300 \
+VITE_REACT_APP_SERVER_URL=http://127.0.0.1:3300 \
 VITE_REACT_APP_READONLY_MODE=true \
 bun run dev --host 0.0.0.0 --port 5173
 ```
+
+正式环境发布（需用户明确授权）：
+
+```bash
+cd /Volumes/Work/code/new-api
+docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-file .env up -d --no-deps new-api
+```
+
+- `docker-compose.yml` 会注入 79 个环境变量，直接使用会改变现网的限流等配置；`deploy/compose/prod-env-exact.yml` 用 `environment: !override` 固定现网的 14 个变量，发布必须带上。
+- `.env` 的 `NEW_API_IMAGE` 指定镜像标签；发布后比对 `git rev-parse HEAD` 与容器内 `/new-api --build-info`，并保留上一个镜像用于回滚。`healthy` 只证明服务健康，不等于运行最新代码。
+- 日志保留策略在“系统设置 -> 日志设置”维护。`log_retention_setting.enabled=true` 时清理循环按 `run_interval_hours` 睡眠，修改配置后需要点击“立即清理”或重启才会立即生效；手工改库后同样需要重启加载。
 
 ## 8. Docker 和桌面端
 
@@ -176,12 +210,24 @@ bun run dev --host 0.0.0.0 --port 5173
 - 修改运行状态类文档时，必须写清楚采样时间、命令、结果和边界。服务 `healthy` 与“运行最新代码”必须分开表述。
 - 重要验证和阶段性事实优先放到 `docs/reviews/CR-*.md`。
 - 当前高价值索引：
-  - `docs/reviews/CR-DEV-ISOLATED-VERIFY-2026-05-11.md`
-  - `docs/reviews/CR-UPSTREAM-UI-INTAKE-PHASE-1-2026-05-11.md`
-  - `docs/reviews/CR-DEV-ISOLATED-VERIFY-2026-05-07.md`
-  - `docs/reviews/CR-HEADER-PROFILE-STRATEGY-2026-04-21.md`
-  - `docs/reviews/CR-DESKTOP-OAUTH-HANDOFF-STORE-2026-04-17.md`
-  - `docs/reviews/CR-DEPLOY-BUILD-TRACEABILITY-2026-05-01.md`
+  - `docs/reviews/CR-FULL-REVIEW-2026-11-29.md`（含 §24-§25 生产升级、热修复、看板与日志保留策略落地）
+  - `docs/reviews/CR-ENCRYPTED-REPLAY-CAPABILITY-OBSERVATION-RETRY-2026-12-08.md`（加密推理回放能力观测、诊断接口与传输级重试白名单）
+  - `docs/reviews/CR-CHANNEL-PROMPT-TOKEN-LIMIT-AND-CLASSIC-PARITY-2026-12-09.md`（渠道级 max_prompt_tokens 与 classic 功能补齐）
+  - `docs/reviews/CR-RELEASE-REVIEW-2026-12-10.md`（发布差集多路评审：通配递归 P0、选路循环、计价绑定、观测归因与两轮复评收口）
+  - `docs/reviews/CR-REVIEW-AND-FIX-2026-12-13.md`（第八/九轮复审修复收口与精炼经验）
+  - `docs/reviews/CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md`（升级后真实渠道真实 Agent 复验：两模型 × 四协议 × type 1/14 上游，10 个 Agent CLI）
+  - `docs/reviews/CR-AUDIT-FIXES-PACK-2026-10-27.md`
+  - `docs/reviews/CR-UPSTREAM-FIXES-PACK-2026-10-24.md`
+  - `docs/reviews/CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md`
+  - `docs/reviews/CR-DEPS-LATEST-RELEASE-2026-10-24.md`
+  - `docs/reviews/CR-MULTI-ROUND-AUDIT-2026-10-16.md`
+  - `docs/reviews/CR-AUDIT-FIXES-2026-10-21.md`
+  - `docs/reviews/CR-AUDIT-FIXES-2026-10-11.md`
+  - `docs/reviews/CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-14.md`
+  - `docs/reviews/CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-14-2.md`
+  - `docs/reviews/CR-THINK-TAG-RELAY-CONVERSION-2026-10-09.md`
+  - `docs/reviews/CR-AI-TOOLS-SEARCH-PLAN-2026-10-10.md`
+  - 历史索引（已归档至 `docs/reviews/archive/`）：CR-DEV-ISOLATED-VERIFY-2026-05-11、CR-UPSTREAM-UI-INTAKE-PHASE-1-2026-05-11、CR-HEADER-PROFILE-STRATEGY-2026-04-21、CR-DESKTOP-OAUTH-HANDOFF-STORE-2026-04-17、CR-DEPLOY-BUILD-TRACEABILITY-2026-05-01
   - `docs/architecture/enterprise-auth-three-phase-plan.md`
 
 ## 10. 提交和收尾
@@ -189,6 +235,7 @@ bun run dev --host 0.0.0.0 --port 5173
 - 每个原子任务单独提交，提交信息说明改动内容。
 - 提交前运行 `git diff --name-only`，确认只包含任务边界内文件。
 - 默认不提交临时文件、日志目录、编辑器缓存、个人配置文件，除非任务明确要求。
+- 共享工作区可能有并行会话与后台构建：提交按路径带上本次文件；禁止用 `git reset --hard`、`git checkout --`、`git clean` 清理工作区，需要回滚先确认改动归属。
 - 收尾时至少确认 `git status --short --branch`、相关测试或构建结果，以及是否存在临时服务端口未清理。
 
 ## 11. Skills

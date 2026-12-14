@@ -122,6 +122,39 @@ func asFloat64(value any) (float64, bool) {
 	}
 }
 
+// sanitizeType1RatioData 剔除 type1 数据里不可用的数值：负值会把计费方向
+// 反过来，NaN/Inf 无法序列化成 JSON（会让整个响应变成空体）。非数值字段
+// 原样保留。
+func sanitizeType1RatioData(data map[string]any) map[string]any {
+	cleaned := make(map[string]any, len(data))
+	for field, value := range data {
+		if !numericPricingSyncFields[field] {
+			cleaned[field] = value
+			continue
+		}
+		entries, ok := value.(map[string]any)
+		if !ok {
+			cleaned[field] = value
+			continue
+		}
+		filtered := make(map[string]any, len(entries))
+		for modelName, raw := range entries {
+			numeric, ok := asFloat64(raw)
+			if !ok {
+				// 非数值（如字符串倍率）交给下游按原样处理，保持原有兼容性。
+				filtered[modelName] = raw
+				continue
+			}
+			if !isValidNonNegativeCost(numeric) {
+				continue
+			}
+			filtered[modelName] = raw
+		}
+		cleaned[field] = filtered
+	}
+	return cleaned
+}
+
 func normalizeSyncValue(field string, value any) any {
 	if numericPricingSyncFields[field] {
 		if parsed, ok := asFloat64(value); ok {
@@ -342,7 +375,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 			//  type1: /api/ratio_config -> data 为 map[string]any，包含 model_ratio/completion_ratio/cache_ratio/model_price
 			//  type2: /api/pricing      -> data 为 []Pricing 列表，需要转换为与 type1 相同的 map 格式
 			var body struct {
-				Success bool            `json:"success"`
+				Success *bool           `json:"success"`
 				Data    json.RawMessage `json:"data"`
 				Message string          `json:"message"`
 			}
@@ -353,16 +386,25 @@ func FetchUpstreamRatios(c *gin.Context) {
 				return
 			}
 
-			if !body.Success {
-				ch <- upstreamResult{Name: uniqueName, Err: body.Message}
+			// Success:false 表示上游明确拒绝；message 为空时补一个通用错误串，避免
+			// “伪成功”——前端看到 success:true+empty_data 而显示成功。不带 success
+			// 字段的裸静态载荷视为未表态，交由后续格式解析决定。
+			if envelopeErr := upstreamEnvelopeError(body.Success, body.Message); envelopeErr != "" {
+				ch <- upstreamResult{Name: uniqueName, Err: envelopeErr}
 				return
 			}
 
 			// 若 Data 为空，将继续按 type1 尝试解析（与多数静态 ratio_config 兼容）
 
-			// 尝试按 type1 解析
+			// 尝试按 type1 解析。data 缺失时把整个响应体当作 type1 载荷：不少
+			// 上游直接返回 {"model_ratio":{...}} 这种裸静态数据，没有 success
+			// 也没有 data 包装。
+			type1Source := body.Data
+			if len(type1Source) == 0 {
+				type1Source = bodyBytes
+			}
 			var type1Data map[string]any
-			if err := common.Unmarshal(body.Data, &type1Data); err == nil {
+			if err := common.Unmarshal(type1Source, &type1Data); err == nil {
 				// 如果包含至少一个 ratioTypes 字段，则认为是 type1
 				isType1 := false
 				for _, rt := range pricingSyncFields {
@@ -372,7 +414,10 @@ func FetchUpstreamRatios(c *gin.Context) {
 					}
 				}
 				if isType1 {
-					ch <- upstreamResult{Name: uniqueName, Data: type1Data}
+					// type1 的数据会原样进入差异表，因此负值与 NaN/Inf 必须
+					// 在这里剔除。NaN/Inf 无法被 json 序列化，会让整个 /fetch
+					// 响应变成空体；负倍率会把计费方向反过来。
+					ch <- upstreamResult{Name: uniqueName, Data: sanitizeType1RatioData(type1Data)}
 					return
 				}
 			}
@@ -411,6 +456,29 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 			for _, item := range pricingItems {
 				if item.ModelName == "" {
+					continue
+				}
+				// 上游返回的数字直接进候选倍率，必须在这里过滤：负倍率会把
+				// 计费方向反过来，NaN/Inf 会让整个响应无法序列化，零值则等于
+				// 把模型改成免费。判据与 models.dev 分支一致。
+				if !isValidNonNegativeCost(item.ModelRatio) ||
+					!isValidNonNegativeCost(item.ModelPrice) ||
+					!isValidNonNegativeCost(item.CompletionRatio) {
+					continue
+				}
+				if item.CacheRatio != nil && !isValidNonNegativeCost(*item.CacheRatio) {
+					continue
+				}
+				if item.CreateCacheRatio != nil && !isValidNonNegativeCost(*item.CreateCacheRatio) {
+					continue
+				}
+				if item.ImageRatio != nil && !isValidNonNegativeCost(*item.ImageRatio) {
+					continue
+				}
+				if item.AudioRatio != nil && !isValidNonNegativeCost(*item.AudioRatio) {
+					continue
+				}
+				if item.AudioCompletionRatio != nil && !isValidNonNegativeCost(*item.AudioCompletionRatio) {
 					continue
 				}
 				if item.BillingMode == billing_setting.BillingModeTieredExpr && strings.TrimSpace(item.BillingExpr) != "" {
@@ -758,6 +826,13 @@ func convertOpenRouterToRatioData(reader io.Reader) (map[string]any, error) {
 			completionPrice = 0
 		}
 
+		// NaN 与 Inf 能通过 ParseFloat 且绕过下面所有比较（NaN 与任何值比较
+		// 都是 false），最终让整个 /fetch 响应无法序列化而变成 200 空体。
+		// 与 models.dev 分支使用同一个判据。
+		if !isValidNonNegativeCost(promptPrice) || !isValidNonNegativeCost(completionPrice) {
+			continue
+		}
+
 		// Negative values are sentinel values (e.g., -1 for dynamic/variable pricing) - skip
 		if promptPrice < 0 || completionPrice < 0 {
 			continue
@@ -1026,4 +1101,17 @@ func GetSyncableChannels(c *gin.Context) {
 		"message": "",
 		"data":    syncableChannels,
 	})
+}
+
+// upstreamEnvelopeError 把上游 envelope 的 success/message 翻译成错误串：
+// success 缺失或为 true 返回空串，success=false 返回 message（为空时补通用
+// 描述，避免收集侧把空错误串当成成功）。
+func upstreamEnvelopeError(success *bool, message string) string {
+	if success == nil || *success {
+		return ""
+	}
+	if message != "" {
+		return message
+	}
+	return "upstream returned success=false without a message"
 }

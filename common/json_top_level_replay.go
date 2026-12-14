@@ -2,11 +2,13 @@ package common
 
 import (
 	"bufio"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"strings"
+	"sync"
 )
 
 const maxTopLevelJSONStringCaptureBytes = 64 * 1024
@@ -23,6 +25,15 @@ type TopLevelJSONStringLocation struct {
 
 // LocateTopLevelJSONString scans a JSON object without materializing nested
 // values and returns the final occurrence of a top-level string field.
+//
+// 实现基于 jsontext 流式解码（ReadToken/PeekKind/SkipValue/ReadValue），不再
+// 逐字节手写扫描；计费与回放链路要求与旧实现逐值等价（见
+// json_top_level_replay_test.go 的对照测试）。与旧实现的两处已知差异：
+//  1. 嵌套深度上限从 1000 放宽到 jsontext 默认的 10000（两者都拒绝病态深度）；
+//  2. 键比较沿用旧实现的 64KB 捕获上限语义：解码后长度超过
+//     maxTopLevelJSONStringCaptureBytes 的键按不匹配处理。
+//
+// 保留旧 jsonTopLevelScanner 供 responses_request_metadata*.go 使用。
 func LocateTopLevelJSONString(source io.ReadSeeker, field string) (TopLevelJSONStringLocation, error) {
 	if source == nil {
 		return TopLevelJSONStringLocation{}, errors.New("JSON source is required")
@@ -38,96 +49,90 @@ func LocateTopLevelJSONString(source io.ReadSeeker, field string) (TopLevelJSONS
 		_, _ = source.Seek(0, io.SeekStart)
 	}()
 
-	scanner := newJSONTopLevelScanner(source)
-	first, err := scanner.nextNonWhitespace()
+	// common.NewJsonTextDecoder 同时开启 AllowInvalidUTF8 与 AllowDuplicateNames：
+	// 前者对齐旧实现的字节级宽容，后者是下方 last-wins 键语义的前提
+	// （jsontext 默认拒绝重复键）。
+	decoder := NewJsonTextDecoder(source)
+
+	root, err := decoder.ReadToken()
 	if err != nil {
 		return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON root: %w", err)
 	}
-	if first != '{' {
+	if root.Kind() != '{' {
 		return TopLevelJSONStringLocation{}, errors.New("JSON root must be an object")
 	}
 
 	var location TopLevelJSONStringLocation
 	found := false
 	lastTargetWasNonString := false
-	afterComma := false
 	for {
-		next, err := scanner.nextNonWhitespace()
+		token, err := decoder.ReadToken()
 		if err != nil {
 			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object field: %w", err)
 		}
-		if next == '}' {
-			if afterComma {
-				return TopLevelJSONStringLocation{}, errors.New("JSON object cannot end after comma")
-			}
+		if token.Kind() == '}' {
 			break
 		}
-		if next != '"' {
+		if token.Kind() != '"' {
 			return TopLevelJSONStringLocation{}, errors.New("JSON object field name must be a string")
 		}
-		afterComma = false
-		key, captured, err := scanner.readJSONString(maxTopLevelJSONStringCaptureBytes)
-		if err != nil {
-			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object field name: %w", err)
-		}
-		next, err = scanner.nextNonWhitespace()
-		if err != nil {
-			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object separator: %w", err)
-		}
-		if next != ':' {
-			return TopLevelJSONStringLocation{}, errors.New("JSON object field is missing colon")
-		}
-		value, err := scanner.nextNonWhitespace()
-		if err != nil {
-			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object value: %w", err)
+		key := token.String()
+		// 键名必须与结构化解码同口径（大小写折叠）：jsonv2 开着
+		// MatchCaseInsensitiveNames，"Model" 同样会被 model 字段接收，
+		// 这里若只认精确大小写，定位到的就不是真正生效的那个值，
+		// 透传体重写会改错位置，上游拿到的模型名与计费依据分叉。
+		// 键长上限仍按「解码后长度」判定，与旧实现的 raw 字节口径只对
+		// 转义形态的同义键有差异。
+		matches := len(key) <= maxTopLevelJSONStringCaptureBytes && strings.EqualFold(key, field)
+
+		if matches && decoder.PeekKind() == '"' {
+			// ReadValue 返回输入中的精确字节（保留 \uXXXX 等转义原样）；
+			// 该切片只在下一次 Peek/Read/Skip 前有效，必须当场消费——
+			// 这里立即用 Unmarshal 解码出 Value，只保留偏移。
+			raw, err := decoder.ReadValue()
+			if err != nil {
+				return TopLevelJSONStringLocation{}, fmt.Errorf("read top-level JSON field %q: %w", field, err)
+			}
+			end := decoder.InputOffset()
+			if len(raw) > maxTopLevelJSONStringCaptureBytes+2 {
+				return TopLevelJSONStringLocation{}, fmt.Errorf("top-level JSON field %q exceeds %d bytes", field, maxTopLevelJSONStringCaptureBytes)
+			}
+			var value string
+			if err := Unmarshal(raw, &value); err != nil {
+				return TopLevelJSONStringLocation{}, fmt.Errorf("decode JSON string: %w", err)
+			}
+			location = TopLevelJSONStringLocation{
+				Start: end - int64(len(raw)),
+				End:   end,
+				Value: value,
+			}
+			found = true
+			lastTargetWasNonString = false
+			continue
 		}
 
-		if captured && key == field {
-			if value != '"' {
-				if err := scanner.skipValue(value, 1); err != nil {
-					return TopLevelJSONStringLocation{}, fmt.Errorf("skip top-level JSON field %q: %w", field, err)
-				}
-				found = false
-				lastTargetWasNonString = true
-			} else {
-				start := scanner.offset - 1
-				stringValue, valueCaptured, err := scanner.readJSONString(maxTopLevelJSONStringCaptureBytes)
-				if err != nil {
-					return TopLevelJSONStringLocation{}, fmt.Errorf("read top-level JSON field %q: %w", field, err)
-				}
-				if !valueCaptured {
-					return TopLevelJSONStringLocation{}, fmt.Errorf("top-level JSON field %q exceeds %d bytes", field, maxTopLevelJSONStringCaptureBytes)
-				}
-				location = TopLevelJSONStringLocation{
-					Start: start,
-					End:   scanner.offset,
-					Value: stringValue,
-				}
-				found = true
-				lastTargetWasNonString = false
+		if err := decoder.SkipValue(); err != nil {
+			if matches {
+				return TopLevelJSONStringLocation{}, fmt.Errorf("skip top-level JSON field %q: %w", field, err)
 			}
-		} else if err := scanner.skipValue(value, 1); err != nil {
 			return TopLevelJSONStringLocation{}, fmt.Errorf("skip JSON object field value: %w", err)
 		}
-
-		next, err = scanner.nextNonWhitespace()
-		if err != nil {
-			return TopLevelJSONStringLocation{}, fmt.Errorf("read JSON object delimiter: %w", err)
-		}
-		switch next {
-		case ',':
-			afterComma = true
-			continue
-		case '}':
-			goto done
-		default:
-			return TopLevelJSONStringLocation{}, errors.New("JSON object field is missing comma")
+		if matches {
+			// 顶层目标键的最后一次出现是非字符串值：与旧实现一致，
+			// 最终报 "must be a string" 而不是 NotFound。
+			found = false
+			lastTargetWasNonString = true
 		}
 	}
 
-done:
-	if err := scanner.expectEOF(); err != nil {
-		return TopLevelJSONStringLocation{}, err
+	// 根值之后只允许空白；旧实现对任意非空白尾随字节报
+	// "JSON contains trailing content"，对 IO 错误原样包装。
+	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
+		var syntaxErr *jsontext.SyntacticError
+		if err == nil || errors.As(err, &syntaxErr) {
+			return TopLevelJSONStringLocation{}, errors.New("JSON contains trailing content")
+		}
+		return TopLevelJSONStringLocation{}, fmt.Errorf("read trailing JSON content: %w", err)
 	}
 	if lastTargetWasNonString {
 		return TopLevelJSONStringLocation{}, fmt.Errorf("top-level JSON field %q must be a string", field)
@@ -330,8 +335,28 @@ type jsonTopLevelScanner struct {
 	offset int64
 }
 
+// jsonTopLevelReaderPool 复用 64KB 的 bufio 缓冲：扫描器每次调用新建缓冲是
+// 元数据扫描里最大的一笔常驻分配（~54KB/请求）。池化只服务生产路径
+// （ScanResponsesRequestMetadata 完成后 release），测试里的扫描器不归还，
+// 由 GC 正常回收，不影响正确性。
+var jsonTopLevelReaderPool = sync.Pool{
+	New: func() any { return bufio.NewReaderSize(nil, 64*1024) },
+}
+
 func newJSONTopLevelScanner(source io.Reader) *jsonTopLevelScanner {
-	return &jsonTopLevelScanner{reader: bufio.NewReaderSize(source, 64*1024)}
+	reader := jsonTopLevelReaderPool.Get().(*bufio.Reader)
+	reader.Reset(source)
+	return &jsonTopLevelScanner{reader: reader}
+}
+
+// release 归还池化缓冲；调用后 scanner 不可再使用。
+func (s *jsonTopLevelScanner) release() {
+	if s.reader == nil {
+		return
+	}
+	s.reader.Reset(nil)
+	jsonTopLevelReaderPool.Put(s.reader)
+	s.reader = nil
 }
 
 func (s *jsonTopLevelScanner) readByte() (byte, error) {
@@ -383,72 +408,90 @@ func (s *jsonTopLevelScanner) readJSONString(captureLimit int) (string, bool, er
 	if captured {
 		raw = append(raw, '"')
 	}
+	appendCaptured := func(b byte) {
+		if !captured {
+			return
+		}
+		if len(raw) >= captureLimit+2 {
+			captured = false
+			raw = nil
+			return
+		}
+		raw = append(raw, b)
+	}
+	// 分块扫描：ReadSlice 一次取到缓冲内的下一个引号，逐字节校验与转义处理
+	// 在块内顺序完成。除跨块边界（反斜杠恰在块尾 / \u 十六进制跨块）外
+	// 不再走 bufio.ReadByte——该函数此前占据元数据扫描 ~80% 的 CPU。
 	for {
-		b, err := s.readByte()
-		if err != nil {
-			return "", false, fmt.Errorf("read JSON string: %w", err)
-		}
-		if b < 0x20 {
-			return "", false, errors.New("JSON string contains control character")
-		}
-		if captured {
-			if len(raw) >= captureLimit+2 {
-				captured = false
-				raw = nil
+		chunk, err := s.reader.ReadSlice('"')
+		s.offset += int64(len(chunk))
+		position := 0
+		for position < len(chunk) {
+			b := chunk[position]
+			if b < 0x20 {
+				return "", false, errors.New("JSON string contains control character")
+			}
+			appendCaptured(b)
+			if b == '"' {
+				if !captured {
+					return "", false, nil
+				}
+				var value string
+				if decodeErr := Unmarshal(raw, &value); decodeErr != nil {
+					return "", false, fmt.Errorf("decode JSON string: %w", decodeErr)
+				}
+				return value, true, nil
+			}
+			if b != '\\' {
+				position++
+				continue
+			}
+			// 转义字符：优先取块内下一个字节；反斜杠恰在块尾时（仅满缓冲
+			// 可能出现）回退到 readByte。
+			var escape byte
+			if position+1 < len(chunk) {
+				escape = chunk[position+1]
+				position += 2
 			} else {
-				raw = append(raw, b)
+				readEscape, readErr := s.readByte()
+				if readErr != nil {
+					return "", false, fmt.Errorf("read JSON string escape: %w", readErr)
+				}
+				escape = readEscape
+				position = len(chunk)
+			}
+			appendCaptured(escape)
+			switch escape {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'u':
+				for index := 0; index < 4; index++ {
+					var hex byte
+					if position < len(chunk) {
+						hex = chunk[position]
+						position++
+					} else {
+						readHex, readErr := s.readByte()
+						if readErr != nil {
+							return "", false, fmt.Errorf("read JSON unicode escape: %w", readErr)
+						}
+						hex = readHex
+					}
+					if !isJSONHex(hex) {
+						return "", false, errors.New("invalid JSON unicode escape")
+					}
+					appendCaptured(hex)
+				}
+			default:
+				return "", false, errors.New("invalid JSON string escape")
 			}
 		}
-		if b == '"' {
-			break
-		}
-		if b != '\\' {
+		// 块内未遇到终止引号：满缓冲或「引号被当作转义字符消费」时继续；
+		// 其余读错误表示字符串未闭合。
+		if err == nil || err == bufio.ErrBufferFull {
 			continue
 		}
-		escape, err := s.readByte()
-		if err != nil {
-			return "", false, fmt.Errorf("read JSON string escape: %w", err)
-		}
-		if captured {
-			if len(raw) >= captureLimit+2 {
-				captured = false
-				raw = nil
-			} else {
-				raw = append(raw, escape)
-			}
-		}
-		switch escape {
-		case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
-		case 'u':
-			for index := 0; index < 4; index++ {
-				hex, err := s.readByte()
-				if err != nil {
-					return "", false, fmt.Errorf("read JSON unicode escape: %w", err)
-				}
-				if !isJSONHex(hex) {
-					return "", false, errors.New("invalid JSON unicode escape")
-				}
-				if captured {
-					if len(raw) >= captureLimit+2 {
-						captured = false
-						raw = nil
-					} else {
-						raw = append(raw, hex)
-					}
-				}
-			}
-		default:
-			return "", false, errors.New("invalid JSON string escape")
-		}
+		return "", false, fmt.Errorf("read JSON string: %w", err)
 	}
-	if !captured {
-		return "", false, nil
-	}
-	var value string
-	if err := Unmarshal(raw, &value); err != nil {
-		return "", false, fmt.Errorf("decode JSON string: %w", err)
-	}
-	return value, true, nil
 }
 
 func (s *jsonTopLevelScanner) skipValue(first byte, depth int) error {

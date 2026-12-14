@@ -379,3 +379,44 @@ func TestPruneExpiredSyntheticCompactStateRecordsStopsWhenDeleteMakesNoProgress(
 	require.Contains(t, err.Error(), "made no progress")
 	require.Zero(t, deleted)
 }
+
+// 清理先选 ID 再删。两步之间另一个请求对同一 opaque responseID 重存（ID 由
+// instanceID 与输入哈希派生，重存复用同一行）会把 expires_at 推到未来。删除
+// 若不复核过期时间，就会删掉刚存好的有效记录。并发交错无法在单连接内存库上
+// 安全复现，这里直接钉住生成的 DELETE 语句：它必须自己带上过期条件，而不是
+// 只按 id IN (...)。
+func TestPruneExpiredSyntheticCompactStateRecordsRechecksExpiryInDelete(t *testing.T) {
+	originDB := DB
+	t.Cleanup(func() {
+		DB = originDB
+	})
+	DB = openTestDB(t, &SyntheticCompactStateRecord{})
+
+	now := time.Now().Unix()
+	require.NoError(t, SaveSyntheticCompactStateRecord(context.Background(), SyntheticCompactStateRecord{
+		ID:                "resp_newapi_synthcmp_delete_sql",
+		Model:             "gpt-5",
+		SummaryCiphertext: "encrypted-expired",
+		ExpiresAt:         now - 1,
+	}))
+
+	var deleteSQLs []string
+	require.NoError(t, DB.Callback().Delete().After("gorm:delete").Register(
+		"test:capture_synthetic_compact_delete_sql",
+		func(tx *gorm.DB) {
+			if tx.Statement == nil || tx.Statement.Schema == nil ||
+				tx.Statement.Schema.Name != "SyntheticCompactStateRecord" {
+				return
+			}
+			deleteSQLs = append(deleteSQLs, tx.Statement.SQL.String())
+		},
+	))
+
+	deleted, err := PruneExpiredSyntheticCompactStateRecords(context.Background(), now)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, deleted)
+	require.NotEmpty(t, deleteSQLs, "prune must issue a DELETE")
+	for _, sql := range deleteSQLs {
+		require.Contains(t, sql, "expires_at", "the prune DELETE must re-check expiry, got %q", sql)
+	}
+}

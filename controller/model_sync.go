@@ -26,11 +26,20 @@ const (
 	upstreamVendorsURL = "https://basellm.github.io/llm-metadata/api/newapi/vendors.json"
 )
 
+// normalizeLocale 把请求里的 locale 归一化成上游 i18n 路径片段。
+// 返回的是可拼进 URL 的形式（zh-CN 而不是 zh-cn）：上游按大小写敏感的
+// 目录名提供 i18n 数据，转小写只用于比较，不能用于拼接。
 func normalizeLocale(locale string) (string, bool) {
-	l := strings.ToLower(strings.TrimSpace(locale))
-	switch l {
-	case "en", "zh-CN", "zh-TW", "ja":
-		return l, true
+	l := strings.TrimSpace(locale)
+	switch strings.ToLower(l) {
+	case "en":
+		return "en", true
+	case "zh-cn":
+		return "zh-CN", true
+	case "zh-tw":
+		return "zh-TW", true
+	case "ja":
+		return "ja", true
 	default:
 		return "", false
 	}
@@ -50,9 +59,43 @@ func getUpstreamURLs(locale string) (modelsURL, vendorsURL string) {
 }
 
 type upstreamEnvelope[T any] struct {
-	Success bool   `json:"success"`
+	// Success 用指针区分"字段缺失"与"显式 false"：上游用 HTTP 200 加
+	// success:false 表达限流、拒绝等失败，只按状态码判断会把拒绝当作
+	// 空列表继续同步并回报成功。
+	Success *bool  `json:"success"`
 	Message string `json:"message"`
 	Data    []T    `json:"data"`
+}
+
+// normalize 校验 envelope 是否明确可用。字段缺失视为隐式 envelope
+// （兼容不带 success 的静态数据与裸数组）；显式 success:false，或只有
+// message 没有任何数据，都按失败处理。
+func (e *upstreamEnvelope[T]) normalize() error {
+	if e.Success != nil && !*e.Success {
+		if msg := strings.TrimSpace(e.Message); msg != "" {
+			return errors.New("上游返回失败: " + msg)
+		}
+		return errors.New("上游返回 success=false")
+	}
+	if e.Success == nil && strings.TrimSpace(e.Message) != "" && len(e.Data) == 0 {
+		return errors.New("上游返回失败: " + strings.TrimSpace(e.Message))
+	}
+	return nil
+}
+
+// decodeUpstreamEnvelope 解出 envelope，失败时回退到裸数组。
+func decodeUpstreamEnvelope[T any](buf []byte, out *upstreamEnvelope[T]) error {
+	if err := common.Unmarshal(buf, out); err != nil {
+		var arr []T
+		if err2 := common.Unmarshal(buf, &arr); err2 != nil {
+			return err
+		}
+		out.Success = common.GetPointer(true)
+		out.Data = arr
+		out.Message = ""
+		return nil
+	}
+	return out.normalize()
 }
 
 type upstreamModel struct {
@@ -179,21 +222,9 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 				bodyCache[url] = buf
 				cacheMutex.Unlock()
 
-				// Try decode as envelope first
-				if err := json.Unmarshal(buf, out); err != nil {
-					// Try decode as pure array
-					var arr []T
-					if err2 := json.Unmarshal(buf, &arr); err2 != nil {
-						lastErr = err
-						return
-					}
-					out.Success = true
-					out.Data = arr
-					out.Message = ""
-				} else {
-					if !out.Success && len(out.Data) == 0 && out.Message == "" {
-						out.Success = true
-					}
+				if err := decodeUpstreamEnvelope(buf, out); err != nil {
+					lastErr = err
+					return
 				}
 				lastErr = nil
 			case http.StatusNotModified:
@@ -205,19 +236,9 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 					lastErr = errors.New("cache miss for 304 response")
 					return
 				}
-				if err := json.Unmarshal(buf, out); err != nil {
-					var arr []T
-					if err2 := json.Unmarshal(buf, &arr); err2 != nil {
-						lastErr = err
-						return
-					}
-					out.Success = true
-					out.Data = arr
-					out.Message = ""
-				} else {
-					if !out.Success && len(out.Data) == 0 && out.Message == "" {
-						out.Success = true
-					}
+				if err := decodeUpstreamEnvelope(buf, out); err != nil {
+					lastErr = err
+					return
 				}
 				lastErr = nil
 			default:
@@ -234,7 +255,8 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 	return lastErr
 }
 
-func ensureVendorID(vendorName string, vendorByName map[string]upstreamVendor, vendorIDCache map[string]int, createdVendors *int) int {
+// 创建 vendor 失败时同样记为 0，由调用方以 vendor_id=0 建模型。
+func ensureVendorIDTx(db *gorm.DB, vendorName string, vendorByName map[string]upstreamVendor, vendorIDCache map[string]int, createdVendors *int) int {
 	if vendorName == "" {
 		return 0
 	}
@@ -242,7 +264,7 @@ func ensureVendorID(vendorName string, vendorByName map[string]upstreamVendor, v
 		return id
 	}
 	var existing model.Vendor
-	if err := model.DB.Where("name = ?", vendorName).First(&existing).Error; err == nil {
+	if err := db.Where("name = ?", vendorName).First(&existing).Error; err == nil {
 		vendorIDCache[vendorName] = existing.Id
 		return existing.Id
 	}
@@ -253,7 +275,9 @@ func ensureVendorID(vendorName string, vendorByName map[string]upstreamVendor, v
 		Icon:        coalesce(uv.Icon, ""),
 		Status:      chooseStatus(uv.Status, 1),
 	}
-	if err := v.Insert(); err == nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return v.InsertWithTx(tx)
+	}); err == nil {
 		*createdVendors++
 		vendorIDCache[vendorName] = v.Id
 		return v.Id
@@ -348,6 +372,8 @@ func SyncUpstreamModels(c *gin.Context) {
 	skipped := make([]string, 0)
 	createdList := make([]string, 0)
 	updatedList := make([]string, 0)
+	failedUpdates := make([]gin.H, 0)
+	failedCreates := make([]gin.H, 0)
 
 	// 本地缓存：vendorName -> id
 	vendorIDCache := make(map[string]int)
@@ -369,23 +395,37 @@ func SyncUpstreamModels(c *gin.Context) {
 		}
 
 		// 确保 vendor 存在
-		vendorID := ensureVendorID(up.VendorName, vendorByName, vendorIDCache, &createdVendors)
+		vendorID := ensureVendorIDTx(model.DB, up.VendorName, vendorByName, vendorIDCache, &createdVendors)
 
-		// 创建模型
+		// 创建模型。SyncOfficial 必须显式给 1：Model.Insert 会把调用方的
+		// 零值原样写回库（它先用 Updates 覆盖 gorm 的 default 标签），而
+		// 零值语义是"不参与官方同步"。同步创建出来的模型若落成 0，就会被
+		// 本函数后面的两处跳过逻辑永久排除，再也不会被更新。
 		mi := &model.Model{
-			ModelName:   name,
-			Description: up.Description,
-			Icon:        up.Icon,
-			Tags:        up.Tags,
-			VendorID:    vendorID,
-			Status:      chooseStatus(up.Status, 1),
-			NameRule:    up.NameRule,
+			ModelName:    name,
+			Description:  up.Description,
+			Icon:         up.Icon,
+			Tags:         up.Tags,
+			VendorID:     vendorID,
+			Status:       chooseStatus(up.Status, 1),
+			SyncOfficial: 1,
+			NameRule:     up.NameRule,
 		}
-		if err := mi.Insert(); err == nil {
+		// Insert 是 Create + Updates 两条语句：Updates 失败时行已经存在，
+		// 只把名字塞进 skipped 会让这个模型以默认 status/sync_official
+		// 永久留在库里（之后的缺失模型检查看到它已存在，不会再修）。两条
+		// 语句放进同一事务：失败整体回滚，并单独列为创建失败而不是跳过。
+		if err := model.DB.Transaction(func(tx *gorm.DB) error {
+			return mi.InsertWithTx(tx)
+		}); err == nil {
 			createdModels++
 			createdList = append(createdList, name)
 		} else {
-			skipped = append(skipped, name)
+			failedCreates = append(failedCreates, gin.H{
+				"model": name,
+				"error": common.ApiErrorMessage(err),
+			})
+			common.SysError("sync upstream models: create failed for " + name + ": " + err.Error())
 		}
 	}
 
@@ -408,10 +448,12 @@ func SyncUpstreamModels(c *gin.Context) {
 			}
 
 			// 映射 vendor
-			newVendorID := ensureVendorID(up.VendorName, vendorByName, vendorIDCache, &createdVendors)
+			newVendorID := ensureVendorIDTx(model.DB, up.VendorName, vendorByName, vendorIDCache, &createdVendors)
 
-			// 应用字段覆盖（事务）
-			_ = model.DB.Transaction(func(tx *gorm.DB) error {
+			// 应用字段覆盖（事务）。事务错误必须回报：吞掉它会让"部分模型
+			// 已改、部分未改"的状态以 success:true 返回，调用方无从发现。
+			updated := false
+			if err := model.DB.Transaction(func(tx *gorm.DB) error {
 				needUpdate := false
 				if containsField(ow.Fields, "description") {
 					local.Description = up.Description
@@ -443,10 +485,20 @@ func SyncUpstreamModels(c *gin.Context) {
 				if err := tx.Save(&local).Error; err != nil {
 					return err
 				}
+				updated = true
+				return nil
+			}); err != nil {
+				skipped = append(skipped, ow.ModelName)
+				failedUpdates = append(failedUpdates, gin.H{
+					"model": ow.ModelName,
+					"error": common.ApiErrorMessage(err),
+				})
+				common.SysError("sync upstream models: update failed for " + ow.ModelName + ": " + err.Error())
+			} else if updated {
+				// 计数只在事务提交成功后生效，回滚不报"已更新"。
 				updatedModels++
 				updatedList = append(updatedList, ow.ModelName)
-				return nil
-			})
+			}
 		}
 	}
 
@@ -459,6 +511,8 @@ func SyncUpstreamModels(c *gin.Context) {
 			"skipped_models":  skipped,
 			"created_list":    createdList,
 			"updated_list":    updatedList,
+			"failed_updates":  failedUpdates,
+			"failed_creates":  failedCreates,
 			"source": gin.H{
 				"locale":      req.Locale,
 				"models_url":  modelsURL,
@@ -542,9 +596,14 @@ func SyncUpstreamPreview(c *gin.Context) {
 	}
 
 	// 2) 本地已有模型
+	// 本地查询失败必须显式报错：把"查不出来"当成"本地没有"，预览会把上游
+	// 模型全部报成缺失，运营照此导入就会给每条已有模型再建一份。
 	var locals []model.Model
 	if len(upstreamNames) > 0 {
-		_ = model.DB.Where("model_name IN ? AND sync_official <> 0", upstreamNames).Find(&locals).Error
+		if err := model.DB.Where("model_name IN ? AND sync_official <> 0", upstreamNames).Find(&locals).Error; err != nil {
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "查询本地模型失败: " + err.Error(), "locale": locale})
+			return
+		}
 	}
 
 	// 本地 vendor 名称映射
@@ -561,7 +620,10 @@ func SyncUpstreamPreview(c *gin.Context) {
 	idToVendorName := make(map[int]string)
 	if len(vendorIDs) > 0 {
 		var dbVendors []model.Vendor
-		_ = model.DB.Where("id IN ?", vendorIDs).Find(&dbVendors).Error
+		if err := model.DB.Where("id IN ?", vendorIDs).Find(&dbVendors).Error; err != nil {
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "查询本地供应商失败: " + err.Error(), "locale": locale})
+			return
+		}
 		for _, v := range dbVendors {
 			idToVendorName[v.Id] = v.Name
 		}

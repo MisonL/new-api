@@ -7,6 +7,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,12 +29,57 @@ const (
 
 const maxLogCount = 1000000
 
+// logRetentionDays controls startup cleanup of old oneapi-*.log files. The
+// rotation counter creates a new file per maxLogCount entries and never
+// deletes, so a long-lived deployment accumulates files unboundedly. Zero or
+// negative disables the cleanup.
+var logRetentionDays = func() int {
+	days, err := strconv.Atoi(strings.TrimSpace(os.Getenv("LOG_RETENTION_DAYS")))
+	if err != nil || days <= 0 {
+		return 0
+	}
+	return days
+}()
+
 var logCount atomic.Uint64
 var setupLogLock sync.Mutex
 var setupLogWorking atomic.Bool
 var currentLogPath string
 var currentLogPathMu sync.RWMutex
 var currentLogFile *os.File
+
+// cleanupOldLogs removes rotated oneapi-*.log files older than retentionDays.
+// It runs at logger setup, before the new file is created, and never deletes
+// the file currently being written: rotation only renames the path, so the
+// live file's mtime is recent by construction, but the explicit guard keeps a
+// clock skew or a fresh-touch old file from being removed under the writer.
+func cleanupOldLogs(dir string, retentionDays int) {
+	cutoff := time.Now().AddDate(0, 0, -retentionDays)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	currentLogPathMu.RLock()
+	livePath := currentLogPath
+	currentLogPathMu.RUnlock()
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "oneapi-") || !strings.HasSuffix(name, ".log") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		if livePath != "" && full == livePath {
+			continue
+		}
+		if err := os.Remove(full); err != nil {
+			log.Printf("failed to remove old log file %s: %v", full, err)
+		}
+	}
+}
 
 func GetCurrentLogPath() string {
 	currentLogPathMu.RLock()
@@ -45,6 +92,9 @@ func SetupLogger() {
 		setupLogWorking.Store(false)
 	}()
 	if *common.LogDir != "" {
+		if logRetentionDays > 0 {
+			cleanupOldLogs(*common.LogDir, logRetentionDays)
+		}
 		ok := setupLogLock.TryLock()
 		if !ok {
 			log.Println("setup log is already working")
@@ -54,7 +104,7 @@ func SetupLogger() {
 			setupLogLock.Unlock()
 		}()
 		logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().Format("20060102150405")))
-		fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+		fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0640)
 		if err != nil {
 			log.Fatal("failed to open log file")
 		}
@@ -96,10 +146,16 @@ func LogDebug(ctx context.Context, msg string, args ...any) {
 }
 
 func logHelper(ctx context.Context, level string, msg string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	id := ctx.Value(common.RequestIdKey)
 	if id == nil {
 		id = "SYSTEM"
 	}
+	// 请求可控的值（模型名、上游错误体）会原样进入日志；内嵌换行会伪造出
+	// 一条看起来真实的日志行，这里统一中和。
+	msg = common.SanitizeLogLine(msg)
 	now := time.Now()
 	common.LogWriterMu.RLock()
 	writer := gin.DefaultErrorWriter
@@ -127,14 +183,8 @@ func LogQuota(quota int) string {
 		return fmt.Sprintf("¥%.6f 额度", cny)
 	case operation_setting.QuotaDisplayTypeCustom:
 		usd := q / common.QuotaPerUnit
-		rate := operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate
-		symbol := operation_setting.GetGeneralSetting().CustomCurrencySymbol
-		if symbol == "" {
-			symbol = "¤"
-		}
-		if rate <= 0 {
-			rate = 1
-		}
+		symbol := operation_setting.GetCurrencySymbol()
+		rate := operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate)
 		v := usd * rate
 		return fmt.Sprintf("%s%.6f 额度", symbol, v)
 	case operation_setting.QuotaDisplayTypeTokens:
@@ -153,14 +203,8 @@ func FormatQuota(quota int) string {
 		return fmt.Sprintf("¥%.6f", cny)
 	case operation_setting.QuotaDisplayTypeCustom:
 		usd := q / common.QuotaPerUnit
-		rate := operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate
-		symbol := operation_setting.GetGeneralSetting().CustomCurrencySymbol
-		if symbol == "" {
-			symbol = "¤"
-		}
-		if rate <= 0 {
-			rate = 1
-		}
+		symbol := operation_setting.GetCurrencySymbol()
+		rate := operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate)
 		v := usd * rate
 		return fmt.Sprintf("%s%.6f", symbol, v)
 	case operation_setting.QuotaDisplayTypeTokens:

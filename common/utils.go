@@ -3,7 +3,6 @@ package common
 import (
 	crand "crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
@@ -276,6 +275,12 @@ func Max(a int, b int) int {
 }
 
 func MessageWithRequestId(message string, id string) string {
+	// An empty request id means the caller had no request context (test
+	// harnesses, system paths); appending an empty parenthetical would make
+	// the exact body text unstable for clients that match on it.
+	if strings.TrimSpace(id) == "" {
+		return message
+	}
 	return fmt.Sprintf("%s (request id: %s)", message, id)
 }
 
@@ -290,12 +295,12 @@ func GetPointer[T any](v T) *T {
 
 func Any2Type[T any](data any) (T, error) {
 	var zero T
-	bytes, err := json.Marshal(data)
+	bytes, err := Marshal(data)
 	if err != nil {
 		return zero, err
 	}
 	var res T
-	err = json.Unmarshal(bytes, &res)
+	err = Unmarshal(bytes, &res)
 	if err != nil {
 		return zero, err
 	}
@@ -333,4 +338,24 @@ func BuildURL(base string, endpoint string) string {
 		return base + endpoint
 	}
 	return u.ResolveReference(ref).String()
+}
+
+// randomStringFromCrypto draws an alphanumeric string from crypto/rand. It is
+// the source for bearer secrets (desktop handoff tokens, OAuth state): a
+// seeded pseudo-random generator is reproducible from its seed and therefore
+// predictable.
+func randomStringFromCrypto(length int) string {
+	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	b := make([]byte, length)
+	max := big.NewInt(int64(len(charset)))
+	for i := range b {
+		n, err := crand.Int(crand.Reader, max)
+		if err != nil {
+			// crypto/rand failure is not recoverable for a secret; panic rather
+			// than return a guessable token.
+			panic("crypto/rand unavailable: " + err.Error())
+		}
+		b[i] = charset[n.Int64()]
+	}
+	return string(b)
 }

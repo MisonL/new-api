@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
@@ -215,14 +215,14 @@ func TestStatus(c *gin.Context) {
 
 func GetStatus(c *gin.Context) {
 	serverAddress := resolveServerAddressForRequest(c.Request)
-	cs := console_setting.GetConsoleSetting()
+	cs := console_setting.ConsoleSettingSnapshot()
 	customProviders := getCustomOAuthStatusPayload()
 	generalSettings := operation_setting.GetGeneralSettingSnapshot()
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 
 	passkeySetting := system_setting.GetPasskeySettingsForServerAddress(serverAddress)
-	legalSetting := system_setting.GetLegalSettings()
+	legalSetting := system_setting.LegalSettingsSnapshot()
 
 	data := gin.H{
 		"version":                     common.Version,
@@ -230,14 +230,14 @@ func GetStatus(c *gin.Context) {
 		"email_verification":          common.EmailVerificationEnabled,
 		"github_oauth":                common.GitHubOAuthEnabled,
 		"github_client_id":            common.GitHubClientId,
-		"discord_oauth":               system_setting.GetDiscordSettings().Enabled,
-		"discord_client_id":           system_setting.GetDiscordSettings().ClientId,
+		"discord_oauth":               system_setting.DiscordSettingsSnapshot().Enabled,
+		"discord_client_id":           system_setting.DiscordSettingsSnapshot().ClientId,
 		"linuxdo_oauth":               common.LinuxDOOAuthEnabled,
 		"linuxdo_client_id":           common.LinuxDOClientId,
 		"linuxdo_minimum_trust_level": common.LinuxDOMinimumTrustLevel,
 		"telegram_oauth":              common.TelegramOAuthEnabled,
 		"telegram_bot_name":           common.TelegramBotName,
-		"theme":                       system_setting.GetThemeSettings().Frontend,
+		"theme":                       system_setting.ThemeSettingsSnapshot().Frontend,
 		"system_name":                 common.SystemName,
 		"logo":                        common.Logo,
 		"footer_html":                 common.Footer,
@@ -257,11 +257,11 @@ func GetStatus(c *gin.Context) {
 		"enable_batch_update":           common.BatchUpdateEnabled,
 		"enable_drawing":                common.DrawingEnabled,
 		"enable_task":                   common.TaskEnabled,
-		"enable_data_export":            common.DataExportEnabled,
+		"enable_data_export":            common.DataExportEnabled.Load(),
 		"data_export_default_time":      common.DataExportDefaultTime,
 		"default_collapse_sidebar":      common.DefaultCollapseSidebar,
 		"mj_notify_enabled":             setting.MjNotifyEnabled,
-		"chats":                         setting.Chats,
+		"chats":                         setting.ChatsSnapshot(),
 		"demo_site_enabled":             operation_setting.DemoSiteEnabled,
 		"self_use_mode_enabled":         operation_setting.SelfUseModeEnabled,
 		"register_enabled":              common.RegisterEnabled,
@@ -278,13 +278,16 @@ func GetStatus(c *gin.Context) {
 		"announcements_enabled": cs.AnnouncementsEnabled,
 		"faq_enabled":           cs.FAQEnabled,
 
+		// 性能指标面板跟随管理端开关：关闭时前端隐藏入口，读接口同时拒绝。
+		"perf_metrics_enabled": perf_metrics_setting.GetSetting().Enabled,
+
 		// 模块管理配置
 		"HeaderNavModules":    common.OptionMap["HeaderNavModules"],
 		"SidebarModulesAdmin": common.OptionMap["SidebarModulesAdmin"],
 
-		"oidc_enabled":                system_setting.GetOIDCSettings().Enabled,
-		"oidc_client_id":              system_setting.GetOIDCSettings().ClientId,
-		"oidc_authorization_endpoint": system_setting.GetOIDCSettings().AuthorizationEndpoint,
+		"oidc_enabled":                system_setting.OIDCSettingsSnapshot().Enabled,
+		"oidc_client_id":              system_setting.OIDCSettingsSnapshot().ClientId,
+		"oidc_authorization_endpoint": system_setting.OIDCSettingsSnapshot().AuthorizationEndpoint,
 		"passkey_login":               passkeySetting.Enabled,
 		"passkey_display_name":        passkeySetting.RPDisplayName,
 		"passkey_rp_id":               passkeySetting.RPID,
@@ -295,7 +298,7 @@ func GetStatus(c *gin.Context) {
 		"setup":                       constant.Setup,
 		"user_agreement_enabled":      legalSetting.UserAgreement != "",
 		"privacy_policy_enabled":      legalSetting.PrivacyPolicy != "",
-		"checkin_enabled":             operation_setting.GetCheckinSetting().Enabled,
+		"checkin_enabled":             operation_setting.CheckinSettingSnapshot().Enabled,
 	}
 
 	// 根据启用状态注入可选内容
@@ -348,7 +351,7 @@ func GetUserAgreement(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    system_setting.GetLegalSettings().UserAgreement,
+		"data":    system_setting.LegalSettingsSnapshot().UserAgreement,
 	})
 	return
 }
@@ -357,7 +360,7 @@ func GetPrivacyPolicy(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    system_setting.GetLegalSettings().PrivacyPolicy,
+		"data":    system_setting.LegalSettingsSnapshot().PrivacyPolicy,
 	})
 	return
 }
@@ -405,7 +408,7 @@ func SendEmailVerification(c *gin.Context) {
 	domainPart := parts[1]
 	if common.EmailDomainRestrictionEnabled {
 		allowed := false
-		for _, domain := range common.EmailDomainWhitelist {
+		for _, domain := range common.EmailDomainWhitelistSnapshot() {
 			if domainPart == domain {
 				allowed = true
 				break
@@ -430,10 +433,14 @@ func SendEmailVerification(c *gin.Context) {
 		}
 	}
 
+	// 邮箱是否已被注册不能由这个匿名接口回答：对占用邮箱回「已被占用」等于
+	// 把「该邮箱注册过本站」开成查询接口，攻击者据此筛出有效账号再做定向
+	// 撞库。占用时同样回成功但不发信，与 SendPasswordResetEmail 同一策略：
+	// 是否占用只能由本人通过「收到了验证码」得知。
 	if model.IsEmailAlreadyTaken(email) {
 		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "邮箱地址已被占用",
+			"success": true,
+			"message": "",
 		})
 		return
 	}
@@ -443,10 +450,11 @@ func SendEmailVerification(c *gin.Context) {
 	content := fmt.Sprintf("<p>您好，你正在进行%s邮箱验证。</p>"+
 		"<p>您的验证码为: <strong>%s</strong></p>"+
 		"<p>验证码 %d 分钟内有效，如果不是本人操作，请忽略。</p>", common.SystemName, code, common.VerificationValidMinutes)
-	err := common.SendEmail(subject, email, content)
-	if err != nil {
-		common.ApiError(c, err)
-		return
+	if err := common.SendEmail(subject, email, content); err != nil {
+		// 与 SendPasswordResetEmail 同一策略：发送失败只记日志、仍回成功。
+		// 回错误会让「占用邮箱」与「未占用但邮服故障」在响应上可区分，重新
+		// 打开枚举通道；能否收到邮件本身才是用户侧的信号。
+		logger.LogError(c.Request.Context(), fmt.Sprintf("failed to send email verification to %s: %s", email, err.Error()))
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -491,8 +499,8 @@ type PasswordResetRequest struct {
 
 func ResetPassword(c *gin.Context) {
 	var req PasswordResetRequest
-	err := json.NewDecoder(c.Request.Body).Decode(&req)
-	if req.Email == "" || req.Token == "" {
+	err := common.DecodeJson(c.Request.Body, &req)
+	if err != nil || req.Email == "" || req.Token == "" {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "无效的参数",

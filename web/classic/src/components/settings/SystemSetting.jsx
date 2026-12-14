@@ -653,10 +653,14 @@ const SystemSetting = () => {
   };
 
   const submitTelegramSettings = async () => {
-    const options = [
-      { key: 'TelegramBotToken', value: inputs.TelegramBotToken },
-      { key: 'TelegramBotName', value: inputs.TelegramBotName },
-    ];
+    // Bot Token 不回显（GetOptions 屏蔽敏感键），inputs 里恒为空串；
+    // 无条件提交会把服务端 token 覆写为空，使 HMAC 钥匙退化为公开常量。
+    // 只提交有值/变更的字段，与 web/default 的行为对齐。
+    const options = [];
+    if (inputs.TelegramBotToken) {
+      options.push({ key: 'TelegramBotToken', value: inputs.TelegramBotToken });
+    }
+    options.push({ key: 'TelegramBotName', value: inputs.TelegramBotName });
     await updateOptions(options);
   };
 
@@ -826,8 +830,7 @@ const SystemSetting = () => {
                     style={{ marginBottom: 20, marginTop: 16 }}
                   />
                   <Text>
-                    {t('仅支持')} new-api-worker{' '}
-                    {t('或其兼容new-api-worker格式的其他版本')}
+                    {t('仅支持 new-api-worker 或其兼容格式的其他版本')}
                   </Text>
                   <Row
                     gutter={{ xs: 8, sm: 16, md: 24, lg: 24, xl: 24, xxl: 24 }}
@@ -836,14 +839,16 @@ const SystemSetting = () => {
                       <Form.Input
                         field='WorkerUrl'
                         label={t('Worker地址')}
-                        placeholder='例如：https://workername.yourdomain.workers.dev'
+                        placeholder={t(
+                          '例如：https://workername.yourdomain.workers.dev',
+                        )}
                       />
                     </Col>
                     <Col xs={24} sm={24} md={12} lg={12} xl={12}>
                       <Form.Input
                         field='WorkerValidKey'
                         label={t('Worker密钥')}
-                        placeholder='敏感信息不会发送到前端显示'
+                        placeholder={t('敏感信息不会发送到前端显示')}
                         type='password'
                       />
                     </Col>
@@ -1469,7 +1474,7 @@ const SystemSetting = () => {
                           )
                         }
                       >
-                        启用邮箱域名白名单
+                        {t('启用邮箱域名白名单')}
                       </Form.Checkbox>
                     </Col>
                     <Col xs={24} sm={24} md={12} lg={12} xl={12}>
@@ -1483,7 +1488,7 @@ const SystemSetting = () => {
                           )
                         }
                       >
-                        启用邮箱别名限制
+                        {t('启用邮箱别名限制')}
                       </Form.Checkbox>
                     </Col>
                   </Row>
@@ -1555,7 +1560,7 @@ const SystemSetting = () => {
                         field='SMTPToken'
                         label={t('SMTP 访问凭证')}
                         type='password'
-                        placeholder='敏感信息不会发送到前端显示'
+                        placeholder={t('敏感信息不会发送到前端显示')}
                       />
                     </Col>
                     <Col xs={24} sm={24} md={8} lg={8} xl={8}>
@@ -1591,7 +1596,18 @@ const SystemSetting = () => {
                   </Text>
                   <Banner
                     type='info'
-                    description={`${t('主页链接填')} ${inputs.ServerAddress ? inputs.ServerAddress : t('网站地址')}，${t('重定向 URL 填')} ${inputs.ServerAddress ? inputs.ServerAddress : t('网站地址')}/oauth/oidc`}
+                    description={t(
+                      '主页链接填 {{url}}，重定向 URL 填 {{callbackUrl}}',
+                      {
+                        url: inputs.ServerAddress
+                          ? inputs.ServerAddress
+                          : t('网站地址'),
+                        callbackUrl:
+                          (inputs.ServerAddress
+                            ? inputs.ServerAddress
+                            : t('网站地址')) + '/oauth/oidc',
+                      },
+                    )}
                     style={{ marginBottom: 20, marginTop: 16 }}
                   />
                   <Text>
@@ -1665,7 +1681,18 @@ const SystemSetting = () => {
                   <Text>{t('用以支持通过 GitHub 进行登录注册')}</Text>
                   <Banner
                     type='info'
-                    description={`${t('Homepage URL 填')} ${inputs.ServerAddress ? inputs.ServerAddress : t('网站地址')}，${t('Authorization callback URL 填')} ${inputs.ServerAddress ? inputs.ServerAddress : t('网站地址')}/oauth/github`}
+                    description={t(
+                      'Homepage URL 填 {{url}}，Authorization callback URL 填 {{callbackUrl}}',
+                      {
+                        url: inputs.ServerAddress
+                          ? inputs.ServerAddress
+                          : t('网站地址'),
+                        callbackUrl:
+                          (inputs.ServerAddress
+                            ? inputs.ServerAddress
+                            : t('网站地址')) + '/oauth/github',
+                      },
+                    )}
                     style={{ marginBottom: 20, marginTop: 16 }}
                   />
                   <Row
@@ -1696,7 +1723,18 @@ const SystemSetting = () => {
                   <Text>{t('用以支持通过 Discord 进行登录注册')}</Text>
                   <Banner
                     type='info'
-                    description={`${t('Homepage URL 填')} ${inputs.ServerAddress ? inputs.ServerAddress : t('网站地址')}，${t('Authorization callback URL 填')} ${inputs.ServerAddress ? inputs.ServerAddress : t('网站地址')}/oauth/discord`}
+                    description={t(
+                      'Homepage URL 填 {{url}}，Authorization callback URL 填 {{callbackUrl}}',
+                      {
+                        url: inputs.ServerAddress
+                          ? inputs.ServerAddress
+                          : t('网站地址'),
+                        callbackUrl:
+                          (inputs.ServerAddress
+                            ? inputs.ServerAddress
+                            : t('网站地址')) + '/oauth/discord',
+                      },
+                    )}
                     style={{ marginBottom: 20, marginTop: 16 }}
                   />
                   <Row
@@ -1742,7 +1780,12 @@ const SystemSetting = () => {
                   </Text>
                   <Banner
                     type='info'
-                    description={`${t('回调 URL 填')} ${inputs.ServerAddress ? inputs.ServerAddress : t('网站地址')}/oauth/linuxdo`}
+                    description={t('回调 URL 填 {{callbackUrl}}', {
+                      callbackUrl:
+                        (inputs.ServerAddress
+                          ? inputs.ServerAddress
+                          : t('网站地址')) + '/oauth/linuxdo',
+                    })}
                     style={{ marginBottom: 20, marginTop: 16 }}
                   />
                   <Row
@@ -1767,7 +1810,7 @@ const SystemSetting = () => {
                       <Form.Input
                         field='LinuxDOMinimumTrustLevel'
                         label='LinuxDO Minimum Trust Level'
-                        placeholder='允许注册的最低信任等级'
+                        placeholder={t('允许注册的最低信任等级')}
                       />
                     </Col>
                   </Row>

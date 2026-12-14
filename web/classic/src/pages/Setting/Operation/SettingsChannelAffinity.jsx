@@ -71,9 +71,7 @@ import {
 
 const ParamOverrideEditorModal = lazy(
   () =>
-    import(
-      '../../../components/table/channels/modals/ParamOverrideEditorModal'
-    ),
+    import('../../../components/table/channels/modals/ParamOverrideEditorModal'),
 );
 
 const KEY_ENABLED = 'channel_affinity_setting.enabled';
@@ -180,14 +178,14 @@ const makeUniqueName = (existingNames, baseName) => {
 
 const tryParseRulesJsonArray = (jsonString) => {
   const raw = jsonString || '[]';
-  if (!verifyJSON(raw)) return { ok: false, message: 'Rules JSON is invalid' };
+  if (!verifyJSON(raw)) return { ok: false, message: '规则 JSON 不合法' };
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed))
-      return { ok: false, message: 'Rules JSON must be an array' };
+      return { ok: false, message: '规则 JSON 必须是数组' };
     return { ok: true, value: parsed };
   } catch (e) {
-    return { ok: false, message: 'Rules JSON is invalid' };
+    return { ok: false, message: '规则 JSON 不合法' };
   }
 };
 
@@ -195,16 +193,28 @@ const parseOptionalObjectJson = (jsonString, label) => {
   const raw = (jsonString || '').trim();
   if (!raw) return { ok: true, value: null };
   if (!verifyJSON(raw)) {
-    return { ok: false, message: `${label} JSON 格式不正确` };
+    return {
+      ok: false,
+      message: '{{label}} JSON 格式不正确',
+      params: { label },
+    };
   }
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, message: `${label} 必须是 JSON 对象` };
+      return {
+        ok: false,
+        message: '{{label}} 必须是 JSON 对象',
+        params: { label },
+      };
     }
     return { ok: true, value: parsed };
   } catch (error) {
-    return { ok: false, message: `${label} JSON 格式不正确` };
+    return {
+      ok: false,
+      message: '{{label}} JSON 格式不正确',
+      params: { label },
+    };
   }
 };
 
@@ -474,7 +484,7 @@ export default function SettingsChannelAffinity(props) {
       title: t('确认清空该规则缓存'),
       content: (
         <div style={{ lineHeight: '1.6' }}>
-          <Text>{t('规则')}：</Text> <Text strong>{name}</Text>
+          <Text>{t('规则：')}</Text> <Text strong>{name}</Text>
         </div>
       ),
       onOk: async () => {
@@ -510,7 +520,7 @@ export default function SettingsChannelAffinity(props) {
   const switchToVisualMode = () => {
     const validation = tryParseRulesJsonArray(inputs[KEY_RULES] || '[]');
     if (!validation.ok) {
-      showError(t(validation.message));
+      showError(t(validation.message, validation.params));
       return;
     }
     setEditMode('visual');
@@ -793,7 +803,9 @@ export default function SettingsChannelAffinity(props) {
         '参数覆盖模板',
       );
       if (!paramTemplateValidation.ok) {
-        return showError(t(paramTemplateValidation.message));
+        return showError(
+          t(paramTemplateValidation.message, paramTemplateValidation.params),
+        );
       }
 
       const rulePayload = buildChannelAffinityRulePayload({
@@ -994,7 +1006,7 @@ export default function SettingsChannelAffinity(props) {
                   field={KEY_MAX_ENTRIES}
                   label={t('最大条目数')}
                   min={0}
-                  placeholder='例如 100000…'
+                  placeholder={t('例如 100000…')}
                   extraText={
                     <Text type='tertiary' size='small'>
                       {t(
@@ -1015,7 +1027,7 @@ export default function SettingsChannelAffinity(props) {
                   field={KEY_DEFAULT_TTL}
                   label={t('默认 TTL（秒）')}
                   min={0}
-                  placeholder='例如 3600…'
+                  placeholder={t('例如 3600…')}
                   extraText={
                     <Text type='tertiary' size='small'>
                       {t(
@@ -1148,7 +1160,7 @@ export default function SettingsChannelAffinity(props) {
             field='name'
             label={t('名称')}
             extraText={t('规则名称（可读性更好，也会出现在管理侧日志中）。')}
-            placeholder='例如 prefer-by-conversation-id…'
+            placeholder={t('例如 prefer-by-conversation-id…')}
             rules={[{ required: true }]}
             onChange={(value) =>
               setEditingRule((prev) => ({ ...(prev || {}), name: value }))
@@ -1245,7 +1257,7 @@ export default function SettingsChannelAffinity(props) {
                   <Form.InputNumber
                     field='ttl_seconds'
                     label={t('TTL（秒，0 表示默认）')}
-                    placeholder='例如 600…'
+                    placeholder={t('例如 600…')}
                     min={0}
                     extraText={
                       <Text type='tertiary' size='small'>
@@ -1404,12 +1416,12 @@ export default function SettingsChannelAffinity(props) {
           </Text>
           <div style={{ marginTop: 8, marginBottom: 8 }}>
             <Text type='tertiary' size='small'>
-              {t('常用上下文 Key（用于 context_*）')}：
+              {t('常用上下文 Key（用于 context_*）：')}
             </Text>
             <div style={{ marginTop: 6 }}>
               {(CONTEXT_KEY_PRESETS || []).map((x) => (
                 <Tag key={x.key} style={{ marginRight: 6, marginBottom: 6 }}>
-                  {x.label}
+                  {t(x.label)}
                 </Tag>
               ))}
             </div>

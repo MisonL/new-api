@@ -8,6 +8,9 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useSystemConfigStore } from '@/stores/system-config-store'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -17,8 +20,6 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { GroupBadge } from '@/components/group-badge'
-import { Button } from '@/components/ui/button'
-import { Skeleton } from '@/components/ui/skeleton'
 import { getPerfMetrics, type PerformanceGroup } from '../api'
 import type { PricingModel } from '../types'
 import { AvailabilityBarChart, LatencyTrendChart } from './model-details-charts'
@@ -185,9 +186,14 @@ function SectionHeader(props: {
 
 export function ModelDetailsPerformance(props: { model: PricingModel }) {
   const { t } = useTranslation()
+  const perfMetricsEnabled = useSystemConfigStore(
+    (state) => state.config.perfMetricsEnabled
+  )
   const metricsQuery = useQuery({
     queryKey: ['perf-metrics', props.model.model_name],
     queryFn: () => getPerfMetrics(props.model.model_name, 24),
+    // 管理端关闭性能指标时后端直接 404，前端不再发请求。
+    enabled: perfMetricsEnabled !== false,
     staleTime: 60 * 1000,
   })
   const groups = useMemo(

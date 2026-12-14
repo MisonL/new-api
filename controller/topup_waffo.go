@@ -53,10 +53,10 @@ func getWaffoUserEmail(user *model.User) string {
 	return fmt.Sprintf("%d@examples.com", user.Id)
 }
 
+// getWaffoCurrency 固定返回 USD。订单金额由 getWaffoPayMoney 换算成美元，
+// 币种若跟随 WaffoCurrency 配置变化，网关会按该币种理解这个美元数值，
+// 实收与入账就失去对应关系；跨币种计价需要单独的换算规则，这里不做隐式近似。
 func getWaffoCurrency() string {
-	if setting.WaffoCurrency != "" {
-		return setting.WaffoCurrency
-	}
 	return "USD"
 }
 
@@ -85,7 +85,7 @@ func getWaffoPayMoney(amount float64, group string) float64 {
 		topupGroupRatio = 1
 	}
 	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(originalAmount)]; ok {
+	if ds, ok := operation_setting.PaymentSettingSnapshot().AmountDiscount[int(originalAmount)]; ok {
 		if ds > 0 {
 			discount = ds
 		}
@@ -197,19 +197,13 @@ func RequestWaffoPay(c *gin.Context) {
 	merchantOrderId := fmt.Sprintf("WAFFO-%d-%d-%s", id, time.Now().UnixMilli(), randstr.String(6))
 	paymentRequestId := merchantOrderId
 
-	// Token 模式下归一化 Amount（存等价美元/CNY 数量，避免 RechargeWaffo 双重放大）
-	amount := req.Amount
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		amount = int64(float64(req.Amount) / common.QuotaPerUnit)
-		if amount < 1 {
-			amount = 1
-		}
-	}
-
-	// 创建本地订单
+	// Amount 保持货币数量语义，入账额度存精确值：TOKENS 模式下折算成整数
+	// 美元会截断，此前还会把不足 1 美元强制按 1 美元入账（10000 tokens 的
+	// 订单收 0.02 美元却发 500000 tokens）。
 	topUp := &model.TopUp{
 		UserId:          id,
-		Amount:          amount,
+		Amount:          topUpAmountInCurrency(req.Amount),
+		RequestedQuota:  model.TopUpQuotaForDisplayAmount(req.Amount),
 		Money:           payMoney,
 		TradeNo:         merchantOrderId,
 		PaymentMethod:   model.PaymentMethodWaffo,
@@ -316,6 +310,11 @@ type webhookSubscriptionInfo struct {
 	SubscriptionRequest string `json:"subscriptionRequest,omitempty"`
 }
 
+// maxWaffoWebhookBodyBytes bounds the webhook body this handler buffers. The
+// route lives under /api, which carries no request-body ingress limit, so the
+// read must enforce its own ceiling; real Waffo notifications are a few KB.
+const maxWaffoWebhookBodyBytes int64 = 1 << 20
+
 // WaffoWebhook 处理 Waffo 回调通知（支付/退款/订阅）
 func WaffoWebhook(c *gin.Context) {
 	if !isWaffoWebhookEnabled() {
@@ -324,8 +323,13 @@ func WaffoWebhook(c *gin.Context) {
 		return
 	}
 
-	bodyBytes, err := io.ReadAll(c.Request.Body)
+	bodyBytes, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxWaffoWebhookBodyBytes))
 	if err != nil {
+		if common.IsRequestBodyTooLargeError(err) {
+			logger.LogWarn(c.Request.Context(), fmt.Sprintf("Waffo webhook 请求体超过上限 path=%q client_ip=%s limit=%d", c.Request.RequestURI, c.ClientIP(), maxWaffoWebhookBodyBytes))
+			c.AbortWithStatus(http.StatusRequestEntityTooLarge)
+			return
+		}
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Waffo webhook 读取请求体失败 path=%q client_ip=%s error=%q", c.Request.RequestURI, c.ClientIP(), err.Error()))
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
@@ -341,18 +345,22 @@ func WaffoWebhook(c *gin.Context) {
 	wh := sdk.Webhook()
 	bodyStr := string(bodyBytes)
 	signature := c.GetHeader("X-SIGNATURE")
-	logger.LogInfo(c.Request.Context(), fmt.Sprintf("Waffo webhook 收到请求 path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, bodyStr))
+	// 验签之前不落正文：这个端点匿名可达，错误签名的大正文会被逐条写进日志，
+	// 既是磁盘/I/O 放大面，也会把未经确认的载荷原样留档。只记长度与内容哈希，
+	// 足够定位同一份载荷，又不留原文。
+	summary := webhookBodySummary(bodyBytes)
+	logger.LogInfo(c.Request.Context(), fmt.Sprintf("Waffo webhook 收到请求 path=%q client_ip=%s signature=%q %s", c.Request.RequestURI, c.ClientIP(), signature, summary))
 
 	// 验证请求签名
 	if !wh.VerifySignature(bodyStr, signature) {
-		logger.LogWarn(c.Request.Context(), fmt.Sprintf("Waffo webhook 验签失败 path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, bodyStr))
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("Waffo webhook 验签失败 path=%q client_ip=%s signature=%q %s", c.Request.RequestURI, c.ClientIP(), signature, summary))
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
 
 	var event core.WebhookEvent
 	if err := common.Unmarshal(bodyBytes, &event); err != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Waffo webhook 解析失败 path=%q client_ip=%s error=%q body=%q", c.Request.RequestURI, c.ClientIP(), err.Error(), bodyStr))
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Waffo webhook 解析失败 path=%q client_ip=%s error=%q %s", c.Request.RequestURI, c.ClientIP(), err.Error(), summary))
 		sendWaffoWebhookResponse(c, wh, false, "invalid payload")
 		return
 	}
@@ -362,7 +370,7 @@ func WaffoWebhook(c *gin.Context) {
 		// 解析为扩展类型，区分普通支付和订阅支付
 		var payload webhookPayloadWithSubInfo
 		if err := common.Unmarshal(bodyBytes, &payload); err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("Waffo 支付回调载荷解析失败 event_type=%s client_ip=%s error=%q body=%q", event.EventType, c.ClientIP(), err.Error(), bodyStr))
+			logger.LogError(c.Request.Context(), fmt.Sprintf("Waffo 支付回调载荷解析失败 event_type=%s client_ip=%s error=%q %s", event.EventType, c.ClientIP(), err.Error(), summary))
 			sendWaffoWebhookResponse(c, wh, false, "invalid payment payload")
 			return
 		}

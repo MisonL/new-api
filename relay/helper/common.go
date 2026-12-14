@@ -3,11 +3,14 @@ package helper
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -44,11 +47,35 @@ func FlushWriter(c *gin.Context) (err error) {
 	return nil
 }
 
+// ResetEventStreamHeaders undoes SetEventStreamHeaders for a request that never
+// produced an SSE frame. doRequestWithClient sets the SSE headers as soon as a
+// stream is attempted, so an upstream that fails before the first frame leaves
+// the response claiming text/event-stream while the error handler writes a JSON
+// body. gin only fills Content-Type when the header is empty, so it has to be
+// removed explicitly.
+func ResetEventStreamHeaders(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	header := c.Writer.Header()
+	header.Del("Content-Type")
+	header.Del("Cache-Control")
+	header.Del("Connection")
+	header.Del("Transfer-Encoding")
+	header.Del("X-Accel-Buffering")
+	// Clear the marker so a later SetEventStreamHeaders call, which a real SSE
+	// error frame still needs, is not suppressed.
+	c.Set("event_stream_headers_set", false)
+}
+
 // SetEventStreamHeaders writes SSE headers once for the current response.
 func SetEventStreamHeaders(c *gin.Context) {
-	// 检查是否已经设置过头部
-	if _, exists := c.Get("event_stream_headers_set"); exists {
-		return
+	// 检查是否已经设置过头部。ResetEventStreamHeaders clears the flag to false
+	// rather than deleting it, so the value -- not just its presence -- decides.
+	if set, exists := c.Get("event_stream_headers_set"); exists {
+		if alreadySet, ok := set.(bool); !ok || alreadySet {
+			return
+		}
 	}
 
 	// 设置标志，表示头部已经设置过
@@ -67,18 +94,18 @@ type peekReadCloser struct {
 }
 
 // ShouldTreatAsEventStream inspects mislabelled upstream responses.
-// Some upstreams return a JSON body but mark the response as text/event-stream.
-// When the client did not request streaming, prefer the body prefix over the
-// header so non-stream requests still take the JSON response path.
+// Some upstreams return a JSON body but mark the response as text/event-stream,
+// and others do the reverse. For a non-stream request the body prefix decides:
+// a `{`/`[` prefix is JSON, `data:`/`event:`/`:` is SSE. Only when the prefix
+// cannot be told apart (empty or opaque body) does the declared Content-Type
+// decide, so normal non-SSE responses keep their existing path.
 func ShouldTreatAsEventStream(resp *http.Response, requestedStream bool) bool {
 	if requestedStream || resp == nil {
 		return requestedStream
 	}
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/event-stream") {
-		return false
-	}
+	declaredSSE := strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/event-stream")
 	if resp.Body == nil {
-		return true
+		return declaredSSE
 	}
 
 	reader := bufio.NewReader(resp.Body)
@@ -86,12 +113,15 @@ func ShouldTreatAsEventStream(resp *http.Response, requestedStream bool) bool {
 
 	peek, err := reader.Peek(512)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
-		return true
+		return declaredSSE
 	}
 
-	trimmed := bytes.TrimLeft(peek, " \t\r\n")
+	// BOM 只可能出现在流开头，且不在 TrimLeft 的空白集里；不剥离会让
+	// 低于 512 字节的纯 SSE 体被判成非流。
+	trimmed := bytes.TrimPrefix(peek, []byte("\xef\xbb\xbf"))
+	trimmed = bytes.TrimLeft(trimmed, " \t\r\n")
 	if len(trimmed) == 0 {
-		return true
+		return declaredSSE
 	}
 	if trimmed[0] == '{' || trimmed[0] == '[' {
 		return false
@@ -99,7 +129,7 @@ func ShouldTreatAsEventStream(resp *http.Response, requestedStream bool) bool {
 	if bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:")) || trimmed[0] == ':' {
 		return true
 	}
-	return true
+	return declaredSSE
 }
 
 // ClaudeData writes a Claude SSE event with a JSON payload.
@@ -130,6 +160,20 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 	c.Render(-1, &common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
 	c.Render(-1, &common.CustomEvent{Data: fmt.Sprintf("data: %s", data)})
 	_ = FlushWriter(c)
+}
+
+// ResponseChunkDataChecked 与 ResponseChunkData 相同，但把 flush 的错误交给
+// 调用方。缓冲型调用方（如 responses-via-chat 的前导帧）需要知道写入是否
+// 真的完成，否则请求已取消时失败会被当成已下发。gin 的 Render 没有返回值，
+// 可观察的失败信号就是 flush（请求已取消或 writer 不支持流式）。
+func ResponseChunkDataChecked(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
+	if c == nil || c.Writer == nil {
+		return errors.New("context or writer is nil")
+	}
+	service.MarkResponsesBootstrapPayloadStarted(c)
+	c.Render(-1, &common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
+	c.Render(-1, &common.CustomEvent{Data: fmt.Sprintf("data: %s", data)})
+	return FlushWriter(c)
 }
 
 // StringData writes a standard OpenAI-style SSE data event.
@@ -191,9 +235,97 @@ func OpenAIErrorEvent(c *gin.Context, openAIError types.OpenAIError) error {
 	return FlushWriter(c)
 }
 
+// OpenAIChatErrorEvent writes an OpenAI Chat Completions-compatible terminal
+// error for a stream that has already committed one or more chat chunks. Chat
+// clients expect the error object directly in a data event; the Responses
+// protocol's `event: error` envelope is not interchangeable here.
+func OpenAIChatErrorEvent(c *gin.Context, openAIError types.OpenAIError) error {
+	payload := map[string]any{"error": openAIError}
+	jsonData, err := common.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("error marshalling openai chat error event: %w", err)
+	}
+	return StringData(c, string(jsonData))
+}
+
+// ClaudeErrorEvent writes an Anthropic-compatible SSE error frame. Claude
+// clients only understand errors delivered as an `event: error` SSE frame once
+// the stream has started; a bare JSON body under text/event-stream is ignored.
+func ClaudeErrorEvent(c *gin.Context, claudeError types.ClaudeError) error {
+	payload := map[string]any{
+		"type":  "error",
+		"error": claudeError,
+	}
+	jsonData, err := common.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("error marshalling claude error event: %w", err)
+	}
+	c.Render(-1, &common.CustomEvent{Data: "event: error\n"})
+	c.Render(-1, &common.CustomEvent{Data: "data: " + string(jsonData)})
+	return FlushWriter(c)
+}
+
 // Done writes the terminal [DONE] SSE marker.
 func Done(c *gin.Context) {
 	_ = StringData(c, "[DONE]")
+}
+
+// 实时中继的心跳参数。对端消失时 TCP 连接可以长时间保持"已建立"状态，
+// 没有读超时的话两侧读协程会永久阻塞在 ReadMessage 上：连接、计费会话和
+// 上游并发租约都不会释放。
+var (
+	realtimePingInterval = 30 * time.Second
+	realtimePongWait     = 90 * time.Second
+	realtimeWriteWait    = 10 * time.Second
+)
+
+// StartRealtimeKeepalive arms liveness detection on one side of the realtime
+// relay: the read deadline is set, every pong extends it, and a ping is sent on
+// an interval so an idle-but-alive peer keeps proving itself. The returned stop
+// function ends the ping loop; it is safe to call more than once.
+//
+// Ping uses WriteControl, which gorilla allows concurrently with the data
+// writes the relay goroutines perform on the same connection.
+func StartRealtimeKeepalive(conn *websocket.Conn, label string) func() {
+	if conn == nil {
+		return func() {}
+	}
+	conn.SetReadDeadline(time.Now().Add(realtimePongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(realtimePongWait))
+	})
+
+	done := make(chan struct{})
+	var once sync.Once
+	stop := func() {
+		once.Do(func() { close(done) })
+	}
+	go func() {
+		ticker := time.NewTicker(realtimePingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(realtimeWriteWait)); err != nil {
+					logger.LogWarn(context.Background(), fmt.Sprintf("realtime keepalive ping to %s failed: %s", label, err.Error()))
+					return
+				}
+			}
+		}
+	}()
+	return stop
+}
+
+// TouchRealtimeReadDeadline extends the read deadline after any successful
+// read. A peer that sends data but never answers a ping is still alive, so
+// traffic alone must count as liveness evidence.
+func TouchRealtimeReadDeadline(conn *websocket.Conn) {
+	if conn == nil {
+		return
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(realtimePongWait))
 }
 
 // WssString writes a string message to the websocket client.

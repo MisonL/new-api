@@ -1,6 +1,9 @@
 import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import { useMediaQuery } from '@/hooks'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import {
   type ColumnDef,
   flexRender,
@@ -10,10 +13,7 @@ import {
   getFilteredRowModel,
   getPaginationRowModel,
   useReactTable,
-} from '@tanstack/react-table'
-import { useMediaQuery } from '@/hooks'
-import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
+} from '@/lib/table-compat'
 import { cn } from '@/lib/utils'
 import { useIsAdmin } from '@/hooks/use-admin'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
@@ -29,8 +29,10 @@ import {
   DataTableViewOptions,
   TableSkeleton,
   TableEmpty,
+  TableError,
   MobileCardList,
 } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { PageFooterPortal } from '@/components/layout'
 import { DEFAULT_LOGS_DATA, LOG_TYPE_ENUM } from '../constants'
 import { useColumnsByCategory } from '../lib/columns'
@@ -90,7 +92,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     ],
   })
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [
       'logs',
       logCategory,
@@ -112,8 +114,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       })
 
       if (!result?.success) {
-        toast.error(result?.message || t('Failed to load logs'))
-        return DEFAULT_LOGS_DATA
+        const message = result?.message || t('Failed to load logs')
+        toast.error(message)
+        // 必须抛出：返回空数据会让「请求失败」和「确实没有日志」渲染成同一个空态。
+        throw new Error(message)
       }
 
       return result.data || DEFAULT_LOGS_DATA
@@ -163,8 +167,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
 
     return rows.map((row) => {
       const logType = (row.original as Record<string, unknown>).type as
-        | number
-        | undefined
+        number | undefined
       const tintClass =
         isCommon && logType != null ? (logTypeRowTint[logType] ?? '') : ''
 
@@ -202,6 +205,11 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
           <MobileCardList
             table={table}
             isLoading={isLoadingData}
+            errorState={
+              isError ? (
+                <ErrorState onRetry={() => refetch()} className='min-h-0' />
+              ) : undefined
+            }
             emptyTitle={t('No Logs Found')}
             emptyDescription={t(
               'No usage logs available. Logs will appear here once API calls are made.'
@@ -234,6 +242,12 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
               <TableBody>
                 {isLoadingData ? (
                   <TableSkeleton table={table} keyPrefix='usage-log-skeleton' />
+                ) : isError ? (
+                  <TableError
+                    colSpan={columns.length}
+                    onRetry={() => refetch()}
+                    error={error}
+                  />
                 ) : table.getRowModel().rows.length === 0 ? (
                   <TableEmpty
                     colSpan={columns.length}

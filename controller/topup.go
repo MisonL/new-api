@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -23,8 +26,11 @@ import (
 )
 
 func GetTopUpInfo(c *gin.Context) {
-	// 获取支付方式
-	payMethods := operation_setting.PayMethods
+	// 获取支付方式快照；追加开关项前先复制，快照的底层数组归全局所有，
+	// append 在容量有余时会直接写进去，污染其它请求读到的列表。
+	baseMethods := operation_setting.PayMethodsSnapshot()
+	payMethods := make([]map[string]string, len(baseMethods), len(baseMethods)+3)
+	copy(payMethods, baseMethods)
 
 	// 如果启用了 Stripe 支付，添加到支付方法列表
 	if isStripeTopUpEnabled() {
@@ -90,6 +96,9 @@ func GetTopUpInfo(c *gin.Context) {
 		}
 	}
 
+	// 金额档位与折扣取自同一份快照：各取一次时热更新可能让前端拿到两代配置。
+	paymentSetting := operation_setting.PaymentSettingSnapshot()
+
 	data := gin.H{
 		"enable_online_topup":        isEpayTopUpEnabled(),
 		"enable_stripe_topup":        isStripeTopUpEnabled(),
@@ -108,8 +117,8 @@ func GetTopUpInfo(c *gin.Context) {
 		"stripe_min_topup":        setting.StripeMinTopUp,
 		"waffo_min_topup":         setting.WaffoMinTopUp,
 		"waffo_pancake_min_topup": setting.WaffoPancakeMinTopUp,
-		"amount_options":          operation_setting.GetPaymentSetting().AmountOptions,
-		"discount":                operation_setting.GetPaymentSetting().AmountDiscount,
+		"amount_options":          paymentSetting.AmountOptions,
+		"discount":                paymentSetting.AmountDiscount,
 		"topup_link":              common.TopUpLink,
 	}
 	common.ApiSuccess(c, data)
@@ -156,7 +165,7 @@ func getPayMoney(amount int64, group string) float64 {
 	dPrice := decimal.NewFromFloat(operation_setting.Price)
 	// apply optional preset discount by the original request amount (if configured), default 1.0
 	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(amount)]; ok {
+	if ds, ok := operation_setting.PaymentSettingSnapshot().AmountDiscount[int(amount)]; ok {
 		if ds > 0 {
 			discount = ds
 		}
@@ -166,6 +175,16 @@ func getPayMoney(amount int64, group string) float64 {
 	payMoney := dAmount.Mul(dPrice).Mul(dTopupGroupRatio).Mul(dDiscount)
 
 	return payMoney.InexactFloat64()
+}
+
+// topUpAmountInCurrency 把前端提交的充值数量（展示单位）折算成订单 Amount
+// 列使用的货币数量。该列是 int64，TOKENS 模式下折算必然截断，所以它只用于
+// 展示与历史订单还原；真正入账的额度存在 RequestedQuota。
+func topUpAmountInCurrency(amount int64) int64 {
+	if operation_setting.GetQuotaDisplayType() != operation_setting.QuotaDisplayTypeTokens {
+		return amount
+	}
+	return decimal.NewFromInt(amount).Div(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart()
 }
 
 func getMinTopup() int64 {
@@ -231,15 +250,13 @@ func RequestEpay(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
 		return
 	}
-	amount := req.Amount
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		dAmount := decimal.NewFromInt(int64(amount))
-		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		amount = dAmount.Div(dQuotaPerUnit).IntPart()
-	}
+	// Amount 保持「货币数量」语义（TOKENS 模式下折算成整数美元，历史列与
+	// 前端展示都按它理解）；入账额度另存精确值：折算会截断（750000 tokens
+	// -> 1 美元 -> 500000 tokens），用户按 1.50 美元付款却只拿到 500000。
 	topUp := &model.TopUp{
 		UserId:          id,
-		Amount:          amount,
+		Amount:          topUpAmountInCurrency(req.Amount),
+		RequestedQuota:  model.TopUpQuotaForDisplayAmount(req.Amount),
 		Money:           payMoney,
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
@@ -253,7 +270,7 @@ func RequestEpay(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "创建订单失败"})
 		return
 	}
-	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 充值订单创建成功 user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f uri=%q params=%q", id, tradeNo, req.PaymentMethod, req.Amount, payMoney, uri, common.GetJsonString(params)))
+	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 充值订单创建成功 user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f uri=%q param_keys=%v", id, tradeNo, req.PaymentMethod, req.Amount, payMoney, uri, lo.Keys(params)))
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": params, "url": uri})
 }
 
@@ -326,7 +343,9 @@ func EpayNotify(c *gin.Context) {
 			return r
 		}, map[string]string{})
 	}
-	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 收到请求 path=%q client_ip=%s method=%s params=%q", c.Request.RequestURI, c.ClientIP(), c.Request.Method, common.GetJsonString(params)))
+	// 验签之前不落参数原文：这个端点匿名可达，错误签名的大载荷会被逐条写进
+	// 日志。只记参数名，既保留排查线索，又不把未经验证的支付载荷留档。
+	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 收到请求 path=%q client_ip=%s method=%s param_count=%d param_keys=%v", c.Request.RequestURI, c.ClientIP(), c.Request.Method, len(params), lo.Keys(params)))
 
 	if len(params) == 0 {
 		logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付 webhook 参数为空 path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
@@ -345,10 +364,6 @@ func EpayNotify(c *gin.Context) {
 	verifyInfo, err := client.Verify(params)
 	if err == nil && verifyInfo.VerifyStatus {
 		logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 验签成功 trade_no=%s callback_type=%s trade_status=%s client_ip=%s verify_info=%q", verifyInfo.ServiceTradeNo, verifyInfo.Type, verifyInfo.TradeStatus, c.ClientIP(), common.GetJsonString(verifyInfo)))
-		_, err := c.Writer.Write([]byte("success"))
-		if err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 webhook 响应写入失败 trade_no=%s client_ip=%s error=%q", verifyInfo.ServiceTradeNo, c.ClientIP(), err.Error()))
-		}
 	} else {
 		_, err := c.Writer.Write([]byte("fail"))
 		if err != nil {
@@ -368,25 +383,38 @@ func EpayNotify(c *gin.Context) {
 		topUp := model.GetTopUpByTradeNo(verifyInfo.ServiceTradeNo)
 		if topUp == nil {
 			logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付 回调订单不存在 trade_no=%s callback_type=%s client_ip=%s verify_info=%q", verifyInfo.ServiceTradeNo, verifyInfo.Type, c.ClientIP(), common.GetJsonString(verifyInfo)))
+			// 订单尚未落库时回 fail，让支付平台按既有策略重试；否则这笔已验签
+			// 的支付会永久停在 pending。
+			_, _ = c.Writer.Write([]byte("fail"))
 			return
 		}
 		if topUp.PaymentProvider != "" && topUp.PaymentProvider != model.PaymentProviderEpay {
 			logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付 订单支付网关不匹配 trade_no=%s order_provider=%s callback_type=%s client_ip=%s", verifyInfo.ServiceTradeNo, topUp.PaymentProvider, verifyInfo.Type, c.ClientIP()))
+			_, _ = c.Writer.Write([]byte("fail"))
 			return
 		}
 		if topUp.Status == common.TopUpStatusPending && topUp.PaymentMethod != verifyInfo.Type {
 			logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 实际支付方式与订单不同 trade_no=%s order_payment_method=%s actual_type=%s client_ip=%s", verifyInfo.ServiceTradeNo, topUp.PaymentMethod, verifyInfo.Type, c.ClientIP()))
-			topUp.PaymentMethod = verifyInfo.Type
-			if err := topUp.Update(); err != nil {
+			// 只更新支付方式这一列，不能用全字段 Save：并发的结算可能已经把
+			// 订单写成 success，全字段写回会退回 pending 并导致重复入账。
+			if err := model.UpdatePendingTopUpPaymentMethod(verifyInfo.ServiceTradeNo, model.PaymentProviderEpay, verifyInfo.Type); err != nil {
 				logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 更新实际支付方式失败 trade_no=%s client_ip=%s error=%q", topUp.TradeNo, c.ClientIP(), err.Error()))
+				_, _ = c.Writer.Write([]byte("fail"))
 				return
 			}
 		}
+		// 入账必须在回 success 之前完成：先确认会让支付平台认为已处理，
+		// 事务失败后这笔支付再没有重试入口，用户已付款而余额不入账。
 		if err := model.RechargeEpay(verifyInfo.ServiceTradeNo, c.ClientIP()); err != nil {
 			logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 回调处理订单失败 trade_no=%s client_ip=%s error=%q", verifyInfo.ServiceTradeNo, c.ClientIP(), err.Error()))
+			_, _ = c.Writer.Write([]byte("fail"))
+			return
 		}
 	} else {
-		logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 忽略事件 trade_no=%s callback_type=%s trade_status=%s client_ip=%s verify_info=%q", verifyInfo.ServiceTradeNo, verifyInfo.Type, verifyInfo.TradeStatus, c.ClientIP(), common.GetJsonString(verifyInfo)))
+		logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 忽略事件 trade_no=%s callback_type=%s trade_status=%s client_ip=%s", verifyInfo.ServiceTradeNo, verifyInfo.Type, verifyInfo.TradeStatus, c.ClientIP()))
+	}
+	if _, err := c.Writer.Write([]byte("success")); err != nil {
+		logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 webhook 响应写入失败 trade_no=%s client_ip=%s error=%q", verifyInfo.ServiceTradeNo, c.ClientIP(), err.Error()))
 	}
 }
 
@@ -478,6 +506,25 @@ func AdminCompleteTopUp(c *gin.Context) {
 		return
 	}
 
+	// 与 ManageUser 相同的层级护栏：补单会直接给订单所属用户充值，管理员
+	// 不得给自己、同级或更高角色补单，否则可以借补单绕过 add_quota 对
+	// 同级与自身操作的限制。订单的 UserId 创建后不变，预先读取不会引入竞态。
+	topUp := model.GetTopUpByTradeNo(req.TradeNo)
+	if topUp == nil {
+		common.ApiErrorMsg(c, "充值订单不存在")
+		return
+	}
+	targetUser, err := model.GetUserById(topUp.UserId, false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	myRole := c.GetInt("role")
+	if myRole <= targetUser.Role && myRole != common.RoleRootUser {
+		common.ApiErrorI18n(c, i18n.MsgUserNoPermissionHigherLevel)
+		return
+	}
+
 	// 订单级互斥，防止并发补单
 	LockOrder(req.TradeNo)
 	defer UnlockOrder(req.TradeNo)
@@ -487,4 +534,13 @@ func AdminCompleteTopUp(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, nil)
+}
+
+// webhookBodySummary 把 webhook 正文压成可以安全落日志的摘要：只有字节数与
+// 内容哈希，不含原文。支付回调端点匿名可达，验签之前落原文等于把日志变成
+// 磁盘/I/O 放大面，并把未经确认的支付载荷原样留档；摘要仍能判断「是不是
+// 同一份载荷」。
+func webhookBodySummary(body []byte) string {
+	sum := sha256.Sum256(body)
+	return fmt.Sprintf("body_bytes=%d body_sha256=%s", len(body), hex.EncodeToString(sum[:6]))
 }

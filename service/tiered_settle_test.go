@@ -55,6 +55,40 @@ func makeRelayInfo(expr string, groupRatio float64, estPrompt, estCompletion int
 // Existing tests (preserved)
 // ---------------------------------------------------------------------------
 
+func TestBuildTieredTokenParamsFromRealtime_NormalizesSubcategories(t *testing.T) {
+	usage := &dto.RealtimeUsage{
+		InputTokens:  130,
+		OutputTokens: 50,
+		InputTokenDetails: dto.InputTokenDetails{
+			CachedTokens: 20,
+			TextTokens:   10,
+			AudioTokens:  100,
+			ImageTokens:  0,
+		},
+		OutputTokenDetails: dto.OutputTokenDetails{
+			TextTokens:  10,
+			AudioTokens: 40,
+			ImageTokens: 0,
+		},
+	}
+	usedVars := billingexpr.UsedVars(`tier("default", p + c + cr + ai + ao)`)
+
+	params := buildTieredTokenParamsFromRealtime(usage, usedVars)
+
+	if params.P != 10 {
+		t.Fatalf("P = %f, want 10 after removing cached and audio input tokens", params.P)
+	}
+	if params.C != 10 {
+		t.Fatalf("C = %f, want 10 after removing audio output tokens", params.C)
+	}
+	if params.Len != 130 {
+		t.Fatalf("Len = %f, want 130 from total input tokens", params.Len)
+	}
+	if params.CR != 20 || params.AI != 100 || params.AO != 40 {
+		t.Fatalf("subcategories = CR:%f AI:%f AO:%f, want 20/100/40", params.CR, params.AI, params.AO)
+	}
+}
+
 func TestTryTieredSettleUsesFrozenRequestInput(t *testing.T) {
 	exprStr := `param("service_tier") == "fast" ? tier("fast", p * 2) : tier("normal", p)`
 	relayInfo := &relaycommon.RelayInfo{
@@ -524,6 +558,81 @@ func TestBuildTieredTokenParams_Claude_WithCache(t *testing.T) {
 	}
 }
 
+// Anthropic 的 cache_creation_input_tokens 是聚合值，cache_creation 里的
+// ephemeral_5m/1h 只是拆分。上游不返回 cache_creation 对象时 5m/1h 均为 0，
+// 若表达式变量只取 5m，整段缓存写入会以 CC=0 计费，等于免费。
+func TestBuildTieredTokenParams_Claude_AggregateCacheCreationWithoutSplit(t *testing.T) {
+	usage := &dto.Usage{
+		PromptTokens:     800,
+		CompletionTokens: 500,
+		UsageSemantic:    "anthropic",
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedTokens:         200,
+			CachedCreationTokens: 1500,
+			TextTokens:           800,
+		},
+	}
+	expr := `tier("base", p * 3 + c * 15 + cr * 0.3 + cc * 3.75 + cc1h * 6)`
+	params := BuildTieredTokenParams(usage, true, billingexpr.UsedVars(expr))
+
+	if params.CC != 1500 {
+		t.Fatalf("CC = %f, want 1500 (aggregate cache creation without split)", params.CC)
+	}
+	if params.CC1h != 0 {
+		t.Fatalf("CC1h = %f, want 0", params.CC1h)
+	}
+	if wantLen := float64(800 + 200 + 1500); params.Len != wantLen {
+		t.Fatalf("Len = %f, want %f", params.Len, wantLen)
+	}
+}
+
+// 拆分只覆盖部分聚合值时，未归类部分必须按通用缓存写入价计入 cc，
+// 不能随 5m 拆分一起丢失。
+func TestBuildTieredTokenParams_Claude_UnsplitRemainderBilledAsGeneric(t *testing.T) {
+	usage := &dto.Usage{
+		PromptTokens:     800,
+		CompletionTokens: 500,
+		UsageSemantic:    "anthropic",
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedTokens:         200,
+			CachedCreationTokens: 1500,
+			TextTokens:           800,
+		},
+		ClaudeCacheCreation5mTokens: 1000,
+	}
+	expr := `tier("base", p * 3 + c * 15 + cr * 0.3 + cc * 3.75 + cc1h * 6)`
+	params := BuildTieredTokenParams(usage, true, billingexpr.UsedVars(expr))
+
+	if params.CC != 1500 {
+		t.Fatalf("CC = %f, want 1500 (1000 5m split + 500 unsplit remainder)", params.CC)
+	}
+	if params.CC1h != 0 {
+		t.Fatalf("CC1h = %f, want 0", params.CC1h)
+	}
+}
+
+// 完整拆分时行为不变：cc 只含 5m 部分，cc1h 单独计价。
+func TestBuildTieredTokenParams_Claude_FullSplitUnchanged(t *testing.T) {
+	usage := &dto.Usage{
+		PromptTokens:     800,
+		CompletionTokens: 500,
+		UsageSemantic:    "anthropic",
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedTokens:         200,
+			CachedCreationTokens: 1500,
+			TextTokens:           800,
+		},
+		ClaudeCacheCreation5mTokens: 1000,
+		ClaudeCacheCreation1hTokens: 500,
+	}
+	expr := `tier("base", p * 3 + c * 15 + cr * 0.3 + cc * 3.75 + cc1h * 6)`
+	params := BuildTieredTokenParams(usage, true, billingexpr.UsedVars(expr))
+
+	if params.CC != 1000 || params.CC1h != 500 {
+		t.Fatalf("CC=%f CC1h=%f, want 1000/500", params.CC, params.CC1h)
+	}
+}
+
 func TestBuildTieredTokenParams_GPT_AudioOutput(t *testing.T) {
 	usage := &dto.Usage{
 		PromptTokens:     1000,
@@ -827,4 +936,29 @@ func BenchmarkRatioBilling_Parallel(b *testing.B) {
 			ratioQuota(usage, false, 1.5, 5.0, 0.1, 1.0, 1.5)
 		}
 	})
+}
+
+// 上游若返回负数 prompt_tokens，len 会同步为负并匹配「小上下文」阶梯，而 p
+// 在下文被夹到 0，整次请求就按零输入计费。参数必须在进入阶梯判断前统一非负。
+func TestBuildTieredTokenParams_ClampsNegativeUsage(t *testing.T) {
+	expr := `len <= 200000 ? tier("standard", c) : tier("long", c * 2)`
+	negative := &dto.Usage{PromptTokens: -1, CompletionTokens: 100000}
+	control := &dto.Usage{PromptTokens: 200001, CompletionTokens: 100000}
+
+	// 负 prompt 与 0 等价（都被夹到 0），必须落在 standard 阶梯、且不少于
+	// 同一行输出在 0 输入下的取值；不得借负数 len 逃到更便宜的结果。
+	neg := tieredQuota(expr, negative, false, 1.0)
+	zero := tieredQuota(expr, &dto.Usage{PromptTokens: 0, CompletionTokens: 100000}, false, 1.0)
+	long := tieredQuota(expr, control, false, 1.0)
+	if neg != zero {
+		t.Fatalf("negative prompt quota = %f, want %f (same as zero input)", neg, zero)
+	}
+	if neg >= long {
+		t.Fatalf("negative prompt quota = %f must not reach the cheaper-than-long tier path, long = %f", neg, long)
+	}
+
+	params := BuildTieredTokenParams(negative, false, billingexpr.UsedVars(`p + c`))
+	if params.P != 0 || params.C != 100000 || params.Len != 0 {
+		t.Fatalf("params = %+v, want P=0 C=100000 Len=0", params)
+	}
 }

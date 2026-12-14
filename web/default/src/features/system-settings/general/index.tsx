@@ -31,7 +31,7 @@ const defaultGeneralSettings: GeneralSettings = {
   'general_setting.quota_display_type': 'USD',
   'general_setting.custom_currency_symbol': '¤',
   'general_setting.custom_currency_exchange_rate': 1,
-  RetryTimes: 0,
+  RetryTimes: 3,
   UpstreamRateLimitRetryLimit: 1,
   DisplayInCurrencyEnabled: true,
   DisplayTokenStatEnabled: true,
@@ -46,6 +46,9 @@ const defaultGeneralSettings: GeneralSettings = {
   'channel_affinity_setting.max_entries': 100000,
   'channel_affinity_setting.default_ttl_seconds': 3600,
   'channel_affinity_setting.rules': '[]',
+  'general_setting.channel_health_enabled': false,
+  'general_setting.channel_health_cooldown_seconds': 30,
+  'general_setting.channel_health_probe_lease_seconds': 15,
 }
 
 export function GeneralSettings() {
@@ -74,6 +77,7 @@ export function GeneralSettings() {
     | 'checkin'
     | 'behavior'
     | 'channel-affinity'
+    | 'channel-health'
   const sectionContent = getGeneralSectionContent(
     activeSection,
     settings,

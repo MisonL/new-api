@@ -14,13 +14,13 @@ import (
 
 type Vendor struct {
 	Id          int            `json:"id"`
-	Name        string         `json:"name" gorm:"size:128;not null;uniqueIndex:uk_vendor_name_delete_at,priority:1"`
+	Name        string         `json:"name" gorm:"size:128;not null;uniqueIndex:uk_vendor_name,where:deleted_at IS NULL"`
 	Description string         `json:"description,omitempty" gorm:"type:text"`
 	Icon        string         `json:"icon,omitempty" gorm:"type:varchar(128)"`
 	Status      int            `json:"status" gorm:"default:1"`
 	CreatedTime int64          `json:"created_time" gorm:"bigint"`
 	UpdatedTime int64          `json:"updated_time" gorm:"bigint"`
-	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index;uniqueIndex:uk_vendor_name_delete_at,priority:2"`
+	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
 }
 
 // Insert 创建新的供应商记录
@@ -41,10 +41,31 @@ func IsVendorNameDuplicated(id int, name string) (bool, error) {
 	return cnt > 0, err
 }
 
-// Update 更新供应商记录
+// Update 更新供应商记录。部分更新只提交 name，DB.Save 会把未提交的
+// description/icon/status 写成零值，因此先读存量行再合并显式给出的字段。
 func (v *Vendor) Update() error {
-	v.UpdatedTime = common.GetTimestamp()
-	return DB.Save(v).Error
+	var existing Vendor
+	if err := DB.First(&existing, v.Id).Error; err != nil {
+		return err
+	}
+	if v.Name != "" {
+		existing.Name = v.Name
+	}
+	if v.Description != "" {
+		existing.Description = v.Description
+	}
+	if v.Icon != "" {
+		existing.Icon = v.Icon
+	}
+	if v.Status != 0 {
+		existing.Status = v.Status
+	}
+	existing.UpdatedTime = common.GetTimestamp()
+	if err := DB.Save(&existing).Error; err != nil {
+		return err
+	}
+	*v = existing
+	return nil
 }
 
 // Delete 软删除供应商
@@ -85,4 +106,13 @@ func SearchVendors(keyword string, offset int, limit int) ([]*Vendor, int64, err
 		return nil, 0, err
 	}
 	return vendors, total, nil
+}
+
+// InsertWithTx 在调用方的事务内创建 vendor，供需要与模型创建同进同退的
+// 同步路径使用。
+func (v *Vendor) InsertWithTx(tx *gorm.DB) error {
+	now := common.GetTimestamp()
+	v.CreatedTime = now
+	v.UpdatedTime = now
+	return tx.Create(v).Error
 }

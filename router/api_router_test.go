@@ -6,12 +6,15 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
@@ -31,9 +34,26 @@ type npmVersionRouteResponse struct {
 	} `json:"data"`
 }
 
+type channelHealthRuntimeRouteResponse struct {
+	Success bool                           `json:"success"`
+	Data    dto.ChannelHealthRuntimeStatus `json:"data"`
+}
+
+// npmVersionRouteRunSeq 让每次用例调用（含 -count 复跑）拿到不同的 ClientIP
+// 第三段，避免进程级限流单例里的上一轮计数把本轮首个请求打成 429。
+var npmVersionRouteRunSeq atomic.Int64
+
 func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testing.T) {
 	engine, user, commonUser := setupNpmVersionAPIRouterTest(t)
 	cookies := loginNpmVersionAPIRouterTestUser(t, engine, user.Id)
+
+	// 关键限流器是进程级内存单例、窗口 1 小时：-count 复跑时同一 ClientIP
+	// 的计数仍在，第二轮首个请求会直接 429。每轮换一个第三段地址，从零
+	// 计数；macOS 上 UnixNano 低比特被时钟粒度固定，不能用时间做熵。
+	ipThird := int(npmVersionRouteRunSeq.Add(1)%250) + 1
+	clientAddr := func(host, port int) string {
+		return fmt.Sprintf("198.18.%d.%d:%d", ipThird, host, port)
+	}
 
 	firstGet := performNpmVersionAPIRouterRequest(
 		engine,
@@ -41,7 +61,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options?package=@openai/codex",
 		user.Id,
 		cookies,
-		"198.51.100.201:1000",
+		clientAddr(201, 1000),
 	)
 	require.Equal(t, http.StatusOK, firstGet.Code)
 	getBody := decodeNpmVersionRouteResponse(t, firstGet)
@@ -56,7 +76,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options?package=@openai/codex",
 		user.Id,
 		cookies,
-		"198.51.100.201:1001",
+		clientAddr(201, 1001),
 	)
 	require.Equal(t, http.StatusTooManyRequests, secondGet.Code)
 
@@ -66,7 +86,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/refresh?package=@scope/unknown",
 		user.Id,
 		cookies,
-		"198.51.100.202:1000",
+		clientAddr(202, 1000),
 	)
 	require.Equal(t, http.StatusOK, firstPost.Code)
 	postBody := decodeNpmVersionRouteResponse(t, firstPost)
@@ -80,7 +100,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/diagnostics",
 		0,
 		nil,
-		"198.51.100.204:1000",
+		clientAddr(204, 1000),
 	)
 	require.Equal(t, http.StatusUnauthorized, unauthenticatedDiagnostics.Code)
 
@@ -91,7 +111,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/diagnostics",
 		commonUser.Id,
 		commonCookies,
-		"198.51.100.205:1000",
+		clientAddr(205, 1000),
 	)
 	require.Equal(t, http.StatusOK, commonDiagnostics.Code)
 	commonDiagnosticsBody := decodeNpmVersionRouteResponse(t, commonDiagnostics)
@@ -103,7 +123,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/diagnostics",
 		user.Id,
 		cookies,
-		"198.51.100.203:1000",
+		clientAddr(203, 1000),
 	)
 	require.Equal(t, http.StatusOK, firstDiagnostics.Code)
 	require.Contains(t, firstDiagnostics.Body.String(), `"packages"`)
@@ -114,7 +134,7 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/diagnostics",
 		user.Id,
 		cookies,
-		"198.51.100.203:1001",
+		clientAddr(203, 1001),
 	)
 	require.Equal(t, http.StatusTooManyRequests, secondDiagnostics.Code)
 
@@ -124,9 +144,89 @@ func TestChannelNpmVersionOptionRoutesUseAdminAuthAndCriticalRateLimit(t *testin
 		"/api/channel/npm_version_options/refresh?package=@scope/unknown",
 		user.Id,
 		cookies,
-		"198.51.100.202:1001",
+		clientAddr(202, 1001),
 	)
 	require.Equal(t, http.StatusTooManyRequests, secondPost.Code)
+}
+
+func TestChannelHealthRuntimeRouteRequiresAdminAuth(t *testing.T) {
+	engine, adminUser, commonUser := setupNpmVersionAPIRouterTest(t)
+	settings := operation_setting.GetGeneralSetting()
+	previousEnabled := settings.ChannelHealthEnabled
+	settings.ChannelHealthEnabled = false
+	t.Cleanup(func() {
+		settings.ChannelHealthEnabled = previousEnabled
+	})
+
+	rootUser := &model.User{
+		Username:    "channel-health-root",
+		DisplayName: "channel-health-root",
+		Role:        common.RoleRootUser,
+		Status:      common.UserStatusEnabled,
+		Group:       "default",
+		AffCode:     "channel-health-root-aff",
+	}
+	require.NoError(t, model.DB.Create(rootUser).Error)
+
+	unauthenticated := performNpmVersionAPIRouterRequest(
+		engine,
+		http.MethodGet,
+		"/api/option/channel_health_status",
+		0,
+		nil,
+		"198.51.100.231:1000",
+	)
+	require.Equal(t, http.StatusUnauthorized, unauthenticated.Code)
+
+	adminCookies := loginNpmVersionAPIRouterTestUser(t, engine, adminUser.Id)
+	adminResponse := performNpmVersionAPIRouterRequest(
+		engine,
+		http.MethodGet,
+		"/api/option/channel_health_status",
+		adminUser.Id,
+		adminCookies,
+		"198.51.100.232:1000",
+	)
+	require.Equal(t, http.StatusOK, adminResponse.Code)
+	var adminBody channelHealthRuntimeRouteResponse
+	require.NoError(t, common.Unmarshal(adminResponse.Body.Bytes(), &adminBody))
+	require.True(t, adminBody.Success)
+	require.False(t, adminBody.Data.Enabled)
+	require.False(t, adminBody.Data.RedisAvailable)
+	require.Empty(t, adminBody.Data.Entries)
+
+	commonCookies := loginNpmVersionAPIRouterTestUser(t, engine, commonUser.Id)
+	commonResponse := performNpmVersionAPIRouterRequest(
+		engine,
+		http.MethodGet,
+		"/api/option/channel_health_status",
+		commonUser.Id,
+		commonCookies,
+		"198.51.100.232:1001",
+	)
+	require.Equal(t, http.StatusOK, commonResponse.Code)
+	var commonDenied struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(commonResponse.Body.Bytes(), &commonDenied))
+	require.False(t, commonDenied.Success)
+
+	rootCookies := loginNpmVersionAPIRouterTestUser(t, engine, rootUser.Id)
+	rootResponse := performNpmVersionAPIRouterRequest(
+		engine,
+		http.MethodGet,
+		"/api/option/channel_health_status",
+		rootUser.Id,
+		rootCookies,
+		"198.51.100.233:1000",
+	)
+	require.Equal(t, http.StatusOK, rootResponse.Code)
+	var body channelHealthRuntimeRouteResponse
+	require.NoError(t, common.Unmarshal(rootResponse.Body.Bytes(), &body))
+	require.True(t, body.Success)
+	require.False(t, body.Data.Enabled)
+	require.False(t, body.Data.RedisAvailable)
+	require.Empty(t, body.Data.Entries)
 }
 
 func setupNpmVersionAPIRouterTest(t *testing.T) (*gin.Engine, *model.User, *model.User) {

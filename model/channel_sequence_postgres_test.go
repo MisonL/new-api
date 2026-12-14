@@ -18,7 +18,7 @@ import (
 func TestInsertChannelSynchronizesDriftedPostgresSequence(t *testing.T) {
 	dsn := postgresSequenceTestDSN()
 	if dsn == "" {
-		t.Skip("set NEW_API_POSTGRES_TEST_DSN or POSTGRES_TEST_DSN to run PostgreSQL sequence test")
+		skipWithoutDSN(t, nil, "三库语义未覆盖，本机无真实数据库")
 	}
 
 	schemaName := "channel_sequence_test_" + strconv.FormatInt(time.Now().UnixNano(), 10)

@@ -237,8 +237,8 @@ const getModeToLabel = (mode) => {
   return '目标字段';
 };
 
-const getModeToPlaceholder = (mode) => {
-  if (mode === 'replace') return '（可留空）';
+const getModeToPlaceholder = (mode, t) => {
+  if (mode === 'replace') return t('（可留空）');
   if (mode === 'regex_replace') return 'openai/gpt-';
   if (mode === 'copy_header' || mode === 'move_header')
     return 'X-Upstream-Auth';
@@ -274,13 +274,13 @@ const HEADER_VALUE_JSONC_EXAMPLE = `{
   "$append": ["context-1m-2025-08-07"]
 }`;
 
-const getModeValuePlaceholder = (mode) => {
+const getModeValuePlaceholder = (t, mode) => {
   if (mode === 'set_header') {
     return [
-      '纯字符串（整条覆盖）：',
+      t('纯字符串（整条覆盖）：'),
       'Bearer sk-xxx',
       '',
-      '或使用 JSON 规则：',
+      t('或使用 JSON 规则：'),
       '{',
       '  "files-api-2025-04-14": null,',
       '  "advanced-tool-use-2025-11-20": "tool-search-tool-2025-10-19",',
@@ -1460,9 +1460,10 @@ const reorderOperations = (
   return nextOperations;
 };
 
-const getOperationSummary = (operation = {}, index = 0) => {
+const getOperationSummary = (operation = {}, index = 0, t) => {
   const mode = operation.mode || 'set';
-  const modeLabel = OPERATION_MODE_LABEL_MAP[mode] || mode;
+  const rawLabel = OPERATION_MODE_LABEL_MAP[mode] || mode;
+  const modeLabel = t ? t(rawLabel) : rawLabel;
   if (mode === 'sync_fields') {
     const from = String(operation.from || '').trim();
     const to = String(operation.to || '').trim();
@@ -1590,6 +1591,10 @@ const buildConditionPayload = (condition) => {
   if (condition.pass_missing_key) payload.pass_missing_key = true;
   return payload;
 };
+
+// 选项常量在模块作用域定义，label 需在渲染期按当前语言翻译。
+const translateOptions = (t, options) =>
+  options.map((item) => ({ ...item, label: t(item.label) }));
 
 const validateOperations = (operations, t) => {
   for (let i = 0; i < operations.length; i++) {
@@ -2797,7 +2802,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                   </Text>
                   <Select
                     value={templateGroupKey}
-                    optionList={TEMPLATE_GROUP_OPTIONS}
+                    optionList={translateOptions(t, TEMPLATE_GROUP_OPTIONS)}
                     onChange={(nextValue) =>
                       setTemplateGroupKey(nextValue || 'recommended')
                     }
@@ -2982,7 +2987,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                 size='small'
                                 color={getOperationModeTagColor(mode)}
                               >
-                                {`${OPERATION_MODE_LABEL_MAP[mode] || mode} - ${count}`}
+                                {`${t(OPERATION_MODE_LABEL_MAP[mode] || mode)} - ${count}`}
                               </Tag>
                             ))}
                           </Space>
@@ -3109,6 +3114,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                             {getOperationSummary(
                                               operation,
                                               index,
+                                              t,
                                             )}
                                           </Text>
                                           {String(
@@ -3143,11 +3149,13 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                           operation.mode || 'set',
                                         )}
                                       >
-                                        {OPERATION_MODE_LABEL_MAP[
-                                          operation.mode || 'set'
-                                        ] ||
-                                          operation.mode ||
-                                          'set'}
+                                        {t(
+                                          OPERATION_MODE_LABEL_MAP[
+                                            operation.mode || 'set'
+                                          ] ||
+                                            operation.mode ||
+                                            'set',
+                                        )}
                                       </Tag>
                                       <Text type='tertiary' size='small'>
                                         {t('条件数')}
@@ -3195,6 +3203,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                     {getOperationSummary(
                                       selectedOperation,
                                       selectedOperationIndex,
+                                      t,
                                     )}
                                   </Text>
                                 </Space>
@@ -3228,7 +3237,10 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                   </Text>
                                   <Select
                                     value={mode}
-                                    optionList={OPERATION_MODE_OPTIONS}
+                                    optionList={translateOptions(
+                                      t,
+                                      OPERATION_MODE_OPTIONS,
+                                    )}
                                     onChange={(nextMode) =>
                                       updateOperation(selectedOperation.id, {
                                         mode: nextMode,
@@ -3263,7 +3275,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                 size='small'
                                 className='mt-1 block'
                               >
-                                {MODE_DESCRIPTIONS[mode] || ''}
+                                {t(MODE_DESCRIPTIONS[mode] || '')}
                               </Text>
                               <div className='mt-2'>
                                 <Text type='tertiary' size='small'>
@@ -3955,6 +3967,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                       label={getModeValueLabel(mode)}
                                       valueText={selectedOperation.value_text}
                                       placeholder={getModeValuePlaceholder(
+                                        t,
                                         mode,
                                       )}
                                       updateOperation={updateOperation}
@@ -4001,7 +4014,10 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                       <div className='flex gap-2'>
                                         <Select
                                           value={syncFromTarget?.type || 'json'}
-                                          optionList={SYNC_TARGET_TYPE_OPTIONS}
+                                          optionList={translateOptions(
+                                            t,
+                                            SYNC_TARGET_TYPE_OPTIONS,
+                                          )}
                                           style={{ width: 120 }}
                                           onChange={(nextType) =>
                                             updateOperation(
@@ -4041,7 +4057,10 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                       <div className='flex gap-2'>
                                         <Select
                                           value={syncToTarget?.type || 'json'}
-                                          optionList={SYNC_TARGET_TYPE_OPTIONS}
+                                          optionList={translateOptions(
+                                            t,
+                                            SYNC_TARGET_TYPE_OPTIONS,
+                                          )}
                                           style={{ width: 120 }}
                                           onChange={(nextType) =>
                                             updateOperation(
@@ -4138,7 +4157,10 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                                       </Text>
                                       <Input
                                         value={selectedOperation.to}
-                                        placeholder={getModeToPlaceholder(mode)}
+                                        placeholder={getModeToPlaceholder(
+                                          mode,
+                                          t,
+                                        )}
                                         onChange={(nextValue) =>
                                           updateOperation(
                                             selectedOperation.id,
@@ -4455,7 +4477,9 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                 {t('直接编辑 JSON 文本，保存时会校验格式。')}
               </Text>
               {jsonError ? (
-                <Text className='text-red-500 text-xs mt-2'>{jsonError}</Text>
+                <Text className='text-red-500 text-xs mt-2'>
+                  {t(jsonError)}
+                </Text>
               ) : null}
             </div>
           )}
@@ -4535,7 +4559,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
               />
               <Select
                 value={fieldGuideTarget}
-                optionList={FIELD_GUIDE_TARGET_OPTIONS}
+                optionList={translateOptions(t, FIELD_GUIDE_TARGET_OPTIONS)}
                 onChange={(nextValue) =>
                   setFieldGuideTarget(nextValue || 'path')
                 }
@@ -4567,7 +4591,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                 >
                   <div className='flex items-center justify-between mb-1'>
                     <Text strong style={{ fontSize: 18 }}>
-                      {section.title}
+                      {t(section.title)}
                     </Text>
                     <Tag color='grey'>{`${section.fields.length} ${t('项')}`}</Tag>
                   </div>
@@ -4592,7 +4616,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                         }}
                       >
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <Text strong>{field.label}</Text>
+                          <Text strong>{t(field.label)}</Text>
                           <Text
                             type='secondary'
                             size='small'
@@ -4613,7 +4637,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
                             className='block mt-1'
                             style={{ lineHeight: '18px' }}
                           >
-                            {field.tip}
+                            {t(field.tip)}
                           </Text>
                         </div>
                         <Space spacing={6} align='center'>
@@ -4963,7 +4987,7 @@ const HeaderValueEditor = ({
         <Space spacing={6}>
           <Select
             value={draft.mode}
-            optionList={HEADER_VALUE_MODE_OPTIONS}
+            optionList={translateOptions(t, HEADER_VALUE_MODE_OPTIONS)}
             onChange={(nextValue) =>
               updateDraft({ mode: nextValue || 'direct' })
             }
@@ -5096,7 +5120,10 @@ const HeaderValueEditor = ({
                         </Text>
                         <Select
                           value={row.action}
-                          optionList={HEADER_TOKEN_ACTION_OPTIONS}
+                          optionList={translateOptions(
+                            t,
+                            HEADER_TOKEN_ACTION_OPTIONS,
+                          )}
                           onChange={(nextValue) =>
                             updateRow(row.id, {
                               action: nextValue || 'replace',
@@ -5238,7 +5265,7 @@ const StructuredValueNodeEditor = ({
     <div className='flex flex-col gap-2'>
       <Select
         value={currentNode.kind}
-        optionList={STRUCTURED_VALUE_TYPE_OPTIONS}
+        optionList={translateOptions(t, STRUCTURED_VALUE_TYPE_OPTIONS)}
         onChange={(nextKind) => {
           const nextNode = createStructuredValueNode(nextKind || 'string');
           emitNode({ ...nextNode, id: currentNode.id });

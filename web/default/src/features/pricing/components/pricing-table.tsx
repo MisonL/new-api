@@ -1,12 +1,12 @@
 import { useState, useCallback } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   flexRender,
   getCoreRowModel,
   getPaginationRowModel,
   useReactTable,
   type PaginationState,
-} from '@tanstack/react-table'
-import { useTranslation } from 'react-i18next'
+} from '@/lib/table-compat'
 import {
   Table,
   TableBody,

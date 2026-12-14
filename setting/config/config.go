@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -73,6 +74,77 @@ func (cm *ConfigManager) Read(name string, fn func(config interface{})) {
 		return
 	}
 	fn(config)
+}
+
+// ReadLive executes fn with the live config object while the manager read lock is
+// held. Use it for hot-path field reads: the alternative raw-pointer getters read
+// a struct that Update rewrites field by field, which is a data race.
+//
+// fn runs under the read lock, so it must only inspect the object: no blocking
+// calls, and no re-entry into ConfigManager.
+func (cm *ConfigManager) ReadLive(name string, fn func(config interface{})) bool {
+	if fn == nil {
+		return false
+	}
+	cm.mutex.RLock()
+	defer cm.mutex.RUnlock()
+	config := cm.configs[name]
+	if config == nil {
+		return false
+	}
+	fn(config)
+	return true
+}
+
+// ReadLiveAs 是 ReadLive 的类型安全版本：在配置管理器读锁内把名为 name 的
+// 配置以 *T 交给 fn。模块未注册或注册类型不符时返回 false，由调用方决定
+// 回退到包级默认值。
+//
+// fn 在读锁内执行，只能读取对象：不能阻塞，也不能重入 ConfigManager。
+func ReadLiveAs[T any](name string, fn func(*T)) bool {
+	if fn == nil {
+		return false
+	}
+	delivered := false
+	GlobalConfig.ReadLive(name, func(cfg interface{}) {
+		if typed, ok := cfg.(*T); ok && typed != nil {
+			delivered = true
+			fn(typed)
+		}
+	})
+	return delivered
+}
+
+// SnapshotOf 返回名为 name 的已注册配置的浅拷贝，以及该模块是否已注册。写入
+// 方发布全新的 map/slice，旧对象替换后不再被改写，浅拷贝足以让调用方在锁外
+// 安全读取。
+//
+// 未注册时返回 ok=false，由调用方决定回退值。调用方不能把包级变量作为默认
+// 参数传进来：参数在调用前求值，那次无锁读本身就构成竞争。
+func SnapshotOf[T any](name string) (T, bool) {
+	var snapshot T
+	ok := ReadLiveAs[T](name, func(v *T) {
+		snapshot = *v
+	})
+	return snapshot, ok
+}
+
+// Update applies a map of "<field json tag>" -> string values to a registered
+// config module under the manager write lock.
+//
+// Every production write must go through here (or LoadFromDB): applying the map
+// unlocked races with ReadLive/Read/ExportAllConfigs, which observe the same
+// struct. Returns an error for an unregistered module so callers cannot believe
+// a write landed when nothing was updated.
+func (cm *ConfigManager) Update(name string, configMap map[string]string) error {
+	cm.mutex.Lock()
+	defer cm.mutex.Unlock()
+
+	config, ok := cm.configs[name]
+	if !ok || config == nil {
+		return fmt.Errorf("config module %q is not registered", name)
+	}
+	return updateConfigFromMap(config, configMap)
 }
 
 // LoadFromDB 从数据库加载配置
@@ -295,7 +367,16 @@ func updateConfigFromMap(config interface{}, configMap map[string]string) error 
 				continue
 			}
 			field.Set(fresh.Elem())
-		case reflect.Slice, reflect.Struct:
+		case reflect.Slice:
+			// json 解码会复用非 nil 切片的底层数组并原地覆盖元素，已持有旧切片头
+			// 的读者会读到撕裂数据。切片一律解码到新值再整体替换发布，使旧对象
+			// 在替换后不再被改写。
+			fresh := reflect.New(field.Type())
+			if err := common.UnmarshalJsonStr(strValue, fresh.Interface()); err != nil {
+				continue
+			}
+			field.Set(fresh.Elem())
+		case reflect.Struct:
 			if err := common.UnmarshalJsonStr(strValue, field.Addr().Interface()); err != nil {
 				continue
 			}
@@ -310,7 +391,11 @@ func ConfigToMap(config interface{}) (map[string]string, error) {
 	return configToMap(config)
 }
 
-// UpdateConfigFromMap 从map更新配置对象（导出函数）
+// UpdateConfigFromMap 从map更新配置对象（导出函数）。
+//
+// Deprecated: 该函数不持管理器锁，直接对注册配置调用它会与
+// Read/ReadLive/ExportAllConfigs 构成数据竞争。注册配置的写入一律走
+// ConfigManager.Update；此导出形式仅供测试直接操作自有的结构体。
 func UpdateConfigFromMap(config interface{}, configMap map[string]string) error {
 	return updateConfigFromMap(config, configMap)
 }

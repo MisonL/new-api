@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/ollama"
@@ -123,12 +124,19 @@ func GetAllChannels(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签数量失败，请稍后重试"})
 			return
 		}
+		tagValues := make([]string, 0, len(tags))
 		for _, tag := range tags {
 			if tag == nil || *tag == "" {
 				continue
 			}
+			tagValues = append(tagValues, *tag)
+		}
+		// 同页所有标签的渠道一次查回再按标签聚合。逐个标签查询会随
+		// page_size 线性放大往返次数（100 个标签就是 100 次查询加 100 次
+		// 排序）；聚合顺序仍按标签页序、组内按排序键，与原逐标签查询一致。
+		if len(tagValues) > 0 {
 			var tagChannels []*model.Channel
-			err := sortOptions.Apply(buildChannelListQuery(groupFilter, statusFilter, typeFilter).Where("tag = ?", *tag)).
+			err := sortOptions.Apply(buildChannelListQuery(groupFilter, statusFilter, typeFilter).Where("tag IN ?", tagValues)).
 				Omit("key").
 				Find(&tagChannels).Error
 			if err != nil {
@@ -136,7 +144,16 @@ func GetAllChannels(c *gin.Context) {
 				c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签渠道失败，请稍后重试"})
 				return
 			}
-			channelData = append(channelData, tagChannels...)
+			channelsByTag := make(map[string][]*model.Channel, len(tagValues))
+			for _, channel := range tagChannels {
+				if channel.Tag == nil {
+					continue
+				}
+				channelsByTag[*channel.Tag] = append(channelsByTag[*channel.Tag], channel)
+			}
+			for _, tag := range tagValues {
+				channelData = append(channelData, channelsByTag[tag]...)
+			}
 		}
 	} else {
 		if err := buildChannelListQuery(groupFilter, statusFilter, typeFilter).Count(&total).Error; err != nil {
@@ -187,6 +204,15 @@ func GetAllChannels(c *gin.Context) {
 
 func GetTopChannelPriorities(c *gin.Context) {
 	channels, err := model.GetTopChannelPriorities()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, channels)
+}
+
+func GetTopChannelPinOrders(c *gin.Context) {
+	channels, err := model.GetTopChannelPinOrders()
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -282,10 +308,18 @@ func SearchChannels(c *gin.Context) {
 			})
 			return
 		}
-		for _, tag := range tags {
-			if tag != nil && *tag != "" {
+		if len(tags) > 0 {
+			tagValues := make([]string, 0, len(tags))
+			for _, tag := range tags {
+				if tag != nil && *tag != "" {
+					tagValues = append(tagValues, *tag)
+				}
+			}
+			if len(tagValues) > 0 {
+				// 与 GetAllChannels 的 tag 模式相同：一次查回全部匹配渠道再按
+				// 标签聚合，避免每个标签一次查询。
 				var tagChannels []*model.Channel
-				query := buildChannelListQuery(group, -1, -1).Where("tag = ?", *tag)
+				query := buildChannelListQuery(group, -1, -1).Where("tag IN ?", tagValues)
 				query = model.ApplyChannelSearchFilters(query, keyword, "", modelKeyword)
 				err := sortOptions.Apply(query).
 					Omit("key").
@@ -297,7 +331,16 @@ func SearchChannels(c *gin.Context) {
 					})
 					return
 				}
-				channelData = append(channelData, tagChannels...)
+				channelsByTag := make(map[string][]*model.Channel, len(tagValues))
+				for _, channel := range tagChannels {
+					if channel.Tag == nil {
+						continue
+					}
+					channelsByTag[*channel.Tag] = append(channelsByTag[*channel.Tag], channel)
+				}
+				for _, tag := range tagValues {
+					channelData = append(channelData, channelsByTag[tag]...)
+				}
 			}
 		}
 	} else {
@@ -357,6 +400,11 @@ func SearchChannels(c *gin.Context) {
 	}
 	if pageSize <= 0 {
 		pageSize = 20
+	}
+	// 与 common.GetPageQuery 一致：单页上限 100。这里没走它，此前
+	// page_size 可以任意大，管理员一次请求就能把整表序列化返回。
+	if pageSize > 100 {
+		pageSize = 100
 	}
 
 	total := len(channelData)
@@ -519,17 +567,14 @@ func validateHeaderProfileStrategySnapshots(strategy *dto.HeaderProfileStrategy)
 		if _, selected := selectedIDs[profile.ID]; !selected {
 			continue
 		}
-		if len(profile.Headers) == 0 {
+		normalizedHeaders, err := dto.NormalizeHeaderProfileHeaders(profile.Headers)
+		if err != nil {
+			return fmt.Errorf("header_profile_strategy profile %s %w", profile.ID, err)
+		}
+		if len(normalizedHeaders) == 0 {
 			return fmt.Errorf("header_profile_strategy profile %s headers 不能为空", profile.ID)
 		}
-		for key, value := range profile.Headers {
-			if strings.TrimSpace(key) == "" {
-				return fmt.Errorf("header_profile_strategy profile %s 存在空请求头名称", profile.ID)
-			}
-			if strings.TrimSpace(value) == "" {
-				return fmt.Errorf("header_profile_strategy profile %s 存在空请求头值", profile.ID)
-			}
-		}
+		profile.Headers = normalizedHeaders
 		if err := dto.ValidateHeaderProfileVersionMeta(profile); err != nil {
 			return fmt.Errorf("header_profile_strategy profile %s %s", profile.ID, err.Error())
 		}
@@ -672,6 +717,28 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")
 	}
+	if !constant.IsValidChannelType(channel.Type) {
+		return fmt.Errorf("channel type is invalid: %d", channel.Type)
+	}
+	if channel.MaxConcurrency < 0 {
+		return fmt.Errorf("max_concurrency 不能为负数")
+	}
+	if err := model.ValidateChannelModelMapping(channel.GetModelMapping()); err != nil {
+		return fmt.Errorf("model_mapping 格式错误：%w", err)
+	}
+	if channel.HeaderOverride != nil {
+		headers, err := service.ValidateHeaderTemplate(*channel.HeaderOverride)
+		if err != nil {
+			return fmt.Errorf("header_override 格式错误：%w", err)
+		}
+		if headers == nil {
+			channel.HeaderOverride = common.GetPointer("")
+		} else if normalized, err := common.Marshal(headers); err != nil {
+			return fmt.Errorf("header_override 格式错误：%w", err)
+		} else {
+			channel.HeaderOverride = common.GetPointer(string(normalized))
+		}
+	}
 
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
@@ -712,6 +779,13 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 
 		if regionMap["default"] == nil {
 			return fmt.Errorf("部署地区必须包含default字段")
+		}
+		// 值必须全是字符串：请求时 GetModelRegion按字段取值，非字符串会在
+		// 类型断言处 panic。校验层拦下来，不让渠道带着坏配置上线。
+		for key, value := range regionMap {
+			if _, ok := value.(string); !ok {
+				return fmt.Errorf("部署地区 %s的值必须是字符串", key)
+			}
 		}
 	}
 
@@ -823,6 +897,11 @@ func AddChannel(c *gin.Context) {
 			"success": false,
 			"message": err.Error(),
 		})
+		return
+	}
+	if model.IsChannelRoutingV2StrictWrites() &&
+		(addChannelRequest.Channel.Priority != nil || addChannelRequest.Channel.Weight != nil) {
+		common.ApiErrorMsg(c, "新路由模式下 priority/weight 已迁移到 route scope，请先创建渠道，再使用 /api/channel-route-scopes 配置")
 		return
 	}
 
@@ -962,7 +1041,11 @@ func DisableTagChannels(c *gin.Context) {
 		})
 		return
 	}
-	err = model.DisableChannelByTag(channelTag.Tag)
+	err = model.DisableChannelByTagWithActor(channelTag.Tag, model.ChannelStatusActor{
+		AdminID:       c.GetInt("id"),
+		AdminUsername: c.GetString("username"),
+		Source:        "tag_disable",
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -985,7 +1068,11 @@ func EnableTagChannels(c *gin.Context) {
 		})
 		return
 	}
-	err = model.EnableChannelByTag(channelTag.Tag)
+	err = model.EnableChannelByTagWithActor(channelTag.Tag, model.ChannelStatusActor{
+		AdminID:       c.GetInt("id"),
+		AdminUsername: c.GetString("username"),
+		Source:        "tag_enable",
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1015,6 +1102,10 @@ func EditTagChannels(c *gin.Context) {
 		})
 		return
 	}
+	if model.IsChannelRoutingV2StrictWrites() && (channelTag.Priority != nil || channelTag.Weight != nil) {
+		common.ApiErrorMsg(c, "新路由模式下 priority/weight 已迁移到 route scope，请使用 /api/channel-route-scopes")
+		return
+	}
 	if channelTag.ParamOverride != nil {
 		trimmed := strings.TrimSpace(*channelTag.ParamOverride)
 		var payload any
@@ -1034,6 +1125,15 @@ func EditTagChannels(c *gin.Context) {
 		})
 		return
 	}
+	if channelTag.ModelMapping != nil {
+		if err := model.ValidateChannelModelMapping(*channelTag.ModelMapping); err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": fmt.Sprintf("model_mapping 格式错误：%s", err.Error()),
+			})
+			return
+		}
+	}
 	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, nil)
 	if err != nil {
 		common.ApiError(c, err)
@@ -1052,6 +1152,14 @@ type ChannelBatch struct {
 	Tag *string `json:"tag"`
 }
 
+// maxChannelBatchIds bounds a batch id list. The /api group only has the
+// 128MB ingress backstop, which is far too large for an int array: an
+// unbounded list makes BatchDeleteChannels open a transaction and issue
+// thousands of chunked statements, and BatchSetChannelTag build one
+// unbounded IN clause. The admin UI selects ids from a paginated table, so
+// this ceiling is far above any real selection.
+const maxChannelBatchIds = 1000
+
 func DeleteChannelBatch(c *gin.Context) {
 	channelBatch := ChannelBatch{}
 	err := c.ShouldBindJSON(&channelBatch)
@@ -1060,6 +1168,10 @@ func DeleteChannelBatch(c *gin.Context) {
 			"success": false,
 			"message": "参数错误",
 		})
+		return
+	}
+	if len(channelBatch.Ids) > maxChannelBatchIds {
+		common.ApiErrorI18n(c, i18n.MsgBatchTooMany, map[string]any{"Max": maxChannelBatchIds})
 		return
 	}
 	err = model.BatchDeleteChannels(channelBatch.Ids)
@@ -1136,6 +1248,9 @@ func mergeChannelInfoUpdate(original model.ChannelInfo, update model.ChannelInfo
 }
 
 func updateChannelScalarFields(channel PatchChannel, fields map[string]common.RawMessage) (bool, error) {
+	if model.IsChannelRoutingV2StrictWrites() && (isOnlyChannelUpdate(fields, "priority") || isOnlyChannelUpdate(fields, "weight")) {
+		return true, errors.New("新路由模式下 priority/weight 已迁移到 route scope，请使用 /api/channel-route-scopes")
+	}
 	switch {
 	case isOnlyChannelUpdate(fields, "priority"):
 		return true, model.DB.Transaction(func(tx *gorm.DB) error {
@@ -1210,6 +1325,25 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if c.GetInt("role") < common.RoleRootUser {
+		for _, sensitive := range []string{"base_url", "key", "proxy"} {
+			if _, ok := fields[sensitive]; ok {
+				c.JSON(http.StatusOK, gin.H{"success": false, "message": "仅 Root用户可修改渠道上游地址、密钥或代理"})
+				return
+			}
+		}
+	}
+
+	if model.IsChannelRoutingV2StrictWrites() {
+		if _, hasPriority := fields["priority"]; hasPriority {
+			common.ApiErrorMsg(c, "新路由模式下 priority 已迁移到 route scope，请使用 /api/channel-route-scopes")
+			return
+		}
+		if _, hasWeight := fields["weight"]; hasWeight {
+			common.ApiErrorMsg(c, "新路由模式下 weight 已迁移到 route scope，请使用 /api/channel-route-scopes")
+			return
+		}
+	}
 	if isOnlyChannelUpdate(fields, "status") {
 		originChannel, err := model.GetChannelById(channel.Id, true)
 		if err != nil {
@@ -1220,7 +1354,11 @@ func UpdateChannel(c *gin.Context) {
 			return
 		}
 		if originChannel.Status != channel.Status {
-			if ok := model.UpdateChannelStatus(channel.Id, "", channel.Status, ""); !ok {
+			if ok := model.UpdateChannelStatusWithActor(channel.Id, "", channel.Status, "", model.ChannelStatusActor{
+				AdminID:       c.GetInt("id"),
+				AdminUsername: c.GetString("username"),
+				Source:        "channel_update",
+			}); !ok {
 				c.JSON(http.StatusOK, gin.H{
 					"success": false,
 					"message": "更新渠道状态失败",
@@ -1297,6 +1435,7 @@ func UpdateChannel(c *gin.Context) {
 		channel.ChannelInfo.MultiKeyMode = constant.MultiKeyMode(*channel.MultiKeyMode)
 	}
 	resetResponsesCompactAutoFallbackOnModeChange(&channel.Channel, originChannel, responsesCompactAutoFallbackExplicitlySet)
+	preserveResponsesCapabilityRegistryOnUpdate(&channel.Channel, originChannel)
 
 	// 处理多key模式下的密钥追加/覆盖逻辑
 	if channel.KeyMode != nil && channel.ChannelInfo.IsMultiKey {
@@ -1309,7 +1448,7 @@ func UpdateChannel(c *gin.Context) {
 
 				// 解析现有密钥
 				if strings.HasPrefix(strings.TrimSpace(originChannel.Key), "[") {
-					// JSON数组格式
+					// JSON 数组格式
 					var arr []common.RawMessage
 					if err := common.Unmarshal([]byte(strings.TrimSpace(originChannel.Key)), &arr); err == nil {
 						existingKeys = make([]string, len(arr))
@@ -1396,6 +1535,10 @@ func UpdateChannel(c *gin.Context) {
 }
 
 func UpdateChannelPriorities(c *gin.Context) {
+	if model.IsChannelRoutingV2StrictWrites() {
+		common.ApiErrorMsg(c, "新路由模式下 priority 已迁移到 route scope，请使用 /api/channel-route-scopes")
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUpdateChannelBodyBytes)
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
@@ -1482,6 +1625,61 @@ func UpdateChannelPriorities(c *gin.Context) {
 		"message": "",
 		"data":    len(updates),
 	})
+}
+
+func UpdateChannelPinOrders(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUpdateChannelBodyBytes)
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "请求体过大",
+			})
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+
+	var updates []model.ChannelPinOrder
+	if err := common.Unmarshal(body, &updates); err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "参数错误",
+		})
+		return
+	}
+	if err := model.UpdateChannelPinOrders(updates); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    len(updates),
+	})
+}
+
+// preserveResponsesCapabilityRegistryOnUpdate keeps auto-observed capability
+// evidence when an update payload omits the registry entirely. Payloads that
+// carry an explicit registry (the web forms echo the full settings JSON) always
+// win, so an operator can still clear observations deliberately.
+func preserveResponsesCapabilityRegistryOnUpdate(channel *model.Channel, originChannel *model.Channel) {
+	if channel == nil || originChannel == nil {
+		return
+	}
+	originSettings := originChannel.GetOtherSettings()
+	if originSettings.ResponsesCapabilityRegistry == nil {
+		return
+	}
+	nextSettings := channel.GetOtherSettings()
+	if nextSettings.ResponsesCapabilityRegistry != nil {
+		return
+	}
+	nextSettings.ResponsesCapabilityRegistry = originSettings.ResponsesCapabilityRegistry
+	channel.SetOtherSettings(nextSettings)
 }
 
 func resetResponsesCompactAutoFallbackOnModeChange(channel *model.Channel, originChannel *model.Channel, fallbackMetadataExplicitlySet bool) {
@@ -1574,6 +1772,7 @@ func normalizeResponsesCompactSettingsForChannel(channelType int, settings *dto.
 	settings.ResponsesCompactSummaryModelFallback = nil
 	settings.ResponsesCompactSummaryFallbackModels = nil
 	settings.ResponsesRemoteCompactionFirstDataTimeoutSeconds = 0
+	settings.PreferForResponsesCompactionWhenNamespaceUnsupported = nil
 	settings.ResponsesUpstreamProfile = ""
 	return true
 }
@@ -1590,6 +1789,7 @@ func hasResponsesCompactAuxiliarySettings(settings *dto.ChannelOtherSettings) bo
 		settings.ResponsesCompactSummaryModelFallback != nil ||
 		len(settings.ResponsesCompactSummaryFallbackModels) > 0 ||
 		settings.ResponsesRemoteCompactionFirstDataTimeoutSeconds != 0 ||
+		settings.PreferForResponsesCompactionWhenNamespaceUnsupported != nil ||
 		settings.ResponsesUpstreamProfile != ""
 }
 
@@ -1610,15 +1810,27 @@ func FetchModels(c *gin.Context) {
 
 	baseURL := req.BaseURL
 	if baseURL == "" {
-		baseURL = constant.ChannelBaseURLs[req.Type]
+		var ok bool
+		baseURL, ok = constant.ChannelBaseURL(req.Type)
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"message": "Invalid channel type",
+			})
+			return
+		}
 	}
 
 	// remove line breaks and extra spaces.
 	key := strings.TrimSpace(req.Key)
 	key = strings.Split(key, "\n")[0]
 
+	// baseURL 来自请求体，是用户可控的 fetch URL，与本函数通用分支同一
+	// 信任边界：显式标记 SSRF 校验，避免该分支成为内网探测器。
+	fetchModelsCtx := common.WithSSRFValidation(c.Request.Context())
+
 	if req.Type == constant.ChannelTypeOllama {
-		models, err := ollama.FetchOllamaModels(baseURL, key)
+		models, err := ollama.FetchOllamaModels(fetchModelsCtx, baseURL, key)
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
@@ -1640,7 +1852,7 @@ func FetchModels(c *gin.Context) {
 	}
 
 	if req.Type == constant.ChannelTypeGemini {
-		models, err := gemini.FetchGeminiModels(baseURL, key, "")
+		models, err := gemini.FetchGeminiModels(fetchModelsCtx, baseURL, key, "")
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
@@ -1656,7 +1868,10 @@ func FetchModels(c *gin.Context) {
 		return
 	}
 
-	client := &http.Client{}
+	// baseURL 来自请求体，是用户可控的 fetch URL。必须走共享客户端并打上
+	// common.WithSSRFValidation，让传输层按 SSRF 策略校验目的地；裸
+	// &http.Client{} 会让这个接口变成可探测内网的代理，也不受 RelayTimeout 约束。
+	client := service.GetHttpClient()
 	url := fmt.Sprintf("%s/v1/models", baseURL)
 
 	request, err := http.NewRequest("GET", url, nil)
@@ -1667,6 +1882,7 @@ func FetchModels(c *gin.Context) {
 		})
 		return
 	}
+	request = request.WithContext(common.WithSSRFValidation(c.Request.Context()))
 
 	request.Header.Set("Authorization", "Bearer "+key)
 
@@ -1678,6 +1894,7 @@ func FetchModels(c *gin.Context) {
 		})
 		return
 	}
+	defer response.Body.Close()
 	//check status code
 	if response.StatusCode != http.StatusOK {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -1686,7 +1903,6 @@ func FetchModels(c *gin.Context) {
 		})
 		return
 	}
-	defer response.Body.Close()
 
 	var result struct {
 		Data []struct {
@@ -1694,7 +1910,19 @@ func FetchModels(c *gin.Context) {
 		} `json:"data"`
 	}
 
-	if err := common.DecodeJson(response.Body, &result); err != nil {
+	// base_url 由调用方提供，上游可返回任意大小的响应体；直接解码会让每个
+	// 并发请求各持一份完整响应。模型列表属于小 JSON 信封，用对应档位封顶，
+	// 超限显式失败而不是截断后当成完整列表解析。
+	responseBody, err := common.ReadAllWithLimit(response.Body, common.UpstreamSmallResponseLimit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	if err := common.Unmarshal(responseBody, &result); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
 			"message": err.Error(),
@@ -1723,6 +1951,10 @@ func BatchSetChannelTag(c *gin.Context) {
 		})
 		return
 	}
+	if len(channelBatch.Ids) > maxChannelBatchIds {
+		common.ApiErrorI18n(c, i18n.MsgBatchTooMany, map[string]any{"Max": maxChannelBatchIds})
+		return
+	}
 	err = model.BatchSetChannelTag(channelBatch.Ids, channelBatch.Tag)
 	if err != nil {
 		common.ApiError(c, err)
@@ -1735,6 +1967,64 @@ func BatchSetChannelTag(c *gin.Context) {
 		"data":    len(channelBatch.Ids),
 	})
 	return
+}
+
+// GetTagGroups 返回带该标签的全部渠道共同拥有的分组（交集）。
+// 按标签批量编辑会整列覆盖 group，前端表单必须回填当前值，否则操作员
+// 只勾选新增分组时，其余分组会被静默删除。
+func GetTagGroups(c *gin.Context) {
+	tag := c.Query("tag")
+	if tag == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "tag不能为空",
+		})
+		return
+	}
+
+	channels, err := model.GetChannelsByTag(tag, false, false)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	var shared []string
+	for i, channel := range channels {
+		groups := channel.GetGroups()
+		if i == 0 {
+			shared = groups
+			continue
+		}
+		shared = intersectStringList(shared, groups)
+		if len(shared) == 0 {
+			break
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    shared,
+	})
+	return
+}
+
+func intersectStringList(a, b []string) []string {
+	keep := make(map[string]struct{}, len(b))
+	for _, v := range b {
+		keep[v] = struct{}{}
+	}
+	result := make([]string, 0, len(a))
+	for _, v := range a {
+		if _, ok := keep[v]; ok {
+			result = append(result, v)
+			delete(keep, v)
+		}
+	}
+	return result
 }
 
 func GetTagModels(c *gin.Context) {
@@ -1814,6 +2104,8 @@ func CopyChannel(c *gin.Context) {
 	clone.Name = origin.Name + suffix
 	clone.TestTime = 0
 	clone.ResponseTime = 0
+	// Pinning is management-only metadata; a cloned channel starts unpinned.
+	clone.PinOrder = common.GetPointer[int64](0)
 	if resetBalance {
 		clone.Balance = 0
 		clone.UsedQuota = 0
@@ -2363,7 +2655,11 @@ func OllamaPullModel(c *gin.Context) {
 		return
 	}
 
-	baseURL := constant.ChannelBaseURLs[channel.Type]
+	baseURL, ok := constant.ChannelBaseURL(channel.Type)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid channel type"})
+		return
+	}
 	if channel.GetBaseURL() != "" {
 		baseURL = channel.GetBaseURL()
 	}
@@ -2430,7 +2726,11 @@ func OllamaPullModelStream(c *gin.Context) {
 		return
 	}
 
-	baseURL := constant.ChannelBaseURLs[channel.Type]
+	baseURL, ok := constant.ChannelBaseURL(channel.Type)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid channel type"})
+		return
+	}
 	if channel.GetBaseURL() != "" {
 		baseURL = channel.GetBaseURL()
 	}
@@ -2441,10 +2741,14 @@ func OllamaPullModelStream(c *gin.Context) {
 		return
 	}
 
-	// 设置 SSE 头部
+	// 设置 SSE 头部。X-Accel-Buffering 必须显式关闭，否则反代（nginx）会
+	// 缓冲进度流，前端看不到实时进度；主 relay 路径由
+	// relay/helper/common.go 的 SetEventStreamHeaders 统一设置，此处的
+	// 手写头需与其对齐。
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
 	c.Header("Access-Control-Allow-Origin", "*")
 
 	// 创建进度回调函数
@@ -2516,7 +2820,11 @@ func OllamaDeleteModel(c *gin.Context) {
 		return
 	}
 
-	baseURL := constant.ChannelBaseURLs[channel.Type]
+	baseURL, ok := constant.ChannelBaseURL(channel.Type)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid channel type"})
+		return
+	}
 	if channel.GetBaseURL() != "" {
 		baseURL = channel.GetBaseURL()
 	}
@@ -2569,7 +2877,11 @@ func OllamaVersion(c *gin.Context) {
 		return
 	}
 
-	baseURL := constant.ChannelBaseURLs[channel.Type]
+	baseURL, ok := constant.ChannelBaseURL(channel.Type)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid channel type"})
+		return
+	}
 	if channel.GetBaseURL() != "" {
 		baseURL = channel.GetBaseURL()
 	}

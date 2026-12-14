@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
@@ -35,8 +36,16 @@ func GetAllTask(c *gin.Context) {
 		ChannelID:      c.Query("channel_id"),
 	}
 
-	items := model.TaskGetAllTasks(pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
-	total := model.TaskCountAllTasks(queryParams)
+	items, err := model.TaskGetAllTasksWithError(pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
+	if err != nil {
+		common.ApiError(c, fmt.Errorf("查询任务失败: %w", err))
+		return
+	}
+	total, err := model.TaskCountAllTasks(queryParams)
+	if err != nil {
+		common.ApiError(c, fmt.Errorf("统计任务数量失败: %w", err))
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(tasksToDto(items, true))
 	common.ApiSuccess(c, pageInfo)
@@ -59,8 +68,16 @@ func GetUserTask(c *gin.Context) {
 		EndTimestamp:   endTimestamp,
 	}
 
-	items := model.TaskGetAllUserTask(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
-	total := model.TaskCountAllUserTask(userId, queryParams)
+	items, err := model.TaskGetAllUserTaskWithError(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
+	if err != nil {
+		common.ApiError(c, fmt.Errorf("查询任务失败: %w", err))
+		return
+	}
+	total, err := model.TaskCountAllUserTask(userId, queryParams)
+	if err != nil {
+		common.ApiError(c, fmt.Errorf("统计任务数量失败: %w", err))
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(tasksToDto(items, false))
 	common.ApiSuccess(c, pageInfo)

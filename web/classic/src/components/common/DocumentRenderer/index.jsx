@@ -27,6 +27,8 @@ import {
 } from '@douyinfe/semi-illustrations';
 import { useTranslation } from 'react-i18next';
 import MarkdownRenderer from '../markdown/LazyMarkdownRenderer';
+import { sanitizeHtml as sanitizeAdminHtml } from '../../../helpers/sanitizeHtml';
+import { sanitizeDocumentCss } from '../../../helpers/documentCss';
 
 // Check whether content is a URL.
 const isUrl = (content) => {
@@ -46,14 +48,19 @@ const isHtmlContent = (content) => {
   return htmlTagRegex.test(content);
 };
 
-// Parse HTML content and extract inline styles.
-const sanitizeHtml = (html) => {
+// Parse HTML content and extract inline styles. This is not a sanitizer: the
+// extracted markup is sanitized by sanitizeAdminHtml at the render site.
+const extractHtmlPayload = (html) => {
   const tempDiv = document.createElement('div');
   tempDiv.innerHTML = html;
 
-  const styles = Array.from(tempDiv.querySelectorAll('style'))
-    .map((style) => style.innerHTML)
-    .join('\n');
+  // <style> 会被注入 document.head，影响整站而不只是文档区。DOMPurify 不解析
+  // CSS，这里必须单独清洗：闭合逃逸、@import、expression() 与脚本协议。
+  const styles = sanitizeDocumentCss(
+    Array.from(tempDiv.querySelectorAll('style'))
+      .map((style) => style.textContent || '')
+      .join('\n'),
+  );
 
   const bodyContent = tempDiv.querySelector('body');
   const content = bodyContent ? bodyContent.innerHTML : html;
@@ -117,7 +124,7 @@ const DocumentRenderer = ({
     if (!isHtmlContent(content)) {
       return { content: '', styles: '' };
     }
-    return sanitizeHtml(content);
+    return extractHtmlPayload(content);
   }, [content]);
 
   useEffect(() => {
@@ -163,7 +170,7 @@ const DocumentRenderer = ({
     return (
       <div className='flex justify-center items-center min-h-screen bg-gray-50'>
         <Empty
-          title={t('管理员未设置' + title + '内容')}
+          title={t('管理员未设置{{title}}内容', { title })}
           image={
             <IllustrationConstruction style={{ width: 150, height: 150 }} />
           }
@@ -193,10 +200,10 @@ const DocumentRenderer = ({
               target='_blank'
               rel='noopener noreferrer'
               title={content.trim()}
-              aria-label={`${t('访问' + title)}: ${content.trim()}`}
+              aria-label={`${t('访问{{title}}', { title })}: ${content.trim()}`}
               className='inline-block px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors'
             >
-              {t('访问' + title)}
+              {t('访问{{title}}', { title })}
             </a>
           </div>
         </Card>
@@ -215,7 +222,9 @@ const DocumentRenderer = ({
             </Title>
             <div
               className='prose prose-lg max-w-none'
-              dangerouslySetInnerHTML={{ __html: htmlPayload.content }}
+              dangerouslySetInnerHTML={{
+                __html: sanitizeAdminHtml(htmlPayload.content),
+              }}
             />
           </div>
         </div>

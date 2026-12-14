@@ -23,7 +23,7 @@ type BoundChannel struct {
 
 type Model struct {
 	Id           int            `json:"id"`
-	ModelName    string         `json:"model_name" gorm:"size:128;not null;uniqueIndex:uk_model_name_delete_at,priority:1"`
+	ModelName    string         `json:"model_name" gorm:"size:128;not null;uniqueIndex:uk_model_name,where:deleted_at IS NULL"`
 	Description  string         `json:"description,omitempty" gorm:"type:text"`
 	Icon         string         `json:"icon,omitempty" gorm:"type:varchar(128)"`
 	Tags         string         `json:"tags,omitempty" gorm:"type:varchar(255)"`
@@ -33,7 +33,7 @@ type Model struct {
 	SyncOfficial int            `json:"sync_official" gorm:"default:1"`
 	CreatedTime  int64          `json:"created_time" gorm:"bigint"`
 	UpdatedTime  int64          `json:"updated_time" gorm:"bigint"`
-	DeletedAt    gorm.DeletedAt `json:"-" gorm:"index;uniqueIndex:uk_model_name_delete_at,priority:2"`
+	DeletedAt    gorm.DeletedAt `json:"-" gorm:"index"`
 
 	BoundChannels []BoundChannel `json:"bound_channels,omitempty" gorm:"-"`
 	EnableGroups  []string       `json:"enable_groups,omitempty" gorm:"-"`
@@ -45,24 +45,11 @@ type Model struct {
 }
 
 func (mi *Model) Insert() error {
-	now := common.GetTimestamp()
-	mi.CreatedTime = now
-	mi.UpdatedTime = now
-
-	// 保存原始值（因为 Create 后可能被 GORM 的 default 标签覆盖为 1）
-	originalStatus := mi.Status
-	originalSyncOfficial := mi.SyncOfficial
-
-	// 先创建记录（GORM 会对零值字段应用默认值）
-	if err := DB.Create(mi).Error; err != nil {
-		return err
-	}
-
-	// 使用保存的原始值进行更新，确保零值能正确保存
-	return DB.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]interface{}{
-		"status":        originalStatus,
-		"sync_official": originalSyncOfficial,
-	}).Error
+	// Create 与状态回写必须在同一事务里：第二步失败时不能留下一条
+	// status/sync_official 取默认值的半成品行（复用同步路径的 InsertWithTx）。
+	return DB.Transaction(func(tx *gorm.DB) error {
+		return mi.InsertWithTx(tx)
+	})
 }
 
 func IsModelNameDuplicated(id int, name string) (bool, error) {
@@ -104,10 +91,57 @@ func GetVendorModelCounts() (map[int64]int64, error) {
 	return m, nil
 }
 
+// GetAllModels 获取模型列表（分页）。历史入口，保留给只按偏移/条数取数的调用方；
+// 需要按状态/同步筛选时用 ListModels。
 func GetAllModels(offset int, limit int) ([]*Model, error) {
-	var models []*Model
-	err := DB.Order("id DESC").Offset(offset).Limit(limit).Find(&models).Error
+	models, _, err := ListModels(ModelListFilter{}, offset, limit)
 	return models, err
+}
+
+// ModelListFilter 是模型列表/搜索统一的筛选条件。status 取值来自前端筛选区：
+// enabled（status==1）/ disabled（status!=1）；sync_official 为 yes（==1）/
+// no（!=1）。两者与 keyword、vendor 一起作用于同一查询，分页总数按筛选后的
+// 行数统计。
+type ModelListFilter struct {
+	Keyword      string
+	Vendor       string
+	Status       string
+	SyncOfficial string
+}
+
+// ListModels 按筛选条件分页列出模型并返回筛选后的总数。
+func ListModels(filter ModelListFilter, offset int, limit int) ([]*Model, int64, error) {
+	var models []*Model
+	db := DB.Model(&Model{})
+	if filter.Keyword != "" {
+		like := "%" + filter.Keyword + "%"
+		db = db.Where("model_name LIKE ? OR description LIKE ? OR tags LIKE ?", like, like, like)
+	}
+	if filter.Vendor != "" {
+		if vid, err := strconv.Atoi(filter.Vendor); err == nil {
+			db = db.Where("models.vendor_id = ?", vid)
+		} else {
+			db = db.Joins("JOIN vendors ON vendors.id = models.vendor_id").Where("vendors.name LIKE ?", "%"+filter.Vendor+"%")
+		}
+	}
+	if filter.Status == "enabled" {
+		db = db.Where("status = ?", 1)
+	} else if filter.Status == "disabled" {
+		db = db.Where("status <> ?", 1)
+	}
+	if filter.SyncOfficial == "yes" {
+		db = db.Where("sync_official = ?", 1)
+	} else if filter.SyncOfficial == "no" {
+		db = db.Where("sync_official <> ?", 1)
+	}
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := db.Order("models.id DESC").Offset(offset).Limit(limit).Find(&models).Error; err != nil {
+		return nil, 0, err
+	}
+	return models, total, nil
 }
 
 func GetBoundChannelsByModelsMap(modelNames []string) (map[string][]BoundChannel, error) {
@@ -193,25 +227,24 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
 }
 
 func SearchModels(keyword string, vendor string, offset int, limit int) ([]*Model, int64, error) {
-	var models []*Model
-	db := DB.Model(&Model{})
-	if keyword != "" {
-		like := "%" + keyword + "%"
-		db = db.Where("model_name LIKE ? OR description LIKE ? OR tags LIKE ?", like, like, like)
+	return ListModels(ModelListFilter{Keyword: keyword, Vendor: vendor}, offset, limit)
+}
+
+// InsertWithTx 在调用方事务内完成 Create + 状态回写。两步不在同一事务里时，
+// 第二步失败会留下一条 status/sync_official 为默认值的半成品行。
+func (mi *Model) InsertWithTx(tx *gorm.DB) error {
+	now := common.GetTimestamp()
+	mi.CreatedTime = now
+	mi.UpdatedTime = now
+
+	originalStatus := mi.Status
+	originalSyncOfficial := mi.SyncOfficial
+
+	if err := tx.Create(mi).Error; err != nil {
+		return err
 	}
-	if vendor != "" {
-		if vid, err := strconv.Atoi(vendor); err == nil {
-			db = db.Where("models.vendor_id = ?", vid)
-		} else {
-			db = db.Joins("JOIN vendors ON vendors.id = models.vendor_id").Where("vendors.name LIKE ?", "%"+vendor+"%")
-		}
-	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	if err := db.Order("models.id DESC").Offset(offset).Limit(limit).Find(&models).Error; err != nil {
-		return nil, 0, err
-	}
-	return models, total, nil
+	return tx.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]interface{}{
+		"status":        originalStatus,
+		"sync_official": originalSyncOfficial,
+	}).Error
 }

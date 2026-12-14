@@ -29,22 +29,50 @@ import {
 } from '../../../helpers';
 import { useTranslation } from 'react-i18next';
 
+// Fields this section owns. Filtering props.options against the mutable inputs
+// state would drop any key that is absent from the first render's options,
+// because the effect then feeds the already-filtered state back in.
+const REQUEST_RATE_LIMIT_FIELDS = [
+  'ModelRequestRateLimitEnabled',
+  'ModelRequestRateLimitCount',
+  'ModelRequestRateLimitSuccessCount',
+  'ModelRequestRateLimitDurationMinutes',
+  'ModelRequestRateLimitGroup',
+  'GlobalRateLimitAdminExemptEnabled',
+];
+
+// The two Form.Sections have their own save buttons. Saving only the fields a
+// section owns keeps each button's label true and stops a malformed JSON in the
+// model section from blocking the global-limit switch.
+const MODEL_REQUEST_RATE_LIMIT_FIELDS = REQUEST_RATE_LIMIT_FIELDS.filter(
+  (key) => key !== 'GlobalRateLimitAdminExemptEnabled',
+);
+const GLOBAL_LIMIT_FIELDS = ['GlobalRateLimitAdminExemptEnabled'];
+
+// Defaults for every field this section owns. The effect below seeds from these
+// so that a key the parent has not loaded yet still exists in state; see the
+// comment there.
+const DEFAULT_INPUTS = {
+  ModelRequestRateLimitEnabled: false,
+  ModelRequestRateLimitCount: -1,
+  ModelRequestRateLimitSuccessCount: 1000,
+  ModelRequestRateLimitDurationMinutes: 1,
+  ModelRequestRateLimitGroup: '',
+  GlobalRateLimitAdminExemptEnabled: false,
+};
+
 export default function RequestRateLimit(props) {
   const { t } = useTranslation();
 
   const [loading, setLoading] = useState(false);
-  const [inputs, setInputs] = useState({
-    ModelRequestRateLimitEnabled: false,
-    ModelRequestRateLimitCount: -1,
-    ModelRequestRateLimitSuccessCount: 1000,
-    ModelRequestRateLimitDurationMinutes: 1,
-    ModelRequestRateLimitGroup: '',
-  });
+  const [inputs, setInputs] = useState(DEFAULT_INPUTS);
   const refForm = useRef();
   const [inputsRow, setInputsRow] = useState(inputs);
 
-  function onSubmit() {
-    const updateArray = compareObjects(inputs, inputsRow);
+  function onSubmit(fields) {
+    const updateArray = compareObjects(inputs, inputsRow).filter((item) =>
+      fields.includes(item.key),
+    );
     if (!updateArray.length) return showWarning(t('你似乎并没有修改什么'));
     const requestQueue = updateArray.map((item) => {
       let value = '';
@@ -86,9 +114,15 @@ export default function RequestRateLimit(props) {
   }
 
   useEffect(() => {
-    const currentInputs = {};
-    for (let key in props.options) {
-      if (Object.keys(inputs).includes(key)) {
+    // Seed from this component's own defaults rather than from the incoming
+    // options alone. Building currentInputs only from keys present in
+    // props.options drops any key the parent has not loaded yet, and both
+    // setValues and compareObjects then treat the field as absent: the switch
+    // renders off, and toggling it produces an empty diff, so the save button
+    // reports "你似乎并没有修改什么" and nothing is written.
+    const currentInputs = { ...DEFAULT_INPUTS };
+    for (let key of REQUEST_RATE_LIMIT_FIELDS) {
+      if (key in props.options) {
         currentInputs[key] = props.options[key];
       }
     }
@@ -230,8 +264,39 @@ export default function RequestRateLimit(props) {
               </Col>
             </Row>
             <Row>
-              <Button size='default' onClick={onSubmit}>
+              <Button
+                size='default'
+                onClick={() => onSubmit(MODEL_REQUEST_RATE_LIMIT_FIELDS)}
+              >
                 {t('保存模型速率限制')}
+              </Button>
+            </Row>
+          </Form.Section>
+          <Form.Section text={t('全局请求限流')}>
+            <Row gutter={16}>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.Switch
+                  field={'GlobalRateLimitAdminExemptEnabled'}
+                  label={t('管理员豁免全局限流')}
+                  size='default'
+                  extraText={t(
+                    '开启后，管理员账号不再受全局 API 限流、全局页面限流以及搜索、联想限流的限制。登录、注册、找回密码、支付等关键接口的限流始终对管理员生效。',
+                  )}
+                  onChange={(value) => {
+                    setInputs({
+                      ...inputs,
+                      GlobalRateLimitAdminExemptEnabled: value,
+                    });
+                  }}
+                />
+              </Col>
+            </Row>
+            <Row>
+              <Button
+                size='default'
+                onClick={() => onSubmit(GLOBAL_LIMIT_FIELDS)}
+              >
+                {t('保存全局限流设置')}
               </Button>
             </Row>
           </Form.Section>
