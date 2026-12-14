@@ -6,6 +6,7 @@
 
 | 你的目的 | 入口 |
 | --- | --- |
+| 看项目定位与相对上游的功能差异 | [../README.md](../README.md) |
 | 接手这个仓库 | [HANDOFF-NEW-API-2026-09-20.md](HANDOFF-NEW-API-2026-09-20.md) |
 | 查某次验证的事实与命令 | [reviews/README.md](reviews/README.md) |
 | 查设计意图与约束 | [architecture/README.md](architecture/README.md) |
