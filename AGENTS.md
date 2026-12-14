@@ -20,7 +20,7 @@
 
 ## 2. 技术栈和目录
 
-- 后端：Go 1.27.4、Gin、GORM v2
+- 后端：Go 1.27.5、Gin、GORM v2
 - 前端：React 19（两个前端一致），包管理器 `bun`（版本见 `.bun-version`）；`web/default` 使用 Rsbuild + Tailwind/Radix，`web/classic` 使用 Vite + Semi Design
 - 数据库：SQLite、MySQL、PostgreSQL，三者必须兼容
 - 缓存：Redis + 内存缓存
