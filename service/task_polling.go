@@ -638,7 +638,7 @@ func quotaRefundRecordCleanupTick(ctx context.Context) {
 	if !lastQuotaRefundRecordCleanup.CompareAndSwap(last, now) {
 		return
 	}
-	deleted, err := model.CleanupQuotaRefundRecords(time.Now().Add(-7 * 24 * time.Hour))
+	deleted, err := model.CleanupQuotaRefundRecords(time.Now())
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("cleanup quota refund records failed: %v", err))
 		return

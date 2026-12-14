@@ -7,33 +7,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 去重/预留记录只服务重试窗口，超过保留期必须可清理；未过期的行必须保留
-// （仍在重试窗口内的 lost-ack 重试依赖它们去重）。
-func TestCleanupQuotaRefundRecordsRemovesOnlyExpiredRows(t *testing.T) {
+// 记录清理按 scope 区分保留期：请求级（预留账本、冲刷）几天即死；任务级
+// 去重记录可能被停机无限期推迟到恢复后才重试，必须保留更久（180 天）。
+func TestCleanupQuotaRefundRecordsScopeAwareRetention(t *testing.T) {
 	db := openTestDB(t, &QuotaRefundRecord{})
 	previousDB := DB
 	DB = db
 	t.Cleanup(func() { DB = previousDB })
 
 	now := time.Now()
-	require.NoError(t, DB.Create(&QuotaRefundRecord{
-		Scope: "task", RefId: "old", Component: "refund", AttemptToken: "t1", Quota: 1,
-		CreatedAt: now.Add(-8 * 24 * time.Hour).Unix(),
-	}).Error)
-	require.NoError(t, DB.Create(&QuotaRefundRecord{
-		Scope: "task", RefId: "fresh", Component: "refund", AttemptToken: "t2", Quota: 1,
-		CreatedAt: now.Add(-time.Hour).Unix(),
-	}).Error)
+	seed := func(scope, refID string, age time.Duration) {
+		require.NoError(t, DB.Create(&QuotaRefundRecord{
+			Scope: scope, RefId: refID, Component: "refund", AttemptToken: refID + "-t", Quota: 1,
+			CreatedAt: now.Add(-age).Unix(),
+		}).Error)
+	}
+	seed("billing-reserve", "reserve-old", 8*24*time.Hour)
+	seed("billing-reserve", "reserve-fresh", time.Hour)
+	seed("task", "task-old", 8*24*time.Hour)
+	seed("task", "task-ancient", 181*24*time.Hour)
 
-	deleted, err := CleanupQuotaRefundRecords(now.Add(-7 * 24 * time.Hour))
+	deleted, err := CleanupQuotaRefundRecords(now)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, deleted)
+	require.EqualValues(t, 2, deleted, "只删除请求级过期行与超 180 天的任务行")
 
-	var count int64
-	require.NoError(t, DB.Model(&QuotaRefundRecord{}).Count(&count).Error)
-	require.EqualValues(t, 1, count)
-
-	var remaining QuotaRefundRecord
-	require.NoError(t, DB.First(&remaining).Error)
-	require.Equal(t, "fresh", remaining.RefId)
+	var remaining []QuotaRefundRecord
+	require.NoError(t, DB.Order("ref_id").Find(&remaining).Error)
+	require.Len(t, remaining, 2)
+	require.Equal(t, "reserve-fresh", remaining[0].RefId)
+	require.Equal(t, "task-old", remaining[1].RefId,
+		"8 天前的任务记录必须保留：停机后的重试仍依赖它去重")
 }

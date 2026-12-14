@@ -11,9 +11,11 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
@@ -407,18 +409,59 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		return tokenQuotaErr
 	}
 
-	// 统计的「恰好一次」用独立标记，不再挂在 fundingApplied 上：令牌层失败
-	// 回退重试时资金层按幂等记录跳过（fundingApplied=false），旧条件会让
-	// 统计永远补不上，used_quota 停在预扣值。
-	//
-	// 领取必须在回写任务额度之前：领取失败要能以原 delta 重试；一旦先回写
-	// 新额度，重试会因 delta==0 早退，统计永久缺失。资金与令牌腿本身按
-	// 组成键幂等，重试安全。
-	statsClaimed, statsClaimErr := model.ClaimBillingComponentOnce(taskBillingScope, taskRefId(task), settleComponent)
+	// 统计与收取基准的「恰好一次」用独立标记，且与收取基准回写同事务：
+	// 标记、基准推进同生共死，失败整体可重试。放在回写任务额度之前：
+	// 一旦先回写新额度，重试会因 delta==0 早退，统计与基准永久缺失。
+	// 资金与令牌腿本身按组成键幂等，重试安全。
+	var usageStatsErr error
+	statsClaimed, statsClaimErr := model.ClaimBillingComponentOnceWithTx(taskBillingScope, taskRefId(task), settleComponent, func(tx *gorm.DB) error {
+		billingContext := task.PrivateData.BillingContext
+		if task.ID <= 0 || billingContext == nil ||
+			(billingContext.FundingCollectedQuota == nil && billingContext.TokenCollectedQuota == nil) {
+			return nil
+		}
+		savedFunding, savedToken := billingContext.FundingCollectedQuota, billingContext.TokenCollectedQuota
+		advance := func(collected *int) *int {
+			updated := *collected + quotaDelta
+			if updated < 0 {
+				updated = 0
+			}
+			return &updated
+		}
+		if billingContext.FundingCollectedQuota != nil {
+			billingContext.FundingCollectedQuota = advance(billingContext.FundingCollectedQuota)
+		}
+		if billingContext.TokenCollectedQuota != nil {
+			billingContext.TokenCollectedQuota = advance(billingContext.TokenCollectedQuota)
+		}
+		if err := tx.Model(&model.Task{}).Where("id = ?", task.ID).Update("private_data", task.PrivateData).Error; err != nil {
+			billingContext.FundingCollectedQuota, billingContext.TokenCollectedQuota = savedFunding, savedToken
+			return err
+		}
+		return nil
+	})
 	if statsClaimErr != nil {
+		// 资金/令牌腿已幂等落账而标记与基准事务失败：先落一条带错误的结算
+		// 日志再返回错误供回退重试；重试时 fundingApplied=false 会跳过正常
+		// 日志，这一行是这笔动账的唯一留痕。
+		other := taskBillingOther(task)
+		other["task_id"] = task.TaskID
+		other["pre_consumed_quota"] = preConsumedQuota
+		other["actual_quota"] = actualQuota
+		other[usageStatsErrorLogField] = statsClaimErr.Error()
+		model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+			UserId:    task.UserId,
+			LogType:   logType,
+			Content:   reason,
+			ChannelId: task.ChannelId,
+			ModelName: taskModelName(task),
+			Quota:     logQuota,
+			TokenId:   task.PrivateData.TokenId,
+			Group:     task.Group,
+			Other:     other,
+		})
 		return statsClaimErr
 	}
-	var usageStatsErr error
 	if statsClaimed {
 		if quotaDelta > 0 {
 			usageStatsErr = RecordUsageStats(task.UserId, task.ChannelId, quotaDelta)
@@ -440,27 +483,6 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		}
 	}
 
-	// 提交结算失败时记录的两条腿「实际收取额」也必须同步推进同一差额：
-	// 否则后续退款按陈旧收取基准退，会把差额结算已经收/退过的部分再算一次。
-	if billingContext := task.PrivateData.BillingContext; billingContext != nil &&
-		(billingContext.FundingCollectedQuota != nil || billingContext.TokenCollectedQuota != nil) {
-		advance := func(collected *int) *int {
-			updated := *collected + quotaDelta
-			if updated < 0 {
-				updated = 0
-			}
-			return &updated
-		}
-		if billingContext.FundingCollectedQuota != nil {
-			billingContext.FundingCollectedQuota = advance(billingContext.FundingCollectedQuota)
-		}
-		if billingContext.TokenCollectedQuota != nil {
-			billingContext.TokenCollectedQuota = advance(billingContext.TokenCollectedQuota)
-		}
-		if persistErr := model.UpdateTaskPrivateData(task); persistErr != nil {
-			logger.LogError(ctx, fmt.Sprintf("persist task collected quota failed task %s: %s", task.TaskID, persistErr.Error()))
-		}
-	}
 	other := taskBillingOther(task)
 	other["task_id"] = task.TaskID
 	other["pre_consumed_quota"] = preConsumedQuota

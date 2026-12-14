@@ -653,7 +653,21 @@ func flushBatchDeltaOnce(type_ int, id int, delta int) (int, error) {
 // flushUserQuotaDelta 把该用户待落盘的额度增量先写库。写失败时把增量放回
 // 队列并返回错误：调用方（守卫扣减）必须失败而不是按陈旧 DB 值继续判定。
 // 重试与首次写入同样幂等（见 flushBatchDeltaOnce）。
+// batchFlushLocks 按目标 id 分片串行化整个冲刷流程（摘取→应用→保存/重排）。
+// takeUserQuotaDelta 只保证摘取原子：两个并发冲刷如果交错在「A 已摘取、
+// 未保存操作」与「B 摘取新到达的增量」之间，各自保存操作时后者会覆盖前者，
+// 队列总额与去重令牌对不上，lost-ack 时可能重复扣减。分片锁覆盖整个窗口。
+var batchFlushLocks [64]sync.Mutex
+
+func lockBatchFlush(id int) func() {
+	mutex := &batchFlushLocks[((id%64)+64)%64]
+	mutex.Lock()
+	return mutex.Unlock
+}
+
 func flushUserQuotaDelta(userId int) error {
+	unlock := lockBatchFlush(userId)
+	defer unlock()
 	delta := takeUserQuotaDelta(userId)
 	remaining, err := flushBatchDeltaOnce(BatchUpdateTypeUserQuota, userId, delta)
 	if remaining != 0 {
@@ -672,6 +686,8 @@ func takeTokenQuotaDelta(tokenId int) int {
 }
 
 func flushTokenQuotaDelta(tokenId int) error {
+	unlock := lockBatchFlush(tokenId)
+	defer unlock()
 	delta := takeTokenQuotaDelta(tokenId)
 	remaining, err := flushBatchDeltaOnce(BatchUpdateTypeTokenQuota, tokenId, delta)
 	if remaining != 0 {

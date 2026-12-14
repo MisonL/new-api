@@ -59,12 +59,50 @@ func ClaimBillingComponentOnce(scope, refId, component string) (bool, error) {
 	return won, err
 }
 
-// CleanupQuotaRefundRecords 删除超过保留期的额度去重/预留记录。这些行只
-// 服务于请求重试窗口（分钟级）与预留账本的读改写；保留 7 天给予充足余量。
+// 记录保留期按 scope 区分。请求级记录（预留账本、冲刷去重）只活在一个请求
+// 或分钟级重试窗口内，几天即死；任务级记录服务于「回退终态、稍后重试」的
+// 退款/结算去重，重试可能被停机无限期推迟（进程停 7 天，恢复首轮轮询就要
+// 用它判重），必须保留更久，否则重试会把已提交的资金腿再退一次。
+const (
+	quotaRefundRecordRequestRetention = 7 * 24 * time.Hour
+	quotaRefundRecordTaskRetention    = 180 * 24 * time.Hour
+)
+
+// CleanupQuotaRefundRecords 按 scope 删除超过保留期的额度去重/预留记录。
 // 调用方负责节流。
-func CleanupQuotaRefundRecords(olderThan time.Time) (int64, error) {
-	result := DB.Where("created_at < ?", olderThan.Unix()).Delete(&QuotaRefundRecord{})
-	return result.RowsAffected, result.Error
+func CleanupQuotaRefundRecords(now time.Time) (int64, error) {
+	var total int64
+	requestCutoff := now.Add(-quotaRefundRecordRequestRetention).Unix()
+	result := DB.Where("scope <> ? AND created_at < ?", "task", requestCutoff).Delete(&QuotaRefundRecord{})
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	total += result.RowsAffected
+	taskCutoff := now.Add(-quotaRefundRecordTaskRetention).Unix()
+	result = DB.Where("scope = ? AND created_at < ?", "task", taskCutoff).Delete(&QuotaRefundRecord{})
+	if result.Error != nil {
+		return total, result.Error
+	}
+	return total + result.RowsAffected, nil
+}
+
+// ClaimBillingComponentOnceWithTx 与 ClaimBillingComponentOnce 相同，但把
+// 调用方的附加写入放进同一事务：标记与副作用同生共死，失败可整体重试，
+// 不会出现「标记已提交、副作用未落」的窗口。
+func ClaimBillingComponentOnceWithTx(scope, refId, component string, apply func(tx *gorm.DB) error) (bool, error) {
+	var won bool
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		ok, err := insertRefundRecordOnce(tx, newRefundRecord(scope, refId, component+":claim", 0))
+		if err != nil {
+			return err
+		}
+		won = ok
+		if !ok || apply == nil {
+			return nil
+		}
+		return apply(tx)
+	})
+	return won, err
 }
 
 func newRefundRecord(scope, refId, component string, quota int) *QuotaRefundRecord {
