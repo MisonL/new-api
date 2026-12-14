@@ -11,6 +11,7 @@
 | 查某次验证的事实与命令 | [reviews/README.md](reviews/README.md) |
 | 查设计意图与约束 | [architecture/README.md](architecture/README.md) |
 | 查运维步骤与门禁 | [operations/](operations/) |
+| 发版本、改版本号 | [operations/release-process.md](operations/release-process.md) |
 | 查渠道与模型配置 | [channel/](channel/) |
 
 ## 目录说明
@@ -18,7 +19,7 @@
 | 目录 | 内容 |
 | --- | --- |
 | `architecture/` | 架构设计、迁移规划、协议兼容方案。记录设计意图，不记录运行结果。 |
-| `operations/` | 运维手册：定价维护、macOS Docker TUN、存储、发布门禁。 |
+| `operations/` | 运维手册：定价维护、macOS Docker TUN、存储、发布门禁与版本发布流程。 |
 | `reviews/` | 阶段性审计与验证记录。`archive/` 存放 2026-07 及更早的历史记录。 |
 | `channel/` | 渠道高级配置与模型测试运行配置说明。 |
 | `installation/` | 面板类安装说明。 |

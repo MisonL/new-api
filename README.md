@@ -1,6 +1,6 @@
 # new-api
 
-[![Version](https://img.shields.io/badge/version-v1.1.0-blue.svg)](./VERSION)
+[![Version](https://img.shields.io/github/v/tag/MisonL/new-api?label=version)](./VERSION)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green.svg)](./LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8.svg)](./go.mod)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED.svg)](./docker-compose.yml)
@@ -49,7 +49,7 @@
 
 - 日志保留策略：按 scope 配置清理周期与保留期，管理端支持立即清理。
 - 发布流程：生产环境使用 `prod-env-exact` 覆盖层固定变量，发布后比对 `build-info` 与 Git HEAD，保留上一镜像用于回滚。
-- 质量门禁：lint/typecheck/build/单测、固定种子的乱序遍历（跨测试泄漏）、`-race` 竞态检测、`govulncheck` 可达漏洞、relaykit 引用校验、compose/只读代理/前端产物版本契约测试。
+- 质量门禁：lint/typecheck/build/单测、固定种子的乱序遍历（跨测试泄漏）、`-race` 竞态检测、`govulncheck` 可达漏洞、relaykit 引用校验、compose/只读代理/前端产物版本契约测试、版本单一源与 CHANGELOG 结构校验。
 
 ## 这是什么
 
@@ -94,11 +94,13 @@ curl -fsS http://127.0.0.1:3000/api/status
 - 桌面客户端：`new-api-desktop_<version>_<os>_<arch>.<ext>`
 - 校验文件：`new-api_<version>_checksums_<os>.txt`、`new-api-desktop_<version>_checksums.txt`
 
+`<version>` 为下载到的版本号（去掉 `v` 前缀，当前值以 [VERSION](./VERSION) 为准）。例如：
+
 ```bash
-chmod +x ./new-api_1.1.0_linux_amd64
+chmod +x ./new-api_<version>_linux_amd64
 export SESSION_SECRET='replace-with-stable-secret'
 export CRYPTO_SECRET='replace-with-stable-secret'
-./new-api_1.1.0_linux_amd64 --port 3000 --log-dir ./logs
+./new-api_<version>_linux_amd64 --port 3000 --log-dir ./logs
 ```
 
 ## 配置
@@ -124,9 +126,16 @@ cd web/default && bun install && bun run lint && bun run typecheck && bun run bu
 
 隔离开发环境与只读前端联调的启动方式见 [开发规则](AGENTS.md) 与 [文档索引](docs/README.md)。
 
+`VERSION` 是唯一版本来源，改动后的检查与发布步骤见 [Contributing](CONTRIBUTING.md)；日常一条命令足够：
+
+```bash
+make verify-versioning
+```
+
 ## 文档
 
 - [文档索引](docs/README.md)：部署、运维、架构与审计记录的入口
+- [变更记录](CHANGELOG.md) 与 [版本管理与发布流程](docs/operations/release-process.md)
 - [定价维护](docs/operations/pricing-maintenance.md)
 - [生产发布门禁](docs/operations/new-api-production-release-gates.md)
 - [渠道高级配置](docs/channel/)：Header Profile、模型测试运行配置等

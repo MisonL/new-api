@@ -1,0 +1,26 @@
+# 统一换行、编码与缩进，避免编辑器差异进入提交。
+# 规则与 AGENTS.md 的换行约定一致：源码/配置/JSON/日志 UTF-8 无 BOM，
+# shell 脚本与 Docker entrypoint 用 LF，Windows 批处理用 CRLF。
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.go]
+indent_style = tab
+
+[Makefile]
+indent_style = tab
+
+[*.{bat,cmd}]
+end_of_line = crlf
+
+[*.md]
+# Markdown 的硬换行依赖行尾空格，不在编辑器里自动裁剪。
+trim_trailing_whitespace = false
