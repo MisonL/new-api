@@ -1,0 +1,11 @@
+{
+  "name": "new-api-desktop",
+  "private": true,
+  "version": "1.2.1",
+  "scripts": {
+    "dev": "mygo dev",
+    "build": "mygo build",
+    "check:version": "node scripts/check-version-sync.mjs",
+    "sync:version": "node scripts/sync-version.mjs"
+  }
+}

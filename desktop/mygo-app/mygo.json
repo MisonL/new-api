@@ -1,0 +1,10 @@
+{
+  "name": "New API Desktop",
+  "slug": "new-api-desktop",
+  "identifier": "io.github.misonl.newapi.desktop",
+  "version": "1.2.1",
+  "copyright": "Copyright 2026 MisonL",
+  "macos": {
+    "minimumSystemVersion": "13.0"
+  }
+}

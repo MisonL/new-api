@@ -1,0 +1,5 @@
+.mygo/
+build/
+dist/
+mygo-update.key
+/mygo-app
