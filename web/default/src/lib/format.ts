@@ -1,10 +1,13 @@
-import { t } from 'i18next'
+import i18next from 'i18next'
 import dayjs from '@/lib/dayjs'
 import {
   formatCurrencyFromUSD,
   formatQuotaWithCurrency,
   getCurrencyDisplay,
 } from './currency'
+
+// 同上：统一从默认实例取 t，避免依赖 CJS interop。
+const t = i18next.t.bind(i18next)
 
 // ============================================================================
 // Number Formatting
