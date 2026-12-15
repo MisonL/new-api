@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { appRoot, readRepoVersion, repoRoot } from './sync-version.mjs';
 import { parseTarget } from './lib/target.mjs';
 import { writeFrontendReleaseMetadata } from './lib/metadata.mjs';
@@ -10,17 +11,25 @@ const embeddedWebDirs = [
   { name: 'classic', dir: join(repoRoot, 'web', 'classic') },
 ];
 
-function targetFromArgs(argv) {
+export function targetFromArgs(argv) {
   let raw = process.env.MYGO_TARGET;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--target') {
-      raw = argv[i + 1];
+      const value = argv[i + 1];
+      if (!value || value.startsWith('-')) {
+        throw new Error('--target requires a value');
+      }
+      raw = value;
       i += 1;
       continue;
     }
     if (arg.startsWith('--target=')) {
-      raw = arg.slice('--target='.length);
+      const value = arg.slice('--target='.length);
+      if (!value) {
+        throw new Error('--target requires a value');
+      }
+      raw = value;
       continue;
     }
     throw new Error(`unknown argument: ${arg}`);
@@ -85,7 +94,7 @@ function buildSidecar() {
 function ensureEmbeddedWebDist(version, commit, buildDate) {
   for (const { name, dir } of embeddedWebDirs) {
     const distDir = join(dir, 'dist');
-    if (!shouldBuildEmbeddedWebDist(name, distDir, version, commit)) {
+    if (!shouldBuildEmbeddedWebDist(name, distDir, version, commit, frontendHasUncommittedChanges(dir))) {
       continue;
     }
     execFileSync('bun', ['install', '--backend=copyfile', '--frozen-lockfile'], {
@@ -117,7 +126,23 @@ function ensureEmbeddedWebDist(version, commit, buildDate) {
   }
 }
 
-function shouldBuildEmbeddedWebDist(frontend, distDir, version, commit) {
+export function frontendHasUncommittedChanges(dir, cwd = repoRoot) {
+  const relativeDir = relative(cwd, dir);
+  try {
+    const status = execFileSync('git', ['status', '--porcelain', '--', relativeDir], {
+      cwd,
+      encoding: 'utf8',
+    }).trim();
+    return status !== '';
+  } catch {
+    return true;
+  }
+}
+
+export function shouldBuildEmbeddedWebDist(frontend, distDir, version, commit, dirty = false) {
+  if (dirty) {
+    return true;
+  }
   if (!existsSync(join(distDir, 'index.html'))) {
     return true;
   }
@@ -141,4 +166,6 @@ function shouldBuildEmbeddedWebDist(frontend, distDir, version, commit) {
   );
 }
 
-buildSidecar();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  buildSidecar();
+}

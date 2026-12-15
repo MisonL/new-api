@@ -201,7 +201,7 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
 - 本地或隔离实例启动前必须显式设置 `SESSION_SECRET` 和 `CRYPTO_SECRET`，禁止依赖隐式默认值或占位字符串。
 - 桌面端 sidecar 必须隔离仓库根目录和宿主环境配置：`NEW_API_SKIP_DOTENV=true`，独立工作目录使用桌面应用数据目录，默认 `SQL_DSN=local`，`SQLITE_PATH` 指向桌面应用数据目录下的 `data/new-api.db`，并清空 `LOG_SQL_DSN`、`REDIS_CONN_STRING`。
 - 桌面壳启动 sidecar 时必须设置 `NEW_API_DESKTOP_PARENT_PID`；网关看门狗检测到父进程退出后走正常关停路径（排空退款、落盘批量增量），不得留下孤儿 sidecar 占用端口和 SQLite 文件。
-- MyGo 壳层验证命令：`cd desktop/mygo-app && go vet ./... && go test ./... && node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs`；构建前先跑 `node scripts/prepare-sidecar.mjs --target <os>/<arch>`，再用 `mygo build -platform <os>/<arch>`。
+- MyGo 壳层验证命令：`cd desktop/mygo-app && go vet ./... && go test ./... && node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs scripts/prepare-sidecar.test.mjs`；构建前先跑 `node scripts/prepare-sidecar.mjs --target <os>/<arch>`，再用 `mygo build -platform <os>/<arch>`。
 - 桌面更新私钥只存 GitHub Actions secret `MYGO_UPDATER_PRIVATE_KEY` 与本机密钥目录；仓库只提交 `mygo-update.pub`，不得提交 `mygo-update.key`。
 - 桌面端 OAuth handoff 多实例部署必须使用 Redis 共享状态。Redis 不可用时必须显式失败，不能伪造完成态或静默降级。
 
