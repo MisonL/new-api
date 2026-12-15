@@ -29,13 +29,15 @@ func (c *mainWindowController) Clear(window focusableWindow) {
 	c.mu.Unlock()
 }
 
-func (c *mainWindowController) Show() {
+func (c *mainWindowController) Show() bool {
 	c.mu.Lock()
 	window := c.window
 	c.mu.Unlock()
-	if window != nil {
-		window.Restore()
-		window.Show()
-		window.Focus()
+	if window == nil {
+		return false
 	}
+	window.Restore()
+	window.Show()
+	window.Focus()
+	return true
 }

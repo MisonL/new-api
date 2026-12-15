@@ -31,6 +31,7 @@ func Run() error {
 	}
 
 	manager := NewManager()
+	dock := newDockVisibility(setDockVisible)
 	serviceWindows := &serviceWindowController{}
 	mainWindows := &mainWindowController{}
 	language := resolveLanguage(os.Getenv)
@@ -57,13 +58,16 @@ func Run() error {
 		CreateMainWindow: func(url string) {
 			window := createMainWindowForURL(url, dataDir)
 			mainWindows.Set(window)
+			dock.SetMain(true)
 			window.OnClose(func(event *mygo.CloseEvent) {
 				if quit == nil || quit.ShouldBlockClose() {
 					event.PreventDefault()
 					window.Hide()
+					dock.SetMain(false)
 					return
 				}
 				mainWindows.Clear(window)
+				dock.SetMain(false)
 			})
 		},
 	})
@@ -89,7 +93,7 @@ func Run() error {
 	if err := mygo.Protocol.HandleFunc(serviceScheme, handler.ServeHTTP); err != nil {
 		return fmt.Errorf("failed to register %s protocol: %w", serviceScheme, err)
 	}
-	serviceWindows.configure(serviceManagementWindowTitle(language))
+	serviceWindows.configure(serviceManagementWindowTitle(language), dock.SetService)
 
 	mygo.BindAs("Shell", NewShellService())
 
@@ -97,7 +101,9 @@ func Run() error {
 		quit.BeginQuit()
 	})
 	mygo.App.OnSecondInstance(func([]string, string) {
-		mainWindows.Show()
+		if mainWindows.Show() {
+			dock.SetMain(true)
+		}
 	})
 
 	mygo.App.WhenReady(func() {
@@ -105,8 +111,14 @@ func Run() error {
 			log.Printf("update to %s was rolled back after its first start did not finish", rolledBack)
 		}
 
+		showMainWindow := func() {
+			if mainWindows.Show() {
+				dock.SetMain(true)
+			}
+		}
+
 		tray, err := createTray(language, TrayCallbacks{
-			ShowWindow:        mainWindows.Show,
+			ShowWindow:        showMainWindow,
 			ServiceManagement: serviceWindows.Open,
 			OpenDataDir:       func() { openDirectory(filepath.Join(dataDir, "data")) },
 			OpenLogDir:        func() { openDirectory(logDir) },
@@ -144,14 +156,16 @@ func openDirectory(target string) {
 }
 
 type serviceWindowController struct {
-	mu     sync.Mutex
-	window *mygo.Window
-	title  string
+	mu        sync.Mutex
+	window    *mygo.Window
+	title     string
+	onVisible func(bool)
 }
 
-func (c *serviceWindowController) configure(title string) {
+func (c *serviceWindowController) configure(title string, onVisible func(bool)) {
 	c.mu.Lock()
 	c.title = title
+	c.onVisible = onVisible
 	c.mu.Unlock()
 }
 
@@ -162,6 +176,7 @@ func (c *serviceWindowController) Open() {
 		c.mu.Unlock()
 		window.Show()
 		window.Focus()
+		c.notifyVisible(true)
 		return
 	}
 	window := mygo.NewWindow(mygo.WindowOptions{
@@ -183,9 +198,11 @@ func (c *serviceWindowController) Open() {
 			c.window = nil
 		}
 		c.mu.Unlock()
+		c.notifyVisible(false)
 	})
 	c.window = window
 	c.mu.Unlock()
+	c.notifyVisible(true)
 }
 
 func (c *serviceWindowController) Close() {
@@ -195,5 +212,15 @@ func (c *serviceWindowController) Close() {
 	c.mu.Unlock()
 	if window != nil {
 		window.Close()
+		c.notifyVisible(false)
+	}
+}
+
+func (c *serviceWindowController) notifyVisible(visible bool) {
+	c.mu.Lock()
+	onVisible := c.onVisible
+	c.mu.Unlock()
+	if onVisible != nil {
+		onVisible(visible)
 	}
 }
