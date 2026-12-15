@@ -181,3 +181,24 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 5. 隔离开发库口令曾在本地终端回显；轮换 `DEV_POSTGRES_PASSWORD` 与同步 `DEV_SQL_DSN` 待环境所有者决定（避免打断并行使用的开发环境）。
 6. Linux 测试机为完成 GUI 自动化安装了 `xdotool`；测试产生的 `/tmp` 目录、应用数据目录与进程已清理。完整验证矩阵中的老数据升级、OAuth、服务页安全与导航安全尚未做真机逐项复验。
 7. Linux deb 依赖已核对：`Depends: libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4`；RPM 依赖映射由 MyGo 内置生成（`libgtk-4.so.1` >= 4.14、`libwebkitgtk-6.0.so.4`）。
+## 9. 待办与已知问题总表（2026-12-15 收口）
+
+| 项目 | 状态 | 说明 |
+| --- | --- | --- |
+| MyGo Task 1-14、16 | 已完成 | 壳层、服务管理、崩溃日志、更新器、构建脚本、CI、看门狗 |
+| 单实例二次启动聚焦 | 已完成并真机验证 | Linux：窗口可见/隐藏两态均保持单进程并恢复窗口 |
+| macOS Dock 可见性 | 已实现，单测通过 | 主窗口与服务窗口全隐藏时切 accessory，恢复时切 regular |
+| 预载 runtime 契约 | 已对齐 | 空外链在 JS 层拒绝；`serviceManagementUrl` 等字段与 Tauri 一致 |
+| 看门狗启动日志 | 已补 | 网关输出 `desktop parent watchdog enabled: parent pid=N` |
+| 服务窗口生命周期 | 已修 | 用户关闭后清空引用，下次重开创建新窗口 |
+| Windows 构建与启动冒烟 | CI 已通过 | 六目标构建成功；Windows amd64 冒烟验证 `/api/status`、密钥文件、强杀后 sidecar/端口释放 |
+| Linux 真机 | 已验证 | 主窗口、端口冲突、服务页改端口重试、关闭隐藏、退出、强杀看门狗、单实例、fatal/View Log 崩溃日志 |
+| macOS 真机 | 部分已验证 | 主窗口、隔离 HOME、数据目录、更新检查静默失败；Dock 可见性本次仅有单测 |
+| Linux 包依赖 | 已核对 | deb `Depends: libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4`；RPM 使用 MyGo 内置映射 |
+| macOS arm64 CI 容量取消 | 已规避 | 两 macOS 目标改在 `macos-15-intel` 交叉构建，最终轮成功 |
+| Windows GUI 真机验收 | 待环境 | 托盘、服务管理页、OAuth、关闭隐藏需 Windows 真机；当前不删除 Tauri |
+| 签名更新端到端 | 待发布授权 | 尚未创建 `desktop-v` tag/跑 `desktop-release.yml`；未验证公开 feed 下载、验签、安装、回滚与篡改拒绝 |
+| 老数据升级、OAuth、导航/服务页安全 | 待真机复验 | 代码与单测已覆盖路径，验证矩阵尚未逐项做实机复验 |
+| macOS 顶栏与 traffic lights 重叠 | 待设计决定 | Tauri 与 MyGo 均使用 overlay/hidden title bar，属既有样式 |
+| 隔离开发库口令轮换 | 待环境所有者 | 轮换 `DEV_POSTGRES_PASSWORD` 会重启隔离 PG/new-api，避免打断并行会话 |
+| 删除 `desktop/tauri-app` | 阻塞 | 需 Windows GUI 与更新端到端验证完成后再删除 |
