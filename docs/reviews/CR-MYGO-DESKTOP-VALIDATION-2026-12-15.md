@@ -149,10 +149,12 @@ macOS 观察到 traffic lights 与 classic 顶栏 logo 区域重叠。该行为�
 | --- | --- |
 | `cd desktop/mygo-app && go vet ./...` | 通过 |
 | `go test ./...`（壳层） | 通过 |
-| `node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs scripts/prepare-sidecar.test.mjs` | 10 项通过 |
+| `node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs scripts/prepare-sidecar.test.mjs` | 11 项通过 |
+| `cd desktop/mygo-app && go test -race ./... -count=1` | 通过 |
 | `node scripts/check-version-sync.mjs` | `mygo.json`、`package.json` 与 `VERSION` 一致（1.2.1） |
 | 交叉编译 windows/amd64、windows/arm64、linux/amd64 | 通过 |
 | 网关 `go build ./...`、`go test ./...` | 通过，70 个包 ok、0 FAIL |
+| 第四轮修复后 Linux artifact 冒烟 | 通过：SHA256SUMS 校验一致；隔离 HOME + Xvfb 启动后 `/api/status` 返回 v1.2.1；二次启动 exit 0 且只有一个 sidecar；SIGTERM 退出后壳层与 sidecar 均消失、3000 端口释放 |
 
 服务管理处理器的状态、配置写入、标记头校验、重试、窗口自动关闭、进程缓存与 lsof 解析均有单测；崩溃日志格式、View Log 落盘、退出码与只写一次有单测。
 
@@ -161,7 +163,7 @@ macOS 观察到 traffic lights 与 classic 顶栏 logo 区域重叠。该行为�
 - `desktop-build.yml`：六个目标（darwin/arm64、darwin/amd64、windows/amd64、windows/arm64、linux/amd64、linux/arm64），构建前跑脚本测试、版本检查、sidecar 准备、`go vet`/`go test`，构建后按目标目录断言 dmg 或 tar.gz/deb 或 setup.exe。
 - `desktop-release.yml`：手动输入 `desktop-v<version>`，校验 tag 与 `VERSION`、`changelog.mjs check`，串行上传同一 draft release，并断言每个目标上传了 `update-<target>.json` 与 `SHA256SUMS`。签名私钥来自 `MYGO_UPDATER_PRIVATE_KEY`。
 - 两个工作流 YAML 已用 `yaml.safe_load` 解析，矩阵目标符合预期；实际运行结果以 GitHub Actions 为准。
-- `desktop-build.yml` 最终轮（`2ce851482`）：六个 job 全部 success，含 sidecar 准备、壳层测试、Windows 启动冒烟与产物断言；macOS arm64 在 Intel runner 交叉构建成功。此前 `macos-15` arm64 runner 两次因容量取消，因此两个 macOS 目标统一使用 `macos-15-intel`（`0a6fdda22`）。
+- `desktop-build.yml` 最终轮（`5c89c1628`，第四轮修复后）：六个 job 全部 success，含 sidecar 准备、壳层测试、Windows 启动冒烟与产物断言；macOS arm64 在 Intel runner 交叉构建成功。此前 `macos-15` arm64 runner 两次因容量取消，因此两个 macOS 目标统一使用 `macos-15-intel`（`0a6fdda22`）。
 
 Windows 构建在 CI 上连续暴露并修复了三个平台差异：
 
@@ -193,7 +195,7 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 | 看门狗启动日志 | 已补 | 网关输出 `desktop parent watchdog enabled: parent pid=N` |
 | 服务窗口生命周期 | 已修 | 用户关闭后清空引用，下次重开创建新窗口 |
 | Windows 构建与启动冒烟 | CI 已通过 | 六目标构建成功；Windows amd64 冒烟验证 `/api/status`、密钥文件、强杀后 Job Object 清理 sidecar/释放端口；网关看门狗未在 Windows 触发验证 |
-| Linux 真机 | 已验证 | 主窗口、端口冲突、服务页改端口重试、关闭隐藏、退出、强杀看门狗、单实例、fatal/View Log 崩溃日志 |
+| Linux 真机 | 已验证 | 主窗口、端口冲突、服务页改端口重试、关闭隐藏、退出、强杀看门狗、单实例、fatal/View Log 崩溃日志；第四轮修复后用 CI artifact 复验启动、单实例与 SIGTERM 退出清理 |
 | macOS 真机 | 部分已验证 | 主窗口、隔离 HOME、数据目录、更新检查静默失败；Dock 可见性本次仅有单测 |
 | Linux 包依赖 | 已核对 | deb `Depends: libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4`；RPM 使用 MyGo 内置映射 |
 | macOS arm64 CI 容量取消 | 已规避 | 两 macOS 目标改在 `macos-15-intel` 交叉构建，最终轮成功 |
@@ -208,7 +210,7 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 
 ### 10.1 审查方式
 
-- CodeRabbit CLI 两轮已完成审查（首轮 15 条、第二轮 12 条）；第三轮因 CLI 免费额度耗尽返回 `rate_limit`，不能作为通过证据，已在结论中排除。
+- CodeRabbit CLI 三轮已完成审查（首轮 15 条、第二轮 12 条、第四轮 13 条；其中一次调用因 `rate_limit` 失败后重试完成，失败调用不作为证据）。
 - 三路独立只读审查：桌面壳层正确性/安全、构建/CI/脚本/文档一致性、网关看门狗与前端契约。
 - 主代理逐条对账代码与 MyGo beta.13 源码，修复后用单测、`go test -race` 与 CI 验证；未采信未经复核的结论。
 
@@ -233,6 +235,9 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 | CodeRabbit | 前端缓存忽略未提交源码；`--target` 缺值回落宿主 | 脏工作区强制重建；缺值报错；补脚本测试 |
 | 独立审查 | `RolledBack` one-shot 被提前消费；服务协议无 no-store/nosniff | 只读一次供日志与崩溃日志；补安全响应头；进程缓存 TTL 10s |
 | 一致性 | 文档引用过期测试数/工作流/产物口径 | 更新 CR、HANDOFF、迁移方案、metadata 规则、release-process |
+| CodeRabbit 第四轮 | 启动期退出事件被丢弃；重试成功未 ConfirmStart；旧 /api/state 响应覆盖保存端口；Close 未清 pendingOpen | 暂存并重放启动期退出；ConfirmStart 移入主窗口 hook；stateEpoch 丢弃旧响应；Close 清 pendingOpen + 测试 |
+| CodeRabbit 第四轮 | Wait 可能被继承 stderr 的后代阻塞；PowerShell 诊断弹控制台 | `Cmd.WaitDelay=1s` 并测后代持管道；`CREATE_NO_WINDOW` |
+| CodeRabbit 第四轮 | 脏源码构建的 dist 在源码恢复后仍被复用 | `.mygo/frontend-dirty-*` 标记强制下一次干净重建 |
 
 ### 10.3 剩余平台/设计边界
 
