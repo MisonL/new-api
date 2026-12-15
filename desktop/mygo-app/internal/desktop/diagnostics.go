@@ -9,9 +9,9 @@ import (
 // summaries are kept byte-for-byte identical to the Tauri build so both shells
 // explain the same failure the same way.
 type Diagnosis struct {
-	Title   string
-	Summary string
-	Detail  string
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
+	Detail  string `json:"detail"`
 }
 
 const lastProbeObservationMarker = "last probe observation: "

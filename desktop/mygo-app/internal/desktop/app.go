@@ -32,13 +32,14 @@ type App struct {
 	hooks       BootstrapHooks
 	env         func(string) string
 
-	mu        sync.Mutex
-	starting  bool
-	ready     bool
-	quitting  bool
-	config    RuntimeConfig
-	diagnosis *Diagnosis
-	lastError string
+	mu          sync.Mutex
+	starting    bool
+	ready       bool
+	quitting    bool
+	config      RuntimeConfig
+	configError string
+	diagnosis   *Diagnosis
+	lastError   string
 }
 
 func NewApp(configPath, secretsPath, appDataDir string, manager *Manager, hooks BootstrapHooks) *App {
@@ -102,6 +103,7 @@ func (a *App) Bootstrap() error {
 	a.ready = false
 	a.diagnosis = nil
 	a.lastError = ""
+	a.configError = ""
 	a.mu.Unlock()
 
 	err := a.bootstrap()
@@ -123,6 +125,9 @@ func (a *App) bootstrap() error {
 	}
 	config, err := a.hooks.LoadConfig(a.configPath, env)
 	if err != nil {
+		a.mu.Lock()
+		a.configError = err.Error()
+		a.mu.Unlock()
 		return a.fail(err)
 	}
 	secrets, err := a.hooks.LoadSecrets(a.secretsPath)
@@ -212,6 +217,41 @@ func (a *App) Ready() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.ready
+}
+
+func (a *App) Starting() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.starting
+}
+
+// AppSnapshot is the read-only state the service management page renders.
+type AppSnapshot struct {
+	Starting    bool
+	Ready       bool
+	Running     bool
+	Port        uint16
+	ConfigError string
+	Diagnosis   *Diagnosis
+}
+
+func (a *App) Snapshot() AppSnapshot {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	snapshot := AppSnapshot{
+		Starting:    a.starting,
+		Ready:       a.ready,
+		Port:        a.config.Port,
+		ConfigError: a.configError,
+	}
+	if a.manager != nil {
+		snapshot.Running = a.manager.Running()
+	}
+	if a.diagnosis != nil {
+		diagnosis := *a.diagnosis
+		snapshot.Diagnosis = &diagnosis
+	}
+	return snapshot
 }
 
 func (a *App) LastError() string {

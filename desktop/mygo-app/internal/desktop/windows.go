@@ -34,10 +34,18 @@ func navigationDecision(rawURL, origin string) (allow bool, external string) {
 }
 
 func createMainWindow(port uint16, dataDir string) *mygo.Window {
-	origin := localServerURL(port)
+	return createMainWindowForURL(localServerURL(port)+"/", dataDir)
+}
+
+func createMainWindowForURL(rawURL, dataDir string) *mygo.Window {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		parsed = &url.URL{Scheme: "http", Host: "127.0.0.1"}
+	}
+	origin := parsed.Scheme + "://" + parsed.Host
 	window := mygo.NewWindow(mygo.WindowOptions{
 		Title:           "New API",
-		URL:             origin + "/",
+		URL:             rawURL,
 		Width:           1080,
 		Height:          720,
 		StateKey:        "main",

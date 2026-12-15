@@ -7,6 +7,7 @@ type trayLabels struct {
 	ServiceManagement string
 	OpenDataDir       string
 	OpenLogDir        string
+	CheckUpdates      string
 	Quit              string
 }
 
@@ -24,6 +25,13 @@ func resolveLanguage(env func(string) string) string {
 	return "en"
 }
 
+func serviceManagementWindowTitle(language string) string {
+	if language == "zh" {
+		return "New API 服务管理"
+	}
+	return "New API Service Management"
+}
+
 func labelsForLanguage(language string) trayLabels {
 	if language == "zh" {
 		return trayLabels{
@@ -31,6 +39,7 @@ func labelsForLanguage(language string) trayLabels {
 			ServiceManagement: "服务管理",
 			OpenDataDir:       "打开数据目录",
 			OpenLogDir:        "打开日志目录",
+			CheckUpdates:      "检查更新",
 			Quit:              "退出",
 		}
 	}
@@ -39,6 +48,7 @@ func labelsForLanguage(language string) trayLabels {
 		ServiceManagement: "Service Management",
 		OpenDataDir:       "Open Data Directory",
 		OpenLogDir:        "Open Log Directory",
+		CheckUpdates:      "Check for Updates",
 		Quit:              "Quit",
 	}
 }

@@ -13,6 +13,7 @@ type TrayCallbacks struct {
 	ServiceManagement func()
 	OpenDataDir       func()
 	OpenLogDir        func()
+	CheckUpdates      func()
 	Quit              func()
 }
 
@@ -35,6 +36,8 @@ func trayMenuItems(labels trayLabels, callbacks TrayCallbacks) []*mygo.MenuItem 
 		mygo.Separator(),
 		{Label: labels.OpenDataDir, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.OpenDataDir() }},
 		{Label: labels.OpenLogDir, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.OpenLogDir() }},
+		mygo.Separator(),
+		{Label: labels.CheckUpdates, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.CheckUpdates() }},
 		mygo.Separator(),
 		{Label: labels.Quit, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.Quit() }},
 	}
