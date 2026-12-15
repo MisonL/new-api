@@ -40,6 +40,13 @@ type App struct {
 	configError string
 	diagnosis   *Diagnosis
 	lastError   string
+	pendingExit *sidecarExit
+}
+
+type sidecarExit struct {
+	pid    int
+	code   int
+	signal string
 }
 
 func NewApp(configPath, secretsPath, appDataDir string, manager *Manager, hooks BootstrapHooks) *App {
@@ -110,17 +117,23 @@ func (a *App) Bootstrap() error {
 	a.diagnosis = nil
 	a.lastError = ""
 	a.configError = ""
+	a.pendingExit = nil
 	a.mu.Unlock()
 
 	err := a.bootstrap()
 	a.mu.Lock()
 	a.starting = false
+	pendingExit := a.pendingExit
+	a.pendingExit = nil
 	if err != nil {
 		a.lastError = err.Error()
 	} else {
 		a.ready = true
 	}
 	a.mu.Unlock()
+	if err == nil && pendingExit != nil {
+		a.HandleSidecarExit(pendingExit.pid, pendingExit.code, pendingExit.signal)
+	}
 	return err
 }
 
@@ -208,12 +221,16 @@ func (a *App) RetryStartup() error {
 // older process (for example one replaced by a retry) are ignored.
 func (a *App) HandleSidecarExit(pid int, code int, signal string) {
 	a.mu.Lock()
-	quitting := a.quitting
-	starting := a.starting
-	a.mu.Unlock()
-	if quitting || starting {
+	if a.quitting {
+		a.mu.Unlock()
 		return
 	}
+	if a.starting {
+		a.pendingExit = &sidecarExit{pid: pid, code: code, signal: signal}
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
 	if a.manager != nil && pid > 0 && pid != a.manager.LastPID() {
 		return
 	}

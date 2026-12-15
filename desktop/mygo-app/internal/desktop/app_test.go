@@ -255,3 +255,38 @@ func TestHandleSidecarExitIgnoredWhileStarting(t *testing.T) {
 		t.Fatalf("fatal calls = %d, want 0 while starting", fatalCalls)
 	}
 }
+
+func TestSidecarExitDuringStartupIsReplayedAfterBootstrap(t *testing.T) {
+	hooks := baseBootstrapHooks()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var app *App
+	hooks.WaitReady = func(context.Context, uint16, int, time.Duration) error {
+		close(entered)
+		<-release
+		return nil
+	}
+	fatal := make(chan Diagnosis, 1)
+	hooks.Fatal = func(d Diagnosis) { fatal <- d }
+	app = newTestApp(t, hooks, writeSleepingSidecar(t))
+
+	done := make(chan error, 1)
+	go func() { done <- app.Bootstrap() }()
+	<-entered
+	pid := app.manager.LastPID()
+	app.HandleSidecarExit(pid, 9, "")
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Bootstrap returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Bootstrap did not finish")
+	}
+	select {
+	case <-fatal:
+	case <-time.After(time.Second):
+		t.Fatal("sidecar exit during startup was dropped instead of replayed")
+	}
+}

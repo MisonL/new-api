@@ -75,6 +75,8 @@ func Run() error {
 			if old != nil {
 				old.Close()
 			}
+			mygo.Updater.ConfirmStart()
+			serviceWindows.Close()
 		},
 	})
 	app.SetEnvironment(os.Getenv)
@@ -153,8 +155,6 @@ func Run() error {
 				log.Printf("desktop startup failed: %v", err)
 				return
 			}
-			mygo.Updater.ConfirmStart()
-			serviceWindows.Close()
 			time.Sleep(20 * time.Second)
 			updates.Check(false)
 		}()
