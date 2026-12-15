@@ -38,6 +38,7 @@ export const REQUIRED_TARGETS = [
 // 可选清单：文件存在才校验，给后续桌面壳（MyGo）预留。
 export const OPTIONAL_TARGETS = [
   { path: 'desktop/mygo-app/mygo.json', kind: 'json' },
+  { path: 'desktop/mygo-app/package.json', kind: 'json' },
 ];
 
 const SEMVER =

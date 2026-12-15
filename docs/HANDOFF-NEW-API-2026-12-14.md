@@ -75,5 +75,5 @@
 - `node --test scripts/version.test.mjs scripts/changelog.test.mjs`：31 个用例全部通过。
 - `make verify-versioning`：VERSION 与全部清单一致，CHANGELOG 结构有效。
 - `Repo Gates`：`5cc9db608`、`34dbd0774`、`3370097f4` 均 success。
-- 三条发布工作流：`Release (Linux, macOS, Windows)`、`Release Tauri Desktop`、Docker 构建均 success。
+- 当时三条发布工作流：`Release (Linux, macOS, Windows)`、`Release Tauri Desktop`、Docker 构建均 success（Tauri 工作流已在 2026-12-15 被 `desktop-build.yml`/`desktop-release.yml` 替换）。
 - Release API：`body_len=3915`，`assets=15`，`isDraft=false`。

@@ -7,14 +7,14 @@
 - Go 1.27.5
 - Node 24（用于构建脚本）
 - bun（版本见根目录 `.bun-version`，构建内嵌前端）
-- MyGo CLI `v1.0.0-beta.13`
+- MyGo CLI（版本由仓库根 `.mygo-version` 固定）
 - macOS 13+；Linux 需要 GTK 4.14+ 与 WebKitGTK 6.0（Ubuntu 24.04+）
 - Windows 10/11；构建 NSIS 安装器时 runner 需要 NSIS
 
 安装 CLI：
 
 ```bash
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13
+go install github.com/egoist/mygo/cmd/mygo@$(cat ../../.mygo-version)
 ```
 
 ## 开发与构建
@@ -85,5 +85,6 @@ sidecar 环境隔离：`NEW_API_SKIP_DOTENV=true`、`SQL_DSN=local`、`HOST=127.
 - 不再产出 AppImage 与 msi；替代为 tar.gz + `install.sh` 与 `setup.exe`。
 - macOS 开发包使用 ad-hoc 签名；拿到 Developer ID 后再设置 `macos.signingIdentity` 与 notarize。
 - Linux 无 GPU 的 Xvfb 环境可能需要 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 才能渲染页面；真实桌面通常不需要。
+- Windows 退出使用 Job Object 终止 sidecar，不具备 Unix SIGTERM 的优雅关停路径（与旧 Tauri 版相同的平台限制）。
 - Linux 启动失败时先运行 `mygo doctor` 检查 GTK 4.14+/WebKitGTK 6.0 运行库与显示环境；deb 依赖为 `libgtk-4-1 (>= 4.14)` 与 `libwebkitgtk-6.0-4`。
 - 验证状态与残留问题见 `../docs/reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md`。Windows GUI 运行验证完成前，旧 `desktop/tauri-app` 保留。

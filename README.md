@@ -78,8 +78,8 @@ curl -fsS http://127.0.0.1:3000/api/status
 
 - 下载：[Releases](https://github.com/MisonL/new-api/releases)
 - 后端二进制：`new-api_<version>_<os>_<arch>[.exe]`
-- 桌面客户端：`new-api-desktop_<version>_<os>_<arch>.<ext>`
-- 校验文件：`new-api_<version>_checksums_<os>.txt`、`new-api-desktop_<version>_checksums.txt`
+- 桌面客户端：macOS `new-api-desktop-<version>-<arch>.dmg`、Windows `new-api-desktop-setup-<version>-<arch>.exe`、Linux `new-api-desktop-<version>-linux-<arch>.tar.gz`（以及 `.deb`、`.rpm`）
+- 校验文件：`new-api_<version>_checksums_<os>.txt`、桌面发布 `SHA256SUMS`
 
 `<version>` 为下载到的版本号（去掉 `v` 前缀，当前值以 [VERSION](./VERSION) 为准）。例如：
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readMygoVersion, readRepoVersion, writeMygoVersion } from './sync-version.mjs';
+import { readMygoVersion, readRawRepoVersion, readRepoVersion, writeMygoVersion } from './sync-version.mjs';
 
 function fixture(version, mygoVersion) {
   const root = mkdtempSync(join(tmpdir(), 'new-api-version-sync-'));
@@ -21,6 +21,7 @@ test('readRepoVersion strips a leading v and validates semver', () => {
   const root = fixture('v1.2.1', '1.2.0');
   try {
     assert.equal(readRepoVersion(root), '1.2.1');
+    assert.equal(readRawRepoVersion(root), 'v1.2.1');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

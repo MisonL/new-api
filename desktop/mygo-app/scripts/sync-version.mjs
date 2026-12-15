@@ -1,18 +1,19 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseVersion } from '../../../scripts/version.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(here, '..');
 const repoRoot = resolve(appRoot, '..', '..');
 
-export function readRepoVersion(root = repoRoot) {
+export function readRawRepoVersion(root = repoRoot) {
   const raw = readFileSync(resolve(root, 'VERSION'), 'utf8').trim();
-  const version = raw.replace(/^v/, '');
-  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
-    throw new Error(`VERSION is not a semver value: ${JSON.stringify(raw)}`);
-  }
-  return version;
+  return parseVersion(raw, 'VERSION').raw;
+}
+
+export function readRepoVersion(root = repoRoot) {
+  return parseVersion(readRawRepoVersion(root), 'VERSION').semver;
 }
 
 export function readMygoVersion(root = appRoot) {

@@ -3,14 +3,15 @@ name: Build MyGo Desktop
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
   NODE_OPTIONS: '--max_old_space_size=6144'
-  MYGO_VERSION: v1.0.0-beta.13
 
 on:
   pull_request:
     paths:
       - ".github/workflows/desktop-build.yml"
+      - ".mygo-version"
       - "desktop/mygo-app/**"
       - "web/**"
+      - "**/*.go"
       - ".bun-version"
       - "go.mod"
       - "go.sum"
@@ -24,6 +25,7 @@ on:
       - dev
     paths:
       - ".github/workflows/desktop-build.yml"
+      - ".mygo-version"
       - "desktop/mygo-app/**"
       - "web/**"
       - "**/*.go"
@@ -74,7 +76,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -95,6 +97,7 @@ jobs:
 
       - name: Install pinned MyGo CLI
         run: |
+          MYGO_VERSION="$(cat .mygo-version)"
           go install github.com/egoist/mygo/cmd/mygo@${MYGO_VERSION}
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/mygo" --version
@@ -102,7 +105,6 @@ jobs:
       - name: Run desktop script tests
         run: |
           cd desktop/mygo-app
-          node scripts/sync-version.mjs
           node scripts/check-version-sync.mjs
           node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs scripts/prepare-sidecar.test.mjs
 
@@ -131,7 +133,7 @@ jobs:
           cd desktop/mygo-app
           dist_dir="dist/${matrix_target//\//-}"
           case "${{ matrix.target }}" in
-            darwin/*) files=("$dist_dir"/*.dmg "$dist_dir"/*.app.tar.gz) ;;
+            darwin/*) files=("$dist_dir"/*.dmg) ;;
             windows/*) files=("$dist_dir"/*setup*.exe) ;;
             linux/*) files=("$dist_dir"/*.tar.gz "$dist_dir"/*.deb) ;;
             *) echo "unknown target"; exit 1 ;;

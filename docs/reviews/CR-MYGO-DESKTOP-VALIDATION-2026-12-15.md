@@ -34,7 +34,7 @@
 | `c3c03074a` | Windows CI 启动打包后的桌面应用冒烟 |
 | `0a6fdda22` | macOS 两架构改由 Intel runner 交叉构建 |
 
-更新私钥生成于本机默认目录 `~/Library/Application Support/mygo/update-keys/mygo-update.key`（0600），并以 `gh secret set MYGO_UPDATER_PRIVATE_KEY` 写入 `MisonL/new-api` Actions secret。仓库只提交公钥 `desktop/mygo-app/mygo-update.pub`，`mygo-update.key` 在 `.gitignore` 内。
+更新私钥生成于本机 mygo keygen 默认目录（0600），并以 `gh secret set MYGO_UPDATER_PRIVATE_KEY` 写入 `MisonL/new-api` Actions secret。仓库只提交公钥 `desktop/mygo-app/mygo-update.pub`，`mygo-update.key` 在 `.gitignore` 内。
 
 ## 3. 构建
 
@@ -46,7 +46,7 @@ node scripts/prepare-sidecar.mjs --target linux/amd64
 mygo build -platform linux/amd64
 node scripts/prepare-sidecar.mjs --target darwin/amd64
 mygo build -platform darwin/amd64
-node --test scripts/version-sync.test.mjs scripts/target.test.mjs
+node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs scripts/prepare-sidecar.test.mjs
 node scripts/check-version-sync.mjs
 go vet ./...
 go test ./...
@@ -54,8 +54,9 @@ go test ./...
 
 结果：
 
-- Linux 产物：`new-api-desktop` 11.5 MB、tar.gz/deb/rpm 38.5 MB、DMG 27.9-30.9 MB 级；内嵌 sidecar 103 MB。
-- Linux sidecar `--build-info`：`version=1.2.1`、`commit=80c7182dea28bbbaaff8a85c961975ff20ad3b04`。构建时工作区含未提交的壳层改动，`-build-info` 不显示 dirty 状态，因此该 commit 不能作为“产物等于最终提交”的证明；后续 CI 才以提交号构建。
+- Linux 产物：`new-api-desktop` 11.5 MB、tar.gz/deb/rpm 38.5 MB、内嵌 sidecar 103 MB。
+- macOS 产物：`.app` 约 115-120 MB、DMG 27.9-30.9 MB 级。
+- Linux sidecar `--build-info`：`version=1.2.1`、`commit=80c7182dea28bbbaaff8a85c961975ff20ad3b04`。该轮构建在版本前缀修正前，注入的是去 v 的 `1.2.1`；复核后已改为与 release/Docker 一致的原始 `VERSION`（`v1.2.1`）。构建时工作区含未提交的壳层改动，`-build-info` 不显示 dirty 状态，因此该 commit 不能作为“产物等于最终提交”的证明；后续 CI 才以提交号构建。
 - 本地构建无 `MYGO_UPDATER_PRIVATE_KEY` 时输出 `Not signing an update`，仍产出应用；这是 PR/联调口径。
 - 使用本机私钥构建 `linux/amd64` 时产出 `update-linux-amd64.json`：`version=1.2.1`、`signature/signature2` 各 88 字节、归档名 `new-api-desktop-1.2.1-linux-amd64.tar.gz`，说明 `mygo.json` 公钥与私钥匹配、签名链路可用；尚未上传到 release。
 
@@ -148,8 +149,8 @@ macOS 观察到 traffic lights 与 classic 顶栏 logo 区域重叠。该行为�
 | --- | --- |
 | `cd desktop/mygo-app && go vet ./...` | 通过 |
 | `go test ./...`（壳层） | 通过 |
-| `node --test scripts/version-sync.test.mjs scripts/target.test.mjs` | 4 项通过 |
-| `node scripts/check-version-sync.mjs` | `mygo.json` 与 `VERSION` 一致（1.2.1） |
+| `node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs scripts/prepare-sidecar.test.mjs` | 10 项通过 |
+| `node scripts/check-version-sync.mjs` | `mygo.json`、`package.json` 与 `VERSION` 一致（1.2.1） |
 | 交叉编译 windows/amd64、windows/arm64、linux/amd64 | 通过 |
 | 网关 `go build ./...`、`go test ./...` | 通过，70 个包 ok、0 FAIL |
 
@@ -157,8 +158,8 @@ macOS 观察到 traffic lights 与 classic 顶栏 logo 区域重叠。该行为�
 
 ## 7. 工作流
 
-- `desktop-build.yml`：六个目标（darwin/arm64、darwin/amd64、windows/amd64、windows/arm64、linux/amd64、linux/arm64），构建前跑脚本测试、版本同步、sidecar 准备、`go vet`/`go test`，构建后按目标目录断言 dmg/tar.gz/deb/setup.exe。
-- `desktop-release.yml`：手动输入 `desktop-v<version>`，校验 tag 与 `VERSION`、`changelog.mjs check`，串行上传同一 draft release，最后输出 draft assets。签名私钥来自 `MYGO_UPDATER_PRIVATE_KEY`。
+- `desktop-build.yml`：六个目标（darwin/arm64、darwin/amd64、windows/amd64、windows/arm64、linux/amd64、linux/arm64），构建前跑脚本测试、版本检查、sidecar 准备、`go vet`/`go test`，构建后按目标目录断言 dmg 或 tar.gz/deb 或 setup.exe。
+- `desktop-release.yml`：手动输入 `desktop-v<version>`，校验 tag 与 `VERSION`、`changelog.mjs check`，串行上传同一 draft release，并断言每个目标上传了 `update-<target>.json` 与 `SHA256SUMS`。签名私钥来自 `MYGO_UPDATER_PRIVATE_KEY`。
 - 两个工作流 YAML 已用 `yaml.safe_load` 解析，矩阵目标符合预期；实际运行结果以 GitHub Actions 为准。
 - `desktop-build.yml` 最终轮（`2ce851482`）：六个 job 全部 success，含 sidecar 准备、壳层测试、Windows 启动冒烟与产物断言；macOS arm64 在 Intel runner 交叉构建成功。此前 `macos-15` arm64 runner 两次因容量取消，因此两个 macOS 目标统一使用 `macos-15-intel`（`0a6fdda22`）。
 
@@ -170,7 +171,7 @@ Windows 构建在 CI 上连续暴露并修复了三个平台差异：
 
 Windows amd64 产物抽查：`New API Desktop.exe` 为 PE32+ GUI x86-64，`new-api.exe` 为 PE32+ console x86-64，`new-api-desktop-setup-1.2.1-amd64.exe` 为 NSIS 安装器；macOS amd64 artifact 也已生成。CI 的 `upload-artifact` 仍有 Node 20 弃用警告（被强制运行在 Node 24），不影响结果。
 
-Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动 dist 中的 Windows amd64 应用，断言 `/api/status` 就绪、`desktop-secrets.json` 生成；强杀壳层后断言 sidecar 与端口在 5 秒内退出释放。该 step 已在 CI 通过，证明 Windows 侧启动、sidecar 隔离与看门狗路径可用；托盘、服务管理页、OAuth 等 GUI 交互仍需真机验收。
+Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动 dist 中的 Windows amd64 应用，断言 `/api/status` 就绪、`desktop-secrets.json` 生成；强杀壳层后断言 sidecar 与端口在 5 秒内退出释放。该 step 已在 CI 通过，证明 Windows 侧启动、sidecar 隔离与 Job Object 清理路径可用；网关父进程看门狗在 Windows 上的触发未在 CI 覆盖，托盘、服务管理页、OAuth 等 GUI 交互仍需真机验收。
 
 ## 8. 未完成与边界
 
@@ -191,7 +192,7 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 | 预载 runtime 契约 | 已对齐 | 空外链在 JS 层拒绝；`serviceManagementUrl` 等字段与 Tauri 一致 |
 | 看门狗启动日志 | 已补 | 网关输出 `desktop parent watchdog enabled: parent pid=N` |
 | 服务窗口生命周期 | 已修 | 用户关闭后清空引用，下次重开创建新窗口 |
-| Windows 构建与启动冒烟 | CI 已通过 | 六目标构建成功；Windows amd64 冒烟验证 `/api/status`、密钥文件、强杀后 sidecar/端口释放 |
+| Windows 构建与启动冒烟 | CI 已通过 | 六目标构建成功；Windows amd64 冒烟验证 `/api/status`、密钥文件、强杀后 Job Object 清理 sidecar/释放端口；网关看门狗未在 Windows 触发验证 |
 | Linux 真机 | 已验证 | 主窗口、端口冲突、服务页改端口重试、关闭隐藏、退出、强杀看门狗、单实例、fatal/View Log 崩溃日志 |
 | macOS 真机 | 部分已验证 | 主窗口、隔离 HOME、数据目录、更新检查静默失败；Dock 可见性本次仅有单测 |
 | Linux 包依赖 | 已核对 | deb `Depends: libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4`；RPM 使用 MyGo 内置映射 |

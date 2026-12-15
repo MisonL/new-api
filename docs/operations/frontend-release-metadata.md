@@ -33,4 +33,4 @@ Fields:
 - Bump `schema` when removing a field, changing field meaning, changing validation rules incompatibly, or changing a field type.
 - Do not bump `schema` when adding optional fields that older backends can ignore.
 - Keep schema `1` readers strict for `app`, `frontend`, `version`, and `build_commit`; mismatches should fail startup instead of silently serving mixed frontend and backend assets.
-- Update `scripts/write-frontend-release-metadata.sh`, `router/frontend_release.go`, and their tests in the same change when schema rules change.
+- Update `scripts/write-frontend-release-metadata.sh`, `desktop/mygo-app/scripts/lib/metadata.mjs`, `router/frontend_release.go`, and their tests in the same change when schema rules change.

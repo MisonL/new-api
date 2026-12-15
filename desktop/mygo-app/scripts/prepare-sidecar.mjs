@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appRoot, readRepoVersion, repoRoot } from './sync-version.mjs';
+import { appRoot, readRawRepoVersion, repoRoot } from './sync-version.mjs';
 import { parseTarget } from './lib/target.mjs';
 import { writeFrontendReleaseMetadata } from './lib/metadata.mjs';
 
@@ -44,7 +44,7 @@ export function targetFromArgs(argv) {
 
 function buildSidecar() {
   const target = targetFromArgs(process.argv.slice(2));
-  const version = readRepoVersion();
+  const version = readRawRepoVersion();
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
   const buildDate = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   const sourceUrl = process.env.BUILD_SOURCE || 'https://github.com/MisonL/new-api';
