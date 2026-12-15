@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -55,6 +56,20 @@ var classicIndexPage []byte
 
 func main() {
 	startTime := time.Now()
+
+	watchdogCtx, cancelWatchdog := context.WithCancel(context.Background())
+	defer cancelWatchdog()
+	parentGone := common.StartDesktopParentWatchdog(watchdogCtx)
+	var serverReady atomic.Bool
+	if parentGone != nil {
+		go func() {
+			<-parentGone
+			if !serverReady.Load() {
+				common.SysError("desktop shell exited during startup; exiting sidecar")
+				os.Exit(1)
+			}
+		}()
+	}
 
 	err := InitResources()
 	if err != nil {
@@ -268,8 +283,7 @@ func main() {
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	watchdogCtx, cancelWatchdog := context.WithCancel(context.Background())
-	parentGone := common.StartDesktopParentWatchdog(watchdogCtx)
+	serverReady.Store(true)
 	select {
 	case sig := <-quit:
 		common.SysLog(fmt.Sprintf("received signal: %v, shutting down...", sig))
