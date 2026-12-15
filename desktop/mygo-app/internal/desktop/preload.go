@@ -20,7 +20,13 @@ func buildPreload(dataDir string) string {
     dataDir: %s,
     serviceManagementUrl: "newapi-service://localhost/index.html",
     serviceManagementProtocol: "newapi-service",
-    openExternalUrl: (url) => window.mygo.call("Shell.OpenExternalURL", String(url || "").trim()),
+    openExternalUrl: (url) => {
+      const target = String(url || "").trim();
+      if (!target) {
+        return Promise.reject(new Error("missing external url"));
+      }
+      return window.mygo.call("Shell.OpenExternalURL", target);
+    },
   });
   Object.defineProperty(window, "__NEW_API_DESKTOP_RUNTIME__", {
     value: runtime,

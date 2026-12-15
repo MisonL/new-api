@@ -22,6 +22,7 @@ func TestBuildPreloadEscapesDataDir(t *testing.T) {
 		`serviceManagementUrl: "newapi-service://localhost/index.html"`,
 		`serviceManagementProtocol: "newapi-service"`,
 		`window.mygo.call("Shell.OpenExternalURL"`,
+		"missing external url",
 		"__NEW_API_DESKTOP_RUNTIME__",
 		"Object.freeze",
 	} {
