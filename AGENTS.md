@@ -47,7 +47,7 @@
 
 ## 3. 代码约束
 
-- 业务代码中禁止直接调用 `encoding/json` 的编解码函数，统一使用 `common/json.go` 中的 `common.Marshal`、`common.Unmarshal`、`common.UnmarshalJsonStr`、`common.DecodeJson`、`common.GetJsonType`。
+- 业务代码（不含独立 `desktop/mygo-app` 模块）中禁止直接调用 `encoding/json` 的编解码函数，统一使用 `common/json.go` 中的 `common.Marshal`、`common.Unmarshal`、`common.UnmarshalJsonStr`、`common.DecodeJson`、`common.GetJsonType`。`desktop/mygo-app` 是桌面壳层独立 Go module，配置、密钥、协议 JSON 使用标准库 `encoding/json`。
 - `json.RawMessage` 等类型可作为类型引用，但实际编解码必须走 `common.*`。
 - 数据库访问优先使用 GORM 和参数化查询，避免手写方言 SQL。
 - 不直接写 `AUTO_INCREMENT`、`SERIAL` 或只适配单一数据库的迁移语句。

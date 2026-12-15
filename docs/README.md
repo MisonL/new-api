@@ -10,6 +10,7 @@
 | 接手这个仓库 | [HANDOFF-NEW-API-2026-12-14.md](HANDOFF-NEW-API-2026-12-14.md)（历史：[2026-09-20](HANDOFF-NEW-API-2026-09-20.md)） |
 | 查某次验证的事实与命令 | [reviews/README.md](reviews/README.md) |
 | 查设计意图与约束 | [architecture/README.md](architecture/README.md) |
+| 桌面端 MyGo 迁移方案与验证状态 | [architecture/desktop-mygo-migration-plan.md](architecture/desktop-mygo-migration-plan.md)、[reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md](reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md) |
 | 查运维步骤与门禁 | [operations/](operations/) |
 | 发版本、改版本号 | [operations/release-process.md](operations/release-process.md) |
 | 查渠道与模型配置 | [channel/](channel/) |
