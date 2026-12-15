@@ -1,0 +1,136 @@
+name: Release MyGo Desktop
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  NODE_OPTIONS: '--max_old_space_size=6144'
+  MYGO_VERSION: v1.0.0-beta.13
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Desktop tag to release (e.g. desktop-v1.2.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ github.event.inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and upload ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # Each job creates or reuses the same draft release and uploads the
+      # manifest last; serialize them so two targets never write the release
+      # at once.
+      max-parallel: 1
+      matrix:
+        include:
+          - os: macos-15
+            target: darwin/arm64
+            name: macOS arm64
+          - os: macos-15-intel
+            target: darwin/amd64
+            name: macOS amd64
+          - os: windows-2022
+            target: windows/amd64
+            name: Windows amd64
+          - os: windows-2022
+            target: windows/arm64
+            name: Windows arm64
+          - os: ubuntu-22.04
+            target: linux/amd64
+            name: Linux amd64
+          - os: ubuntu-22.04
+            target: linux/arm64
+            name: Linux arm64
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Resolve tag and validate VERSION
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          TAG_NAME="$INPUT_TAG"
+          git fetch --tags --force
+          if ! git rev-parse "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
+            echo "Tag '${TAG_NAME}' does not exist"
+            exit 1
+          fi
+          git checkout "refs/tags/${TAG_NAME}"
+
+          VERSION="$(cat VERSION)"
+          if [[ "${TAG_NAME}" != "desktop-v${VERSION#v}" ]]; then
+            echo "Tag '${TAG_NAME}' does not match desktop-v${VERSION#v}"
+            exit 1
+          fi
+          node scripts/changelog.mjs check
+
+          echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Install pinned MyGo CLI
+        run: |
+          go install github.com/egoist/mygo/cmd/mygo@${MYGO_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/mygo" --version
+
+      - name: Check desktop version sync
+        run: |
+          cd desktop/mygo-app
+          node scripts/sync-version.mjs
+          node scripts/check-version-sync.mjs
+
+      - name: Prepare desktop sidecar
+        run: |
+          cd desktop/mygo-app
+          node scripts/prepare-sidecar.mjs --target "${{ matrix.target }}"
+
+      - name: Run shell tests and vet
+        run: |
+          cd desktop/mygo-app
+          go vet ./...
+          go test ./...
+
+      - name: Build, sign and upload desktop bundle
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd desktop/mygo-app
+          mygo build -platform "${{ matrix.target }}" -upload
+
+      - name: Show draft release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "desktop-v${VERSION#v}" --json tagName,isDraft,assets --jq '{tagName, isDraft, assets: [.assets[].name]}'

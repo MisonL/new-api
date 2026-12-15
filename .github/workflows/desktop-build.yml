@@ -1,0 +1,149 @@
+name: Build MyGo Desktop
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  NODE_OPTIONS: '--max_old_space_size=6144'
+  MYGO_VERSION: v1.0.0-beta.13
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/desktop-build.yml"
+      - "desktop/mygo-app/**"
+      - "web/**"
+      - ".bun-version"
+      - "go.mod"
+      - "go.sum"
+      - "VERSION"
+      - "CHANGELOG.md"
+      - "scripts/frontend-bundle-versions.mjs"
+      - "scripts/write-frontend-release-metadata.sh"
+  push:
+    branches:
+      - main
+      - dev
+    paths:
+      - ".github/workflows/desktop-build.yml"
+      - "desktop/mygo-app/**"
+      - "web/**"
+      - "**/*.go"
+      - ".bun-version"
+      - "go.mod"
+      - "go.sum"
+      - "VERSION"
+      - "CHANGELOG.md"
+      - "scripts/frontend-bundle-versions.mjs"
+      - "scripts/write-frontend-release-metadata.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: darwin/arm64
+            name: macOS arm64
+          - os: macos-15-intel
+            target: darwin/amd64
+            name: macOS amd64
+          - os: windows-2022
+            target: windows/amd64
+            name: Windows amd64
+          - os: windows-2022
+            target: windows/arm64
+            name: Windows arm64
+          - os: ubuntu-22.04
+            target: linux/amd64
+            name: Linux amd64
+          - os: ubuntu-22.04
+            target: linux/arm64
+            name: Linux arm64
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Install pinned MyGo CLI
+        run: |
+          go install github.com/egoist/mygo/cmd/mygo@${MYGO_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/mygo" --version
+
+      - name: Run desktop script tests
+        run: |
+          cd desktop/mygo-app
+          node scripts/sync-version.mjs
+          node scripts/check-version-sync.mjs
+          node --test scripts/version-sync.test.mjs scripts/target.test.mjs
+
+      - name: Prepare desktop sidecar
+        run: |
+          cd desktop/mygo-app
+          node scripts/prepare-sidecar.mjs --target "${{ matrix.target }}"
+
+      - name: Run shell tests and vet
+        run: |
+          cd desktop/mygo-app
+          go vet ./...
+          go test ./...
+
+      - name: Build desktop bundle
+        run: |
+          cd desktop/mygo-app
+          mygo build -platform "${{ matrix.target }}"
+
+      - name: Assert desktop artifacts
+        env:
+          matrix_target: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          cd desktop/mygo-app
+          dist_dir="dist/${matrix_target//\//-}"
+          case "${{ matrix.target }}" in
+            darwin/*) files=("$dist_dir"/*.dmg "$dist_dir"/*.app.tar.gz) ;;
+            windows/*) files=("$dist_dir"/*setup*.exe) ;;
+            linux/*) files=("$dist_dir"/*.tar.gz "$dist_dir"/*.deb) ;;
+            *) echo "unknown target"; exit 1 ;;
+          esac
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "No artifacts for ${{ matrix.target }} in $dist_dir"
+            ls -la "$dist_dir" || true
+            exit 1
+          fi
+          ls -lh "${files[@]}"
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-${{ matrix.name }}
+          if-no-files-found: error
+          path: desktop/mygo-app/dist/**
