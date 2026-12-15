@@ -168,3 +168,31 @@ func TestManagerReportsMissingSidecar(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestManagerCapturesFinalStderrLineBeforeExit(t *testing.T) {
+	for attempt := 0; attempt < 5; attempt++ {
+		script := filepath.Join(t.TempDir(), "last-line.sh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'final fatal line' >&2\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		manager := NewManager()
+		manager.sidecarPath = script
+		manager.baseEnv = func() []string {
+			return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+		}
+		exited := make(chan struct{}, 1)
+		manager.SetExitHandler(func(int, int, string) { exited <- struct{}{} })
+		if err := manager.Start(RuntimeConfig{Port: 3999}, Secrets{SessionSecret: "s", CryptoSecret: "c"}, t.TempDir()); err != nil {
+			t.Fatalf("Start returned error: %v", err)
+		}
+		select {
+		case <-exited:
+		case <-time.After(3 * time.Second):
+			t.Fatal("sidecar exit was not reported")
+		}
+		logs := strings.Join(manager.SnapshotLogs(), "\n")
+		if !strings.Contains(logs, "final fatal line") {
+			t.Fatalf("attempt %d lost final stderr line: %v", attempt, manager.SnapshotLogs())
+		}
+	}
+}

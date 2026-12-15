@@ -85,6 +85,12 @@ func (a *App) SetQuitting(quitting bool) {
 	a.quitting = quitting
 }
 
+func (a *App) Quitting() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.quitting
+}
+
 func (a *App) Bootstrap() error {
 	a.mu.Lock()
 	if a.starting {
@@ -119,6 +125,9 @@ func (a *App) Bootstrap() error {
 }
 
 func (a *App) bootstrap() error {
+	if a.Quitting() {
+		return errors.New("desktop startup cancelled during quit")
+	}
 	env := a.env
 	if env == nil {
 		env = os.Getenv
@@ -141,6 +150,9 @@ func (a *App) bootstrap() error {
 	if err := a.hooks.PortAvailable(config.Port); err != nil {
 		return a.fail(err)
 	}
+	if a.Quitting() {
+		return errors.New("desktop startup cancelled during quit")
+	}
 	if err := a.manager.Start(config, secrets, a.appDataDir); err != nil {
 		return a.fail(err)
 	}
@@ -148,6 +160,12 @@ func (a *App) bootstrap() error {
 	defer cancel()
 	if err := a.hooks.WaitReady(ctx, config.Port, readyProbeAttempts, readyProbeInterval); err != nil {
 		return a.fail(err)
+	}
+	if a.Quitting() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), sidecarStopTimeout+sidecarKillTimeout+time.Second)
+		a.manager.Stop(stopCtx)
+		stopCancel()
+		return errors.New("desktop startup cancelled during quit")
 	}
 	a.hooks.CreateMainWindow(fmt.Sprintf("http://127.0.0.1:%d/", config.Port))
 	return nil
@@ -158,6 +176,9 @@ func (a *App) fail(err error) error {
 		ctx, cancel := context.WithTimeout(context.Background(), sidecarStopTimeout+sidecarKillTimeout+time.Second)
 		a.manager.Stop(ctx)
 		cancel()
+	}
+	if a.Quitting() {
+		return err
 	}
 	var logs []string
 	if a.manager != nil {
@@ -188,11 +209,12 @@ func (a *App) RetryStartup() error {
 func (a *App) HandleSidecarExit(pid int, code int, signal string) {
 	a.mu.Lock()
 	quitting := a.quitting
+	starting := a.starting
 	a.mu.Unlock()
-	if quitting {
+	if quitting || starting {
 		return
 	}
-	if a.manager != nil && pid > 0 && pid != a.manager.PID() {
+	if a.manager != nil && pid > 0 && pid != a.manager.LastPID() {
 		return
 	}
 	detail := fmt.Sprintf("desktop sidecar exited unexpectedly (code=%d, signal=%s)", code, signal)

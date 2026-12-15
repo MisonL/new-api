@@ -178,3 +178,77 @@ func TestUnexpectedExitInvokesFatalUnlessQuitting(t *testing.T) {
 		t.Fatalf("fatal calls = %d, want 1", fatalCalls)
 	}
 }
+
+func TestUnexpectedSidecarExitThroughManagerReportsDiagnosis(t *testing.T) {
+	hooks := baseBootstrapHooks()
+	fatal := make(chan Diagnosis, 1)
+	hooks.Fatal = func(d Diagnosis) { fatal <- d }
+	script := filepath.Join(t.TempDir(), "exiting-sidecar.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.2\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	app := newTestApp(t, hooks, script)
+	app.manager.SetExitHandler(app.HandleSidecarExit)
+
+	if err := app.Bootstrap(); err != nil {
+		t.Fatalf("Bootstrap returned error: %v", err)
+	}
+	pid := app.manager.LastPID()
+	if pid <= 0 {
+		t.Fatal("manager did not record the sidecar pid")
+	}
+	select {
+	case diagnosis := <-fatal:
+		if diagnosis.Title == "" {
+			t.Fatal("fatal diagnosis has an empty title")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("unexpected sidecar exit did not reach the fatal handler")
+	}
+}
+
+func TestBootstrapCancelledWhenQuittingDuringReadiness(t *testing.T) {
+	hooks := baseBootstrapHooks()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	hooks.WaitReady = func(context.Context, uint16, int, time.Duration) error {
+		close(entered)
+		<-release
+		return nil
+	}
+	windowCreated := make(chan struct{}, 1)
+	hooks.CreateMainWindow = func(string) { windowCreated <- struct{}{} }
+	app := newTestApp(t, hooks, writeSleepingSidecar(t))
+
+	done := make(chan error, 1)
+	go func() { done <- app.Bootstrap() }()
+	<-entered
+	app.SetQuitting(true)
+	close(release)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Bootstrap must be cancelled while quitting")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Bootstrap did not return after quit")
+	}
+	if len(windowCreated) != 0 {
+		t.Fatal("a quitting app must not create the main window")
+	}
+	if app.manager.Running() {
+		t.Fatal("the sidecar must be stopped when startup is cancelled")
+	}
+}
+
+func TestHandleSidecarExitIgnoredWhileStarting(t *testing.T) {
+	hooks := baseBootstrapHooks()
+	fatalCalls := 0
+	hooks.Fatal = func(Diagnosis) { fatalCalls++ }
+	app := newTestApp(t, hooks, writeSleepingSidecar(t))
+	app.starting = true
+	app.HandleSidecarExit(123, 1, "")
+	if fatalCalls != 0 {
+		t.Fatalf("fatal calls = %d, want 0 while starting", fatalCalls)
+	}
+}

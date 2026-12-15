@@ -1,11 +1,9 @@
 package desktop
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,15 +70,18 @@ func (r *ringBuffer) snapshot() []string {
 
 // Manager owns the gateway sidecar process and the bounded log ring.
 type Manager struct {
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	pid      int
-	job      uintptr
-	exitCh   chan struct{}
-	running  bool
-	starting bool
-	logs     *ringBuffer
-	onExit   func(pid int, code int, signal string)
+	mu            sync.Mutex
+	cmd           *exec.Cmd
+	pid           int
+	lastPID       int
+	job           uintptr
+	exitCh        chan struct{}
+	running       bool
+	starting      bool
+	stopRequested bool
+	startDone     chan struct{}
+	logs          *ringBuffer
+	onExit        func(pid int, code int, signal string)
 
 	sidecarPath string
 	baseEnv     func() []string
@@ -155,11 +156,18 @@ func (m *Manager) Start(cfg RuntimeConfig, secrets Secrets, appDataDir string) e
 		return errors.New("desktop sidecar startup is already in progress")
 	}
 	m.starting = true
+	m.stopRequested = false
+	startDone := make(chan struct{})
+	m.startDone = startDone
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		m.starting = false
+		if m.startDone == startDone {
+			m.startDone = nil
+		}
 		m.mu.Unlock()
+		close(startDone)
 	}()
 
 	sidecarPath := m.sidecarPath
@@ -189,10 +197,8 @@ func (m *Manager) Start(cfg RuntimeConfig, secrets Secrets, appDataDir string) e
 	cmd.Env = buildSidecarEnv(baseEnv(), cfg, secrets, sqlitePath)
 	setProcessGroup(cmd)
 
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return fmt.Errorf("failed to capture sidecar stderr: %w", err)
-	}
+	logWriter := newSidecarLogWriter(m.logs)
+	cmd.Stderr = logWriter
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start desktop sidecar: %w", err)
 	}
@@ -206,33 +212,28 @@ func (m *Manager) Start(cfg RuntimeConfig, secrets Secrets, appDataDir string) e
 
 	exitCh := make(chan struct{})
 	m.mu.Lock()
+	if m.stopRequested {
+		m.stopRequested = false
+		m.mu.Unlock()
+		killProcessTree(job, pid)
+		_ = cmd.Wait()
+		return errors.New("desktop sidecar startup was cancelled")
+	}
 	m.cmd = cmd
 	m.pid = pid
+	m.lastPID = pid
 	m.job = job
 	m.exitCh = exitCh
 	m.running = true
 	m.mu.Unlock()
 
-	go m.readLogs(stderr)
-	go m.wait(cmd, pid, exitCh)
+	go m.wait(cmd, pid, exitCh, logWriter)
 	return nil
 }
 
-func (m *Manager) readLogs(reader io.Reader) {
-	buffered := bufio.NewReaderSize(reader, 64*1024)
-	for {
-		line, err := buffered.ReadString('\n')
-		if trimmed := strings.TrimRight(line, "\r\n"); trimmed != "" {
-			m.logs.add(trimmed)
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-func (m *Manager) wait(cmd *exec.Cmd, pid int, exitCh chan struct{}) {
+func (m *Manager) wait(cmd *exec.Cmd, pid int, exitCh chan struct{}, logWriter *sidecarLogWriter) {
 	err := cmd.Wait()
+	logWriter.Flush()
 	code, signal := exitStatus(err)
 	m.mu.Lock()
 	var handler func(int, int, string)
@@ -256,14 +257,27 @@ func (m *Manager) wait(cmd *exec.Cmd, pid int, exitCh chan struct{}) {
 // Stop terminates the sidecar process group and waits for it to exit. It is
 // idempotent and safe to call from quit handlers more than once.
 func (m *Manager) Stop(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.mu.Lock()
+	if m.starting {
+		m.stopRequested = true
+		startDone := m.startDone
+		m.mu.Unlock()
+		if startDone != nil {
+			select {
+			case <-startDone:
+			case <-ctx.Done():
+				return
+			}
+		}
+		m.mu.Lock()
+	}
 	cmd, pid, job, exitCh := m.cmd, m.pid, m.job, m.exitCh
 	m.mu.Unlock()
 	if cmd == nil || pid <= 0 || exitCh == nil {
 		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
 	}
 
 	terminateProcessTree(job, pid)
@@ -295,6 +309,14 @@ func (m *Manager) PID() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.pid
+}
+
+// LastPID is the pid of the most recently started sidecar, retained after the
+// process exits so exit handlers can tell current exits from stale ones.
+func (m *Manager) LastPID() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastPID
 }
 
 func (m *Manager) SnapshotLogs() []string {
