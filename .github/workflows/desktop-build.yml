@@ -48,7 +48,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          # MyGo is pure Go: build both architectures on an Intel runner to
+          # avoid GitHub's macOS arm64 runner capacity cancellations.
+          - os: macos-15-intel
             target: darwin/arm64
             name: macOS arm64
           - os: macos-15-intel
