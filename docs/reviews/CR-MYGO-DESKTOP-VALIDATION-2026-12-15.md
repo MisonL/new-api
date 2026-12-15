@@ -32,6 +32,7 @@
 | `2390c4bca` | 窗口全部隐藏时隐藏 macOS Dock 图标 |
 | `abd0debee` | 看门狗启动时记录挂载日志 |
 | `c3c03074a` | Windows CI 启动打包后的桌面应用冒烟 |
+| `0a6fdda22` | macOS 两架构改由 Intel runner 交叉构建 |
 
 更新私钥生成于本机默认目录 `~/Library/Application Support/mygo/update-keys/mygo-update.key`（0600），并以 `gh secret set MYGO_UPDATER_PRIVATE_KEY` 写入 `MisonL/new-api` Actions secret。仓库只提交公钥 `desktop/mygo-app/mygo-update.pub`，`mygo-update.key` 在 `.gitignore` 内。
 
@@ -106,6 +107,14 @@ dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" env \
 - 第二个实例以 `--second-instance-probe` 启动：退出码 0，进程数仍为 1，首实例窗口保持 `IsViewable`。
 - 先把首实例窗口关闭到 `IsUnMapped`，再次启动第二个实例：退出码 0、进程数仍为 1，首实例窗口恢复为 `IsViewable`。
 
+### 4.3.2 就绪失败与崩溃日志
+
+从 CI artifact 取 Linux 包，删除资源目录中的 `new-api` 后启动（隔离 HOME，端口 3103）：
+
+- 创建标题为 `Required file is missing` 的 Gtk 对话框，正文显示 `A required runtime file could not be found.` 与重建提示，按钮为 `View Log` / `Exit`。
+- 点击 `View Log` 后应用退出，生成 `logs/new-api-crash-1797334379.log`（0600），内容包含 `New API crash log`、`platform=linux`、`arch=amd64`、`app_version=1.2.1`、`log_path=...` 与 `captured_logs: no captured logs`。
+- 该结果同时验证 fatal 对话框、View Log 落盘与退出路径。
+
 ### 4.4 父进程看门狗
 
 为避免壳层 stderr 管道断开本身导致 sidecar 退出，单独验证网关看门狗：
@@ -151,7 +160,7 @@ macOS 观察到 traffic lights 与 classic 顶栏 logo 区域重叠。该行为�
 - `desktop-build.yml`：六个目标（darwin/arm64、darwin/amd64、windows/amd64、windows/arm64、linux/amd64、linux/arm64），构建前跑脚本测试、版本同步、sidecar 准备、`go vet`/`go test`，构建后按目标目录断言 dmg/tar.gz/deb/setup.exe。
 - `desktop-release.yml`：手动输入 `desktop-v<version>`，校验 tag 与 `VERSION`、`changelog.mjs check`，串行上传同一 draft release，最后输出 draft assets。签名私钥来自 `MYGO_UPDATER_PRIVATE_KEY`。
 - 两个工作流 YAML 已用 `yaml.safe_load` 解析，矩阵目标符合预期；实际运行结果以 GitHub Actions 为准。
-- `desktop-build.yml` 最终轮（`92ce414ca`）：六个 job 全部 success，含 sidecar 准备、壳层测试与产物断言。Linux amd64/arm64、macOS amd64/arm64 在前两轮即已通过。
+- `desktop-build.yml` 最终轮（`2ce851482`）：六个 job 全部 success，含 sidecar 准备、壳层测试、Windows 启动冒烟与产物断言；macOS arm64 在 Intel runner 交叉构建成功。此前 `macos-15` arm64 runner 两次因容量取消，因此两个 macOS 目标统一使用 `macos-15-intel`（`0a6fdda22`）。
 
 Windows 构建在 CI 上连续暴露并修复了三个平台差异：
 
@@ -165,9 +174,10 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 
 ## 8. 未完成与边界
 
-1. Windows 运行验证未完成：当前只有 CI 构建矩阵，没有 Windows 真机的首次启动、托盘、服务窗口、更新安装验证。`desktop/tauri-app` 暂不删除。
-2. 签名更新的端到端安装未验证：需要跑一次 `desktop-release.yml` 产生 `desktop-v` draft release，再由已安装旧版执行下载、验签、替换和回滚演练。
+1. Windows GUI 真机验收未完成：CI 已通过构建与启动冒烟（`/api/status`、密钥文件、强杀后 sidecar/端口释放）；托盘、服务管理页、OAuth、关闭隐藏需真机验证。`desktop/tauri-app` 暂不删除。
+2. 签名更新的端到端安装未验证：需要创建 `desktop-v` tag 并跑一次 `desktop-release.yml` 产生 draft release，再由已安装旧版执行下载、验签、替换和回滚演练；涉及发布 tag/资产，待版本与发布授权。
 3. `Updater.Check` 在测试环境返回 403（GitHub API 未认证限流）或找不到 `desktop-v` tag；按设计只记日志，未验证真实 feed 的版本比较与 Notes 展示。
-4. Linux 无 GPU 环境需要 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 才能显示页面；安装包 README 与 `mygo doctor` 说明仍待补。
-5. macOS traffic lights 与顶栏重叠待与 Tauri 版对照后决定是否调整。
-6. Linux 测试机为完成 GUI 自动化安装了 `xdotool`；测试产生的 `/tmp` 目录、应用数据目录与进程已清理。
+4. macOS traffic lights 与顶栏重叠：Tauri 与 MyGo 都使用 overlay/hidden title bar，属于既有窗口样式；是否调整需设计确认，不是迁移逻辑失败。
+5. 隔离开发库口令曾在本地终端回显；轮换 `DEV_POSTGRES_PASSWORD` 与同步 `DEV_SQL_DSN` 待环境所有者决定（避免打断并行使用的开发环境）。
+6. Linux 测试机为完成 GUI 自动化安装了 `xdotool`；测试产生的 `/tmp` 目录、应用数据目录与进程已清理。完整验证矩阵中的老数据升级、OAuth、服务页安全与导航安全尚未做真机逐项复验。
+7. Linux deb 依赖已核对：`Depends: libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4`；RPM 依赖映射由 MyGo 内置生成（`libgtk-4.so.1` >= 4.14、`libwebkitgtk-6.0.so.4`）。

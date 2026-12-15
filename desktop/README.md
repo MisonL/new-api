@@ -85,4 +85,5 @@ sidecar 环境隔离：`NEW_API_SKIP_DOTENV=true`、`SQL_DSN=local`、`HOST=127.
 - 不再产出 AppImage 与 msi；替代为 tar.gz + `install.sh` 与 `setup.exe`。
 - macOS 开发包使用 ad-hoc 签名；拿到 Developer ID 后再设置 `macos.signingIdentity` 与 notarize。
 - Linux 无 GPU 的 Xvfb 环境可能需要 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 才能渲染页面；真实桌面通常不需要。
+- Linux 启动失败时先运行 `mygo doctor` 检查 GTK 4.14+/WebKitGTK 6.0 运行库与显示环境；deb 依赖为 `libgtk-4-1 (>= 4.14)` 与 `libwebkitgtk-6.0-4`。
 - 验证状态与残留问题见 `../docs/reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md`。Windows GUI 运行验证完成前，旧 `desktop/tauri-app` 保留。
