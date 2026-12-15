@@ -233,7 +233,6 @@ func (m *Manager) readLogs(reader io.Reader) {
 
 func (m *Manager) wait(cmd *exec.Cmd, pid int, exitCh chan struct{}) {
 	err := cmd.Wait()
-	close(exitCh)
 	code, signal := exitStatus(err)
 	m.mu.Lock()
 	var handler func(int, int, string)
@@ -246,6 +245,9 @@ func (m *Manager) wait(cmd *exec.Cmd, pid int, exitCh chan struct{}) {
 		handler = m.onExit
 	}
 	m.mu.Unlock()
+	// Signal completion only after the running state is updated, so code that
+	// returns from Stop sees Running() == false immediately.
+	close(exitCh)
 	if handler != nil {
 		handler(pid, code, signal)
 	}
