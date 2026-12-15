@@ -173,6 +173,13 @@ func (c *serviceWindowController) Open() {
 			PreloadScript: serviceWindowPreload(c.title),
 		},
 	})
+	window.OnClose(func(*mygo.CloseEvent) {
+		c.mu.Lock()
+		if c.window == window {
+			c.window = nil
+		}
+		c.mu.Unlock()
+	})
 	c.window = window
 	c.mu.Unlock()
 }
