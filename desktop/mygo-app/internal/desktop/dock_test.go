@@ -1,36 +1,47 @@
 package desktop
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+func waitDockCall(t *testing.T, calls <-chan bool, want bool) {
+	t.Helper()
+	select {
+	case got := <-calls:
+		if got != want {
+			t.Fatalf("dock visibility = %v, want %v", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for dock visibility %v", want)
+	}
+}
 
 func TestDockVisibilityFollowsAnyVisibleWindow(t *testing.T) {
-	var calls []bool
-	dock := newDockVisibility(func(visible bool) { calls = append(calls, visible) })
+	calls := make(chan bool, 10)
+	dock := newDockVisibility(func(visible bool) { calls <- visible })
 
 	dock.SetMain(true)
 	dock.SetService(true)
 	dock.SetMain(false)
 	dock.SetService(false)
 
-	want := []bool{true, false}
-	if len(calls) != len(want) {
-		t.Fatalf("calls = %v, want %v", calls, want)
-	}
-	for i := range want {
-		if calls[i] != want[i] {
-			t.Fatalf("calls = %v, want %v", calls, want)
-		}
-	}
+	waitDockCall(t, calls, true)
+	waitDockCall(t, calls, false)
 }
 
 func TestDockVisibilityIgnoresNoChange(t *testing.T) {
-	var calls []bool
-	dock := newDockVisibility(func(visible bool) { calls = append(calls, visible) })
+	calls := make(chan bool, 10)
+	dock := newDockVisibility(func(visible bool) { calls <- visible })
 
 	dock.SetMain(true)
 	dock.SetMain(true)
 	dock.SetService(false)
 
-	if len(calls) != 1 || calls[0] != true {
-		t.Fatalf("calls = %v, want one true", calls)
+	waitDockCall(t, calls, true)
+	select {
+	case extra := <-calls:
+		t.Fatalf("unexpected extra dock call %v", extra)
+	case <-time.After(50 * time.Millisecond):
 	}
 }

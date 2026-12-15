@@ -41,20 +41,84 @@ func newMyGoServiceWindow(title string) serviceWindowHandle {
 }
 
 type serviceWindowController struct {
-	mu         sync.Mutex
-	window     serviceWindowHandle
-	title      string
-	onVisible  func(bool)
-	creating   bool
-	generation uint64
-	factory    func(title string) serviceWindowHandle
+	mu          sync.Mutex
+	window      serviceWindowHandle
+	title       string
+	notifier    *visibilityNotifier
+	creating    bool
+	pendingOpen bool
+	generation  uint64
+	factory     func(title string) serviceWindowHandle
+}
+
+// visibilityNotifier delivers visibility changes off the window mutex, so a
+// callback that waits for the UI thread cannot deadlock with OnClose.
+type visibilityNotifier struct {
+	mu      sync.Mutex
+	fn      func(bool)
+	queue   []bool
+	started bool
+	wake    chan struct{}
+}
+
+func newVisibilityNotifier() *visibilityNotifier {
+	return &visibilityNotifier{wake: make(chan struct{}, 1)}
+}
+
+func (n *visibilityNotifier) set(fn func(bool)) {
+	n.mu.Lock()
+	n.fn = fn
+	n.mu.Unlock()
+}
+
+func (n *visibilityNotifier) notify(visible bool) {
+	n.mu.Lock()
+	n.queue = append(n.queue, visible)
+	start := !n.started
+	n.started = true
+	n.mu.Unlock()
+	if start {
+		go n.loop()
+	}
+	select {
+	case n.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (n *visibilityNotifier) loop() {
+	for range n.wake {
+		for {
+			n.mu.Lock()
+			if len(n.queue) == 0 {
+				n.mu.Unlock()
+				break
+			}
+			visible := n.queue[0]
+			n.queue = n.queue[1:]
+			fn := n.fn
+			n.mu.Unlock()
+			if fn != nil {
+				fn(visible)
+			}
+		}
+	}
 }
 
 func (c *serviceWindowController) configure(title string, onVisible func(bool)) {
 	c.mu.Lock()
 	c.title = title
-	c.onVisible = onVisible
+	if c.notifier == nil {
+		c.notifier = newVisibilityNotifier()
+	}
+	c.notifier.set(onVisible)
 	c.mu.Unlock()
+}
+
+func (c *serviceWindowController) notifyLocked(visible bool) {
+	if c.notifier != nil {
+		c.notifier.notify(visible)
+	}
 }
 
 func (c *serviceWindowController) Open() {
@@ -64,10 +128,15 @@ func (c *serviceWindowController) Open() {
 		c.mu.Unlock()
 		window.Show()
 		window.Focus()
-		c.notifyVisible(true)
+		c.mu.Lock()
+		if c.window == window {
+			c.notifyLocked(true)
+		}
+		c.mu.Unlock()
 		return
 	}
 	if c.creating {
+		c.pendingOpen = true
 		c.mu.Unlock()
 		return
 	}
@@ -85,22 +154,28 @@ func (c *serviceWindowController) Open() {
 		c.mu.Lock()
 		if c.window == window {
 			c.window = nil
+			c.notifyLocked(false)
 		}
 		c.mu.Unlock()
-		c.notifyVisible(false)
 	})
 
 	c.mu.Lock()
 	c.creating = false
 	if c.generation != generation {
+		pending := c.pendingOpen
+		c.pendingOpen = false
+		c.notifyLocked(false)
 		c.mu.Unlock()
 		window.Close()
-		c.notifyVisible(false)
+		if pending {
+			c.Open()
+		}
 		return
 	}
 	c.window = window
+	c.pendingOpen = false
+	c.notifyLocked(true)
 	c.mu.Unlock()
-	c.notifyVisible(true)
 }
 
 func (c *serviceWindowController) Close() {
@@ -108,18 +183,11 @@ func (c *serviceWindowController) Close() {
 	window := c.window
 	c.window = nil
 	c.generation++
+	if window != nil {
+		c.notifyLocked(false)
+	}
 	c.mu.Unlock()
 	if window != nil {
 		window.Close()
-		c.notifyVisible(false)
-	}
-}
-
-func (c *serviceWindowController) notifyVisible(visible bool) {
-	c.mu.Lock()
-	onVisible := c.onVisible
-	c.mu.Unlock()
-	if onVisible != nil {
-		onVisible(visible)
 	}
 }

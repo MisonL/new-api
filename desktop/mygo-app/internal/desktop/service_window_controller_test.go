@@ -32,13 +32,27 @@ func (w *fakeServiceWindow) Close() {
 }
 func (w *fakeServiceWindow) OnClose(fn func()) { w.onClose = fn }
 
+func expectVisibility(t *testing.T, ch <-chan bool, want ...bool) {
+	t.Helper()
+	for _, expected := range want {
+		select {
+		case got := <-ch:
+			if got != expected {
+				t.Fatalf("visibility = %v, want %v", got, expected)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for visibility %v", expected)
+		}
+	}
+}
+
 func TestServiceWindowControllerReusesVisibleWindow(t *testing.T) {
 	window := &fakeServiceWindow{}
 	controller := &serviceWindowController{factory: func(string) serviceWindowHandle {
 		return window
 	}}
-	var visible []bool
-	controller.configure("Service", func(v bool) { visible = append(visible, v) })
+	visible := make(chan bool, 10)
+	controller.configure("Service", func(v bool) { visible <- v })
 
 	controller.Open()
 	controller.Open()
@@ -46,9 +60,7 @@ func TestServiceWindowControllerReusesVisibleWindow(t *testing.T) {
 	if window.shown != 1 || window.focused != 1 {
 		t.Fatalf("show=%d focus=%d, want 1 and 1", window.shown, window.focused)
 	}
-	if len(visible) != 2 || !visible[0] || !visible[1] {
-		t.Fatalf("visible notifications = %v, want [true true]", visible)
-	}
+	expectVisibility(t, visible, true, true)
 }
 
 func TestServiceWindowControllerCloseDuringCreationDoesNotHoldLock(t *testing.T) {
@@ -96,8 +108,8 @@ func TestServiceWindowControllerRecreatesAfterUserClose(t *testing.T) {
 		index := int(created.Add(1)) - 1
 		return windows[index]
 	}}
-	var visible []bool
-	controller.configure("Service", func(v bool) { visible = append(visible, v) })
+	visible := make(chan bool, 10)
+	controller.configure("Service", func(v bool) { visible <- v })
 
 	controller.Open()
 	windows[0].onClose()
@@ -106,7 +118,48 @@ func TestServiceWindowControllerRecreatesAfterUserClose(t *testing.T) {
 	if created.Load() != 2 {
 		t.Fatalf("factory calls = %d, want 2", created.Load())
 	}
-	if len(visible) != 3 || !visible[0] || visible[1] || !visible[2] {
-		t.Fatalf("visible notifications = %v, want [true false true]", visible)
+	expectVisibility(t, visible, true, false, true)
+}
+
+func TestServiceWindowControllerOpenDuringCancelledCreationReopens(t *testing.T) {
+	started := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	first := &fakeServiceWindow{}
+	second := &fakeServiceWindow{}
+	var calls atomic.Int32
+	controller := &serviceWindowController{factory: func(string) serviceWindowHandle {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-releaseFirst
+			return first
+		}
+		return second
+	}}
+	visible := make(chan bool, 10)
+	controller.configure("Service", func(v bool) { visible <- v })
+
+	done := make(chan struct{})
+	go func() {
+		controller.Open()
+		close(done)
+	}()
+	<-started
+	controller.Close()
+	controller.Open() // queued while the first creation is still in flight
+	close(releaseFirst)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("first Open did not finish")
 	}
+	if calls.Load() != 2 {
+		t.Fatalf("factory calls = %d, want 2", calls.Load())
+	}
+	if first.closed != 1 {
+		t.Fatalf("cancelled window closed=%d, want 1", first.closed)
+	}
+	if second.closed != 0 {
+		t.Fatalf("reopened window closed=%d, want 0", second.closed)
+	}
+	expectVisibility(t, visible, false, true)
 }
