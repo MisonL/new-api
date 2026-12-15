@@ -30,16 +30,21 @@ func loadTrayIcon() ([]byte, error) {
 }
 
 func trayMenuItems(labels trayLabels, callbacks TrayCallbacks) []*mygo.MenuItem {
+	invoke := func(fn func()) {
+		if fn != nil {
+			fn()
+		}
+	}
 	return []*mygo.MenuItem{
-		{Label: labels.ShowWindow, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.ShowWindow() }},
-		{Label: labels.ServiceManagement, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.ServiceManagement() }},
+		{Label: labels.ShowWindow, Click: func(*mygo.MenuItem, *mygo.Window) { invoke(callbacks.ShowWindow) }},
+		{Label: labels.ServiceManagement, Click: func(*mygo.MenuItem, *mygo.Window) { invoke(callbacks.ServiceManagement) }},
 		mygo.Separator(),
-		{Label: labels.OpenDataDir, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.OpenDataDir() }},
-		{Label: labels.OpenLogDir, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.OpenLogDir() }},
+		{Label: labels.OpenDataDir, Click: func(*mygo.MenuItem, *mygo.Window) { invoke(callbacks.OpenDataDir) }},
+		{Label: labels.OpenLogDir, Click: func(*mygo.MenuItem, *mygo.Window) { invoke(callbacks.OpenLogDir) }},
 		mygo.Separator(),
-		{Label: labels.CheckUpdates, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.CheckUpdates() }},
+		{Label: labels.CheckUpdates, Click: func(*mygo.MenuItem, *mygo.Window) { invoke(callbacks.CheckUpdates) }},
 		mygo.Separator(),
-		{Label: labels.Quit, Click: func(*mygo.MenuItem, *mygo.Window) { callbacks.Quit() }},
+		{Label: labels.Quit, Click: func(*mygo.MenuItem, *mygo.Window) { invoke(callbacks.Quit) }},
 	}
 }
 

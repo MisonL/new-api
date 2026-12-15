@@ -304,3 +304,20 @@ func TestServiceStateClearsConfigErrorAfterValidSave(t *testing.T) {
 		t.Fatalf("port after valid save = %v, want 4000", after["port"])
 	}
 }
+
+func TestServiceStateCachedEmptyProcessListStaysAnArray(t *testing.T) {
+	handler, _ := newServiceTestHandler(t, serviceHandlerConfig{
+		ListProcesses: func(uint16) []PortProcessInfo { return []PortProcessInfo{} },
+	})
+	for i := 0; i < 2; i++ {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+		var payload map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if processes, ok := payload["portProcesses"].([]any); !ok || len(processes) != 0 {
+			t.Fatalf("request %d portProcesses = %v, want an empty array", i+1, payload["portProcesses"])
+		}
+	}
+}

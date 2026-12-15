@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -55,10 +57,6 @@ func listListeningProcessesOnPort(port uint16) []PortProcessInfo {
 			}
 		}
 
-		address := connection.LocalAddress
-		if address == "" {
-			address = "127.0.0.1"
-		}
 		localPort := connection.LocalPort
 		if localPort == 0 {
 			localPort = port
@@ -66,7 +64,7 @@ func listListeningProcessesOnPort(port uint16) []PortProcessInfo {
 		results = append(results, PortProcessInfo{
 			PID:      connection.OwningProcess,
 			Name:     name,
-			Endpoint: fmt.Sprintf("%s:%d", address, localPort),
+			Endpoint: formatWindowsEndpoint(connection.LocalAddress, localPort),
 			Command:  command,
 		})
 	}
@@ -77,6 +75,13 @@ func powerShellCommand(command string) string {
 	// Windows PowerShell 5.1 writes redirected stdout in the OEM code page;
 	// switch the console output encoding to UTF-8 before running the query.
 	return "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + command
+}
+
+func formatWindowsEndpoint(address string, port uint16) string {
+	if address == "" {
+		address = "127.0.0.1"
+	}
+	return net.JoinHostPort(address, strconv.Itoa(int(port)))
 }
 
 func runPowerShell(ctx context.Context, command string) ([]byte, error) {

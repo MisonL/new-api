@@ -189,7 +189,8 @@ func (h *serviceHandler) state() ServiceManagementState {
 func (h *serviceHandler) processes(port uint16) []PortProcessInfo {
 	h.mu.Lock()
 	if h.cachePort == port && !h.cacheAt.IsZero() && h.cfg.Now().Sub(h.cacheAt) < h.cfg.ProcessCacheTTL {
-		cached := append([]PortProcessInfo(nil), h.cache...)
+		cached := make([]PortProcessInfo, len(h.cache))
+		copy(cached, h.cache)
 		h.mu.Unlock()
 		return cached
 	}
@@ -203,7 +204,8 @@ func (h *serviceHandler) processes(port uint16) []PortProcessInfo {
 	h.mu.Lock()
 	h.cachePort = port
 	h.cacheAt = h.cfg.Now()
-	h.cache = append([]PortProcessInfo(nil), processes...)
+	h.cache = make([]PortProcessInfo, len(processes))
+	copy(h.cache, processes)
 	h.mu.Unlock()
 	return processes
 }

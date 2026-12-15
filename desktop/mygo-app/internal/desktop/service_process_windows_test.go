@@ -57,3 +57,15 @@ func TestRunPowerShellReadsUTF8(t *testing.T) {
 		t.Fatalf("PowerShell output is not UTF-8: %q", string(out))
 	}
 }
+
+func TestFormatWindowsEndpointBracketsIPv6(t *testing.T) {
+	if got := formatWindowsEndpoint("::1", 3000); got != "[::1]:3000" {
+		t.Fatalf("IPv6 endpoint = %q", got)
+	}
+	if got := formatWindowsEndpoint("127.0.0.1", 3000); got != "127.0.0.1:3000" {
+		t.Fatalf("IPv4 endpoint = %q", got)
+	}
+	if got := formatWindowsEndpoint("", 3000); got != "127.0.0.1:3000" {
+		t.Fatalf("empty address endpoint = %q", got)
+	}
+}

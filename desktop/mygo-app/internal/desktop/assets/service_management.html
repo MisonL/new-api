@@ -414,6 +414,7 @@
       let currentState = null;
       let pollTimer = null;
       let portDirty = false;
+      let portInputVersion = 0;
       let retryInFlight = false;
 
       async function request(path, options = {}) {
@@ -561,6 +562,7 @@
           saveHint.textContent = '请输入 1 到 65535 之间的有效端口。';
           return;
         }
+        const inputVersion = portInputVersion;
 
         try {
           saveButton.disabled = true;
@@ -568,8 +570,10 @@
             method: 'POST',
             body: JSON.stringify({ port }),
           });
-          portDirty = false;
-          portInput.value = String(port);
+          if (portInputVersion === inputVersion) {
+            portDirty = false;
+            portInput.value = String(port);
+          }
           saveHint.textContent = '端口配置已保存。请点击“重试启动”。';
           await refreshState();
         } catch (error) {
@@ -608,6 +612,7 @@
 
       portInput.addEventListener('input', () => {
         portDirty = true;
+        portInputVersion += 1;
       });
       refreshButton.addEventListener('click', refreshState);
       saveButton.addEventListener('click', savePort);
