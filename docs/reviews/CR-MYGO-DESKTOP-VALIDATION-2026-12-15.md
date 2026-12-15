@@ -28,6 +28,10 @@
 | `92ce414ca` | 用户关闭服务窗口后释放控制器引用 |
 | `0d3c94027` | 单实例二次启动聚焦已有主窗口 |
 | `a6c700c15` | `desktop/README.md`、docs 索引与独立模块 JSON 规则边界 |
+| `9cde3ea90` | 预载层空外链直接拒绝，对齐 Tauri runtime |
+| `2390c4bca` | 窗口全部隐藏时隐藏 macOS Dock 图标 |
+| `abd0debee` | 看门狗启动时记录挂载日志 |
+| `c3c03074a` | Windows CI 启动打包后的桌面应用冒烟 |
 
 更新私钥生成于本机默认目录 `~/Library/Application Support/mygo/update-keys/mygo-update.key`（0600），并以 `gh secret set MYGO_UPDATER_PRIVATE_KEY` 写入 `MisonL/new-api` Actions secret。仓库只提交公钥 `desktop/mygo-app/mygo-update.pub`，`mygo-update.key` 在 `.gitignore` 内。
 
@@ -156,6 +160,8 @@ Windows 构建在 CI 上连续暴露并修复了三个平台差异：
 3. Windows `net.Dial` 返回 `WSAECONNREFUSED(10061)`，而 `syscall.ECONNREFUSED` 是遗留应用错误码，`errors.Is` 不命中，空闲端口被误判；按平台拆分 `connectionRefused`，Windows 使用 `x/sys/windows` 常量（`9a4736f66`）。
 
 Windows amd64 产物抽查：`New API Desktop.exe` 为 PE32+ GUI x86-64，`new-api.exe` 为 PE32+ console x86-64，`new-api-desktop-setup-1.2.1-amd64.exe` 为 NSIS 安装器；macOS amd64 artifact 也已生成。CI 的 `upload-artifact` 仍有 Node 20 弃用警告（被强制运行在 Node 24），不影响结果。
+
+Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动 dist 中的 Windows amd64 应用，断言 `/api/status` 就绪、`desktop-secrets.json` 生成；强杀壳层后断言 sidecar 与端口在 5 秒内退出释放。该 step 已在 CI 通过，证明 Windows 侧启动、sidecar 隔离与看门狗路径可用；托盘、服务管理页、OAuth 等 GUI 交互仍需真机验收。
 
 ## 8. 未完成与边界
 
