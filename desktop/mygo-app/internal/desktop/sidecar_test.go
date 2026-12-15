@@ -199,3 +199,31 @@ func TestManagerCapturesFinalStderrLineBeforeExit(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerWaitIsBoundedWhenDescendantHoldsStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test sidecar is a POSIX shell script")
+	}
+	script := filepath.Join(t.TempDir(), "child-holds-pipe.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n(sleep 5)&\nprintf 'bye' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager()
+	manager.sidecarPath = script
+	manager.baseEnv = func() []string {
+		return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	}
+	exited := make(chan struct{}, 1)
+	manager.SetExitHandler(func(int, int, string) { exited <- struct{}{} })
+	if err := manager.Start(RuntimeConfig{Port: 3999}, Secrets{SessionSecret: "s", CryptoSecret: "c"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Wait blocked on a descendant holding the stderr pipe")
+	}
+	if !strings.Contains(strings.Join(manager.SnapshotLogs(), "\n"), "bye") {
+		t.Fatalf("final stderr was not captured: %v", manager.SnapshotLogs())
+	}
+}

@@ -196,6 +196,9 @@ func (m *Manager) Start(cfg RuntimeConfig, secrets Secrets, appDataDir string) e
 	cmd.Dir = appDataDir
 	cmd.Env = buildSidecarEnv(baseEnv(), cfg, secrets, sqlitePath)
 	setProcessGroup(cmd)
+	// Bound the wait for stderr copying if a child of the sidecar inherits the
+	// pipe and outlives it.
+	cmd.WaitDelay = time.Second
 
 	logWriter := newSidecarLogWriter(m.logs)
 	cmd.Stderr = logWriter
