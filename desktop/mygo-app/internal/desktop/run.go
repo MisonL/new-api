@@ -26,8 +26,13 @@ func Run() error {
 	configPath := filepath.Join(dataDir, runtimeConfigFileName)
 	secretsPath := filepath.Join(dataDir, secretsFileName)
 
+	if !mygo.App.RequestSingleInstanceLock() {
+		return nil
+	}
+
 	manager := NewManager()
 	serviceWindows := &serviceWindowController{}
+	mainWindows := &mainWindowController{}
 	language := resolveLanguage(os.Getenv)
 	fatal := newFatalReporter(fatalReporterConfig{
 		LogDir:     logDir,
@@ -37,9 +42,8 @@ func Run() error {
 	updates := newUpdateController(updateControllerConfig{Language: language})
 
 	var (
-		app        *App
-		mainWindow *mygo.Window
-		quit       *QuitState
+		app  *App
+		quit *QuitState
 	)
 
 	app = NewApp(configPath, secretsPath, dataDir, manager, BootstrapHooks{
@@ -51,13 +55,15 @@ func Run() error {
 			fatal.Report(diagnosis)
 		},
 		CreateMainWindow: func(url string) {
-			mainWindow = createMainWindowForURL(url, dataDir)
-			window := mainWindow
+			window := createMainWindowForURL(url, dataDir)
+			mainWindows.Set(window)
 			window.OnClose(func(event *mygo.CloseEvent) {
 				if quit == nil || quit.ShouldBlockClose() {
 					event.PreventDefault()
 					window.Hide()
+					return
 				}
+				mainWindows.Clear(window)
 			})
 		},
 	})
@@ -90,6 +96,9 @@ func Run() error {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		quit.BeginQuit()
 	})
+	mygo.App.OnSecondInstance(func([]string, string) {
+		mainWindows.Show()
+	})
 
 	mygo.App.WhenReady(func() {
 		if rolledBack := mygo.Updater.RolledBack(); rolledBack != "" {
@@ -97,12 +106,7 @@ func Run() error {
 		}
 
 		tray, err := createTray(language, TrayCallbacks{
-			ShowWindow: func() {
-				if mainWindow != nil {
-					mainWindow.Show()
-					mainWindow.Focus()
-				}
-			},
+			ShowWindow:        mainWindows.Show,
 			ServiceManagement: serviceWindows.Open,
 			OpenDataDir:       func() { openDirectory(filepath.Join(dataDir, "data")) },
 			OpenLogDir:        func() { openDirectory(logDir) },

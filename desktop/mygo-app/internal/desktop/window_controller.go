@@ -1,0 +1,41 @@
+package desktop
+
+import "sync"
+
+type focusableWindow interface {
+	Show()
+	Focus()
+	Restore()
+}
+
+// mainWindowController owns the main window reference so both the app state
+// machine and the second-instance handler can show the same window.
+type mainWindowController struct {
+	mu     sync.Mutex
+	window focusableWindow
+}
+
+func (c *mainWindowController) Set(window focusableWindow) {
+	c.mu.Lock()
+	c.window = window
+	c.mu.Unlock()
+}
+
+func (c *mainWindowController) Clear(window focusableWindow) {
+	c.mu.Lock()
+	if c.window != nil && c.window == window {
+		c.window = nil
+	}
+	c.mu.Unlock()
+}
+
+func (c *mainWindowController) Show() {
+	c.mu.Lock()
+	window := c.window
+	c.mu.Unlock()
+	if window != nil {
+		window.Restore()
+		window.Show()
+		window.Focus()
+	}
+}
