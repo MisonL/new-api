@@ -39,10 +39,10 @@ func TestDecodeWindowsProcess(t *testing.T) {
 	}
 }
 
-func TestPowerShellCommandSetsUTF8Output(t *testing.T) {
-	command := powerShellCommand("Get-NetTCPConnection")
-	if !strings.HasPrefix(command, "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; ") {
-		t.Fatalf("command = %q", command)
+func TestPowerShellOutputScriptUsesUTF8File(t *testing.T) {
+	script := powerShellOutputScript("Get-NetTCPConnection", `C:\tmp\it's.out`)
+	if !strings.Contains(script, "Out-File -LiteralPath 'C:\\tmp\\it''s.out' -Encoding utf8 -NoNewline") {
+		t.Fatalf("script = %q", script)
 	}
 }
 

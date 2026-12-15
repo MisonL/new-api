@@ -3,10 +3,12 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -71,12 +73,6 @@ func listListeningProcessesOnPort(port uint16) []PortProcessInfo {
 	return results
 }
 
-func powerShellCommand(command string) string {
-	// Windows PowerShell 5.1 writes redirected stdout in the OEM code page;
-	// switch the console output encoding to UTF-8 before running the query.
-	return "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + command
-}
-
 func formatWindowsEndpoint(address string, port uint16) string {
 	if address == "" {
 		address = "127.0.0.1"
@@ -84,9 +80,43 @@ func formatWindowsEndpoint(address string, port uint16) string {
 	return net.JoinHostPort(address, strconv.Itoa(int(port)))
 }
 
+func powerShellOutputScript(command, path string) string {
+	quoted := strings.ReplaceAll(path, "'", "''")
+	return command + " | Out-File -LiteralPath '" + quoted + "' -Encoding utf8 -NoNewline"
+}
+
 func runPowerShell(ctx context.Context, command string) ([]byte, error) {
-	return exec.CommandContext(ctx, "powershell",
-		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", powerShellCommand(command)).Output()
+	// Redirect output to a UTF-8 file: redirected stdout of Windows
+	// PowerShell 5.1 uses the OEM code page, and setting Console.OutputEncoding
+	// fails when the process has no console (for example in a GUI parent).
+	file, err := os.CreateTemp("", "new-api-powershell-*.out")
+	if err != nil {
+		return nil, err
+	}
+	path := file.Name()
+	if closeErr := file.Close(); closeErr != nil {
+		_ = os.Remove(path)
+		return nil, closeErr
+	}
+	defer func() { _ = os.Remove(path) }()
+
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "powershell",
+		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+		"-Command", powerShellOutputScript(command, path))
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		message := strings.TrimSpace(stderr.String())
+		if message != "" {
+			return nil, fmt.Errorf("%w: %s", err, message)
+		}
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), nil
 }
 
 // ConvertTo-Json emits an array for several items and a single object for one.
