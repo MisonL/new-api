@@ -141,6 +141,57 @@ jobs:
           fi
           ls -lh "${files[@]}"
 
+      - name: Smoke start packaged desktop (Windows amd64)
+        if: matrix.target == 'windows/amd64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path (Get-Location) 'desktop/mygo-app/dist/windows-amd64/New API Desktop.exe'
+          $dataDir = Join-Path $env:APPDATA 'io.github.misonl.newapi.desktop'
+          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+          [IO.File]::WriteAllText(
+            (Join-Path $dataDir 'desktop-runtime.json'),
+            "{`"version`":1,`"port`":3199}`n"
+          )
+          $out = Join-Path $env:RUNNER_TEMP 'desktop-stdout.log'
+          $err = Join-Path $env:RUNNER_TEMP 'desktop-stderr.log'
+          $proc = Start-Process -FilePath $app -WorkingDirectory (Split-Path $app) -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError $err
+          $ready = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            if ($proc.HasExited) { break }
+            try {
+              $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:3199/api/status' -UseBasicParsing -TimeoutSec 2
+              if ($resp.StatusCode -eq 200) { $ready = $true; break }
+            } catch {
+              Start-Sleep -Seconds 1
+            }
+          }
+          if (-not $ready) {
+            Write-Host '--- desktop stdout ---'
+            if (Test-Path $out) { Get-Content $out -Tail 100 }
+            Write-Host '--- desktop stderr ---'
+            if (Test-Path $err) { Get-Content $err -Tail 100 }
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+            throw 'desktop app did not become ready on port 3199'
+          }
+          Write-Host 'desktop HTTP ready on 3199'
+          if (-not (Test-Path (Join-Path $dataDir 'desktop-secrets.json'))) {
+            throw 'desktop-secrets.json was not created'
+          }
+          Stop-Process -Id $proc.Id -Force
+          Start-Sleep -Seconds 5
+          $sidecars = Get-Process -Name 'new-api' -ErrorAction SilentlyContinue
+          if ($sidecars) {
+            $sidecars | Stop-Process -Force
+            throw 'sidecar remained after desktop shell was killed'
+          }
+          $listeners = Get-NetTCPConnection -LocalPort 3199 -State Listen -ErrorAction SilentlyContinue
+          if ($listeners) {
+            throw 'port 3199 is still listening after desktop shell was killed'
+          }
+          Write-Host 'Windows desktop smoke passed'
+
       - name: Upload desktop artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
