@@ -268,8 +268,15 @@ func main() {
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-quit
-	common.SysLog(fmt.Sprintf("received signal: %v, shutting down...", sig))
+	watchdogCtx, cancelWatchdog := context.WithCancel(context.Background())
+	parentGone := common.StartDesktopParentWatchdog(watchdogCtx)
+	select {
+	case sig := <-quit:
+		common.SysLog(fmt.Sprintf("received signal: %v, shutting down...", sig))
+	case <-parentGone:
+		common.SysLog("desktop shell exited; shutting down...")
+	}
+	cancelWatchdog()
 
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)

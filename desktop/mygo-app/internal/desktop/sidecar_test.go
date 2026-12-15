@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,7 @@ func TestBuildSidecarEnvFiltersHostEnvironment(t *testing.T) {
 		"SESSION_SECRET=session-value",
 		"CRYPTO_SECRET=crypto-value",
 		"SQLITE_PATH=/data/new-api.db",
+		"NEW_API_DESKTOP_PARENT_PID=" + strconv.Itoa(os.Getpid()),
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("sidecar environment is missing %q:\n%s", want, joined)

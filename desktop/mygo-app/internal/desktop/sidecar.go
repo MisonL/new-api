@@ -99,7 +99,7 @@ func buildSidecarEnv(base []string, cfg RuntimeConfig, secrets Secrets, sqlitePa
 	for _, key := range sidecarPassthroughEnvKeys {
 		allowed[key] = struct{}{}
 	}
-	env := make([]string, 0, len(sidecarPassthroughEnvKeys)+9)
+	env := make([]string, 0, len(sidecarPassthroughEnvKeys)+10)
 	for _, entry := range base {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok {
@@ -119,6 +119,7 @@ func buildSidecarEnv(base []string, cfg RuntimeConfig, secrets Secrets, sqlitePa
 		"SESSION_SECRET="+secrets.SessionSecret,
 		"CRYPTO_SECRET="+secrets.CryptoSecret,
 		"SQLITE_PATH="+sqlitePath,
+		"NEW_API_DESKTOP_PARENT_PID="+strconv.Itoa(os.Getpid()),
 	)
 	return env
 }
@@ -128,11 +129,17 @@ func defaultSidecarPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve resources directory: %w", err)
 	}
+	return sidecarPathInResources(resources), nil
+}
+
+// MyGo flattens resources/<os>-<arch>/ into the bundle's resource directory,
+// so the packaged sidecar sits directly under resources.
+func sidecarPathInResources(resources string) string {
 	name := "new-api"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	return filepath.Join(resources, fmt.Sprintf("%s-%s", runtime.GOOS, runtime.GOARCH), name), nil
+	return filepath.Join(resources, name)
 }
 
 func (m *Manager) SetExitHandler(handler func(pid int, code int, signal string)) {
