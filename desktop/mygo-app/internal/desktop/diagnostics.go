@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -74,9 +75,7 @@ func diagnose(detail string, logLines []string) Diagnosis {
 
 	if strings.Contains(joined, "timed out waiting for ready local server") {
 		if observation := extractLastProbeObservation(joined); observation != "" {
-			if strings.HasPrefix(observation, "HTTP/1.1") ||
-				strings.HasPrefix(observation, "HTTP/1.0") ||
-				strings.Contains(observation, "status=") {
+			if observationHasHTTPStatus(observation) {
 				return Diagnosis{
 					Title:   fmt.Sprintf("Unexpected service responded on port %d", port),
 					Summary: fmt.Sprintf("Port %d answered the readiness probe, but the response did not look like New API.", port),
@@ -134,6 +133,22 @@ func extractPort(text string) uint16 {
 		return defaultLocalServerPort
 	}
 	return port
+}
+
+func observationHasHTTPStatus(observation string) bool {
+	if strings.HasPrefix(observation, "HTTP/1.1") || strings.HasPrefix(observation, "HTTP/1.0") {
+		return true
+	}
+	if strings.Contains(observation, "read_error:") {
+		return false
+	}
+	first, _, _ := strings.Cut(observation, ";")
+	value, ok := strings.CutPrefix(strings.TrimSpace(first), "status=")
+	if !ok {
+		return false
+	}
+	_, err := strconv.Atoi(value)
+	return err == nil
 }
 
 func extractLastProbeObservation(text string) string {

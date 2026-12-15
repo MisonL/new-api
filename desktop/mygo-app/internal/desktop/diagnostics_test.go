@@ -21,7 +21,7 @@ func TestDiagnoseCategories(t *testing.T) {
 		},
 		{
 			name:        "port in use at 127.0.0.1:4100",
-			detail:      "port 4100 is already in use before starting desktop sidecar (127.0.0.1:4100)",
+			detail:      "port 127.0.0.1:4100 is already in use before starting desktop sidecar",
 			wantTitle:   "Port 4100 is already in use",
 			recoverable: true,
 		},
@@ -113,5 +113,15 @@ func TestExtractLastProbeObservationTakesLastLine(t *testing.T) {
 	text := "last probe observation: first\nsome noise\nlast probe observation: second"
 	if got := extractLastProbeObservation(text); got != "second" {
 		t.Fatalf("observation = %q, want second", got)
+	}
+}
+
+func TestObserveReadErrorIsNotAnUnexpectedService(t *testing.T) {
+	diagnosis := diagnose(
+		"timed out waiting for ready local server after 150 attempts",
+		[]string{"last probe observation: status=200; body_prefix=read_error: unexpected EOF"},
+	)
+	if diagnosis.Title != "Local server did not become ready" {
+		t.Fatalf("title = %q, want Local server did not become ready", diagnosis.Title)
 	}
 }

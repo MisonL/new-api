@@ -12,7 +12,7 @@ func ensurePortAvailable(port uint16) error {
 	conn, err := net.DialTimeout("tcp", address, preflightDialTimeout)
 	if err == nil {
 		_ = conn.Close()
-		return fmt.Errorf("port %d is already in use before starting desktop sidecar", port)
+		return fmt.Errorf("port 127.0.0.1:%d is already in use before starting desktop sidecar", port)
 	}
 	if connectionRefused(err) {
 		return nil
