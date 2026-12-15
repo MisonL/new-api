@@ -413,6 +413,8 @@
 
       let currentState = null;
       let pollTimer = null;
+      let portDirty = false;
+      let retryInFlight = false;
 
       async function request(path, options = {}) {
         const response = await fetch(path, {
@@ -482,17 +484,25 @@
         configPath.textContent = state.configPath || '-';
         effectivePort.textContent = state.port ? String(state.port) : '-';
 
-        if (document.activeElement !== portInput) {
+        if (!portDirty && document.activeElement !== portInput) {
           portInput.value = state.port ? String(state.port) : '';
         }
 
-        retryButton.disabled = state.startupStatus === 'starting' || Boolean(state.configError);
+        updateRetryButton(state);
 
         if (state.configError) {
           saveHint.textContent = '当前配置无效。请先输入有效端口并保存，再执行重试启动。';
         } else if (!saveHint.textContent.includes('已保存')) {
           saveHint.textContent = '';
         }
+      }
+
+      function updateRetryButton(state) {
+        retryButton.disabled =
+          retryInFlight ||
+          !state ||
+          state.startupStatus === 'starting' ||
+          Boolean(state.configError);
       }
 
       function renderProcesses(state) {
@@ -558,6 +568,8 @@
             method: 'POST',
             body: JSON.stringify({ port }),
           });
+          portDirty = false;
+          portInput.value = String(port);
           saveHint.textContent = '端口配置已保存。请点击“重试启动”。';
           await refreshState();
         } catch (error) {
@@ -569,8 +581,9 @@
 
       async function retryStartup() {
         saveHint.textContent = '';
+        retryInFlight = true;
+        updateRetryButton(currentState);
         try {
-          retryButton.disabled = true;
           const result = await request('/api/retry', {
             method: 'POST',
             body: JSON.stringify({}),
@@ -580,7 +593,8 @@
         } catch (error) {
           saveHint.textContent = error.message || String(error);
         } finally {
-          retryButton.disabled = false;
+          retryInFlight = false;
+          updateRetryButton(currentState);
         }
       }
 
@@ -592,6 +606,9 @@
         }
       }
 
+      portInput.addEventListener('input', () => {
+        portDirty = true;
+      });
       refreshButton.addEventListener('click', refreshState);
       saveButton.addEventListener('click', savePort);
       retryButton.addEventListener('click', retryStartup);
