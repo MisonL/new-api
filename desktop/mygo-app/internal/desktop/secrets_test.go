@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -29,15 +30,17 @@ func TestCreateSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("secret file was not created: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != privateFileMode {
-		t.Fatalf("secret file permissions = %o, want %o", perm, privateFileMode)
-	}
-	dirInfo, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := dirInfo.Mode().Perm(); perm != privateDirectoryMode {
-		t.Fatalf("data directory permissions = %o, want %o", perm, privateDirectoryMode)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != privateFileMode {
+			t.Fatalf("secret file permissions = %o, want %o", perm, privateFileMode)
+		}
+		dirInfo, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := dirInfo.Mode().Perm(); perm != privateDirectoryMode {
+			t.Fatalf("data directory permissions = %o, want %o", perm, privateDirectoryMode)
+		}
 	}
 }
 

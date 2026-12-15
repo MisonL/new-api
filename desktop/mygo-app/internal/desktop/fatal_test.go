@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -67,7 +69,7 @@ func TestFatalReporterViewLogPersistsAndOpensOnce(t *testing.T) {
 		t.Fatalf("exit code = %d, want 1", exitCode.Load())
 	}
 	path, _ := opened.Load().(string)
-	if path != logDir+"/new-api-crash-1700000000.log" {
+	if path != filepath.Join(logDir, "new-api-crash-1700000000.log") {
 		t.Fatalf("opened path = %q", path)
 	}
 	data, err := os.ReadFile(path)
@@ -81,7 +83,7 @@ func TestFatalReporterViewLogPersistsAndOpensOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("crash log mode = %o, want 600", info.Mode().Perm())
 	}
 }

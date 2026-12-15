@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -100,6 +101,9 @@ func TestRingBufferTruncatesLongLines(t *testing.T) {
 }
 
 func TestManagerStartsAndStopsSidecar(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test sidecar is a POSIX shell script")
+	}
 	script := filepath.Join(t.TempDir(), "sidecar.sh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'sidecar ready' >&2\nsleep 30\n"), 0o700); err != nil {
 		t.Fatal(err)

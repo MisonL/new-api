@@ -3,6 +3,7 @@ package desktop
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -24,8 +25,10 @@ func TestCreateRuntimeConfigWithDefaultPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config file was not created: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != privateFileMode {
-		t.Fatalf("config file permissions = %o, want %o", perm, privateFileMode)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != privateFileMode {
+			t.Fatalf("config file permissions = %o, want %o", perm, privateFileMode)
+		}
 	}
 }
 
