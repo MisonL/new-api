@@ -2,7 +2,12 @@
 
 package desktop
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestDecodeWindowsConnectionsAcceptsArrayAndSingleObject(t *testing.T) {
 	array := `[{"LocalAddress":"127.0.0.1","LocalPort":3999,"OwningProcess":42},{"LocalAddress":"::1","LocalPort":3999,"OwningProcess":43}]`
@@ -31,5 +36,24 @@ func TestDecodeWindowsProcess(t *testing.T) {
 
 	if _, ok := decodeWindowsProcess([]byte(`{"ProcessId":0}`)); ok {
 		t.Fatal("a zero process id must not decode")
+	}
+}
+
+func TestPowerShellCommandSetsUTF8Output(t *testing.T) {
+	command := powerShellCommand("Get-NetTCPConnection")
+	if !strings.HasPrefix(command, "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; ") {
+		t.Fatalf("command = %q", command)
+	}
+}
+
+func TestRunPowerShellReadsUTF8(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := runPowerShell(ctx, "Write-Output '中文路径'")
+	if err != nil {
+		t.Fatalf("runPowerShell returned error: %v, output: %q", err, string(out))
+	}
+	if !strings.Contains(string(out), "中文路径") {
+		t.Fatalf("PowerShell output is not UTF-8: %q", string(out))
 	}
 }

@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -114,5 +115,36 @@ func TestFatalReporterExitDoesNotWriteALog(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("log dir has %d entries, want 0", len(entries))
+	}
+}
+
+func TestFatalReporterDialogFailureStillWritesLog(t *testing.T) {
+	logDir := t.TempDir()
+	var exitCode atomic.Int32
+	reporter := newFatalReporter(fatalReporterConfig{
+		LogDir:  logDir,
+		Version: func() string { return "1.2.1" },
+		Message: func(mygo.MessageOptions) (mygo.MessageResult, error) {
+			return mygo.MessageResult{}, errors.New("dialog unavailable")
+		},
+		OpenFile: func(string) error {
+			t.Fatal("dialog failure must not try to open the crash log")
+			return nil
+		},
+		Exit: func(code int) { exitCode.Store(int32(code)) },
+		Now:  func() time.Time { return time.Unix(1700000001, 0) },
+	})
+
+	reporter.Report(Diagnosis{Title: "fatal", Summary: "summary", Detail: "detail"})
+	if exitCode.Load() != 1 {
+		t.Fatalf("exit code = %d, want 1", exitCode.Load())
+	}
+	path := filepath.Join(logDir, "new-api-crash-1700000001.log")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("crash log was not written after dialog failure: %v", err)
+	}
+	if !strings.Contains(string(data), "app_version=1.2.1") {
+		t.Fatalf("crash log = %q", string(data))
 	}
 }

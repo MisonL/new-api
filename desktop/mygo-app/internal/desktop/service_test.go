@@ -257,3 +257,50 @@ func TestServiceWindowPreloadSetsTheLocalizedTitle(t *testing.T) {
 		t.Fatalf("quoted preload script = %q", quoted)
 	}
 }
+
+func TestServiceStateClearsConfigErrorAfterValidSave(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), runtimeConfigFileName)
+	if err := os.WriteFile(configPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(configPath, filepath.Join(t.TempDir(), secretsFileName), t.TempDir(), NewManager(), BootstrapHooks{})
+	app.configError = "failed to parse desktop runtime config"
+	handler := newServiceHandler(serviceHandlerConfig{
+		App:           app,
+		AppDataDir:    t.TempDir(),
+		ConfigPath:    configPath,
+		LogDir:        t.TempDir(),
+		ListProcesses: func(uint16) []PortProcessInfo { return []PortProcessInfo{} },
+	})
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	var before map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &before); err != nil {
+		t.Fatal(err)
+	}
+	if before["configError"] == nil {
+		t.Fatal("invalid config must report configError before saving")
+	}
+
+	recorder = httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(`{"port":4000}`))
+	request.Header.Set(serviceRequestHeader, "1")
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("save status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	var after map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &after); err != nil {
+		t.Fatal(err)
+	}
+	if after["configError"] != nil {
+		t.Fatalf("configError after valid save = %v, want null", after["configError"])
+	}
+	if after["port"] != float64(4000) {
+		t.Fatalf("port after valid save = %v, want 4000", after["port"])
+	}
+}

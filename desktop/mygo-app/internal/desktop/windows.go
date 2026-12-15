@@ -37,12 +37,25 @@ func createMainWindow(port uint16, dataDir string) *mygo.Window {
 	return createMainWindowForURL(localServerURL(port)+"/", dataDir)
 }
 
-func createMainWindowForURL(rawURL, dataDir string) *mygo.Window {
+// mainWindowOrigin derives the only origin a main window may load and trust.
+// The main window owns the Shell bridge, so it must stay on the local loopback
+// server rather than accepting an arbitrary URL.
+func mainWindowOrigin(rawURL string) (string, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		parsed = &url.URL{Scheme: "http", Host: "127.0.0.1"}
+		return "", err
 	}
-	origin := parsed.Scheme + "://" + parsed.Host
+	if parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" || parsed.Port() == "" {
+		return "", fmt.Errorf("main window URL must be the loopback HTTP server, got %q", rawURL)
+	}
+	return parsed.Scheme + "://" + parsed.Host, nil
+}
+
+func createMainWindowForURL(rawURL, dataDir string) *mygo.Window {
+	origin, err := mainWindowOrigin(rawURL)
+	if err != nil {
+		panic("desktop: " + err.Error())
+	}
 	window := mygo.NewWindow(mygo.WindowOptions{
 		Title:           "New API",
 		URL:             rawURL,

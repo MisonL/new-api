@@ -27,20 +27,33 @@ func parseLsofListeners(stdout string, command func(uint32) string) []PortProces
 	var results []PortProcessInfo
 	var pid uint32
 	var havePID bool
-	var name, endpoint string
+	var name string
+	var endpoints []string
+	commands := map[uint32]string{}
 
 	flush := func() {
 		if !havePID {
 			return
 		}
-		results = append(results, PortProcessInfo{
-			PID:      pid,
-			Name:     name,
-			Endpoint: endpoint,
-			Command:  command(pid),
-		})
+		if len(endpoints) == 0 {
+			endpoints = []string{""}
+		}
+		cmd, ok := commands[pid]
+		if !ok {
+			cmd = command(pid)
+			commands[pid] = cmd
+		}
+		for _, endpoint := range endpoints {
+			results = append(results, PortProcessInfo{
+				PID:      pid,
+				Name:     name,
+				Endpoint: endpoint,
+				Command:  cmd,
+			})
+		}
 		havePID = false
-		name, endpoint = "", ""
+		name = ""
+		endpoints = nil
 	}
 
 	for _, line := range strings.Split(stdout, "\n") {
@@ -56,7 +69,7 @@ func parseLsofListeners(stdout string, command func(uint32) string) []PortProces
 		case strings.HasPrefix(line, "c"):
 			name = strings.TrimPrefix(line, "c")
 		case strings.HasPrefix(line, "n"):
-			endpoint = strings.TrimPrefix(line, "n")
+			endpoints = append(endpoints, strings.TrimPrefix(line, "n"))
 		}
 	}
 	flush()
@@ -87,5 +100,6 @@ func openPath(target string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return cmd.Process.Release()
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

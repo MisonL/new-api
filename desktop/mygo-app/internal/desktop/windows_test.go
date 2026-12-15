@@ -28,3 +28,21 @@ func TestNavigationDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestMainWindowOriginOnlyAcceptsLoopbackHTTP(t *testing.T) {
+	origin, err := mainWindowOrigin("http://127.0.0.1:3999/")
+	if err != nil || origin != "http://127.0.0.1:3999" {
+		t.Fatalf("origin = %q, err = %v", origin, err)
+	}
+	for _, raw := range []string{
+		"https://example.com/",
+		"http://192.168.1.10:3999/",
+		"http://127.0.0.1/",
+		"javascript:alert(1)",
+		"://bad",
+	} {
+		if _, err := mainWindowOrigin(raw); err == nil {
+			t.Fatalf("%q must be rejected", raw)
+		}
+	}
+}

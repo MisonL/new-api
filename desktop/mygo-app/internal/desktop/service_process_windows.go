@@ -73,9 +73,15 @@ func listListeningProcessesOnPort(port uint16) []PortProcessInfo {
 	return results
 }
 
+func powerShellCommand(command string) string {
+	// Windows PowerShell 5.1 writes redirected stdout in the OEM code page;
+	// switch the console output encoding to UTF-8 before running the query.
+	return "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + command
+}
+
 func runPowerShell(ctx context.Context, command string) ([]byte, error) {
 	return exec.CommandContext(ctx, "powershell",
-		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command).Output()
+		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", powerShellCommand(command)).Output()
 }
 
 // ConvertTo-Json emits an array for several items and a single object for one.
@@ -112,5 +118,6 @@ func openPath(target string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return cmd.Process.Release()
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

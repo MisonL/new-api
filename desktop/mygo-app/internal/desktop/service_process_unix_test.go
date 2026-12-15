@@ -29,3 +29,21 @@ func TestParseLsofListenersReturnsEmptySlice(t *testing.T) {
 		t.Fatalf("processes = %#v, want an empty non-nil slice", processes)
 	}
 }
+
+func TestParseLsofListenersEmitsEveryEndpoint(t *testing.T) {
+	stdout := "p4242\ncnew-api\nn127.0.0.1:3999\nn[::1]:3999\n"
+	calls := 0
+	processes := parseLsofListeners(stdout, func(uint32) string {
+		calls++
+		return "cmd"
+	})
+	if len(processes) != 2 {
+		t.Fatalf("processes = %d, want 2 (one per listening endpoint)", len(processes))
+	}
+	if processes[0].Endpoint != "127.0.0.1:3999" || processes[1].Endpoint != "[::1]:3999" {
+		t.Fatalf("endpoints = %q and %q", processes[0].Endpoint, processes[1].Endpoint)
+	}
+	if calls != 1 {
+		t.Fatalf("command lookup calls = %d, want 1 per pid", calls)
+	}
+}

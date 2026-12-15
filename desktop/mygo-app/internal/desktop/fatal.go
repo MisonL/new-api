@@ -82,8 +82,12 @@ func (r *fatalReporter) Report(diagnosis Diagnosis) {
 	})
 	if err != nil {
 		log.Printf("failed to show fatal dialog: %v", err)
-	}
-	if err == nil && result.Button == 0 {
+		if path, writeErr := r.persist(); writeErr != nil {
+			log.Printf("failed to write crash log: %v", writeErr)
+		} else {
+			log.Printf("crash log written to %s", path)
+		}
+	} else if result.Button == 0 {
 		if path, writeErr := r.persist(); writeErr != nil {
 			log.Printf("failed to write crash log: %v", writeErr)
 		} else if openErr := r.cfg.OpenFile(path); openErr != nil {
