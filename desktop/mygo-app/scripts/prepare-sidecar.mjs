@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,7 +94,16 @@ function buildSidecar() {
 function ensureEmbeddedWebDist(version, commit, buildDate) {
   for (const { name, dir } of embeddedWebDirs) {
     const distDir = join(dir, 'dist');
-    if (!shouldBuildEmbeddedWebDist(name, distDir, version, commit, frontendHasUncommittedChanges(dir))) {
+    const dirty = frontendHasUncommittedChanges(dir);
+    if (
+      !shouldBuildEmbeddedWebDist(
+        name,
+        distDir,
+        version,
+        commit,
+        dirty || frontendWasBuiltDirty(name),
+      )
+    ) {
       continue;
     }
     execFileSync('bun', ['install', '--backend=copyfile', '--frozen-lockfile'], {
@@ -123,7 +132,26 @@ function ensureEmbeddedWebDist(version, commit, buildDate) {
       buildCommit: commit,
       buildDate,
     });
+    markFrontendDirtyState(name, dirty);
   }
+}
+
+export function frontendDirtyMarkerPath(name, root = appRoot) {
+  return join(root, '.mygo', `frontend-dirty-${name}`);
+}
+
+export function frontendWasBuiltDirty(name, root = appRoot) {
+  return existsSync(frontendDirtyMarkerPath(name, root));
+}
+
+export function markFrontendDirtyState(name, dirty, root = appRoot) {
+  const path = frontendDirtyMarkerPath(name, root);
+  if (dirty) {
+    mkdirSync(join(root, '.mygo'), { recursive: true });
+    writeFileSync(path, 'dirty\n');
+    return;
+  }
+  rmSync(path, { force: true });
 }
 
 export function frontendHasUncommittedChanges(dir, cwd = repoRoot) {

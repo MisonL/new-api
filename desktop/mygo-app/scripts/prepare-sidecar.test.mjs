@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   frontendHasUncommittedChanges,
+  frontendWasBuiltDirty,
+  markFrontendDirtyState,
   shouldBuildEmbeddedWebDist,
   targetFromArgs,
 } from './prepare-sidecar.mjs';
@@ -61,5 +63,18 @@ test('frontendHasUncommittedChanges detects tracked edits and untracked files', 
     assert.equal(frontendHasUncommittedChanges(front, repo), true);
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('dirty frontend marker forces one more rebuild after source is cleaned', () => {
+  const root = mkdtempSync(join(tmpdir(), 'new-api-dirty-marker-'));
+  try {
+    markFrontendDirtyState('default', true, root);
+    assert.equal(frontendWasBuiltDirty('default', root), true);
+    assert.equal(frontendWasBuiltDirty('classic', root), false);
+    markFrontendDirtyState('default', false, root);
+    assert.equal(frontendWasBuiltDirty('default', root), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
