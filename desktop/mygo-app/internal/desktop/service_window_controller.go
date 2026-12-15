@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"log"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -149,7 +150,15 @@ func (c *serviceWindowController) Open() {
 	}
 	c.mu.Unlock()
 
-	window := factory(title)
+	window, ok := createServiceWindow(factory, title)
+	if !ok {
+		c.mu.Lock()
+		c.creating = false
+		c.pendingOpen = false
+		c.notifyLocked(false)
+		c.mu.Unlock()
+		return
+	}
 	window.OnClose(func() {
 		c.mu.Lock()
 		if c.window == window {
@@ -176,6 +185,17 @@ func (c *serviceWindowController) Open() {
 	c.pendingOpen = false
 	c.notifyLocked(true)
 	c.mu.Unlock()
+}
+
+func createServiceWindow(factory func(string) serviceWindowHandle, title string) (handle serviceWindowHandle, ok bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.Printf("failed to create service window: %v", recovered)
+			handle = nil
+			ok = false
+		}
+	}()
+	return factory(title), true
 }
 
 func (c *serviceWindowController) Close() {

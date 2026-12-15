@@ -15,7 +15,7 @@ const (
 	serviceScheme                = "newapi-service"
 	serviceRequestHeader         = "x-newapi-service-request"
 	serviceRequestBodyLimit      = 4 * 1024
-	serviceProcessCacheTTL       = 2 * time.Second
+	serviceProcessCacheTTL       = 10 * time.Second
 	serviceProcessCommandTimeout = 3 * time.Second
 )
 
@@ -144,6 +144,8 @@ func (h *serviceHandler) servePage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", serviceManagementCSP)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {
 		return
@@ -265,12 +267,16 @@ func serviceJSON(w http.ResponseWriter, payload any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
 }
 
 func serviceText(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
 }

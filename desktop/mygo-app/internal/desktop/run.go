@@ -34,10 +34,11 @@ func Run() error {
 	serviceWindows := &serviceWindowController{}
 	mainWindows := &mainWindowController{}
 	language := resolveLanguage(os.Getenv)
+	var rolledBackVersion string
 	fatal := newFatalReporter(fatalReporterConfig{
 		LogDir:     logDir,
 		Logs:       manager.SnapshotLogs,
-		RolledBack: mygo.Updater.RolledBack,
+		RolledBack: func() string { return rolledBackVersion },
 	})
 	updates := newUpdateController(updateControllerConfig{Language: language})
 
@@ -56,10 +57,13 @@ func Run() error {
 		},
 		CreateMainWindow: func(url string) {
 			window := createMainWindowForURL(url, dataDir)
-			mainWindows.Set(window)
+			old := mainWindows.Replace(window)
 			dock.SetMain(true)
 			window.OnClose(func(event *mygo.CloseEvent) {
 				if quit == nil || quit.ShouldBlockClose() {
+					if !mainWindows.Owns(window) {
+						return
+					}
 					event.PreventDefault()
 					window.Hide()
 					dock.SetMain(false)
@@ -68,6 +72,9 @@ func Run() error {
 				mainWindows.Clear(window)
 				dock.SetMain(false)
 			})
+			if old != nil {
+				old.Close()
+			}
 		},
 	})
 	app.SetEnvironment(os.Getenv)
@@ -99,7 +106,14 @@ func Run() error {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		quit.BeginQuit()
 	})
+	mygo.App.OnQuitCanceled(func() {
+		app.SetQuitting(false)
+		quit.Cancel()
+	})
 	mygo.App.OnSecondInstance(func([]string, string) {
+		if quit != nil && quit.Quitting() {
+			return
+		}
 		if mainWindows.Show() {
 			dock.SetMain(true)
 			return
@@ -108,8 +122,9 @@ func Run() error {
 	})
 
 	mygo.App.WhenReady(func() {
-		if rolledBack := mygo.Updater.RolledBack(); rolledBack != "" {
-			log.Printf("update to %s was rolled back after its first start did not finish", rolledBack)
+		rolledBackVersion = mygo.Updater.RolledBack()
+		if rolledBackVersion != "" {
+			log.Printf("update to %s was rolled back after its first start did not finish", rolledBackVersion)
 		}
 
 		showMainWindow := func() {
@@ -139,6 +154,7 @@ func Run() error {
 				return
 			}
 			mygo.Updater.ConfirmStart()
+			serviceWindows.Close()
 			time.Sleep(20 * time.Second)
 			updates.Check(false)
 		}()

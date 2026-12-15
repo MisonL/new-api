@@ -54,3 +54,28 @@ func TestMainWindowControllerClearOnlyRemovesTheMatchingWindow(t *testing.T) {
 		t.Fatalf("current window show=%d after clearing itself, want 1", current.shown)
 	}
 }
+
+func TestMainWindowControllerReplaceClosesOldWindow(t *testing.T) {
+	controller := &mainWindowController{}
+	old := &testWindow{}
+	next := &testWindow{}
+	controller.Set(old)
+
+	replaced := controller.Replace(next)
+	if replaced != old {
+		t.Fatal("Replace must return the previous window")
+	}
+	if controller.Owns(old) {
+		t.Fatal("the replaced window must no longer be owned")
+	}
+	if !controller.Owns(next) {
+		t.Fatal("the new window must be owned")
+	}
+	if old.closed != 0 {
+		t.Fatalf("old window closed=%d before caller closed it", old.closed)
+	}
+	old.Close()
+	if old.closed != 1 {
+		t.Fatalf("old window closed=%d, want 1", old.closed)
+	}
+}

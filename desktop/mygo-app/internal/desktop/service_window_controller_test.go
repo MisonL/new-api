@@ -163,3 +163,24 @@ func TestServiceWindowControllerOpenDuringCancelledCreationReopens(t *testing.T)
 	}
 	expectVisibility(t, visible, false, true)
 }
+
+func TestServiceWindowControllerRecoversFromFactoryPanic(t *testing.T) {
+	second := &fakeServiceWindow{}
+	var calls atomic.Int32
+	controller := &serviceWindowController{factory: func(string) serviceWindowHandle {
+		if calls.Add(1) == 1 {
+			panic("window creation failed")
+		}
+		return second
+	}}
+	visible := make(chan bool, 10)
+	controller.configure("Service", func(v bool) { visible <- v })
+
+	controller.Open()
+	controller.Open()
+
+	if calls.Load() != 2 {
+		t.Fatalf("factory calls = %d, want 2 after panic recovery", calls.Load())
+	}
+	expectVisibility(t, visible, false, true)
+}

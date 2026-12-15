@@ -233,6 +233,9 @@ func TestServicePageServesTheEmbeddedHTMLWithCSP(t *testing.T) {
 	if recorder.Header().Get("Content-Security-Policy") != serviceManagementCSP {
 		t.Fatalf("CSP = %q", recorder.Header().Get("Content-Security-Policy"))
 	}
+	if recorder.Header().Get("Cache-Control") != "no-store" || recorder.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("security headers = %v", recorder.Header())
+	}
 	body := recorder.Body.String()
 	for _, want := range []string{"startupStatus", "portProcesses", "X-NewAPI-Service-Request"} {
 		if !strings.Contains(body, want) {
