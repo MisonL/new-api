@@ -202,6 +202,7 @@ func (c *serviceWindowController) Close() {
 	c.mu.Lock()
 	window := c.window
 	c.window = nil
+	c.pendingOpen = false
 	c.generation++
 	if window != nil {
 		c.notifyLocked(false)

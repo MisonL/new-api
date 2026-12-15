@@ -184,3 +184,40 @@ func TestServiceWindowControllerRecoversFromFactoryPanic(t *testing.T) {
 	}
 	expectVisibility(t, visible, false, true)
 }
+
+func TestServiceWindowControllerCloseClearsPendingOpen(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	window := &fakeServiceWindow{}
+	var calls atomic.Int32
+	controller := &serviceWindowController{factory: func(string) serviceWindowHandle {
+		calls.Add(1)
+		close(started)
+		<-release
+		return window
+	}}
+	visible := make(chan bool, 10)
+	controller.configure("Service", func(v bool) { visible <- v })
+
+	done := make(chan struct{})
+	go func() {
+		controller.Open()
+		close(done)
+	}()
+	<-started
+	controller.Open() // pending while creating
+	controller.Close()
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Open did not finish")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("factory calls = %d, want 1 after Close cleared pending open", calls.Load())
+	}
+	if window.closed != 1 {
+		t.Fatalf("window closed=%d, want 1", window.closed)
+	}
+	expectVisibility(t, visible, false)
+}
