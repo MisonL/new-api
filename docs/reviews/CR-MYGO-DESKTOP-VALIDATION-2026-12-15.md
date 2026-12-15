@@ -26,6 +26,8 @@
 | `9a4736f66` | Windows 端口预检识别 `WSAECONNREFUSED` |
 | `4b4e8d5c4` | 忽略生成的 `resources/<os>-<arch>/` sidecar |
 | `92ce414ca` | 用户关闭服务窗口后释放控制器引用 |
+| `0d3c94027` | 单实例二次启动聚焦已有主窗口 |
+| `a6c700c15` | `desktop/README.md`、docs 索引与独立模块 JSON 规则边界 |
 
 更新私钥生成于本机默认目录 `~/Library/Application Support/mygo/update-keys/mygo-update.key`（0600），并以 `gh secret set MYGO_UPDATER_PRIVATE_KEY` 写入 `MisonL/new-api` Actions secret。仓库只提交公钥 `desktop/mygo-app/mygo-update.pub`，`mygo-update.key` 在 `.gitignore` 内。
 
@@ -93,6 +95,12 @@ dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" env \
 
 - 点击主窗口关闭按钮后窗口 `Map State: IsUnMapped`，sidecar 仍在运行，`/api/status` 仍为 200，符合“关闭隐藏到托盘”。
 - 向壳层发送 SIGTERM 后 sidecar 在 107 ms 内退出，3100 端口释放。
+
+### 4.3.1 单实例二次启动
+
+- 新构建在 3102 端口启动首个实例，主窗口 `IsViewable`，`/api/status` 返回 200。
+- 第二个实例以 `--second-instance-probe` 启动：退出码 0，进程数仍为 1，首实例窗口保持 `IsViewable`。
+- 先把首实例窗口关闭到 `IsUnMapped`，再次启动第二个实例：退出码 0、进程数仍为 1，首实例窗口恢复为 `IsViewable`。
 
 ### 4.4 父进程看门狗
 
