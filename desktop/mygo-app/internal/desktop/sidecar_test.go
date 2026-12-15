@@ -170,6 +170,9 @@ func TestManagerReportsMissingSidecar(t *testing.T) {
 }
 
 func TestManagerCapturesFinalStderrLineBeforeExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test sidecar is a POSIX shell script")
+	}
 	for attempt := 0; attempt < 5; attempt++ {
 		script := filepath.Join(t.TempDir(), "last-line.sh")
 		if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'final fatal line' >&2\nexit 1\n"), 0o700); err != nil {

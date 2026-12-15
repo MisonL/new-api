@@ -180,6 +180,9 @@ func TestUnexpectedExitInvokesFatalUnlessQuitting(t *testing.T) {
 }
 
 func TestUnexpectedSidecarExitThroughManagerReportsDiagnosis(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test sidecar is a POSIX shell script")
+	}
 	hooks := baseBootstrapHooks()
 	fatal := make(chan Diagnosis, 1)
 	hooks.Fatal = func(d Diagnosis) { fatal <- d }
