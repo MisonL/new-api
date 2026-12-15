@@ -203,3 +203,40 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 | macOS 顶栏与 traffic lights 重叠 | 待设计决定 | Tauri 与 MyGo 均使用 overlay/hidden title bar，属既有样式 |
 | 隔离开发库口令轮换 | 待环境所有者 | 轮换 `DEV_POSTGRES_PASSWORD` 会重启隔离 PG/new-api，避免打断并行会话 |
 | 删除 `desktop/tauri-app` | 阻塞 | 需 Windows GUI 与更新端到端验证完成后再删除 |
+
+## 10. 全面复核审查记录
+
+### 10.1 审查方式
+
+- CodeRabbit CLI 两轮已完成审查（首轮 15 条、第二轮 12 条）；第三轮因 CLI 免费额度耗尽返回 `rate_limit`，不能作为通过证据，已在结论中排除。
+- 三路独立只读审查：桌面壳层正确性/安全、构建/CI/脚本/文档一致性、网关看门狗与前端契约。
+- 主代理逐条对账代码与 MyGo beta.13 源码，修复后用单测、`go test -race` 与 CI 验证；未采信未经复核的结论。
+
+### 10.2 已修复问题
+
+| 来源 | 问题 | 修复 |
+| --- | --- | --- |
+| 独立审查 P1 | Manager 先清空 pid 再回调，`HandleSidecarExit` 永远忽略真实崩溃 | 保留 `LastPID` 用于退出归属判断；启动中忽略退出事件；补真实退出集成测试 |
+| 独立审查 P2 | 看门狗在 `InitResources` 之后才布防，初始化期被强杀会留孤儿 | `main()` 最前布防；初始化未完成时父进程消失立即 `os.Exit(1)` |
+| 独立审查 P2 | 就绪等待期间退出，Stop 空转且启动继续 spawn | 增加 `stopRequested/startDone`，Start 取消时杀死子进程；Bootstrap 退出中不建窗、清理 sidecar |
+| 独立审查 P2 | 就绪超时被误报为“其他服务占用端口” | 区分 transport/request/read_error 与真实 HTTP status；测试改用生产真实 observation |
+| 独立审查 P2/P3 | 重试重复创建主窗口、服务窗口 panic 卡死、退出中二次启动 | 主窗口 Replace 关闭旧窗口；panic 复位状态；退出时忽略二次启动；成功后退回关闭服务窗口 |
+| 独立审查 P2 | `StderrPipe` 与 `Wait` 竞争可能丢最后日志 | 改用 `cmd.Stderr` 行写入器，Wait 前 Flush；补快速退出日志测试 |
+| CodeRabbit/独立审查 | 服务页轮询覆盖未保存端口、重试按钮状态被 finally 覆盖、保存竞态 | 脏标记 + 输入版本；重试按钮统一状态计算 |
+| CodeRabbit | 崩溃对话框失败不落盘 | 对话框失败仍写 crash log 并记录路径，补测试 |
+| CodeRabbit | 服务窗口创建持锁调用 NewWindow 可能死锁；取消创建丢失重开请求 | 创建移出锁 + generation/pendingOpen；可见性通知异步串行；补并发/panic 测试 |
+| CodeRabbit/独立审查 | lsof 多监听地址被覆盖、openPath 僵尸进程、PowerShell 编码、Windows 控制台黑框 | 逐 endpoint 输出；后台 Wait；UTF-8 临时文件；`CREATE_NO_WINDOW` |
+| CodeRabbit | 主窗口 TrustedOrigins 接受任意 URL | 限定 `http://127.0.0.1:<port>` 并补测试 |
+| 独立审查 | 看门狗 Windows 判定对权限/瞬时错误过激 | 仅 `ERROR_INVALID_PARAMETER` 视为死亡，补 Windows 测试 |
+| 独立审查/一致性 | sidecar 版本注入去掉 v 前缀，与 release/Docker/metadata 不一致 | sidecar ldflags/VITE/metadata 改用原始 VERSION（含 v）；`parseVersion` 复用版本校验 |
+| 一致性 | 发布 workflow 无资产断言；README 产物名错误；CI 自动 sync 掩盖漂移 | 发布断言 draft + 目标 manifest + SHA256SUMS；修正 README/方案命名；CI 只 check；`.mygo-version` 固定 CLI |
+| CodeRabbit | 前端缓存忽略未提交源码；`--target` 缺值回落宿主 | 脏工作区强制重建；缺值报错；补脚本测试 |
+| 独立审查 | `RolledBack` one-shot 被提前消费；服务协议无 no-store/nosniff | 只读一次供日志与崩溃日志；补安全响应头；进程缓存 TTL 10s |
+| 一致性 | 文档引用过期测试数/工作流/产物口径 | 更新 CR、HANDOFF、迁移方案、metadata 规则、release-process |
+
+### 10.3 剩余平台/设计边界
+
+1. **Windows GUI 真机交互**：CI 只覆盖启动与 Job Object 清理；托盘、服务管理页、OAuth、关闭隐藏仍需 Windows 真机。Windows 退出走 TerminateJobObject，不具备 Unix SIGTERM 的优雅关停（与 Tauri 版相同限制），已在 desktop README 记录。
+2. **签名更新端到端**：仍需 `desktop-v` tag、draft release 上传、公开 feed 下载验签、安装与回滚演练；需发布版本/授权决定。
+3. **残留加固项**：Unix 看门狗未校验进程启动时间（PID 复用/zombie 理论窗口）；就绪探针无实例 token（端口被抢占的 TOCTOU）；服务协议标记头不是调用页隔离边界（与 Tauri 相同）；Windows sidecar 未透传 `SystemRoot/USERPROFILE`；Job Object 句柄在自然退出时未显式 CloseHandle；经典前端 web 兜底 open 无协议白名单；服务协议 GET 状态仍可能创建默认配置。
+4. **环境阻断**：`desktop/tauri-app` 删除、Windows 真机验收、隔离开发库口令轮换需要 Windows 环境/环境所有者确认。
