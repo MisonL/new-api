@@ -28,6 +28,7 @@ func StartDesktopParentWatchdog(ctx context.Context) <-chan struct{} {
 	if !configured {
 		return nil
 	}
+	SysLog(fmt.Sprintf("desktop parent watchdog enabled: parent pid=%d", pid))
 	return startDesktopParentWatchdog(ctx, pid, desktopParentWatchdogInterval, desktopParentAlive)
 }
 
