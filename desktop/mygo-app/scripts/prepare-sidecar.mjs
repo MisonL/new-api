@@ -1,0 +1,148 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { appRoot, readRepoVersion, repoRoot } from './sync-version.mjs';
+import { parseTarget } from './lib/target.mjs';
+
+const embeddedWebDirs = [
+  { name: 'default', dir: join(repoRoot, 'web', 'default') },
+  { name: 'classic', dir: join(repoRoot, 'web', 'classic') },
+];
+
+function targetFromArgs(argv) {
+  let raw = process.env.MYGO_TARGET;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--target') {
+      raw = argv[i + 1];
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--target=')) {
+      raw = arg.slice('--target='.length);
+      continue;
+    }
+    throw new Error(`unknown argument: ${arg}`);
+  }
+  if (!raw) {
+    const goos = execFileSync('go', ['env', 'GOOS'], { cwd: repoRoot, encoding: 'utf8' }).trim();
+    const goarch = execFileSync('go', ['env', 'GOARCH'], { cwd: repoRoot, encoding: 'utf8' }).trim();
+    raw = `${goos}/${goarch}`;
+  }
+  return parseTarget(raw);
+}
+
+function buildSidecar() {
+  const target = targetFromArgs(process.argv.slice(2));
+  const version = readRepoVersion();
+  const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
+  const buildDate = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const sourceUrl = process.env.BUILD_SOURCE || 'https://github.com/MisonL/new-api';
+  const outputPath = join(
+    appRoot,
+    'resources',
+    `${target.goos}-${target.goarch}`,
+    target.executable ? 'new-api.exe' : 'new-api',
+  );
+
+  mkdirSync(join(appRoot, 'resources', `${target.goos}-${target.goarch}`), { recursive: true });
+  ensureEmbeddedWebDist(version, commit, buildDate);
+
+  execFileSync(
+    'go',
+    [
+      'build',
+      '-ldflags',
+      [
+        '-s -w',
+        `-X github.com/QuantumNous/new-api/common.Version=${version}`,
+        `-X github.com/QuantumNous/new-api/common.BuildCommit=${commit}`,
+        `-X github.com/QuantumNous/new-api/common.BuildDate=${buildDate}`,
+        `-X github.com/QuantumNous/new-api/common.BuildSource=${sourceUrl}`,
+      ].join(' '),
+      '-o',
+      outputPath,
+      '.',
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        CGO_ENABLED: '0',
+        GOOS: target.goos,
+        GOARCH: target.goarch,
+      },
+      stdio: 'inherit',
+    },
+  );
+  if (!target.executable) {
+    chmodSync(outputPath, 0o755);
+  }
+  console.log(`prepared sidecar for ${target.target}: ${outputPath}`);
+}
+
+function ensureEmbeddedWebDist(version, commit, buildDate) {
+  for (const { name, dir } of embeddedWebDirs) {
+    const distDir = join(dir, 'dist');
+    if (!shouldBuildEmbeddedWebDist(name, distDir, version, commit)) {
+      continue;
+    }
+    execFileSync('bun', ['install', '--backend=copyfile', '--frozen-lockfile'], {
+      cwd: dir,
+      stdio: 'inherit',
+    });
+    execFileSync('bun', ['run', 'build'], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        DISABLE_ESLINT_PLUGIN: 'true',
+        VITE_REACT_APP_VERSION: version,
+      },
+      stdio: 'inherit',
+    });
+    // Same product-version gate as the web image and desktop prepare:web:
+    // the embedded frontend dist is compiled into the sidecar binary.
+    execFileSync('bun', ['scripts/frontend-bundle-versions.mjs', '--only', `web/${name}`], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    });
+    execFileSync(
+      'sh',
+      [
+        join(repoRoot, 'scripts', 'write-frontend-release-metadata.sh'),
+        name,
+        distDir,
+        version,
+        commit,
+        buildDate,
+      ],
+      { cwd: repoRoot, stdio: 'inherit' },
+    );
+  }
+}
+
+function shouldBuildEmbeddedWebDist(frontend, distDir, version, commit) {
+  if (!existsSync(join(distDir, 'index.html'))) {
+    return true;
+  }
+  const metadataPath = join(distDir, 'new-api-release.json');
+  if (!existsSync(metadataPath)) {
+    return true;
+  }
+  let metadata;
+  try {
+    metadata = JSON.parse(readFileSync(metadataPath, 'utf8'));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`Rebuilding ${frontend}: failed to parse ${metadataPath}: ${message}`);
+    return true;
+  }
+  return (
+    metadata?.app !== 'new-api' ||
+    metadata?.frontend !== frontend ||
+    metadata?.version !== version ||
+    metadata?.build_commit !== commit
+  );
+}
+
+buildSidecar();

@@ -6,5 +6,12 @@
   "copyright": "Copyright 2026 MisonL",
   "macos": {
     "minimumSystemVersion": "13.0"
+  },
+  "updates": {
+    "publicKey": "WlYs18zaDqdUW94vxvp2h7zyoveCH9Lm1XQ0NfQnV5I=",
+    "github": "MisonL/new-api",
+    "tagPrefix": "desktop-v",
+    "changelog": "../../CHANGELOG.md",
+    "deltas": 3
   }
 }
