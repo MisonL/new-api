@@ -5,8 +5,8 @@
 ## 单一事实来源
 
 - 根目录 `VERSION` 是唯一版本来源，内容带 `v` 前缀，例如 `v1.1.0`。
-- 随包清单跟随 `VERSION` 同步，且不写 `v` 前缀：两个前端 `package.json`、Tauri 的 `package.json`、`tauri.conf.json`、`Cargo.toml`（`[package] version`）以及 `Cargo.lock` 里本包自身条目（`new-api-tauri-desktop`）。桌面壳换成 MyGo 后，`desktop/mygo-app/mygo.json` 存在时自动参与校验。
-- 桌面构建另有 `bun run check:version`（`desktop/tauri-app/scripts/check-version-sync.mjs`）在构建机上做二次校验，判据与 `version.mjs check` 相同；改同步规则时两处都要过测试。
+- 随包清单跟随 `VERSION` 同步，且不写 `v` 前缀：两个前端 `package.json`、`desktop/mygo-app/mygo.json`；迁移完成前 Tauri 的 `package.json`、`tauri.conf.json`、`Cargo.toml`（`[package] version`）与 `Cargo.lock` 里本包自身条目（`new-api-tauri-desktop`）仍在必选清单内。
+- MyGo 桌面构建另有 `node scripts/check-version-sync.mjs`（`desktop/mygo-app/scripts/`）做二次校验，判据与 `version.mjs check` 相同；改同步规则时两处都要过测试。
 - `CHANGELOG.md` 的最新已发布章节必须与 `VERSION` 一致；`Unreleased` 不允许带日期。
 - Git tag 与 `VERSION` 完全一致（`v1.1.0`），使用 annotated tag，已发布的 tag 不移动、不删除。
 
@@ -76,20 +76,27 @@ git push origin dev
 git push origin v1.2.0
 ```
 
-然后在 Actions 手动触发以下工作流，tag 输入 `v1.2.0`：
+然后在 Actions 手动触发以下工作流。桌面发布使用独立的 `desktop-v<version>` tag，避免网关 release 的“最新 release”指向非桌面版本；它由同一提交另打一个 annotated tag 并推送：
+
+```bash
+git tag -a desktop-v1.2.0 -m desktop-v1.2.0
+git push origin desktop-v1.2.0
+```
 
 ```bash
 # --ref 必须指向待发布的 tag：workflow_dispatch 默认读取默认分支上的
 # 工作流定义，默认分支落后时新门禁与 Release 说明生成不会生效。
 gh workflow run release.yml --ref v1.2.0 -f tag=v1.2.0
-gh workflow run tauri-release.yml --ref v1.2.0 -f tag=v1.2.0
+gh workflow run desktop-release.yml --ref desktop-v1.2.0 -f tag=desktop-v1.2.0
 gh workflow run docker-build.yml --ref v1.2.0 -f tag=v1.2.0
 ```
+
+MyGo 更新签名依赖仓库 secret `MYGO_UPDATER_PRIVATE_KEY`；缺失时 `desktop-release.yml` 会在上传前失败，不允许退回无更新包发布。本地无密钥构建只产出应用并打印 `Not signing an update`，用于 PR 与联调。
 
 | 工作流 | 产物 |
 | --- | --- |
 | `Release (Linux, macOS, Windows)` | 后端二进制与校验和 |
-| `Release Tauri Desktop` | 桌面安装包与校验和 |
+| `Release MyGo Desktop` | 桌面安装包、签名更新包与 `update-<target>.json` |
 | `Docker Build` | 多架构镜像 |
 
 三个工作流都会校验 tag 与 `VERSION` 一致，并在构建前跑 `changelog.mjs check`；Release 的正文由 `changelog.mjs notes` 生成（`body_path`）。任何一步失败就停下，不要带着半成品继续。

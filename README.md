@@ -15,7 +15,7 @@
 
 - **部署与形态**
   - 双前端：`web/classic`（Semi Design）与 `web/default`（Rsbuild + Tailwind/Radix），可按 `theme.frontend` 切换
-  - Tauri 2 桌面客户端：内置 sidecar、独立数据目录、Redis 共享的 OAuth handoff
+  - MyGo 桌面客户端：内置 sidecar、独立数据目录、Redis 共享的 OAuth handoff、签名自动更新（Tauri 版保留至 Windows 验证完成）
   - 完全隔离开发环境与双重阻断的只读前端联调代理
 - **渠道与接入**
   - Header Profile 请求头策略体系、AI Coding CLI 预置与 `pass_headers` 透传

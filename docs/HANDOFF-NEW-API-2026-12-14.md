@@ -8,21 +8,22 @@
 - `dev` 已通过 PR #9 合回 `main`（`01d390321`）；默认分支具备版本/CHANGELOG 门禁。
 - 隔离开发环境已按 `v1.2.1` 重建并完成全维度评审；正式环境已从 `v1.1.0` 升级到 `v1.2.1`，镜像按 digest 固定为 `ghcr.io/misonl/new-api:v1.2.1@sha256:3bc46d1b...`。
 - 生产升级前已做 373MB 逻辑备份并完成隔离库抽样恢复；上一镜像与 `.env` 快照保留，可回滚。
-- 桌面端 MyGo 迁移已落地 `desktop/mygo-app` 的阶段 A（Task 1-5）与阶段 B 的 Task 6-9；Task 10-16、三平台 GUI 验证矩阵与更新密钥仍未完成，`desktop/tauri-app` 保持不动。
-- 详细证据见 [CR-RELEASE-REVIEW-2026-12-15](reviews/CR-RELEASE-REVIEW-2026-12-15.md)。
+- 桌面端 MyGo 迁移已完成 Task 10-14 与 Task 16：服务管理窗口、崩溃日志、签名更新器、构建/发布工作流与父进程看门狗；Linux 完成主窗口、端口冲突、改端口重试、关闭隐藏、退出和看门狗验证，macOS 完成主窗口与隔离数据目录验证。Windows 运行验证待环境到位，`desktop/tauri-app` 暂保留。
+- Ed25519 更新密钥已生成，私钥保存在本机并以 `MYGO_UPDATER_PRIVATE_KEY` 写入仓库 Actions secret；仓库只提交公钥。
+- 详细证据见 [CR-RELEASE-REVIEW-2026-12-15](reviews/CR-RELEASE-REVIEW-2026-12-15.md) 与 [CR-MYGO-DESKTOP-VALIDATION-2026-12-15](reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md)。
 
 ## 当前状态
 
 | 项目 | 状态 |
 | --- | --- |
-| 分支 | `dev`，HEAD `3370097f4`，与 `origin/dev` 一致 |
-| 版本 | `VERSION` = `v1.2.0`，所有随包清单一致 |
-| Tag | annotated tag `v1.2.0`，指向 `5cc9db608` |
-| GitHub Release | https://github.com/MisonL/new-api/releases/tag/v1.2.0，已发布（非草稿、非预发布），15 个资产 |
-| 后端二进制 | linux amd64/arm64、macOS arm64、Windows amd64，各平台带 checksums |
-| 桌面安装包 | dmg、app.tar.gz、AppImage、deb、rpm、setup.exe、msi，统一 checksums |
+| 分支 | `dev`，桌面壳层提交已推送；HEAD 以 `git log` 为准 |
+| 版本 | `VERSION` = `v1.2.1`，所有随包清单一致 |
+| Tag | annotated tag `v1.2.1`，指向 `bce3ba8f5` |
+| GitHub Release | https://github.com/MisonL/new-api/releases/tag/v1.2.1，已发布（非草稿、非预发布），17 个资产 |
+| 后端二进制 | linux amd64/arm64、macOS amd64/arm64、Windows amd64/arm64，各平台带 checksums |
+| 桌面安装包 | MyGo 桌面尚未发布 `desktop-v` tag；历史 Tauri 包见旧 release |
 | Docker 镜像 | 多架构（amd64/arm64）已推送 GHCR |
-| 生产环境 | **未部署 v1.2.0**；生产升级需按门禁流程单独授权 |
+| 生产环境 | 已升级到 `v1.2.1`，镜像按 digest 固定为 `ghcr.io/misonl/new-api:v1.2.1@sha256:3bc46d1b...` |
 | CI | `Repo Gates` 对 `3370097f4` 通过（含新增的 version-changelog job） |
 
 ## 本阶段完成的工作
@@ -65,7 +66,7 @@
 
 - **`dev` 是否合回 `main`**：未做。合并前需确认分支保护与发布分支策略；不合并时发布必须带 `--ref`。
 - **生产升级到 v1.2.0**：未做，需单独授权，按 `new-api-production-release-gates.md` 执行并保留回滚镜像。
-- **MyGo 迁移实施**：未开始，按方案文档的阶段 A-E 与 16 个任务推进；首版需生成 Ed25519 更新密钥并配置 `MYGO_UPDATER_PRIVATE_KEY`。
+- **MyGo 迁移收口**：Task 10-14/16 已完成并验证 Linux/macOS；Windows 运行验证、签名更新端到端演练与 `desktop/tauri-app` 删除仍待完成。
 - **二进制覆盖缺口**：无 macOS Intel、Windows ARM64、32 位产物；需要时调整发布矩阵或本地交叉编译。
 - **后续版本**：`Unreleased` 当前为空，下一批改动直接写入；发版按 `release-process.md` 走。
 

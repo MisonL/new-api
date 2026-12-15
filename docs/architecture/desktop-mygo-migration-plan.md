@@ -1,8 +1,16 @@
 # 桌面端迁移计划：Tauri 2 到 MyGo
 
-状态: 方案已定案，未开工。日期: 2026-12-14。
+状态: 已实施 Task 1-14、16；Windows 运行验证、签名更新端到端演练与 Tauri 删除待完成。日期: 2026-12-15。
 
 目标: 把 `desktop/tauri-app` 的 Tauri 2 桌面壳层替换为 MyGo v1.0.0-beta.13 的纯 Go 壳层，保留 sidecar 架构与全部现有运行语义，同时用更少的代码、更低的构建成本、更强的失败可观测性和签名更新链路完成迁移。验收标准是行为等价、数据目录不变、三平台可构建、单实例与退出语义正确、安全边界不缩小。
+
+## 实施状态（2026-12-15）
+
+- 已完成：壳层模块、配置/密钥/探测/诊断、sidecar 管理、启动状态机、窗口与托盘、服务管理窗口、崩溃日志、更新器、构建与发布工作流、父进程看门狗。
+- 已验证：Linux 真机主窗口、端口冲突、服务页改端口重试、关闭隐藏、退出停 sidecar、强杀壳层后 watchdog 928ms 退出；macOS 真机主窗口与隔离数据目录。
+- 待完成：Windows 运行验证（当前只有 CI 构建矩阵）、`desktop-v` 签名更新端到端安装与回滚演练、`desktop/tauri-app` 删除。
+- 与本文原方案的差异：`macos.minimumSystemVersion` 实际为 `13.0`（MyGo beta.13 拒绝 `12.0`）；sidecar 打包后位于资源目录根下的 `new-api`，不是 `resources/<os>-<arch>/` 子目录。
+- 证据见 `docs/reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md`。
 
 ## 0. 已实测的结论（不是文档推断）
 
@@ -280,7 +288,7 @@ echo 'mygo-update.key' >> desktop/mygo-app/.gitignore
 - 签名: 当前没有 Developer ID，macOS 用 ad-hoc（`macos.signingIdentity` 默认 `-`）；配置项预留 `entitlements` 与 `notarize`，拿到证书后只需改配置。Windows 预留 `windows.certificate`。
 - sidecar 由 `scripts/prepare-sidecar.mjs --target <os>/<arch>` 构建到 `resources/<os>-<arch>/new-api(.exe)`：保留现有版本/commit/build date/source 注入与前端 dist 构建、产物版本门禁；Rust target triple 解析改成 MyGo 目标参数。
 - 版本: `VERSION` -> `mygo.json` 的 `version`（去 `v`）；`check-version-sync` 校验；构建时 `-version` 以 VERSION 为准。
-- 应用标识: name `New API Desktop`、slug `new-api-desktop`、identifier `io.github.misonl.newapi.desktop`、`macos.minimumSystemVersion` `12.0`，与现状一致。
+- 应用标识: name `New API Desktop`、slug `new-api-desktop`、identifier `io.github.misonl.newapi.desktop`、`macos.minimumSystemVersion` `13.0`（MyGo beta.13 下限）。
 - 资源: `tray.png`；sidecar 必须可执行（构建脚本 chmod）。
 
 ### 4.9 CI

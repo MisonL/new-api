@@ -1,0 +1,154 @@
+# MyGo 桌面壳层验证记录（2026-12-15）
+
+## 1. 范围与结论
+
+本轮完成 MyGo 壳层 Task 10-14、Task 16 的实现与验证：
+
+- 服务管理窗口、`newapi-service` 协议、端口进程列表、改端口与重试启动。
+- 启动失败诊断与崩溃日志（`new-api-crash-<unix>.log`，View Log / Exit）。
+- 签名更新器、`desktop-v` 发布链路、Ed25519 密钥生成与 GitHub secret 配置。
+- `prepare-sidecar --target`、版本同步回归测试、smoke 脚本。
+- 网关父进程看门狗：壳层被强杀后 sidecar 在 1 秒级退出并走正常关停路径。
+- Linux 真机完成主窗口、端口冲突、服务页改端口、重试、关闭隐藏、退出与看门狗验证；macOS 真机完成主窗口与隔离数据目录验证。
+- Windows 仅进入 CI 构建矩阵，尚未做运行验证；`desktop/tauri-app` 因此保留。
+
+## 2. 代码与提交
+
+| 提交 | 内容 |
+| --- | --- |
+| `4d7ff8901` | 服务管理窗口、崩溃日志、状态快照与端口进程查询 |
+| `cd646055f` | 更新器、`mygo.json` updates、公钥、构建与版本测试脚本 |
+| `cac768912` | 主程序装配：legacy 路径、协议、托盘、主窗口、退出 |
+| `06daa3292` | 网关父进程看门狗、sidecar 环境注入、打包资源路径修正 |
+| `ea95085cd` | `desktop-build` / `desktop-release` 工作流替换 Tauri 工作流 |
+
+更新私钥生成于本机默认目录 `~/Library/Application Support/mygo/update-keys/mygo-update.key`（0600），并以 `gh secret set MYGO_UPDATER_PRIVATE_KEY` 写入 `MisonL/new-api` Actions secret。仓库只提交公钥 `desktop/mygo-app/mygo-update.pub`，`mygo-update.key` 在 `.gitignore` 内。
+
+## 3. 构建
+
+macOS x86_64 开发机执行：
+
+```bash
+cd desktop/mygo-app
+node scripts/prepare-sidecar.mjs --target linux/amd64
+mygo build -platform linux/amd64
+node scripts/prepare-sidecar.mjs --target darwin/amd64
+mygo build -platform darwin/amd64
+node --test scripts/version-sync.test.mjs scripts/target.test.mjs
+node scripts/check-version-sync.mjs
+go vet ./...
+go test ./...
+```
+
+结果：
+
+- Linux 产物：`new-api-desktop` 11.5 MB、tar.gz/deb/rpm 38.5 MB、DMG 27.9-30.9 MB 级；内嵌 sidecar 103 MB。
+- Linux sidecar `--build-info`：`version=1.2.1`、`commit=80c7182dea28bbbaaff8a85c961975ff20ad3b04`。构建时工作区含未提交的壳层改动，`-build-info` 不显示 dirty 状态，因此该 commit 不能作为“产物等于最终提交”的证明；后续 CI 才以提交号构建。
+- 本地构建无 `MYGO_UPDATER_PRIVATE_KEY` 时输出 `Not signing an update`，仍产出应用；这是 PR/联调口径。
+- 使用本机私钥构建 `linux/amd64` 时产出 `update-linux-amd64.json`：`version=1.2.1`、`signature/signature2` 各 88 字节、归档名 `new-api-desktop-1.2.1-linux-amd64.tar.gz`，说明 `mygo.json` 公钥与私钥匹配、签名链路可用；尚未上传到 release。
+
+## 4. Linux 真机验证
+
+环境：`172.16.81.190`，Ubuntu 6.8 内核，GTK 4.14.5，WebKitGTK 6.0 2.52.6，Xvfb 1280x800，`dbus-run-session`。真机无物理显示，使用：
+
+```bash
+dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" env \
+  GDK_BACKEND=x11 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+  WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 \
+  ./new-api-desktop
+```
+
+不使用 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 时窗口为空白，日志有 `libEGL warning: failed to open /dev/dri/card0`；这是无 GPU 的 Xvfb 限制，不是应用逻辑失败。真实桌面带 GPU 时不要求该变量。
+
+### 4.1 首次启动
+
+- 窗口 `New API` 1080x720 创建，页面渲染系统初始化向导，数据目录显示 `/home/mison/.local/share/io.github.misonl.newapi.desktop`。
+- `desktop-runtime.json`、`desktop-secrets.json` 为 0600，数据目录与 `data/new-api.db` 创建。
+- 子进程 `/tmp/mygo-desktop-test/new-api` 运行，`GET http://127.0.0.1:3000/api/status` 返回 200。
+
+### 4.2 端口占用与服务管理
+
+占用 3000 后启动：
+
+- 日志：`desktop startup failed: port 3000 is already in use before starting desktop sidecar`。
+- 创建 `New API Service Management` 980x760 窗口，页面显示“启动失败”、诊断标题 `Port 3000 is already in use`、配置路径与有效端口 3000。
+- 端口占用表列出 `python3`、PID `1218071`、`127.0.0.1:3000`、完整命令行。
+
+在页面内把端口改为 3100 并保存：
+
+- `desktop-runtime.json` 写入 `"port": 3100`；
+- 有效端口变为 3100，进程表为空，提示“端口配置已保存。请点击‘重试启动’。”
+
+点击“重试启动”：
+
+- 服务窗口关闭，主窗口 `New API` 重新创建；
+- `GET http://127.0.0.1:3100/api/status` 返回 200，sidecar 在新端口运行。
+
+### 4.3 关闭隐藏与退出
+
+- 点击主窗口关闭按钮后窗口 `Map State: IsUnMapped`，sidecar 仍在运行，`/api/status` 仍为 200，符合“关闭隐藏到托盘”。
+- 向壳层发送 SIGTERM 后 sidecar 在 107 ms 内退出，3100 端口释放。
+
+### 4.4 父进程看门狗
+
+为避免壳层 stderr 管道断开本身导致 sidecar 退出，单独验证网关看门狗：
+
+```bash
+sleep 300 & parent=$!
+NEW_API_DESKTOP_PARENT_PID=$parent PORT=3999 ... ./new-api > sidecar.log 2>&1 &
+kill -9 $parent
+```
+
+- sidecar 928 ms 后退出；
+- 日志包含 `desktop shell exited; shutting down...` 与 `server exited`；
+- 3999 端口释放。
+
+结论：强杀壳层后 sidecar 在 1 秒级收敛，走正常关停路径。计划门槛为 4 秒内，满足。
+
+## 5. macOS 真机验证
+
+开发机为 x86_64，构建 `darwin/amd64` 后以隔离 `HOME=/tmp/mygo-mac-home` 启动，避免读写真实桌面数据。预置端口 3101。
+
+- 进程：`New API Desktop` 壳层与 `Contents/Resources/new-api` sidecar 同时运行。
+- 窗口：`New API` 1080x720，渲染系统初始化向导，数据位置显示隔离目录。
+- `desktop-secrets.json` 0600；`logs` 目录按 legacy 布局创建。
+- 更新检查失败只写日志（`update check failed: ... 403 Forbidden`），未弹窗、未阻塞启动。
+
+macOS 观察到 traffic lights 与 classic 顶栏 logo 区域重叠。该行为是否为 Tauri 版既有表现尚未对照，列为待设计确认项，不在本轮擅自改窗口样式。
+
+## 6. 自动化检查
+
+| 检查 | 结果 |
+| --- | --- |
+| `cd desktop/mygo-app && go vet ./...` | 通过 |
+| `go test ./...`（壳层） | 通过 |
+| `node --test scripts/version-sync.test.mjs scripts/target.test.mjs` | 4 项通过 |
+| `node scripts/check-version-sync.mjs` | `mygo.json` 与 `VERSION` 一致（1.2.1） |
+| 交叉编译 windows/amd64、windows/arm64、linux/amd64 | 通过 |
+| 网关 `go build ./...`、`go test ./...` | 通过，70 个包 ok、0 FAIL |
+
+服务管理处理器的状态、配置写入、标记头校验、重试、窗口自动关闭、进程缓存与 lsof 解析均有单测；崩溃日志格式、View Log 落盘、退出码与只写一次有单测。
+
+## 7. 工作流
+
+- `desktop-build.yml`：六个目标（darwin/arm64、darwin/amd64、windows/amd64、windows/arm64、linux/amd64、linux/arm64），构建前跑脚本测试、版本同步、sidecar 准备、`go vet`/`go test`，构建后按目标目录断言 dmg/tar.gz/deb/setup.exe。
+- `desktop-release.yml`：手动输入 `desktop-v<version>`，校验 tag 与 `VERSION`、`changelog.mjs check`，串行上传同一 draft release，最后输出 draft assets。签名私钥来自 `MYGO_UPDATER_PRIVATE_KEY`。
+- 两个工作流 YAML 已用 `yaml.safe_load` 解析，矩阵目标符合预期；实际运行结果以 GitHub Actions 为准。
+- `desktop-build.yml` 最终轮（`9a4736f66`）：六个 job 全部 success，含 sidecar 准备、壳层测试与产物断言。Linux amd64/arm64、macOS amd64/arm64 在前两轮即已通过。
+
+Windows 构建在 CI 上连续暴露并修复了三个平台差异：
+
+1. `4d7ff8901` 的 lsof 解析测试放在通用测试文件，Windows 编译报 `undefined: parseLsofListeners`；移到 `!windows` 的 `service_process_unix_test.go`（`3f0af1d3c`）。
+2. Windows 无法执行 `#!/bin/sh` 测试 sidecar，且不为 0600/0700 权限保留 POSIX 模式；相关启动测试在 Windows 跳过、权限断言只在 Unix 检查，并修正崩溃日志路径断言的分隔符（`1b73e1970`）。
+3. Windows `net.Dial` 返回 `WSAECONNREFUSED(10061)`，而 `syscall.ECONNREFUSED` 是遗留应用错误码，`errors.Is` 不命中，空闲端口被误判；按平台拆分 `connectionRefused`，Windows 使用 `x/sys/windows` 常量（`9a4736f66`）。
+
+Windows amd64 产物抽查：`New API Desktop.exe` 为 PE32+ GUI x86-64，`new-api.exe` 为 PE32+ console x86-64，`new-api-desktop-setup-1.2.1-amd64.exe` 为 NSIS 安装器；macOS amd64 artifact 也已生成。CI 的 `upload-artifact` 仍有 Node 20 弃用警告（被强制运行在 Node 24），不影响结果。
+
+## 8. 未完成与边界
+
+1. Windows 运行验证未完成：当前只有 CI 构建矩阵，没有 Windows 真机的首次启动、托盘、服务窗口、更新安装验证。`desktop/tauri-app` 暂不删除。
+2. 签名更新的端到端安装未验证：需要跑一次 `desktop-release.yml` 产生 `desktop-v` draft release，再由已安装旧版执行下载、验签、替换和回滚演练。
+3. `Updater.Check` 在测试环境返回 403（GitHub API 未认证限流）或找不到 `desktop-v` tag；按设计只记日志，未验证真实 feed 的版本比较与 Notes 展示。
+4. Linux 无 GPU 环境需要 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 才能显示页面；安装包 README 与 `mygo doctor` 说明仍待补。
+5. macOS traffic lights 与顶栏重叠待与 Tauri 版对照后决定是否调整。
+6. Linux 测试机为完成 GUI 自动化安装了 `xdotool`；测试产生的 `/tmp` 目录、应用数据目录与进程已清理。

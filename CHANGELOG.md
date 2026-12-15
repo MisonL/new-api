@@ -11,6 +11,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 桌面客户端迁移到 MyGo 壳层：服务管理窗口、崩溃日志、签名自动更新与父进程看门狗，保留原有数据目录、sidecar 隔离与 OAuth handoff；桌面发布改用独立的 `desktop-v` tag，Tauri 工程保留至 Windows 运行验证完成
+
 ## [1.2.1] - 2026-12-14
 
 ### Changed
