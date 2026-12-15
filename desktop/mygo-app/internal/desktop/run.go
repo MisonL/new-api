@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -103,7 +102,9 @@ func Run() error {
 	mygo.App.OnSecondInstance(func([]string, string) {
 		if mainWindows.Show() {
 			dock.SetMain(true)
+			return
 		}
+		serviceWindows.Open()
 	})
 
 	mygo.App.WhenReady(func() {
@@ -152,75 +153,5 @@ func openDirectory(target string) {
 	}
 	if err := openPath(target); err != nil {
 		log.Printf("failed to open directory %s: %v", target, err)
-	}
-}
-
-type serviceWindowController struct {
-	mu        sync.Mutex
-	window    *mygo.Window
-	title     string
-	onVisible func(bool)
-}
-
-func (c *serviceWindowController) configure(title string, onVisible func(bool)) {
-	c.mu.Lock()
-	c.title = title
-	c.onVisible = onVisible
-	c.mu.Unlock()
-}
-
-func (c *serviceWindowController) Open() {
-	c.mu.Lock()
-	if c.window != nil {
-		window := c.window
-		c.mu.Unlock()
-		window.Show()
-		window.Focus()
-		c.notifyVisible(true)
-		return
-	}
-	window := mygo.NewWindow(mygo.WindowOptions{
-		Title:           c.title,
-		URL:             serviceScheme + "://localhost/index.html",
-		Width:           980,
-		Height:          760,
-		MinWidth:        860,
-		MinHeight:       620,
-		BackgroundColor: mainWindowBackground,
-		Page: mygo.PageOptions{
-			Untrusted:     true,
-			PreloadScript: serviceWindowPreload(c.title),
-		},
-	})
-	window.OnClose(func(*mygo.CloseEvent) {
-		c.mu.Lock()
-		if c.window == window {
-			c.window = nil
-		}
-		c.mu.Unlock()
-		c.notifyVisible(false)
-	})
-	c.window = window
-	c.mu.Unlock()
-	c.notifyVisible(true)
-}
-
-func (c *serviceWindowController) Close() {
-	c.mu.Lock()
-	window := c.window
-	c.window = nil
-	c.mu.Unlock()
-	if window != nil {
-		window.Close()
-		c.notifyVisible(false)
-	}
-}
-
-func (c *serviceWindowController) notifyVisible(visible bool) {
-	c.mu.Lock()
-	onVisible := c.onVisible
-	c.mu.Unlock()
-	if onVisible != nil {
-		onVisible(visible)
 	}
 }
