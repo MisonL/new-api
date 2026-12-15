@@ -1,10 +1,8 @@
 package desktop
 
 import (
-	"errors"
 	"fmt"
 	"net"
-	"syscall"
 )
 
 // ensurePortAvailable reports whether the local port can be bound. A refused
@@ -16,7 +14,7 @@ func ensurePortAvailable(port uint16) error {
 		_ = conn.Close()
 		return fmt.Errorf("port %d is already in use before starting desktop sidecar", port)
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
+	if connectionRefused(err) {
 		return nil
 	}
 	return fmt.Errorf("cannot confirm whether port %d is available: %w", port, err)
