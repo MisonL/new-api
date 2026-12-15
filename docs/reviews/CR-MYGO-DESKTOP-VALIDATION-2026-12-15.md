@@ -21,6 +21,11 @@
 | `cac768912` | 主程序装配：legacy 路径、协议、托盘、主窗口、退出 |
 | `06daa3292` | 网关父进程看门狗、sidecar 环境注入、打包资源路径修正 |
 | `ea95085cd` | `desktop-build` / `desktop-release` 工作流替换 Tauri 工作流 |
+| `3f0af1d3c` | lsof 解析测试移入 `!windows` 构建 |
+| `1b73e1970` | Windows 测试跳过 POSIX sidecar、权限断言按平台处理 |
+| `9a4736f66` | Windows 端口预检识别 `WSAECONNREFUSED` |
+| `4b4e8d5c4` | 忽略生成的 `resources/<os>-<arch>/` sidecar |
+| `92ce414ca` | 用户关闭服务窗口后释放控制器引用 |
 
 更新私钥生成于本机默认目录 `~/Library/Application Support/mygo/update-keys/mygo-update.key`（0600），并以 `gh secret set MYGO_UPDATER_PRIVATE_KEY` 写入 `MisonL/new-api` Actions secret。仓库只提交公钥 `desktop/mygo-app/mygo-update.pub`，`mygo-update.key` 在 `.gitignore` 内。
 
@@ -134,7 +139,7 @@ macOS 观察到 traffic lights 与 classic 顶栏 logo 区域重叠。该行为�
 - `desktop-build.yml`：六个目标（darwin/arm64、darwin/amd64、windows/amd64、windows/arm64、linux/amd64、linux/arm64），构建前跑脚本测试、版本同步、sidecar 准备、`go vet`/`go test`，构建后按目标目录断言 dmg/tar.gz/deb/setup.exe。
 - `desktop-release.yml`：手动输入 `desktop-v<version>`，校验 tag 与 `VERSION`、`changelog.mjs check`，串行上传同一 draft release，最后输出 draft assets。签名私钥来自 `MYGO_UPDATER_PRIVATE_KEY`。
 - 两个工作流 YAML 已用 `yaml.safe_load` 解析，矩阵目标符合预期；实际运行结果以 GitHub Actions 为准。
-- `desktop-build.yml` 最终轮（`9a4736f66`）：六个 job 全部 success，含 sidecar 准备、壳层测试与产物断言。Linux amd64/arm64、macOS amd64/arm64 在前两轮即已通过。
+- `desktop-build.yml` 最终轮（`92ce414ca`）：六个 job 全部 success，含 sidecar 准备、壳层测试与产物断言。Linux amd64/arm64、macOS amd64/arm64 在前两轮即已通过。
 
 Windows 构建在 CI 上连续暴露并修复了三个平台差异：
 
