@@ -8,7 +8,7 @@ function run(command, args) {
 function main() {
   run('node', ['scripts/sync-version.mjs']);
   run('node', ['scripts/check-version-sync.mjs']);
-  run('node', ['--test', 'scripts/version-sync.test.mjs', 'scripts/target.test.mjs']);
+  run('node', ['--test', 'scripts/version-sync.test.mjs', 'scripts/target.test.mjs', 'scripts/metadata.test.mjs']);
   run('go', ['vet', './...']);
   run('go', ['test', './...']);
   run('node', ['scripts/prepare-sidecar.mjs']);

@@ -25,7 +25,7 @@ cd desktop/mygo-app
 # 校验版本与脚本
 node scripts/sync-version.mjs
 node scripts/check-version-sync.mjs
-node --test scripts/version-sync.test.mjs scripts/target.test.mjs
+node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs
 
 # 壳层检查
 go vet ./...

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { appRoot, readRepoVersion, repoRoot } from './sync-version.mjs';
 import { parseTarget } from './lib/target.mjs';
+import { writeFrontendReleaseMetadata } from './lib/metadata.mjs';
 
 const embeddedWebDirs = [
   { name: 'default', dir: join(repoRoot, 'web', 'default') },
@@ -106,18 +107,13 @@ function ensureEmbeddedWebDist(version, commit, buildDate) {
       cwd: repoRoot,
       stdio: 'inherit',
     });
-    execFileSync(
-      'sh',
-      [
-        join(repoRoot, 'scripts', 'write-frontend-release-metadata.sh'),
-        name,
-        distDir,
-        version,
-        commit,
-        buildDate,
-      ],
-      { cwd: repoRoot, stdio: 'inherit' },
-    );
+    writeFrontendReleaseMetadata({
+      frontend: name,
+      distDir,
+      version,
+      buildCommit: commit,
+      buildDate,
+    });
   }
 }
 
