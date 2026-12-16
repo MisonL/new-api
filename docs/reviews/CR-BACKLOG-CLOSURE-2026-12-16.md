@@ -45,9 +45,38 @@
 - 版本清单改为必选 MyGo 的 `mygo.json` 与 `package.json`；版本测试、Dockerfile 契约测试、Dependabot、`.dockerignore` 与 CI 注释同步清理。
 - 附带修复 `relay/helper` 心跳测试的既有竞态：心跳参数在连接建立时快照，关闭测试清理与 pong handler 的并发读写。
 
+## CodeQL 第二轮（2026-12-16）
+
+首轮只收口 critical 与可判定的 SSRF。本轮把剩下的 38 条 open 告警逐条过了一遍：能修的修在 `dev`，判据清楚的 dismiss，其余留着等 `main` 同步。
+
+真实修复（在 `dev`）：
+
+- `js/insecure-randomness`：部署创建弹窗的 Ollama 密钥原先在 `crypto.randomUUID` 不可用时降级到 `Math.random()`。改为新增 `helpers/deploymentKey.js` 只走 `crypto.getRandomValues`，取不到安全随机源就抛错；弹窗包装层报错并返回空串，提交环节再次拦截，不再静默下发弱密钥。回归测试 5 条，其中一条把 `Math.random` 换成抛错实现，用来证明降级路径真的被移除。
+- `js/identity-replacement` ×2：`TieredPricingEditor` 里的 `f.var.replace('_', '_')` 是空操作，删掉；`scripts/changelog.test.mjs` 的 "Unreleased not first" 用例扰动也是 `replace(a, a)` 空操作，实际测的是"缺少 Unreleased 段"。改成真的把已发布段排到 Unreleased 之前，断言换成 `Unreleased section must be the first section`，并用探针确认两种文本各自报不同的错。
+- `web/default` Web 预览 iframe：`src` 限制为 http(s)，sandbox 去掉 `allow-same-origin`（被预览站点拿到不透明源）。该组件在本仓库暂无调用方，属于顺手的纵深加固。
+
+dismiss 34 条，判据写进告警评论：
+
+| 类别 | 条数 | 判据 |
+| --- | --- | --- |
+| `go/weak-sensitive-data-hashing` | 4 | SHA-256 用于 Redis 验证码键、渠道路由身份指纹与 AWS SigV4 摘要，都不是口令/凭据哈希 |
+| `go/allocation-size-overflow` / `go/uncontrolled-allocation-size` | 16 | 命中的是 `make` 的长度提示（`len(a)+len(b)`）或经 `clampSuggestionLimit` 钳制、配置常量约束的容量，不随请求无界增长 |
+| `go/incorrect-integer-conversion` | 2 | `int64(int(id)) != id` 本身就是溢出守卫，命中即返回错误 |
+| `js/clear-text-storage-of-sensitive-data` | 3（won't fix） | classic 会话架构把用户对象（含 bearer token）放 localStorage，与上游一致；改 httpOnly Cookie 要前后端一起动 |
+| 同上 | 2 | 写入的是计费展示模式偏好与用户 id，不是凭据 |
+| `js/incomplete-multi-character-sanitization` / `js/bad-tag-filter` / `js/xss-through-dom` | 7 | 汇聚点是 `<style>` 的 raw-text 上下文或 React 文本子节点，不是 HTML 解析；自定义清洗器与 DOMPurify 在数据流里，查询看不到 |
+
+剩余 6 条 open 全部是"`dev` 已修、`main` 未同步"：`go/email-injection` ×2、`go/unsafe-quoting` ×1、`js/insecure-randomness` ×1、`js/identity-replacement` ×2。CodeQL 默认扫描按默认分支评估，`dev` 合回 `main` 后会自动关闭；本轮没有把它们标成已修复，避免把"已修但未落地"说成清零。
+
+可复用经验：
+
+- 这批 Go 告警几乎全是查询校准问题，判据只有两条：哈希有没有用在口令/凭据上，分配大小有没有经过钳制。按这两条走，能一次分清误报与真问题。
+- `go/incorrect-integer-conversion` 会把显式溢出守卫读成不安全窄化，看到 `int64(int(x)) != x` 这种写法先别改。
+- 测试里的 `replace(a, a)` 这类空操作扰动会让用例名与断言不符；发现后要用探针证明新旧文本报的错不同，才算修好。
+
 ## 残留
 
 1. Windows GUI 真机交互验收仍延后；`desktop/tauri-app` 已在 2026-12-16 移除。
 2. 桌面安装/更新/回滚演练：本次是首个桌面 release，没有旧版本可更新；下一次 `desktop-v` 发布时可验证。
-3. `main` 仍在 `01d390321`，`dev` 在 `097a41a3a`（main 独有 118、dev 独有 78）。发布从 `dev` 出 tag；是否合回 `main` 由发布分支策略决定。Dependabot 告警与 CodeQL 默认扫描按默认分支评估，因此 dev 上的修复要等 main 同步后才会在面板关闭。
-4. CodeQL 其余 high 告警未逐条处理，本轮只收口 critical 与可判定的 SSRF。
+3. `main` 仍在 `01d390321`，`dev` 已到 `e5932d50c`（main 独有 118、dev 独有 80）。发布从 `dev` 出 tag；是否合回 `main` 由发布分支策略决定。Dependabot 告警与 CodeQL 默认扫描按默认分支评估，因此 dev 上的修复要等 main 同步后才会在面板关闭。
+4. CodeQL 剩 6 条 open 告警，全部是 dev 已修、main 未同步（见上一节）；另有 34 条已按判据 dismiss。

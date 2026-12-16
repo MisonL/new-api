@@ -5501,6 +5501,7 @@
     "清除观测": "Clear observation",
     "已清除加密推理回放观测": "Encrypted reasoning replay observation cleared",
     "最近 24 小时路由跳过次数（本实例）": "Routing skips in the last 24 hours (this instance)",
-    "最近 24 小时没有路由跳过记录": "No routing skips recorded in the last 24 hours"
+    "最近 24 小时没有路由跳过记录": "No routing skips recorded in the last 24 hours",
+    "无法生成安全密钥: ": "Unable to generate a secure key: "
   }
 }

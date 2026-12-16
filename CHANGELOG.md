@@ -25,6 +25,7 @@
 ### Security
 
 - 邮件发送拒绝含 CR/LF 的收件人与系统名，防止邮件头注入；密码重置链接对邮箱与令牌做查询串编码，并在 HTML 中转义
+- 部署创建弹窗的 Ollama 密钥改用 `crypto.getRandomValues` 生成，去掉可预测的 `Math.random()` 降级路径；取不到安全随机源时直接报错并放弃提交，不再静默下发弱密钥
 - 桌面启动就绪探针校验每次启动生成的实例 token：网关在 `/api/status` 回显该 token，壳层只接受匹配的响应，避免本机其他进程抢占端口时被误判为 sidecar 已就绪
 
 ### Removed

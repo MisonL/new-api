@@ -24,14 +24,12 @@ const FOOTER = `[Unreleased]: https://github.com/MisonL/new-api/compare/v1.2.0..
 [1.2.0]: https://github.com/MisonL/new-api/tree/v1.2.0
 [1.1.0]: https://github.com/MisonL/new-api/tree/v1.1.0`;
 
-function validText(overrides = {}) {
-  const sections = {
-    unreleased: `## [Unreleased]
+const UNRELEASED_BLOCK = `## [Unreleased]
 
 ### Added
 
-- 待发布条目`,
-    released: `## [1.2.0] - 2026-12-01
+- 待发布条目`;
+const RELEASED_BLOCK = `## [1.2.0] - 2026-12-01
 
 ### Added
 
@@ -39,7 +37,12 @@ function validText(overrides = {}) {
 
 ### Fixed
 
-- 修复问题`,
+- 修复问题`;
+
+function validText(overrides = {}) {
+  const sections = {
+    unreleased: UNRELEASED_BLOCK,
+    released: RELEASED_BLOCK,
     older: `## [1.1.0] - 2026-11-01
 
 ### Changed
@@ -127,12 +130,11 @@ test("validateChangelog accepts a well-formed changelog consistent with VERSION"
 test("validateChangelog reports each structural violation with its line", () => {
   const cases = [
     {
+      // 原来的用例把 released 段替换成它自己，扰动是空操作，实际测的是
+      // “缺少 Unreleased 段”。这里真的把已发布段排到 Unreleased 之前。
       name: "Unreleased not first",
-      text: validText({ unreleased: "" }).replace(
-        "## [1.2.0] - 2026-12-01",
-        "## [1.2.0] - 2026-12-01",
-      ),
-      pattern: /missing Unreleased section/,
+      text: validText({ unreleased: RELEASED_BLOCK, released: UNRELEASED_BLOCK }),
+      pattern: /Unreleased section must be the first section/,
     },
     {
       name: "title only",

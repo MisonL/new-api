@@ -44,7 +44,7 @@ import {
   IconHelpCircle,
   IconCopy,
 } from '@douyinfe/semi-icons';
-import { API } from '../../../../helpers';
+import { API, generateDeploymentKey } from '../../../../helpers';
 import { showError, showSuccess, copy } from '../../../../helpers';
 
 const { Text, Title } = Typography;
@@ -54,17 +54,15 @@ const RadioGroup = Radio.Group;
 const BUILTIN_IMAGE = 'ollama/ollama:latest';
 const DEFAULT_TRAFFIC_PORT = 11434;
 
-const generateRandomKey = () => {
+// 密钥来自密码学安全随机源（见 helpers/deploymentKey.js）；取不到就返回空串
+// 并报错，由提交环节再次报错，不保留任何可预测的降级密钥。
+const generateRandomKey = (t) => {
   try {
-    if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-      return `ionet-${crypto.randomUUID().replace(/-/g, '')}`;
-    }
+    return generateDeploymentKey();
   } catch (error) {
-    // ignore
+    showError(`${t('无法生成安全密钥: ')}${error?.message ?? error}`);
+    return '';
   }
-  return `ionet-${Math.random().toString(36).slice(2)}${Math.random()
-    .toString(36)
-    .slice(2)}`;
 };
 
 const CreateDeploymentModal = ({ visible, onCancel, onSuccess, t }) => {
@@ -241,7 +239,7 @@ const CreateDeploymentModal = ({ visible, onCancel, onSuccess, t }) => {
         }));
         customEnvRef.current = envVariables.map((item) => ({ ...item }));
       }
-      const newKey = generateRandomKey();
+      const newKey = generateRandomKey(t);
       setAutoOllamaKey(newKey);
       setSecretEnvVariables([{ key: 'OLLAMA_API_KEY', value: newKey }]);
       setEnvVariables([{ key: '', value: '' }]);
@@ -317,7 +315,7 @@ const CreateDeploymentModal = ({ visible, onCancel, onSuccess, t }) => {
 
   const resetFormState = () => {
     const randomName = `deployment-${Math.random().toString(36).slice(2, 8)}`;
-    const generatedKey = generateRandomKey();
+    const generatedKey = generateRandomKey(t);
 
     setSelectedHardwareId(null);
     setSelectedLocationIds([]);
@@ -557,7 +555,12 @@ const CreateDeploymentModal = ({ visible, onCancel, onSuccess, t }) => {
 
       if (imageMode === 'builtin') {
         if (!secretEnvVars.OLLAMA_API_KEY) {
-          const ensuredKey = autoOllamaKey || generateRandomKey();
+          const ensuredKey = autoOllamaKey || generateRandomKey(t);
+          if (!ensuredKey) {
+            // generateRandomKey 已经提示过失败原因；这里直接放弃提交，
+            // 不能带着空密钥把容器建出去。
+            return;
+          }
           secretEnvVars.OLLAMA_API_KEY = ensuredKey;
           setAutoOllamaKey(ensuredKey);
         }

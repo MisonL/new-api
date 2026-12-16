@@ -180,6 +180,22 @@ export type WebPreviewBodyProps = ComponentProps<'iframe'> & {
   loading?: ReactNode
 }
 
+// 预览地址只允许 http(s)：iframe 的 src 里出现 javascript:/data: 时，配合
+// allow-scripts 的 sandbox 会在框架内执行脚本。
+const resolvePreviewSrc = (candidate?: string) => {
+  if (!candidate) return undefined
+  const base = typeof window === 'undefined' ? undefined : window.location.origin
+  try {
+    const parsed = new URL(candidate, base)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return undefined
+    }
+    return parsed.href
+  } catch {
+    return undefined
+  }
+}
+
 export const WebPreviewBody = ({
   className,
   loading,
@@ -188,13 +204,16 @@ export const WebPreviewBody = ({
 }: WebPreviewBodyProps) => {
   const { t } = useTranslation()
   const { url } = useWebPreview()
+  const previewSrc = resolvePreviewSrc(src ?? url)
 
   return (
     <div className='flex-1'>
       <iframe
         className={cn('size-full', className)}
-        sandbox='allow-scripts allow-same-origin allow-forms allow-popups allow-presentation'
-        src={(src ?? url) || undefined}
+        // 不带 allow-same-origin：被预览站点拿到不透明源，即使它和被预览的
+        // 网关卡同源，也无法访问父窗口 DOM 或读取同源 Cookie。
+        sandbox='allow-scripts allow-forms allow-popups allow-presentation'
+        src={previewSrc}
         title={t('Preview')}
         {...props}
       />

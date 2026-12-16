@@ -5596,6 +5596,7 @@
     "清除观测": "Xóa quan sát",
     "已清除加密推理回放观测": "Đã xóa quan sát phát lại suy luận được mã hóa",
     "最近 24 小时路由跳过次数（本实例）": "Số lần bỏ qua định tuyến trong 24 giờ qua (phiên bản này)",
-    "最近 24 小时没有路由跳过记录": "Không có bản ghi bỏ qua định tuyến trong 24 giờ qua"
+    "最近 24 小时没有路由跳过记录": "Không có bản ghi bỏ qua định tuyến trong 24 giờ qua",
+    "无法生成安全密钥: ": "Không thể tạo khóa an toàn: "
   }
 }

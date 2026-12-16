@@ -5571,6 +5571,7 @@
     "清除观测": "Effacer l'observation",
     "已清除加密推理回放观测": "Observation de relecture de raisonnement chiffré effacée",
     "最近 24 小时路由跳过次数（本实例）": "Sauts de routage des dernières 24 heures (cette instance)",
-    "最近 24 小时没有路由跳过记录": "Aucun saut de routage enregistré ces dernières 24 heures"
+    "最近 24 小时没有路由跳过记录": "Aucun saut de routage enregistré ces dernières 24 heures",
+    "无法生成安全密钥: ": "Impossible de generer une cle securisee: "
   }
 }
