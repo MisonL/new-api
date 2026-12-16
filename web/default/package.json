@@ -1,7 +1,7 @@
 {
   "name": "newapi-web",
   "private": false,
-  "packageManager": "bun@1.4.3",
+  "packageManager": "bun@1.4.5",
   "version": "1.2.1",
   "type": "module",
   "scripts": {
