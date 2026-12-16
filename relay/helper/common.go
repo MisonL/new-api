@@ -290,9 +290,14 @@ func StartRealtimeKeepalive(conn *websocket.Conn, label string) func() {
 	if conn == nil {
 		return func() {}
 	}
-	conn.SetReadDeadline(time.Now().Add(realtimePongWait))
+	// Read the timing settings once per keepalive: tests adjust these globals
+	// between cases, and in-flight handlers or tickers must not race with the
+	// restore. New keepalives pick up the current values.
+	pongWait := realtimePongWait
+	pingInterval := realtimePingInterval
+	conn.SetReadDeadline(time.Now().Add(pongWait))
 	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(realtimePongWait))
+		return conn.SetReadDeadline(time.Now().Add(pongWait))
 	})
 
 	done := make(chan struct{})
@@ -301,7 +306,7 @@ func StartRealtimeKeepalive(conn *websocket.Conn, label string) func() {
 		once.Do(func() { close(done) })
 	}
 	go func() {
-		ticker := time.NewTicker(realtimePingInterval)
+		ticker := time.NewTicker(pingInterval)
 		defer ticker.Stop()
 		for {
 			select {
