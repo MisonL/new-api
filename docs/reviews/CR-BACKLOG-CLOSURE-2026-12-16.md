@@ -47,7 +47,9 @@
 
 ## CodeQL 第二轮（2026-12-16）
 
-首轮只收口 critical 与可判定的 SSRF。本轮把剩下的 38 条 open 告警逐条过了一遍：能修的修在 `dev`，判据清楚的 dismiss，其余留着等 `main` 同步。
+首轮只收口 critical 与可判定的 SSRF。本轮把剩下的告警逐条过了一遍：能修的修在 `dev`，判据清楚的 dismiss，其余留着等 `main` 同步。
+
+计数口径（2026-12-16，`gh api .../code-scanning/alerts`）：累计 44 条，首轮已 dismiss 4 条 SSRF，本轮开始时 `state=open` 为 40 条；本轮 dismiss 34 条，剩 6 条 open。
 
 真实修复（在 `dev`）：
 
