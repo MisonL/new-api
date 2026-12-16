@@ -46,9 +46,21 @@ func smtpImplicitTLSConfig(serverName string, skipVerify bool) *tls.Config {
 	}
 }
 
+func validateEmailHeaders(receiver string) error {
+	for _, value := range []string{receiver, SMTPFrom, SystemName} {
+		if strings.ContainsAny(value, "\r\n") {
+			return fmt.Errorf("invalid email header value")
+		}
+	}
+	return nil
+}
+
 func SendEmail(subject string, receiver string, content string) error {
 	if SMTPFrom == "" { // for compatibility
 		SMTPFrom = SMTPAccount
+	}
+	if err := validateEmailHeaders(receiver); err != nil {
+		return err
 	}
 	id, err2 := generateMessageID()
 	if err2 != nil {
