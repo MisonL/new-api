@@ -38,9 +38,15 @@
 - 从包内提取的 darwin/amd64 sidecar 实际启动，`/api/status` 返回 200，SIGTERM 正常退出；构建信息指向 `2f85085e3`。
 - macOS 应用 `codesign --verify --deep --strict` 通过（adhoc）。
 
+## Tauri 移除（2026-12-16）
+
+- 删除 `desktop/tauri-app` 全部 51 个受控文件及未跟踪构建产物，桌面端只保留 `desktop/mygo-app`。
+- 版本清单改为必选 MyGo 的 `mygo.json` 与 `package.json`；版本测试、Dockerfile 契约测试、Dependabot、`.dockerignore` 与 CI 注释同步清理。
+- 附带修复 `relay/helper` 心跳测试的既有竞态：心跳参数在连接建立时快照，关闭测试清理与 pong handler 的并发读写。
+
 ## 残留
 
 1. Windows GUI 真机交互验收仍延后；`desktop/tauri-app` 已在 2026-12-16 移除。
 2. 桌面安装/更新/回滚演练：本次是首个桌面 release，没有旧版本可更新；下一次 `desktop-v` 发布时可验证。
-3. `main` 仍在 `01d390321`，`dev` 在 `d9f677da2`（main 独有 118、dev 独有 75）。发布从 `dev` 出 tag；是否合回 `main` 由发布分支策略决定。Dependabot 告警与 CodeQL 默认扫描按默认分支评估，因此 dev 上的修复要等 main 同步后才会在面板关闭。
+3. `main` 仍在 `01d390321`，`dev` 在 `097a41a3a`（main 独有 118、dev 独有 78）。发布从 `dev` 出 tag；是否合回 `main` 由发布分支策略决定。Dependabot 告警与 CodeQL 默认扫描按默认分支评估，因此 dev 上的修复要等 main 同步后才会在面板关闭。
 4. CodeQL 其余 high 告警未逐条处理，本轮只收口 critical 与可判定的 SSRF。
