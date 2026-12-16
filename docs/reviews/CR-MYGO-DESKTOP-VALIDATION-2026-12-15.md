@@ -254,6 +254,6 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 
 ### 10.4 仓库级待办（2026-12-16）
 
-1. **main 与 dev 分叉**：`origin/main` 在 `01d390321`，`origin/dev` 在 `2a4181ab6`；main 独有 118 个历史提交，dev 独有 56 个提交（55 个桌面/CI/文档 + 1 个发布评审文档）。`git merge-tree origin/main origin/dev` 无冲突。是否合并、何时合并由发布分支策略决定。
-2. **Dependabot**：9 个 PR 未处理；`oven/bun` 1.4.3→1.4.5 的 `operational-contracts` 仍红，原因是分支基于工作流契约修复前的提交，需要 rebase 后重跑；其余为 GitHub Actions、Docker 与 Tauri crate 更新。
+1. **main 与 dev 分叉**：`origin/main` 在 `01d390321`，`origin/dev` 在 `2c9fc5074`（2026-12-16 复核）；main 独有 118 个历史合并提交，dev 独有 62 个提交。`git merge-tree origin/main origin/dev` 无冲突。发布流程只从 dev 出 tag，是否以及何时把 dev 合回 main 仍由发布分支策略决定。
+2. **Dependabot**：9 个 PR（#10-#18）仍基于 main 未处理。`oven/bun` 1.4.3→1.4.5 不能只 rebase：`.bun-version`、两个前端 `packageManager` 与 Dockerfile 镜像 digest 必须同步，否则 `operational-contracts` 的版本一致性断言会失败；其余为 GitHub Actions、Docker 与 Tauri crate 更新，其中 `actions/download-artifact` 4→8、`docker/metadata-action` 5→6 属于大版本跳变，需要逐个评审。
 3. **仓库告警设置**：GitHub Dependabot alerts 关闭，code scanning 未配置分析；CI 侧 `govulncheck` 与两个前端 `bun audit --production` 已通过，属于告警面板缺口而非已知漏洞。
