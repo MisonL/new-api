@@ -92,4 +92,36 @@ test("无桌面注入时回退到 window.open", async () => {
   ]);
 });
 
+test("无桌面注入时拒绝非 http(s)/mailto 协议", async () => {
+  const calls = [];
+  globalThis.window = {
+    open: (...args) => {
+      calls.push(args);
+    },
+  };
+
+  for (const url of [
+    "javascript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "file:///etc/passwd",
+  ]) {
+    await assert.rejects(() => openDesktopExternalUrl(url));
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("无桌面注入时允许 mailto 链接", async () => {
+  const calls = [];
+  globalThis.window = {
+    open: (...args) => {
+      calls.push(args);
+    },
+  };
+
+  await openDesktopExternalUrl("mailto:support@example.com");
+  assert.deepEqual(calls, [
+    ["mailto:support@example.com", "_blank", "noopener,noreferrer"],
+  ]);
+});
+
 after(restoreWindow);

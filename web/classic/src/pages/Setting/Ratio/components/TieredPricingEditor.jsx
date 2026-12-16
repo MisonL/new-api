@@ -1117,9 +1117,9 @@ function CacheTokenEstimatorInputs({
 }) {
   const usesExtra = useMemo(() => {
     if (!effectiveExpr) return false;
-    const varNames = EXTRA_ESTIMATOR_FIELDS.map((f) =>
-      f.var.replace('_', '_'),
-    ).join('|');
+    // 变量键都是纯标识符（p、c、cr、cc、cc1h、img、img_o、ai、ao），
+    // 可以直接参与正则交替，不需要转义或改写。
+    const varNames = EXTRA_ESTIMATOR_FIELDS.map((f) => f.var).join('|');
     return new RegExp(`\\b(${varNames})\\b`).test(effectiveExpr);
   }, [effectiveExpr]);
 

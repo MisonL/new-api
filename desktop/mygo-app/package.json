@@ -1,0 +1,14 @@
+{
+  "name": "new-api-desktop",
+  "private": true,
+  "version": "1.2.1",
+  "scripts": {
+    "dev": "mygo dev",
+    "build": "mygo build",
+    "prepare:sidecar": "node scripts/prepare-sidecar.mjs",
+    "sync:version": "node scripts/sync-version.mjs",
+    "check:version": "node scripts/check-version-sync.mjs",
+    "test:scripts": "node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs scripts/prepare-sidecar.test.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}

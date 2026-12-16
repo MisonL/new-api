@@ -11,6 +11,27 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 桌面客户端迁移到 MyGo 壳层：服务管理窗口、崩溃日志、签名自动更新与父进程看门狗，保留原有数据目录、sidecar 隔离与 OAuth handoff；桌面发布改用独立的 `desktop-v` tag，Tauri 工程已移除
+- 首页内容改为缓存优先渲染并在后台刷新：已缓存的自定义首页立即显示，慢接口或暂时失败不再阻塞落地页
+- 依赖更新：Go 模块升级到最新次要/补丁版本，Bun 1.4.5、Alpine 3.25、`docker/metadata-action` v6.2.0；Dependabot 版本更新改为指向 `dev`
+
+### Fixed
+
+- 修复 OpenAI 渠道转 Anthropic Messages 响应时 `input_tokens` 包含缓存 token 的问题：按 Anthropic 语义扣除 `cache_read`/`cache_creation`，流式首帧不再下发含缓存的请求估算，Claude Code、ccusage 等客户端不再重复计算缓存用量；OpenAI 侧结算口径不变
+- 修复 Unix 桌面看门狗只检查 PID 存在、父进程退出后 PID 复用会误判存活的问题：增加父进程关系校验
+
+### Security
+
+- 邮件发送拒绝含 CR/LF 的收件人与系统名，防止邮件头注入；密码重置链接对邮箱与令牌做查询串编码，并在 HTML 中转义
+- 部署创建弹窗的 Ollama 密钥改用 `crypto.getRandomValues` 生成，去掉可预测的 `Math.random()` 降级路径；取不到安全随机源时直接报错并放弃提交，不再静默下发弱密钥
+- 桌面启动就绪探针校验每次启动生成的实例 token：网关在 `/api/status` 回显该 token，壳层只接受匹配的响应，避免本机其他进程抢占端口时被误判为 sidecar 已就绪
+
+### Removed
+
+- 移除 `desktop/tauri-app`：Rust 源码、Cargo 工程、Tauri 配置、图标与脚本全部删除；同步移除版本清单、Dependabot 的 npm/cargo 条目、Docker ignore 与 CI 中的 Tauri 引用。桌面端只保留 `desktop/mygo-app`
+
 ## [1.2.1] - 2026-12-14
 
 ### Changed

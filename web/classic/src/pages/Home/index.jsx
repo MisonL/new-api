@@ -32,6 +32,9 @@ import {
   showSuccess,
   getEffectiveServerAddress,
   postMessageToIframe,
+  readCachedHomePageContent,
+  writeCachedHomePageContent,
+  clearCachedHomePageContent,
 } from '../../helpers';
 import { useIsMobile } from '../../hooks/common/useIsMobile';
 import { API_ENDPOINTS } from '../../constants/common.constant';
@@ -86,8 +89,13 @@ const Home = () => {
   const { t, i18n } = useTranslation();
   const [statusState] = useContext(StatusContext);
   const actualTheme = useActualTheme();
-  const [homePageContentLoaded, setHomePageContentLoaded] = useState(false);
-  const [homePageContent, setHomePageContent] = useState('');
+  const [cachedHomePageContent] = useState(readCachedHomePageContent);
+  const [homePageContentLoaded, setHomePageContentLoaded] = useState(
+    cachedHomePageContent.found,
+  );
+  const [homePageContent, setHomePageContent] = useState(
+    cachedHomePageContent.content,
+  );
   const [noticeVisible, setNoticeVisible] = useState(false);
   const isMobile = useIsMobile();
   const isDemoSiteMode = statusState?.status?.demo_site_enabled || false;
@@ -181,21 +189,29 @@ const Home = () => {
   ];
 
   const displayHomePageContent = async () => {
-    setHomePageContent(localStorage.getItem('home_page_content') || '');
-    const res = await API.get('/api/home_page_content');
-    const { success, message, data } = res.data;
-    if (success) {
-      let content = data;
-      if (!data.startsWith('https://')) {
-        content = marked.parse(data);
+    try {
+      const res = await API.get('/api/home_page_content');
+      const { success, message, data } = res.data;
+      if (success) {
+        const rawContent = typeof data === 'string' ? data : '';
+        const content = rawContent.startsWith('https://')
+          ? rawContent
+          : marked.parse(rawContent);
+        setHomePageContent(content);
+        writeCachedHomePageContent(content);
+      } else if (!cachedHomePageContent.found) {
+        showError(message);
+        setHomePageContent(t('加载首页内容失败...'));
+        clearCachedHomePageContent();
       }
-      setHomePageContent(content);
-      localStorage.setItem('home_page_content', content);
-    } else {
-      showError(message);
-      setHomePageContent(t('加载首页内容失败...'));
+    } catch (error) {
+      console.error('获取首页内容失败:', error);
+      if (!cachedHomePageContent.found) {
+        setHomePageContent(t('加载首页内容失败...'));
+      }
+    } finally {
+      setHomePageContentLoaded(true);
     }
-    setHomePageContentLoaded(true);
   };
 
   const postHomePageIframeSettings = useCallback(() => {

@@ -15,7 +15,7 @@
 
 - **部署与形态**
   - 双前端：`web/classic`（Semi Design）与 `web/default`（Rsbuild + Tailwind/Radix），可按 `theme.frontend` 切换
-  - Tauri 2 桌面客户端：内置 sidecar、独立数据目录、Redis 共享的 OAuth handoff
+  - MyGo 桌面客户端：内置 sidecar、独立数据目录、Redis 共享的 OAuth handoff、签名自动更新
   - 完全隔离开发环境与双重阻断的只读前端联调代理
 - **渠道与接入**
   - Header Profile 请求头策略体系、AI Coding CLI 预置与 `pass_headers` 透传
@@ -78,8 +78,8 @@ curl -fsS http://127.0.0.1:3000/api/status
 
 - 下载：[Releases](https://github.com/MisonL/new-api/releases)
 - 后端二进制：`new-api_<version>_<os>_<arch>[.exe]`
-- 桌面客户端：`new-api-desktop_<version>_<os>_<arch>.<ext>`
-- 校验文件：`new-api_<version>_checksums_<os>.txt`、`new-api-desktop_<version>_checksums.txt`
+- 桌面客户端：macOS `new-api-desktop-<version>-<arch>.dmg`、Windows `new-api-desktop-setup-<version>-<arch>.exe`、Linux `new-api-desktop-<version>-linux-<arch>.tar.gz`（以及 `.deb`、`.rpm`）
+- 校验文件：`new-api_<version>_checksums_<os>.txt`、桌面发布 `SHA256SUMS`
 
 `<version>` 为下载到的版本号（去掉 `v` 前缀，当前值以 [VERSION](./VERSION) 为准）。例如：
 

@@ -135,6 +135,8 @@
 
 | 记录 | 内容 |
 | --- | --- |
+| [CR-RELEASE-REVIEW-2026-12-15.md](CR-RELEASE-REVIEW-2026-12-15.md) | v1.2.1 发布、dev 合回 main、隔离环境全维度评审与正式环境从 v1.1.0 升级到 v1.2.1 的证据与回滚口径 |
+| [CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md](CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md) | MyGo 壳层 Task 10-14/16：服务管理、崩溃日志、更新器与看门狗；Linux/macOS 真机验证、CI 工作流与 Windows 待验证边界 |
 
 ### 归档记录
 

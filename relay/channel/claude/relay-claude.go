@@ -1219,6 +1219,25 @@ func cacheCreationTokensForOpenAIUsage(usage *dto.Usage) int {
 	return splitCacheCreationTokens
 }
 
+// inputTokensForClaudePatch keeps native Anthropic usage untouched. Only an
+// OpenAI-semantic usage carries a prompt total that includes cached tokens;
+// converting it for an Anthropic message_delta must subtract them.
+func inputTokensForClaudePatch(usage *dto.Usage) int {
+	if usage == nil {
+		return 0
+	}
+	if usage.UsageSemantic != "openai" {
+		return usage.PromptTokens
+	}
+	inputTokens := usage.PromptTokens -
+		usage.PromptTokensDetails.CachedTokens -
+		usage.PromptTokensDetails.CachedCreationTokens
+	if inputTokens < 0 {
+		return 0
+	}
+	return inputTokens
+}
+
 func buildOpenAIStyleUsageFromClaudeUsage(usage *dto.Usage) dto.Usage {
 	if usage == nil {
 		return dto.Usage{}
@@ -1250,7 +1269,7 @@ func buildMessageDeltaPatchUsage(claudeResponse *dto.ClaudeResponse, claudeInfo 
 	}
 
 	if usage.InputTokens == 0 && claudeInfo.Usage.PromptTokens > 0 {
-		usage.InputTokens = claudeInfo.Usage.PromptTokens
+		usage.InputTokens = inputTokensForClaudePatch(claudeInfo.Usage)
 	}
 	if usage.CacheReadInputTokens == 0 && claudeInfo.Usage.PromptTokensDetails.CachedTokens > 0 {
 		usage.CacheReadInputTokens = claudeInfo.Usage.PromptTokensDetails.CachedTokens

@@ -1,8 +1,16 @@
 # 桌面端迁移计划：Tauri 2 到 MyGo
 
-状态: 方案已定案，未开工。日期: 2026-12-14。
+状态: Tauri 工程已于 2026-12-16 移除，桌面 `desktop-v1.2.1` 已构建、签名校验并发布；Windows GUI 真机验收与下一版本的安装/回滚演练仍待完成。日期: 2026-12-16。
 
 目标: 把 `desktop/tauri-app` 的 Tauri 2 桌面壳层替换为 MyGo v1.0.0-beta.13 的纯 Go 壳层，保留 sidecar 架构与全部现有运行语义，同时用更少的代码、更低的构建成本、更强的失败可观测性和签名更新链路完成迁移。验收标准是行为等价、数据目录不变、三平台可构建、单实例与退出语义正确、安全边界不缩小。
+
+## 实施状态（2026-12-15）
+
+- 已完成：壳层模块、配置/密钥/探测/诊断、sidecar 管理、启动状态机、窗口与托盘、服务管理窗口、崩溃日志、更新器、构建与发布工作流、父进程看门狗。
+- 已验证：Linux 真机主窗口、端口冲突、服务页改端口重试、关闭隐藏、退出停 sidecar、强杀壳层后 watchdog 928ms 退出、单实例二次启动聚焦；macOS 真机主窗口与隔离数据目录；Windows CI 启动冒烟（`/api/status`、密钥文件、强杀后 sidecar/端口释放）。
+- 待完成：Windows GUI 真机验收（托盘、服务管理页、OAuth）；安装/更新/回滚演练留待下一个 `desktop-v` 版本。`desktop/tauri-app` 已删除。
+- 与本文原方案的差异：`macos.minimumSystemVersion` 实际为 `13.0`（MyGo beta.13 拒绝 `12.0`）；sidecar 打包后位于资源目录根下的 `new-api`，不是 `resources/<os>-<arch>/` 子目录；MyGo CLI 版本由 `.mygo-version` 固定；`smoke.mjs` 顺序为版本/脚本测试 -> go vet/test -> prepare-sidecar；`desktop-release.yml` 由各矩阵 job 用 `-upload` 上传同一 draft release，并以 `update-<target>.json` 与 `SHA256SUMS` 断言替代单独发布步骤。
+- 证据见 `docs/reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md`。
 
 ## 0. 已实测的结论（不是文档推断）
 
@@ -122,7 +130,7 @@ desktop/mygo-app/
 
 - 独立 Go module，不并入根 module。理由：不把 purego 等依赖带进网关构建与 `go test ./...`；壳层不引用网关包。代价是壳层不能用 `common.Marshal`；壳层只处理配置、密钥、状态与协议 JSON，使用 `encoding/json` 并配套单元测试。这是对“业务代码统一走 common”规则的范围界定，需在评审时确认。
 - 单一内部包而不是多层包。壳层规模约 1500 到 2000 行，按文件分职责足够；避免为“模块化”拆出只转发的层。
-- 不使用 npm 的 `mygo-cli`（beta.10，落后于运行时的 beta.13）。CI 与本地统一 `go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13`，用 `mygo.json`（CLI 原生支持），通过脚本固定版本。
+- 不使用 npm 的 `mygo-cli`（beta.10，落后于运行时的 beta.13）。CI 与本地统一按 `.mygo-version` 执行 `go install github.com/egoist/mygo/cmd/mygo@<version>`，用 `mygo.json`（CLI 原生支持），通过脚本固定版本。
 
 ### 3.2 启动时序
 
@@ -223,7 +231,7 @@ MyGo 默认 `PathUserData = PathAppData/<应用名>`，会换目录，导致老�
 - 授权: GET/HEAD 放行；其余必须带 `x-newapi-service-request`，否则 403。CSP `default-src 'none'`；无外链资源；脚本内联。
 - 状态接口字段保持不变（`startup_status`、`app_data_dir`、`config_path`、`port`、`config_error`、`startup_diagnosis`、`port_processes`）；页面 HTML 原样迁移，仍是原生 JS。
 - 端口进程: Unix `lsof`/`ps`；Windows PowerShell（`-NoProfile -NonInteractive -ExecutionPolicy Bypass`），`exec.CommandContext` 3 秒超时；结果按端口缓存 2 秒，避免状态轮询反复 spawn 进程。
-- 成功后关闭服务窗口；端口改配置后需点“重试启动”，不静默生效（当前语义）。页面 HTML 里 `window.__TAURI_INTERNALS__` 存在才 `window.close()` 的判断在 MyGo 下不会触发，关闭动作统一由 Go 在 bootstrap 成功后执行，页面不需要改。
+- 成功后关闭服务窗口；端口改配置后需点“重试启动”，不静默生效（当前语义）。服务页不自行关闭，关闭动作统一由 Go 在 bootstrap 成功后执行。
 
 ### 4.6 前端桥接与信任模型
 
@@ -263,7 +271,7 @@ MyGo 更新链路已核实: `mygo keygen` 生成 Ed25519 密钥；`mygo build` �
 
 ```bash
 # 在 desktop/mygo-app 目录执行，产生 mygo-update.key / mygo-update.pub
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13 keygen
+go run github.com/egoist/mygo/cmd/mygo@$(cat ../../.mygo-version) keygen
 
 # 公钥内容写入 mygo.json 的 updates.publicKey，私钥交给 GitHub Actions
 gh secret set MYGO_UPDATER_PRIVATE_KEY < mygo-update.key
@@ -280,7 +288,7 @@ echo 'mygo-update.key' >> desktop/mygo-app/.gitignore
 - 签名: 当前没有 Developer ID，macOS 用 ad-hoc（`macos.signingIdentity` 默认 `-`）；配置项预留 `entitlements` 与 `notarize`，拿到证书后只需改配置。Windows 预留 `windows.certificate`。
 - sidecar 由 `scripts/prepare-sidecar.mjs --target <os>/<arch>` 构建到 `resources/<os>-<arch>/new-api(.exe)`：保留现有版本/commit/build date/source 注入与前端 dist 构建、产物版本门禁；Rust target triple 解析改成 MyGo 目标参数。
 - 版本: `VERSION` -> `mygo.json` 的 `version`（去 `v`）；`check-version-sync` 校验；构建时 `-version` 以 VERSION 为准。
-- 应用标识: name `New API Desktop`、slug `new-api-desktop`、identifier `io.github.misonl.newapi.desktop`、`macos.minimumSystemVersion` `12.0`，与现状一致。
+- 应用标识: name `New API Desktop`、slug `new-api-desktop`、identifier `io.github.misonl.newapi.desktop`、`macos.minimumSystemVersion` `13.0`（MyGo beta.13 下限）。
 - 资源: `tray.png`；sidecar 必须可执行（构建脚本 chmod）。
 
 ### 4.9 CI
@@ -288,7 +296,7 @@ echo 'mygo-update.key' >> desktop/mygo-app/.gitignore
 `desktop-build.yml`（PR 与 push，路径过滤同现有）:
 
 - 三平台矩阵: macos-15（arm64）、windows-2022（amd64）、ubuntu-22.04（amd64）。
-- 步骤: checkout -> bun -> node -> Go 1.27.5 -> 安装 MyGo CLI（`go install ...@v1.0.0-beta.13`，缓存 GOBIN）-> 前端 node 契约测试 -> check:version -> prepare:sidecar(target) -> `go test ./...`（壳层模块）-> `mygo build -platform <target>` -> 断言产物（.app/setup.exe/deb）。
+- 步骤: checkout -> bun -> node -> Go 1.27.5 -> 安装 MyGo CLI（版本读 `.mygo-version`，缓存 GOBIN）-> 桌面脚本测试/check:version -> prepare:sidecar(target) -> `go vet`/`go test ./...`（壳层模块）-> `mygo build -platform <target>` -> 断言产物（dmg/setup.exe/tar.gz/deb）；Windows amd64 额外启动冒烟。产物命名以 MyGo 实际输出为准：macOS `<slug>-<version>-<arch>.dmg`，Windows `<slug>-setup-<version>-<arch>.exe`，Linux `<slug>-<version>-linux-<arch>.tar.gz` / `.deb` / `.rpm`，校验文件 `SHA256SUMS`。
 - 不再安装 Rust 与 WebKit 开发包；Linux 只需要打包工具链（纯 Go）。
 - 发布 flow 中的 AC 门禁（`acl_resolution`）由壳层信任模型单测替代：断言预载脚本注入、TrustedOrigins 精确匹配、服务页 Untrusted。
 
@@ -297,7 +305,7 @@ echo 'mygo-update.key' >> desktop/mygo-app/.gitignore
 - 校验 tag 与 `VERSION` 一致（保留现有规则）。
 - 三平台构建并 `-upload`（`GH_TOKEN` + 私钥）。draft release 创建竞态由“预先创建 draft release”一步规避，矩阵只上传。
 - 上传后校验附件集合与 SHA256；发布 draft；保留上一版本安装包用于回滚。
-- 产物命名沿用 `new-api-desktop_<version>_<os>_<arch>.<ext>`，去掉 AppImage/msi。
+- 产物命名以 MyGo 实际输出为准（dmg、setup.exe、tar.gz/deb/rpm、`SHA256SUMS`），去掉 AppImage/msi。
 
 ## 5. 安全清单
 
@@ -598,7 +606,7 @@ Steps:
 - 产物差异风险: 不再提供 AppImage 与 msi。若用户依赖，发布说明提供 tar.gz/install.sh 与 setup.exe 替代；必要时可后续补 AppImage 打包脚本（非 MyGo 内置）。
 - Linux 运行要求: GTK 4.14+ 与 WebKitGTK 6.0（Ubuntu 24.04+），与 Wails 3 默认一致；22.04 用户需升级系统。发布说明必须写明。
 - MyGo beta 风险: 源码与原型已验证；仍固定精确版本，升级走单独 PR 并重跑矩阵。
-- 回滚: 保留 `desktop/tauri-app` 直到新壳完成一轮外部验证；发布 workflow 保留上一版安装包；数据目录不变，回退安装旧版本即可继续使用同一数据。
+- 回滚: `desktop/tauri-app` 已移除；发布 workflow 保留上一版安装包；数据目录不变，回退安装上一版即可继续使用同一数据。
 
 ## 10. 已定案的决策
 

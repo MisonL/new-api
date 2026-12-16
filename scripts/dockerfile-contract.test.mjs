@@ -96,7 +96,6 @@ test("bun version is consistent across .bun-version, Dockerfile and packageManag
   for (const manifest of [
     "web/default/package.json",
     "web/classic/package.json",
-    "desktop/tauri-app/package.json",
   ]) {
     const pkg = JSON.parse(readRepoFile(manifest));
     assert.equal(
@@ -146,7 +145,7 @@ test("workflows pin every action to a full commit SHA", () => {
 
 test("every workflow job declares a timeout", () => {
   // 没有 timeout 的 job 卡住时会一直占用 runner 直到 GitHub 默认的 6 小时上限，
-  // 矩阵构建（tauri 三平台、docker 双架构）会成倍放大。桌面构建实测 15-24 分钟，
+  // 矩阵构建（桌面三平台、docker 双架构）会成倍放大。桌面构建实测 15-24 分钟，
   // 因此给到 90 分钟即可覆盖正常波动又能在真挂起时快速失败。
   for (const file of readdirSync(resolve(repoRoot, ".github/workflows"))) {
     if (!file.endsWith(".yml") && !file.endsWith(".yaml")) continue;
@@ -213,7 +212,7 @@ test("release frontend build runs the bundle gate before writing metadata", () =
 test("desktop sidecar build runs the bundle gate for both embedded frontends", () => {
   // prepare-sidecar 直接构建并嵌入两个前端 dist，是 repo-gates/Dockerfile/
   // build-release-frontends 之外的第四个构建入口；漏掉它会绕过产物版本门禁。
-  const script = readRepoFile("desktop/tauri-app/scripts/prepare-sidecar.mjs");
+  const script = readRepoFile("desktop/mygo-app/scripts/prepare-sidecar.mjs");
   assert.match(
     script,
     /scripts\/frontend-bundle-versions\.mjs/,
@@ -221,7 +220,7 @@ test("desktop sidecar build runs the bundle gate for both embedded frontends", (
   );
   assert.match(script, /`web\/\$\{name\}`/);
   const gate = script.indexOf("scripts/frontend-bundle-versions.mjs");
-  const metadata = script.indexOf("write-frontend-release-metadata.sh");
+  const metadata = script.indexOf("writeFrontendReleaseMetadata({");
   assert.ok(gate !== -1, "prepare-sidecar must run the bundle gate");
   assert.ok(metadata !== -1, "prepare-sidecar must write release metadata");
   assert.ok(
@@ -230,32 +229,32 @@ test("desktop sidecar build runs the bundle gate for both embedded frontends", (
   );
 });
 
-test("tauri-build path filters include the scripts desktop builds invoke", () => {
-  // tauri-build 有 paths 过滤，只监听 desktop/、web/ 等。prepare:web 与
-  // prepare:sidecar 会调用 scripts 下的门禁与 metadata 脚本，改这些脚本
-  // 不会触发桌面构建，等于绕过验证。
-  const workflow = readRepoFile(".github/workflows/tauri-build.yml");
+test("desktop-build path filters include the scripts desktop builds invoke", () => {
+  // desktop-build 有 paths 过滤，只监听 desktop/、web/ 等。prepare-sidecar
+  // 会调用 scripts 下的门禁与 metadata 脚本，改这些脚本不会触发桌面构建，
+  // 等于绕过验证。
+  const workflow = readRepoFile(".github/workflows/desktop-build.yml");
   for (const script of [
     "scripts/frontend-bundle-versions.mjs",
     "scripts/write-frontend-release-metadata.sh",
   ]) {
     assert.ok(
       workflow.includes(`- "${script}"`),
-      `.github/workflows/tauri-build.yml 的 paths 必须包含 ${script}`
+      `.github/workflows/desktop-build.yml 的 paths 必须包含 ${script}`
     );
   }
 });
 
-test("tauri-build push triggers cover dev", () => {
-  // dev 是日常开发分支。此前 push 只监听 main 与 desktop 迁移分支，dev 上
-  // 的 desktop/ 改动从不构建、Rust 测试也从不执行。
+test("desktop-build push triggers cover dev", () => {
+  // dev 是日常开发分支。此前 push 只监听 main 与桌面迁移分支，dev 上
+  // 的 desktop/ 改动从不构建、壳层测试也从不执行。
   //
   // 这个 job 只检出仓库、不装依赖，所以不引入 yaml 解析库：本测试只关心
   // `on.push.branches/paths` 这种两级块状列表，按缩进取段落即可。同一文件
   // 里 pull_request 与 push 各有一份 paths，必须先切出 push 段再匹配。
-  const workflow = readRepoFile(".github/workflows/tauri-build.yml");
+  const workflow = readRepoFile(".github/workflows/desktop-build.yml");
   const push = workflow.match(/\n  push:\n([\s\S]*?)(?=\n  [a-z_]+:|\n[a-z])/);
-  assert.ok(push, "tauri-build 必须有 push 触发器");
+  assert.ok(push, "desktop-build 必须有 push 触发器");
   // push 捕获段从 branches 行本身开始，前面没有缩进前缀。
   const body = `\n${push[1]}`;
   // paths 列表里允许夹杂注释行与空行，按行过滤出 "- xxx" 条目。
@@ -272,8 +271,8 @@ test("tauri-build push triggers cover dev", () => {
   };
   assert.ok(items("branches").includes("dev"), "push.branches 必须包含 dev");
   assert.ok(
-    items("paths").includes("desktop/tauri-app/**"),
-    "push.paths 必须包含 desktop/tauri-app/**，否则 dev 上的桌面改动仍不构建"
+    items("paths").includes("desktop/mygo-app/**"),
+    "push.paths 必须包含 desktop/mygo-app/**，否则 dev 上的桌面改动仍不构建"
   );
 });
 

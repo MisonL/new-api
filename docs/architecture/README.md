@@ -15,8 +15,8 @@
 | [ai-tools-search-support-handoff.md](ai-tools-search-support-handoff.md) | 内置搜索实施交接报告（给实施 agent 的作业单：实现顺序、验收、必读陷阱、未验证项） |
 | [codex-bridge-interactive-cli-plan.md](codex-bridge-interactive-cli-plan.md) | Codex Bridge 交互式 CLI：模型目录注入与提供方配置 |
 | [protocol-conversion-webui-design.md](protocol-conversion-webui-design.md) | 协议转换 WebUI 完整化设计方案 |
-| [tauri2-desktop-migration-plan.md](tauri2-desktop-migration-plan.md) | Tauri 2 桌面端替换 Electron 迁移规划 |
-| [tauri2-desktop-bridge-validation.md](tauri2-desktop-bridge-validation.md) | Tauri 2 桌面桥接期验证矩阵 |
+| [tauri2-desktop-migration-plan.md](tauri2-desktop-migration-plan.md) | 历史记录：Tauri 2 桌面端替换 Electron 迁移规划（已退役） |
+| [tauri2-desktop-bridge-validation.md](tauri2-desktop-bridge-validation.md) | 历史记录：Tauri 2 桌面桥接期验证矩阵（已退役） |
 
 ## 图示
 

@@ -41,13 +41,13 @@
 - `pkg/`：内部通用包
 - `web/default/`：新版前端（Rsbuild + Tailwind/Radix），默认开发入口
 - `web/classic/`：经典前端（Vite + Semi Design）；正式环境主题由 `theme.frontend` 控制，默认值为 `classic`
-- `desktop/`：Tauri 2 桌面客户端
+- `desktop/mygo-app/`：MyGo 桌面客户端
 - `deploy/compose/`、`deploy/env/`：隔离开发、只读联调和部署编排
 - `docs/reviews/`、`docs/architecture/`、`docs/operations/`：审计、架构与运维文档
 
 ## 3. 代码约束
 
-- 业务代码中禁止直接调用 `encoding/json` 的编解码函数，统一使用 `common/json.go` 中的 `common.Marshal`、`common.Unmarshal`、`common.UnmarshalJsonStr`、`common.DecodeJson`、`common.GetJsonType`。
+- 业务代码（不含独立 `desktop/mygo-app` 模块）中禁止直接调用 `encoding/json` 的编解码函数，统一使用 `common/json.go` 中的 `common.Marshal`、`common.Unmarshal`、`common.UnmarshalJsonStr`、`common.DecodeJson`、`common.GetJsonType`。`desktop/mygo-app` 是桌面壳层独立 Go module，配置、密钥、协议 JSON 使用标准库 `encoding/json`。
 - `json.RawMessage` 等类型可作为类型引用，但实际编解码必须走 `common.*`。
 - 数据库访问优先使用 GORM 和参数化查询，避免手写方言 SQL。
 - 不直接写 `AUTO_INCREMENT`、`SERIAL` 或只适配单一数据库的迁移语句。
@@ -199,7 +199,10 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
 - Compose 中涉及宿主机目录的绑定挂载必须使用显式变量：`${NEW_API_DATA_DIR:-./data}`、`${NEW_API_LOG_DIR:-./logs}`，并优先使用 `type: bind` 长写法。
 - macOS 正式环境必须显式设置 `NEW_API_DATA_DIR` 和 `NEW_API_LOG_DIR` 为真实绝对路径。
 - 本地或隔离实例启动前必须显式设置 `SESSION_SECRET` 和 `CRYPTO_SECRET`，禁止依赖隐式默认值或占位字符串。
-- Tauri 桌面端 sidecar 必须隔离仓库根目录和宿主环境配置：`NEW_API_SKIP_DOTENV=true`，独立工作目录使用桌面应用数据目录，默认 `SQL_DSN=local`，`SQLITE_PATH` 指向桌面应用数据目录下的 `data/new-api.db`，并清空 `LOG_SQL_DSN`、`REDIS_CONN_STRING`。
+- 桌面端 sidecar 必须隔离仓库根目录和宿主环境配置：`NEW_API_SKIP_DOTENV=true`，独立工作目录使用桌面应用数据目录，默认 `SQL_DSN=local`，`SQLITE_PATH` 指向桌面应用数据目录下的 `data/new-api.db`，并清空 `LOG_SQL_DSN`、`REDIS_CONN_STRING`。
+- 桌面壳启动 sidecar 时必须设置 `NEW_API_DESKTOP_PARENT_PID`；网关看门狗检测到父进程退出后走正常关停路径（排空退款、落盘批量增量），不得留下孤儿 sidecar 占用端口和 SQLite 文件。
+- MyGo 壳层验证命令：`cd desktop/mygo-app && go vet ./... && go test ./... && node --test scripts/version-sync.test.mjs scripts/target.test.mjs scripts/metadata.test.mjs scripts/prepare-sidecar.test.mjs`；构建前先跑 `node scripts/prepare-sidecar.mjs --target <os>/<arch>`，再用 `mygo build -platform <os>/<arch>`。
+- 桌面更新私钥只存 GitHub Actions secret `MYGO_UPDATER_PRIVATE_KEY` 与本机密钥目录；仓库只提交 `mygo-update.pub`，不得提交 `mygo-update.key`。
 - 桌面端 OAuth handoff 多实例部署必须使用 Redis 共享状态。Redis 不可用时必须显式失败，不能伪造完成态或静默降级。
 
 ## 9. 文档规则
@@ -216,6 +219,8 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
   - `docs/reviews/CR-RELEASE-REVIEW-2026-12-10.md`（发布差集多路评审：通配递归 P0、选路循环、计价绑定、观测归因与两轮复评收口）
   - `docs/reviews/CR-REVIEW-AND-FIX-2026-12-13.md`（第八/九轮复审修复收口与精炼经验）
   - `docs/reviews/CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md`（升级后真实渠道真实 Agent 复验：两模型 × 四协议 × type 1/14 上游，10 个 Agent CLI）
+  - `docs/reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md`（MyGo 壳层服务管理、崩溃日志、更新器与 Linux/macOS 真机验证；Windows 待验证）
+  - `docs/reviews/CR-BACKLOG-CLOSURE-2026-12-16.md`（依赖更新、仓库告警面板、CodeQL 两轮收口、桌面发布与 Tauri 移除）
   - `docs/reviews/CR-AUDIT-FIXES-PACK-2026-10-27.md`
   - `docs/reviews/CR-UPSTREAM-FIXES-PACK-2026-10-24.md`
   - `docs/reviews/CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md`

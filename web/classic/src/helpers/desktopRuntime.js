@@ -73,5 +73,27 @@ export async function openDesktopExternalUrl(url) {
     throw new Error(i18next.t('当前环境不支持打开外部链接'));
   }
 
-  currentWindow.open(String(url), '_blank', 'noopener,noreferrer');
+  currentWindow.open(
+    validatedExternalUrl(url),
+    '_blank',
+    'noopener,noreferrer',
+  );
+}
+
+const allowedExternalProtocols = new Set(['http:', 'https:', 'mailto:']);
+
+// The web fallback can be reached with data controlled by an administrator or
+// a third-party response. Keep it to explicit external URL schemes so a
+// javascript:/data:/file: value cannot run in the current origin.
+function validatedExternalUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    throw new Error(i18next.t('当前环境不支持打开外部链接'));
+  }
+  if (!allowedExternalProtocols.has(parsed.protocol)) {
+    throw new Error(i18next.t('当前环境不支持打开外部链接'));
+  }
+  return parsed.toString();
 }

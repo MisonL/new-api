@@ -1,6 +1,6 @@
 # Tauri 2 桌面端替换 Electron 迁移规划
 
-状态：已完成迁移，`electron/` 目录与 `electron-build.yml` 已移除，桌面产物发布改为 `.github/workflows/tauri-release.yml`。本文件仅保留为迁移审计记录。
+状态：已退役。Tauri 2 桌面端已于 2026-12-16 被 MyGo 壳层取代，`desktop/tauri-app` 已移除。本文件仅保留为迁移审计记录。
 
 日期：2026-04-16
 分支：`feat/desktop-tauri2-migration`

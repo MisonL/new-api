@@ -1,6 +1,6 @@
 // 版本号单一源工具的回归测试。
-// 夹具覆盖通过、清单漂移、可选清单、Cargo 重写范围和 CLI 退出码；
-// 6 组夹具都带完整必选清单，缺文件时应当报错而不是静默跳过。
+// 夹具覆盖通过、清单漂移、缺文件、同步幂等与 CLI 退出码；
+// 所有夹具都带完整必选清单，缺文件时应当报错而不是静默跳过。
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -24,40 +24,9 @@ const script = resolve(dirname(fileURLToPath(import.meta.url)), "version.mjs");
 const MANIFEST_PATHS = [
   "web/default/package.json",
   "web/classic/package.json",
-  "desktop/tauri-app/package.json",
-  "desktop/tauri-app/src-tauri/tauri.conf.json",
+  "desktop/mygo-app/mygo.json",
+  "desktop/mygo-app/package.json",
 ];
-
-function cargoToml(version) {
-  return `[package]
-name = "new-api-tauri-desktop"
-version = "${version}"
-edition = "2021"
-
-[dependencies]
-serde = { version = "1.0.219", features = ["derive"] }
-
-[dependencies.tauri]
-version = "2.5.1"
-`;
-}
-
-function cargoLock(version) {
-  return `version = 4
-
-[[package]]
-name = "new-api-tauri-desktop"
-version = "${version}"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "serde"
-version = "1.0.219"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-`;
-}
 
 function makeFixture({ version = "v1.2.3", versions = {}, omit = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "new-api-version-"));
@@ -75,15 +44,6 @@ function makeFixture({ version = "v1.2.3", versions = {}, omit = [] } = {}) {
     };
     writeFileSync(join(root, path), `${JSON.stringify(payload, null, 2)}\n`);
   }
-  mkdirSync(join(root, "desktop/tauri-app/src-tauri"), { recursive: true });
-  writeFileSync(
-    join(root, "desktop/tauri-app/src-tauri/Cargo.toml"),
-    cargoToml(versions["desktop/tauri-app/src-tauri/Cargo.toml"] ?? version.replace(/^v/, "")),
-  );
-  writeFileSync(
-    join(root, "desktop/tauri-app/src-tauri/Cargo.lock"),
-    cargoLock(versions["desktop/tauri-app/src-tauri/Cargo.lock"] ?? version.replace(/^v/, "")),
-  );
   return root;
 }
 
@@ -134,29 +94,7 @@ test("checkVersions passes when every manifest matches VERSION", () => {
   try {
     const { mismatches, targets } = checkVersions(root);
     assert.equal(mismatches.length, 0);
-    assert.equal(targets.length, 6);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("Cargo.lock only rewrites the workspace package, not dependencies", () => {
-  const lockPath = (root) => join(root, "desktop/tauri-app/src-tauri/Cargo.lock");
-  const root = makeFixture({
-    versions: { "desktop/tauri-app/src-tauri/Cargo.lock": "1.2.2" },
-  });
-  try {
-    const { mismatches } = checkVersions(root);
-    assert.deepEqual(
-      mismatches.map((item) => item.path),
-      ["desktop/tauri-app/src-tauri/Cargo.lock"],
-    );
-
-    syncVersions("v1.2.3", root);
-    const lock = readFileSync(lockPath(root), "utf8");
-    assert.match(lock, /name = "new-api-tauri-desktop"\r?\nversion = "1\.2\.3"/);
-    assert.match(lock, /name = "serde"\r?\nversion = "1\.0\.219"/);
-    assert.equal(checkVersions(root).mismatches.length, 0);
+    assert.equal(targets.length, 4);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -166,35 +104,16 @@ test("checkVersions reports each drifted manifest with expected and actual", () 
   const root = makeFixture({
     versions: {
       "web/default/package.json": "1.0.0",
-      "desktop/tauri-app/src-tauri/Cargo.toml": "1.2.2",
+      "desktop/mygo-app/mygo.json": "1.2.2",
     },
   });
   try {
     const { mismatches } = checkVersions(root);
     assert.deepEqual(
       mismatches.map((item) => `${item.path}:${item.actual}`).sort(),
-      ["desktop/tauri-app/src-tauri/Cargo.toml:1.2.2", "web/default/package.json:1.0.0"],
+      ["desktop/mygo-app/mygo.json:1.2.2", "web/default/package.json:1.0.0"],
     );
     assert.ok(mismatches.every((item) => item.expected === "1.2.3"));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("optional manifests join the check only when present", () => {
-  const root = makeFixture();
-  try {
-    mkdirSync(join(root, "desktop/mygo-app"), { recursive: true });
-    writeFileSync(
-      join(root, "desktop/mygo-app/mygo.json"),
-      `${JSON.stringify({ name: "desktop", version: "1.0.0" }, null, 2)}\n`,
-    );
-    const { mismatches, targets } = checkVersions(root);
-    assert.equal(targets.length, 7);
-    assert.deepEqual(
-      mismatches.map((item) => item.path),
-      ["desktop/mygo-app/mygo.json"],
-    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -209,11 +128,11 @@ test("a missing required manifest fails the check instead of being skipped", () 
   }
 });
 
-test("syncVersions rewrites JSON and Cargo versions and preserves other fields", () => {
+test("syncVersions rewrites JSON versions and preserves other fields", () => {
   const root = makeFixture({
     versions: {
       "web/default/package.json": "1.0.0",
-      "desktop/tauri-app/src-tauri/Cargo.toml": "1.2.2",
+      "desktop/mygo-app/mygo.json": "1.2.2",
     },
   });
   try {
@@ -221,7 +140,7 @@ test("syncVersions rewrites JSON and Cargo versions and preserves other fields",
     assert.deepEqual(
       changed.map((item) => `${item.path}:${item.from}->${item.to}`).sort(),
       [
-        "desktop/tauri-app/src-tauri/Cargo.toml:1.2.2->1.2.3",
+        "desktop/mygo-app/mygo.json:1.2.2->1.2.3",
         "web/default/package.json:1.0.0->1.2.3",
       ],
     );
@@ -231,13 +150,9 @@ test("syncVersions rewrites JSON and Cargo versions and preserves other fields",
     assert.equal(web.name, "package");
     assert.equal(web.private, true);
 
-    const cargo = readFileSync(
-      join(root, "desktop/tauri-app/src-tauri/Cargo.toml"),
-      "utf8",
-    );
-    assert.match(cargo, /^version = "1\.2\.3"$/m);
-    assert.match(cargo, /^serde = \{ version = "1\.0\.219"/m);
-    assert.match(cargo, /^version = "2\.5\.1"$/m);
+    const mygo = JSON.parse(readFileSync(join(root, "desktop/mygo-app/mygo.json"), "utf8"));
+    assert.equal(mygo.version, "1.2.3");
+    assert.equal(mygo.private, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
