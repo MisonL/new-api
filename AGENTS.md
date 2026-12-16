@@ -220,6 +220,7 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
   - `docs/reviews/CR-REVIEW-AND-FIX-2026-12-13.md`（第八/九轮复审修复收口与精炼经验）
   - `docs/reviews/CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md`（升级后真实渠道真实 Agent 复验：两模型 × 四协议 × type 1/14 上游，10 个 Agent CLI）
   - `docs/reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md`（MyGo 壳层服务管理、崩溃日志、更新器与 Linux/macOS 真机验证；Windows 待验证）
+  - `docs/reviews/CR-BACKLOG-CLOSURE-2026-12-16.md`（依赖更新、仓库告警面板、CodeQL 两轮收口、桌面发布与 Tauri 移除）
   - `docs/reviews/CR-AUDIT-FIXES-PACK-2026-10-27.md`
   - `docs/reviews/CR-UPSTREAM-FIXES-PACK-2026-10-24.md`
   - `docs/reviews/CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md`
