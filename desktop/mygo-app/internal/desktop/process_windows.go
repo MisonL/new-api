@@ -48,6 +48,16 @@ func attachProcessJob(pid int) (uintptr, error) {
 	return uintptr(job), nil
 }
 
+func closeProcessJob(job uintptr) {
+	if job == 0 {
+		return
+	}
+	// Closing a kill-on-close job also terminates any child that outlived the
+	// sidecar. The handle must be released once the sidecar has exited, or each
+	// restart leaks one handle for the lifetime of the desktop shell.
+	_ = windows.CloseHandle(windows.Handle(job))
+}
+
 func terminateProcessTree(job uintptr, pid int) {
 	if job != 0 {
 		_ = windows.TerminateJobObject(windows.Handle(job), 1)

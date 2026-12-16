@@ -75,6 +75,51 @@ func TestServiceStateReportsConfigError(t *testing.T) {
 	}
 }
 
+func TestServiceStateDoesNotCreateConfig(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), runtimeConfigFileName)
+	app := NewApp(configPath, filepath.Join(t.TempDir(), secretsFileName), t.TempDir(), NewManager(), BootstrapHooks{})
+	handler := newServiceHandler(serviceHandlerConfig{
+		App:        app,
+		AppDataDir: t.TempDir(),
+		ConfigPath: configPath,
+		LogDir:     t.TempDir(),
+		Env: func(key string) string {
+			if key == desktopPortEnvironment {
+				return "4100"
+			}
+			return ""
+		},
+		ListProcesses: func(port uint16) []PortProcessInfo {
+			if port != 4100 {
+				t.Errorf("port = %d, want the environment default 4100", port)
+			}
+			return []PortProcessInfo{}
+		},
+	})
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["startupStatus"] != "stopped" {
+		t.Fatalf("startupStatus = %v, want stopped", payload["startupStatus"])
+	}
+	if payload["port"] != float64(4100) {
+		t.Fatalf("port = %v, want 4100", payload["port"])
+	}
+	if payload["configError"] != nil {
+		t.Fatalf("configError = %v, want null", payload["configError"])
+	}
+	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
+		t.Fatalf("GET /api/state must not create %s: %v", configPath, err)
+	}
+}
+
 func TestServiceStateListsAndCachesProcesses(t *testing.T) {
 	var calls atomic.Int32
 	now := time.Unix(1000, 0)

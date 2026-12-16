@@ -16,6 +16,8 @@ func attachProcessJob(int) (uintptr, error) {
 	return 0, nil
 }
 
+func closeProcessJob(uintptr) {}
+
 func terminateProcessTree(_ uintptr, pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 }

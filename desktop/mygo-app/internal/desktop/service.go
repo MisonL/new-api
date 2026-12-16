@@ -160,7 +160,7 @@ func (h *serviceHandler) state() ServiceManagementState {
 		PortProcesses: []PortProcessInfo{},
 	}
 
-	config, err := loadOrCreateRuntimeConfig(h.cfg.ConfigPath, h.cfg.Env)
+	config, err := readRuntimeConfig(h.cfg.ConfigPath, h.cfg.Env)
 	if err != nil {
 		message := err.Error()
 		state.ConfigError = &message

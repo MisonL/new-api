@@ -26,6 +26,13 @@ const (
 var sidecarPassthroughEnvKeys = []string{
 	"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "TZ", "LANG", "LC_ALL", "LC_CTYPE",
 	"SSL_CERT_FILE", "SSL_CERT_DIR",
+	// Windows needs these for certificate roots, DLL lookup, shell helpers and
+	// child processes; without SystemRoot the sidecar cannot build a TLS
+	// trust store reliably. They carry no credentials.
+	"SystemRoot", "WINDIR", "SystemDrive", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+	"PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+	"COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+	"PROCESSOR_IDENTIFIER", "OS",
 }
 
 type ringBuffer struct {
@@ -220,6 +227,7 @@ func (m *Manager) Start(cfg RuntimeConfig, secrets Secrets, appDataDir string) e
 		m.mu.Unlock()
 		killProcessTree(job, pid)
 		_ = cmd.Wait()
+		closeProcessJob(job)
 		return errors.New("desktop sidecar startup was cancelled")
 	}
 	m.cmd = cmd
@@ -240,15 +248,18 @@ func (m *Manager) wait(cmd *exec.Cmd, pid int, exitCh chan struct{}, logWriter *
 	code, signal := exitStatus(err)
 	m.mu.Lock()
 	var handler func(int, int, string)
+	var job uintptr
 	if m.pid == pid {
 		m.cmd = nil
 		m.pid = 0
+		job = m.job
 		m.job = 0
 		m.exitCh = nil
 		m.running = false
 		handler = m.onExit
 	}
 	m.mu.Unlock()
+	closeProcessJob(job)
 	// Signal completion only after the running state is updated, so code that
 	// returns from Stop sees Running() == false immediately.
 	close(exitCh)
@@ -291,6 +302,14 @@ func (m *Manager) Stop(ctx context.Context) {
 		return
 	case <-ctx.Done():
 	case <-grace.C:
+	}
+
+	// The wait goroutine may have released the job handle while the grace timer
+	// fired. Re-check before using the captured handle.
+	select {
+	case <-exitCh:
+		return
+	default:
 	}
 
 	killProcessTree(job, pid)

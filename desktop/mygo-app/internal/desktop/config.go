@@ -28,17 +28,29 @@ type RuntimeConfig struct {
 }
 
 func loadOrCreateRuntimeConfig(path string, env func(string) string) (RuntimeConfig, error) {
+	config, err := readRuntimeConfig(path, env)
+	if err != nil {
+		return RuntimeConfig{}, err
+	}
+	if _, statErr := os.Stat(path); errors.Is(statErr, fs.ErrNotExist) {
+		if saveErr := saveRuntimeConfig(path, config); saveErr != nil {
+			return RuntimeConfig{}, saveErr
+		}
+	}
+	return config, nil
+}
+
+// readRuntimeConfig resolves the effective config without writing anything.
+// A missing file falls back to the environment/default port so read-only
+// callers such as GET /api/state cannot create state as a side effect.
+func readRuntimeConfig(path string, env func(string) string) (RuntimeConfig, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		port, portErr := initialLocalServerPort(env)
 		if portErr != nil {
 			return RuntimeConfig{}, portErr
 		}
-		config := RuntimeConfig{Version: runtimeConfigVersion, Port: port}
-		if saveErr := saveRuntimeConfig(path, config); saveErr != nil {
-			return RuntimeConfig{}, saveErr
-		}
-		return config, nil
+		return RuntimeConfig{Version: runtimeConfigVersion, Port: port}, nil
 	}
 	if err != nil {
 		return RuntimeConfig{}, fmt.Errorf("failed to read desktop runtime config: %w", err)
