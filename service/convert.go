@@ -744,7 +744,7 @@ func buildClaudeUsageFromOpenAIUsage(oaiUsage *dto.Usage) *dto.ClaudeUsage {
 		oaiUsage.ClaudeCacheCreation1hTokens,
 	)
 	usage := &dto.ClaudeUsage{
-		InputTokens:              oaiUsage.PromptTokens,
+		InputTokens:              claudeInputTokensFromOpenAIUsage(oaiUsage),
 		OutputTokens:             oaiUsage.CompletionTokens,
 		CacheCreationInputTokens: oaiUsage.PromptTokensDetails.CachedCreationTokens,
 		CacheReadInputTokens:     oaiUsage.PromptTokensDetails.CachedTokens,
@@ -756,6 +756,23 @@ func buildClaudeUsageFromOpenAIUsage(oaiUsage *dto.Usage) *dto.ClaudeUsage {
 		}
 	}
 	return usage
+}
+
+// claudeInputTokensFromOpenAIUsage converts OpenAI's total prompt token count
+// to Anthropic's input_tokens, which excludes both cache reads and cache
+// creation. Billing keeps using PromptTokensDetails on the OpenAI side; this
+// value is only for Anthropic-compatible clients.
+func claudeInputTokensFromOpenAIUsage(oaiUsage *dto.Usage) int {
+	if oaiUsage == nil {
+		return 0
+	}
+	inputTokens := oaiUsage.PromptTokens -
+		oaiUsage.PromptTokensDetails.CachedTokens -
+		oaiUsage.PromptTokensDetails.CachedCreationTokens
+	if inputTokens < 0 {
+		return 0
+	}
+	return inputTokens
 }
 
 func NormalizeCacheCreationSplit(totalTokens int, tokens5m int, tokens1h int) (int, int) {
