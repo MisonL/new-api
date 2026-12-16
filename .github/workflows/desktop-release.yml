@@ -5,6 +5,9 @@ env:
   NODE_OPTIONS: '--max_old_space_size=6144'
 
 on:
+  push:
+    tags:
+      - 'desktop-v*'
   workflow_dispatch:
     inputs:
       tag:
@@ -16,7 +19,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: desktop-release-${{ github.event.inputs.tag }}
+  group: desktop-release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -65,8 +68,9 @@ jobs:
       - name: Resolve tag and validate VERSION
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG_NAME="$INPUT_TAG"
+          TAG_NAME="${INPUT_TAG:-$REF_NAME}"
           git fetch --tags --force
           if ! git rev-parse "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
             echo "Tag '${TAG_NAME}' does not exist"
