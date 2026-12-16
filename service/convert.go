@@ -1026,7 +1026,12 @@ func streamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 			Type:  "message",
 			Role:  "assistant",
 			Usage: &dto.ClaudeUsage{
-				InputTokens:  info.GetEstimatePromptTokens(),
+				// 首帧只有请求侧估算，且包含缓存命中 token。Anthropic 客户端
+				// （如 Claude Code）只在 message_delta 的 input_tokens > 0 时
+				// 覆盖首帧值，全缓存命中时就会把这份含缓存的总量当成
+				// input_tokens。缓存命中率要到终帧 usage 才知道，这里先留 0，
+				// 由终帧下发 Anthropic 语义的净输入。
+				InputTokens:  0,
 				OutputTokens: 0,
 			},
 		}

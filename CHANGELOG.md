@@ -18,7 +18,7 @@
 
 ### Fixed
 
-- 修复 OpenAI 渠道转 Anthropic Messages 响应时 `input_tokens` 包含缓存 token 的问题：按 Anthropic 语义扣除 `cache_read`/`cache_creation`，Claude Code、ccusage 等客户端不再重复计算缓存用量；OpenAI 侧结算口径不变
+- 修复 OpenAI 渠道转 Anthropic Messages 响应时 `input_tokens` 包含缓存 token 的问题：按 Anthropic 语义扣除 `cache_read`/`cache_creation`，流式首帧不再下发含缓存的请求估算，Claude Code、ccusage 等客户端不再重复计算缓存用量；OpenAI 侧结算口径不变
 
 ## [1.2.1] - 2026-12-14
 

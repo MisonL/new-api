@@ -56,6 +56,56 @@ func TestBuildClaudeUsageFromOpenAIUsageExcludesCachedTokens(t *testing.T) {
 	})
 }
 
+func TestStreamResponseOpenAI2ClaudeMessageStartDoesNotPreCountInput(t *testing.T) {
+	info := newClaudeStreamInfo(1)
+	info.SetEstimatePromptTokens(100)
+	firstText := "hello"
+	responses := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+		Id:    "chatcmpl-test",
+		Model: "claude-test",
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{Content: &firstText},
+		}},
+	}, info)
+
+	var start *dto.ClaudeResponse
+	for _, response := range responses {
+		if response.Type == "message_start" {
+			start = response
+			break
+		}
+	}
+	require.NotNil(t, start)
+	require.NotNil(t, start.Message)
+	require.NotNil(t, start.Message.Usage)
+	require.Zero(t, start.Message.Usage.InputTokens,
+		"the first frame cannot know cache hits; it must not send the cache-inclusive estimate")
+
+	info.SendResponseCount = 2
+	final := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+		Id:    "chatcmpl-test",
+		Model: "claude-test",
+		Usage: &dto.Usage{
+			PromptTokens:     100,
+			CompletionTokens: 5,
+			PromptTokensDetails: dto.InputTokenDetails{
+				CachedTokens: 80,
+			},
+		},
+	}, info)
+	var delta *dto.ClaudeResponse
+	for _, response := range final {
+		if response.Type == "message_delta" {
+			delta = response
+			break
+		}
+	}
+	require.NotNil(t, delta)
+	require.NotNil(t, delta.Usage)
+	require.Equal(t, 20, delta.Usage.InputTokens)
+	require.Equal(t, 80, delta.Usage.CacheReadInputTokens)
+}
+
 func TestStreamResponseOpenAI2ClaudeUsageUsesAnthropicInputSemantics(t *testing.T) {
 	info := newClaudeStreamInfo(1)
 	responses := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
