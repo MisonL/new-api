@@ -11,6 +11,11 @@ export interface HomePageContentResponse {
   data?: string
 }
 
+export interface HomePageContentCache {
+  found: boolean
+  content: string
+}
+
 /**
  * Home page content result from hook
  */

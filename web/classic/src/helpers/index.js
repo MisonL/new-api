@@ -39,3 +39,4 @@ export * from './channelPinOrder';
 export * from './channelRouteWeight';
 export * from './deploymentUrl';
 export * from './headerNavModules';
+export * from './homePageContent';
