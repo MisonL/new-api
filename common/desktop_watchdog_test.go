@@ -65,8 +65,11 @@ func TestDesktopParentWatchdogStopsWithTheContext(t *testing.T) {
 }
 
 func TestDesktopParentAlive(t *testing.T) {
-	if !desktopParentAlive(os.Getpid()) {
-		t.Fatal("the current process must be alive")
+	if !desktopParentAlive(os.Getppid()) {
+		t.Fatal("the current process's parent must be reported as alive")
+	}
+	if desktopParentAlive(os.Getpid()) {
+		t.Fatal("a process that is not our parent must be reported as dead")
 	}
 	if desktopParentAlive(1 << 30) {
 		t.Fatal("an unused process id must be reported as dead")
