@@ -13,9 +13,9 @@
 
 ### Changed
 
-- 桌面客户端迁移到 MyGo 壳层：服务管理窗口、崩溃日志、签名自动更新与父进程看门狗，保留原有数据目录、sidecar 隔离与 OAuth handoff；桌面发布改用独立的 `desktop-v` tag，Tauri 工程保留至 Windows 运行验证完成
+- 桌面客户端迁移到 MyGo 壳层：服务管理窗口、崩溃日志、签名自动更新与父进程看门狗，保留原有数据目录、sidecar 隔离与 OAuth handoff；桌面发布改用独立的 `desktop-v` tag，Tauri 工程已移除
 - 首页内容改为缓存优先渲染并在后台刷新：已缓存的自定义首页立即显示，慢接口或暂时失败不再阻塞落地页
-- 依赖更新：Go 模块升级到最新次要/补丁版本，Bun 1.4.5、Alpine 3.25、`docker/metadata-action` v6.2.0，Tauri 锁文件同步 `serde`、`serde_json`、`cookie` 与单实例插件；Dependabot 版本更新改为指向 `dev`
+- 依赖更新：Go 模块升级到最新次要/补丁版本，Bun 1.4.5、Alpine 3.25、`docker/metadata-action` v6.2.0；Dependabot 版本更新改为指向 `dev`
 
 ### Fixed
 
@@ -25,6 +25,10 @@
 ### Security
 
 - 邮件发送拒绝含 CR/LF 的收件人与系统名，防止邮件头注入；密码重置链接对邮箱与令牌做查询串编码，并在 HTML 中转义
+
+### Removed
+
+- 移除 `desktop/tauri-app`：Rust 源码、Cargo 工程、Tauri 配置、图标与脚本全部删除；同步移除版本清单、Dependabot 的 npm/cargo 条目、Docker ignore 与 CI 中的 Tauri 引用。桌面端只保留 `desktop/mygo-app`
 
 ## [1.2.1] - 2026-12-14
 

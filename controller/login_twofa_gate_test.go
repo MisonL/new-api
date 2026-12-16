@@ -448,7 +448,7 @@ func newTwoFAGateDesktopRouter() *gin.Engine {
 }
 
 // TestDesktopHandoffPollChallengesTwoFactorUser covers the desktop handoff: the
-// Tauri window polls in its own cookie jar, and a two-factor account must
+// The legacy desktop window polls in its own cookie jar, and a two-factor account must
 // complete the code there before the poll hands it a session.
 func TestDesktopHandoffPollChallengesTwoFactorUser(t *testing.T) {
 	setupTwoFAGateTestDB(t)

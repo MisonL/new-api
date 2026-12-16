@@ -100,7 +100,7 @@ func TestLoginRejectsCrossOrigin(t *testing.T) {
 	require.True(t, loginOriginAllowed("", "http://api.example"))
 	require.True(t, loginOriginAllowed("http://api.example", "http://api.example"))
 	require.True(t, loginOriginAllowed("http://127.0.0.1:5176", "http://127.0.0.1:3001"), "loopback 跨端口不按跨站处理")
-	require.True(t, loginOriginAllowed("http://tauri.localhost", "http://127.0.0.1:3001"), "桌面 WebView 的 *.localhost 来源")
+	require.True(t, loginOriginAllowed("http://tauri.localhost", "http://127.0.0.1:3001"), "旧桌面 WebView 的 *.localhost 来源")
 	require.False(t, loginOriginAllowed("http://evil.example", "http://api.example"))
 	require.False(t, loginOriginAllowed("https://api.example", "http://api.example"), "协议不同不能算同源")
 	require.False(t, loginOriginAllowed("null", "http://api.example"), "sandboxed iframe 的 null 来源必须拒绝")

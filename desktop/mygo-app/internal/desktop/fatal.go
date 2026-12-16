@@ -61,7 +61,7 @@ func newFatalReporter(cfg fatalReporterConfig) *fatalReporter {
 }
 
 // Report shows the fatal dialog once. "View Log" writes the crash log and
-// opens it; either button quits with exit code 1, as the Tauri build does.
+// opens it; either button quits with exit code 1, matching the legacy shell.
 func (r *fatalReporter) Report(diagnosis Diagnosis) {
 	r.mu.Lock()
 	if r.reported {

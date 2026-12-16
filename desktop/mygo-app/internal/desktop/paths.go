@@ -88,8 +88,9 @@ func legacyPaths(goos string, env func(string) string) (string, string, error) {
 	return dataDir, logDir, nil
 }
 
-// applyLegacyPaths points MyGo at the directories the Tauri build used, so an
-// existing install keeps its SQLite database, secrets and logs in place.
+// applyLegacyPaths points MyGo at the directories the legacy desktop build
+// used, so an existing install keeps its SQLite database, secrets and logs in
+// place.
 func applyLegacyPaths() error {
 	dataDir, logDir, err := legacyPaths(runtime.GOOS, os.Getenv)
 	if err != nil {

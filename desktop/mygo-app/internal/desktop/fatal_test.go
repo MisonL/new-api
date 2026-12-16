@@ -13,7 +13,7 @@ import (
 	"github.com/egoist/mygo"
 )
 
-func TestBuildCrashLogMatchesTheTauriLayout(t *testing.T) {
+func TestBuildCrashLogKeepsTheLegacyLayout(t *testing.T) {
 	content := buildCrashLog(1700000000, "darwin", "arm64", "1.2.1", "/tmp/new-api-crash-1700000000.log", "1.2.0", []string{"line one", "line two"})
 	for _, want := range []string{
 		"New API crash log",

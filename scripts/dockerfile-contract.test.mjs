@@ -96,7 +96,6 @@ test("bun version is consistent across .bun-version, Dockerfile and packageManag
   for (const manifest of [
     "web/default/package.json",
     "web/classic/package.json",
-    "desktop/tauri-app/package.json",
   ]) {
     const pkg = JSON.parse(readRepoFile(manifest));
     assert.equal(
@@ -146,7 +145,7 @@ test("workflows pin every action to a full commit SHA", () => {
 
 test("every workflow job declares a timeout", () => {
   // 没有 timeout 的 job 卡住时会一直占用 runner 直到 GitHub 默认的 6 小时上限，
-  // 矩阵构建（tauri 三平台、docker 双架构）会成倍放大。桌面构建实测 15-24 分钟，
+  // 矩阵构建（桌面三平台、docker 双架构）会成倍放大。桌面构建实测 15-24 分钟，
   // 因此给到 90 分钟即可覆盖正常波动又能在真挂起时快速失败。
   for (const file of readdirSync(resolve(repoRoot, ".github/workflows"))) {
     if (!file.endsWith(".yml") && !file.endsWith(".yaml")) continue;
@@ -213,7 +212,7 @@ test("release frontend build runs the bundle gate before writing metadata", () =
 test("desktop sidecar build runs the bundle gate for both embedded frontends", () => {
   // prepare-sidecar 直接构建并嵌入两个前端 dist，是 repo-gates/Dockerfile/
   // build-release-frontends 之外的第四个构建入口；漏掉它会绕过产物版本门禁。
-  const script = readRepoFile("desktop/tauri-app/scripts/prepare-sidecar.mjs");
+  const script = readRepoFile("desktop/mygo-app/scripts/prepare-sidecar.mjs");
   assert.match(
     script,
     /scripts\/frontend-bundle-versions\.mjs/,
@@ -221,7 +220,7 @@ test("desktop sidecar build runs the bundle gate for both embedded frontends", (
   );
   assert.match(script, /`web\/\$\{name\}`/);
   const gate = script.indexOf("scripts/frontend-bundle-versions.mjs");
-  const metadata = script.indexOf("write-frontend-release-metadata.sh");
+  const metadata = script.indexOf("writeFrontendReleaseMetadata({");
   assert.ok(gate !== -1, "prepare-sidecar must run the bundle gate");
   assert.ok(metadata !== -1, "prepare-sidecar must write release metadata");
   assert.ok(

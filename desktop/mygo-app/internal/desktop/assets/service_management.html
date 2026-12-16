@@ -551,9 +551,6 @@
           renderBanner(state);
           renderStatus(state);
           renderProcesses(state);
-          if (state.startupStatus === 'running' && window.__TAURI_INTERNALS__) {
-            window.close();
-          }
         } catch (error) {
           if (epoch !== stateEpoch) {
             return;

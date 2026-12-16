@@ -5,7 +5,7 @@
 ## 单一事实来源
 
 - 根目录 `VERSION` 是唯一版本来源，内容带 `v` 前缀，例如 `v1.1.0`。
-- 随包清单跟随 `VERSION` 同步，且不写 `v` 前缀：两个前端 `package.json`、`desktop/mygo-app/mygo.json`、`desktop/mygo-app/package.json`；迁移完成前 Tauri 的 `package.json`、`tauri.conf.json`、`Cargo.toml`（`[package] version`）与 `Cargo.lock` 里本包自身条目（`new-api-tauri-desktop`）仍在必选清单内。
+- 随包清单跟随 `VERSION` 同步，且不写 `v` 前缀：两个前端 `package.json`、`desktop/mygo-app/mygo.json`、`desktop/mygo-app/package.json`。
 - MyGo 桌面构建另有 `node scripts/check-version-sync.mjs`（`desktop/mygo-app/scripts/`）做二次校验，判据与 `version.mjs check` 相同；改同步规则时两处都要过测试。
 - `CHANGELOG.md` 的最新已发布章节必须与 `VERSION` 一致；`Unreleased` 不允许带日期。
 - Git tag 与 `VERSION` 完全一致（`v1.1.0`），使用 annotated tag，已发布的 tag 不移动、不删除。

@@ -41,7 +41,7 @@
 - `pkg/`：内部通用包
 - `web/default/`：新版前端（Rsbuild + Tailwind/Radix），默认开发入口
 - `web/classic/`：经典前端（Vite + Semi Design）；正式环境主题由 `theme.frontend` 控制，默认值为 `classic`
-- `desktop/mygo-app/`：MyGo 桌面客户端（主实施）；`desktop/tauri-app/` 为迁移前实现，验证矩阵完成前保留
+- `desktop/mygo-app/`：MyGo 桌面客户端
 - `deploy/compose/`、`deploy/env/`：隔离开发、只读联调和部署编排
 - `docs/reviews/`、`docs/architecture/`、`docs/operations/`：审计、架构与运维文档
 

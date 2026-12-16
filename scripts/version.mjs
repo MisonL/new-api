@@ -24,22 +24,12 @@ const VERSION_FILE = 'VERSION';
 export const REQUIRED_TARGETS = [
   { path: 'web/default/package.json', kind: 'json' },
   { path: 'web/classic/package.json', kind: 'json' },
-  { path: 'desktop/tauri-app/package.json', kind: 'json' },
-  { path: 'desktop/tauri-app/src-tauri/tauri.conf.json', kind: 'json' },
-  { path: 'desktop/tauri-app/src-tauri/Cargo.toml', kind: 'cargo' },
-  // Cargo.lock 记录本包自身版本；不同步会让 --locked 构建直接失败。
-  {
-    path: 'desktop/tauri-app/src-tauri/Cargo.lock',
-    kind: 'cargo-lock',
-    package: 'new-api-tauri-desktop',
-  },
-];
-
-// 可选清单：文件存在才校验，给后续桌面壳（MyGo）预留。
-export const OPTIONAL_TARGETS = [
   { path: 'desktop/mygo-app/mygo.json', kind: 'json' },
   { path: 'desktop/mygo-app/package.json', kind: 'json' },
 ];
+
+// 可选清单：文件存在才校验，留给后续需要随包发布的配置。
+export const OPTIONAL_TARGETS = [];
 
 const SEMVER =
   /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;

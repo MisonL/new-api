@@ -164,8 +164,8 @@ func loginAttemptKey(raw string) string {
 // 请求推导出的来源（协议 + 主机）。非浏览器客户端不带 Origin，继续放行；
 // 浏览器请求要求完整来源相等，唯一的例外是双方主机都属于 loopback 家族
 // （localhost、*.localhost、127.0.0.0/8、::1）：端口与协议差异不算跨站，
-// 与浏览器 SameSite 对 localhost 的口径一致；桌面端 WebView（
-// tauri.localhost）与本机多端口部署依赖这一条。
+// 与浏览器 SameSite 对 localhost 的口径一致；旧桌面端 WebView
+// （tauri.localhost）与本机多端口部署依赖这一条。
 func loginOriginAllowed(origin string, selfOrigin string) bool {
 	origin = strings.TrimSpace(origin)
 	if origin == "" {

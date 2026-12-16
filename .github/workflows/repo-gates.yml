@@ -156,7 +156,7 @@ jobs:
         run: bun scripts/frontend-bundle-versions.mjs
 
   # 版本号单一源与 CHANGELOG 结构门禁。VERSION 是唯一事实来源，前端清单、
-  # Tauri 配置和 CHANGELOG 的最新已发布章节都必须跟它一致；发布工作流另外
+  # 前端与桌面清单和 CHANGELOG 的最新已发布章节都必须跟它一致；发布工作流另外
   # 会在切分章节后复核（changelog.mjs check --release）。
   version-changelog:
     runs-on: ubuntu-latest
@@ -209,7 +209,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          # 与 frontend-checks/tauri 同源，避免各 job 各自取 latest。
+          # 与 frontend-checks 同源，避免各 job 各自取 latest。
           bun-version-file: .bun-version
       - name: install web/classic deps
         working-directory: web/classic

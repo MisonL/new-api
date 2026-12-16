@@ -63,30 +63,6 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  - package-ecosystem: npm
-    directory: "/desktop/tauri-app"
-    target-branch: dev
-    schedule:
-      interval: weekly
-      day: monday
-      time: "05:11"
-      timezone: Asia/Shanghai
-    open-pull-requests-limit: 3
-    commit-message:
-      prefix: chore(deps)
-
-  - package-ecosystem: cargo
-    directory: "/desktop/tauri-app/src-tauri"
-    target-branch: dev
-    schedule:
-      interval: weekly
-      day: monday
-      time: "05:11"
-      timezone: Asia/Shanghai
-    open-pull-requests-limit: 3
-    commit-message:
-      prefix: chore(deps)
-
   - package-ecosystem: github-actions
     directory: "/"
     target-branch: dev

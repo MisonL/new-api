@@ -36,8 +36,8 @@ type PortProcessInfo struct {
 	Command  string `json:"command"`
 }
 
-// ServiceManagementState is the payload of GET /api/state. Field names match
-// the Tauri payload because the page is shared between both shells.
+// ServiceManagementState is the payload of GET /api/state. Field names keep
+// the legacy desktop payload so existing pages and clients stay compatible.
 type ServiceManagementState struct {
 	StartupStatus    string            `json:"startupStatus"`
 	AppDataDir       string            `json:"appDataDir"`
@@ -114,9 +114,7 @@ func (h *serviceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		state := h.state()
 		serviceJSON(w, state)
 		if state.StartupStatus == "running" {
-			// The page also polls and closes itself; closing from here keeps
-			// the parity with the Tauri build even when window.close is
-			// ignored by the webview.
+			// Close from here even when window.close is ignored by the webview.
 			time.AfterFunc(100*time.Millisecond, h.cfg.CloseWindow)
 		}
 	case r.Method == http.MethodPost && r.URL.Path == "/api/config":
@@ -240,8 +238,8 @@ func (h *serviceHandler) openDirectory(w http.ResponseWriter, target, message st
 		return
 	}
 	if err := os.MkdirAll(target, privateDirectoryMode); err != nil {
-		// Match the Tauri shell: log the failure but still try to open the
-		// directory, so the user sees the file manager's error too.
+		// Match the legacy desktop shell: log the failure but still try to
+		// open the directory, so the user sees the file manager's error too.
 		fmt.Fprintf(os.Stderr, "failed to create directory %s: %v\n", target, err)
 	}
 	if err := h.cfg.OpenPath(target); err != nil {

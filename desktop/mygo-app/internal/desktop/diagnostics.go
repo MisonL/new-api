@@ -7,8 +7,8 @@ import (
 )
 
 // Diagnosis is the user-facing classification of a startup failure. Titles and
-// summaries are kept byte-for-byte identical to the Tauri build so both shells
-// explain the same failure the same way.
+// summaries are stable so the same failure is explained the same way across
+// builds and versions.
 type Diagnosis struct {
 	Title   string `json:"title"`
 	Summary string `json:"summary"`

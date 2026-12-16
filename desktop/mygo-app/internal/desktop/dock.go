@@ -2,8 +2,8 @@ package desktop
 
 import "sync"
 
-// dockVisibility mirrors the Tauri shell: the Dock icon stays while any
-// window of the app is visible and becomes an accessory when all are hidden.
+// dockVisibility keeps the Dock icon visible while any window of the app
+// is visible and makes the app an accessory when all are hidden.
 // Notifications run on a worker goroutine so macOS policy calls never block
 // the window mutex.
 type dockVisibility struct {

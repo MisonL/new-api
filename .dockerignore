@@ -19,8 +19,6 @@ data
 logs
 tmp
 target
-desktop/tauri-app/src-tauri/target
-desktop/tauri-app/target
 web/dist
 web/default/dist
 web/classic/dist

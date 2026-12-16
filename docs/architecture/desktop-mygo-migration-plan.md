@@ -1,6 +1,6 @@
 # 桌面端迁移计划：Tauri 2 到 MyGo
 
-状态: 已实施 Task 1-14、16；Windows CI 启动冒烟通过，GUI 真机验收、签名更新端到端演练与 Tauri 删除待完成。日期: 2026-12-15。
+状态: Tauri 工程已于 2026-12-16 移除，桌面 `desktop-v1.2.1` 已构建、签名校验并发布；Windows GUI 真机验收与下一版本的安装/回滚演练仍待完成。日期: 2026-12-16。
 
 目标: 把 `desktop/tauri-app` 的 Tauri 2 桌面壳层替换为 MyGo v1.0.0-beta.13 的纯 Go 壳层，保留 sidecar 架构与全部现有运行语义，同时用更少的代码、更低的构建成本、更强的失败可观测性和签名更新链路完成迁移。验收标准是行为等价、数据目录不变、三平台可构建、单实例与退出语义正确、安全边界不缩小。
 
@@ -8,7 +8,7 @@
 
 - 已完成：壳层模块、配置/密钥/探测/诊断、sidecar 管理、启动状态机、窗口与托盘、服务管理窗口、崩溃日志、更新器、构建与发布工作流、父进程看门狗。
 - 已验证：Linux 真机主窗口、端口冲突、服务页改端口重试、关闭隐藏、退出停 sidecar、强杀壳层后 watchdog 928ms 退出、单实例二次启动聚焦；macOS 真机主窗口与隔离数据目录；Windows CI 启动冒烟（`/api/status`、密钥文件、强杀后 sidecar/端口释放）。
-- 待完成：Windows GUI 真机验收（托盘、服务管理页、OAuth）、`desktop-v` 签名更新端到端安装与回滚演练、`desktop/tauri-app` 删除。
+- 待完成：Windows GUI 真机验收（托盘、服务管理页、OAuth）；安装/更新/回滚演练留待下一个 `desktop-v` 版本。`desktop/tauri-app` 已删除。
 - 与本文原方案的差异：`macos.minimumSystemVersion` 实际为 `13.0`（MyGo beta.13 拒绝 `12.0`）；sidecar 打包后位于资源目录根下的 `new-api`，不是 `resources/<os>-<arch>/` 子目录；MyGo CLI 版本由 `.mygo-version` 固定；`smoke.mjs` 顺序为版本/脚本测试 -> go vet/test -> prepare-sidecar；`desktop-release.yml` 由各矩阵 job 用 `-upload` 上传同一 draft release，并以 `update-<target>.json` 与 `SHA256SUMS` 断言替代单独发布步骤。
 - 证据见 `docs/reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md`。
 
@@ -231,7 +231,7 @@ MyGo 默认 `PathUserData = PathAppData/<应用名>`，会换目录，导致老�
 - 授权: GET/HEAD 放行；其余必须带 `x-newapi-service-request`，否则 403。CSP `default-src 'none'`；无外链资源；脚本内联。
 - 状态接口字段保持不变（`startup_status`、`app_data_dir`、`config_path`、`port`、`config_error`、`startup_diagnosis`、`port_processes`）；页面 HTML 原样迁移，仍是原生 JS。
 - 端口进程: Unix `lsof`/`ps`；Windows PowerShell（`-NoProfile -NonInteractive -ExecutionPolicy Bypass`），`exec.CommandContext` 3 秒超时；结果按端口缓存 2 秒，避免状态轮询反复 spawn 进程。
-- 成功后关闭服务窗口；端口改配置后需点“重试启动”，不静默生效（当前语义）。页面 HTML 里 `window.__TAURI_INTERNALS__` 存在才 `window.close()` 的判断在 MyGo 下不会触发，关闭动作统一由 Go 在 bootstrap 成功后执行，页面不需要改。
+- 成功后关闭服务窗口；端口改配置后需点“重试启动”，不静默生效（当前语义）。服务页不自行关闭，关闭动作统一由 Go 在 bootstrap 成功后执行。
 
 ### 4.6 前端桥接与信任模型
 
@@ -606,7 +606,7 @@ Steps:
 - 产物差异风险: 不再提供 AppImage 与 msi。若用户依赖，发布说明提供 tar.gz/install.sh 与 setup.exe 替代；必要时可后续补 AppImage 打包脚本（非 MyGo 内置）。
 - Linux 运行要求: GTK 4.14+ 与 WebKitGTK 6.0（Ubuntu 24.04+），与 Wails 3 默认一致；22.04 用户需升级系统。发布说明必须写明。
 - MyGo beta 风险: 源码与原型已验证；仍固定精确版本，升级走单独 PR 并重跑矩阵。
-- 回滚: 保留 `desktop/tauri-app` 直到新壳完成一轮外部验证；发布 workflow 保留上一版安装包；数据目录不变，回退安装旧版本即可继续使用同一数据。
+- 回滚: `desktop/tauri-app` 已移除；发布 workflow 保留上一版安装包；数据目录不变，回退安装上一版即可继续使用同一数据。
 
 ## 10. 已定案的决策
 
