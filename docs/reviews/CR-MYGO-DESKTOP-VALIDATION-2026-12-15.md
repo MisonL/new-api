@@ -155,6 +155,8 @@ macOS 观察到 traffic lights 与 classic 顶栏 logo 区域重叠。该行为�
 | 交叉编译 windows/amd64、windows/arm64、linux/amd64 | 通过 |
 | 网关 `go build ./...`、`go test ./...` | 通过，70 个包 ok、0 FAIL |
 | 第四轮修复后 Linux artifact 冒烟 | 通过：SHA256SUMS 校验一致；隔离 HOME + Xvfb 启动后 `/api/status` 返回 v1.2.1；二次启动 exit 0 且只有一个 sidecar；SIGTERM 退出后壳层与 sidecar 均消失、3000 端口释放 |
+| 桌面加固回归（Windows 环境/Job 句柄/GET 状态） | 通过：`go test -race ./...`；Windows `go vet` 与测试编译通过 |
+| 经典前端协议白名单 | `node --test web/tests/desktopRuntime.test.mjs` 7 项通过；`bun run lint`、`bun test`、`bun run test:node`、`bun run build` 通过 |
 
 服务管理处理器的状态、配置写入、标记头校验、重试、窗口自动关闭、进程缓存与 lsof 解析均有单测；崩溃日志格式、View Log 落盘、退出码与只写一次有单测。
 
@@ -238,10 +240,20 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 | CodeRabbit 第四轮 | 启动期退出事件被丢弃；重试成功未 ConfirmStart；旧 /api/state 响应覆盖保存端口；Close 未清 pendingOpen | 暂存并重放启动期退出；ConfirmStart 移入主窗口 hook；stateEpoch 丢弃旧响应；Close 清 pendingOpen + 测试 |
 | CodeRabbit 第四轮 | Wait 可能被继承 stderr 的后代阻塞；PowerShell 诊断弹控制台 | `Cmd.WaitDelay=1s` 并测后代持管道；`CREATE_NO_WINDOW` |
 | CodeRabbit 第四轮 | 脏源码构建的 dist 在源码恢复后仍被复用 | `.mygo/frontend-dirty-*` 标记强制下一次干净重建 |
+| 后续加固 2026-12-16 | Windows sidecar 未透传 `SystemRoot`、`USERPROFILE` 等系统环境 | 环境白名单补 Windows 系统键；补环境透传单测 |
+| 后续加固 2026-12-16 | Job Object 句柄在 sidecar 自然退出后未关闭 | `wait` 退出后 `closeProcessJob`，启动取消路径同样关闭；补 Windows 句柄测试 |
+| 后续加固 2026-12-16 | `GET /api/state` 会创建默认 runtime 配置 | 新增只读 `readRuntimeConfig`；GET 不再落盘；补无副作用测试 |
+| 后续加固 2026-12-16 | 经典前端 web 兜底 `window.open` 无协议白名单 | 仅允许 http/https/mailto；补 JS 测试 |
 
 ### 10.3 剩余平台/设计边界
 
 1. **Windows GUI 真机交互**：CI 只覆盖启动与 Job Object 清理；托盘、服务管理页、OAuth、关闭隐藏仍需 Windows 真机。Windows 退出走 TerminateJobObject，不具备 Unix SIGTERM 的优雅关停（与 Tauri 版相同限制），已在 desktop README 记录。
 2. **签名更新端到端**：仍需 `desktop-v` tag、draft release 上传、公开 feed 下载验签、安装与回滚演练；需发布版本/授权决定。
-3. **残留加固项**：Unix 看门狗未校验进程启动时间（PID 复用/zombie 理论窗口）；就绪探针无实例 token（端口被抢占的 TOCTOU）；服务协议标记头不是调用页隔离边界（与 Tauri 相同）；Windows sidecar 未透传 `SystemRoot/USERPROFILE`；Job Object 句柄在自然退出时未显式 CloseHandle；经典前端 web 兜底 open 无协议白名单；服务协议 GET 状态仍可能创建默认配置。
+3. **残留加固项**：Unix 看门狗未校验进程启动时间（PID 复用/zombie 理论窗口）；就绪探针无实例 token（端口被抢占的 TOCTOU）；服务协议标记头不是调用页隔离边界（与 Tauri 相同）。
 4. **环境阻断**：`desktop/tauri-app` 删除、Windows 真机验收、隔离开发库口令轮换需要 Windows 环境/环境所有者确认。
+
+### 10.4 仓库级待办（2026-12-16）
+
+1. **main 与 dev 分叉**：`origin/main` 在 `01d390321`，`origin/dev` 在 `2a4181ab6`；main 独有 118 个历史提交，dev 独有 56 个提交（55 个桌面/CI/文档 + 1 个发布评审文档）。`git merge-tree origin/main origin/dev` 无冲突。是否合并、何时合并由发布分支策略决定。
+2. **Dependabot**：9 个 PR 未处理；`oven/bun` 1.4.3→1.4.5 的 `operational-contracts` 仍红，原因是分支基于工作流契约修复前的提交，需要 rebase 后重跑；其余为 GitHub Actions、Docker 与 Tauri crate 更新。
+3. **仓库告警设置**：GitHub Dependabot alerts 关闭，code scanning 未配置分析；CI 侧 `govulncheck` 与两个前端 `bun audit --production` 已通过，属于告警面板缺口而非已知漏洞。
