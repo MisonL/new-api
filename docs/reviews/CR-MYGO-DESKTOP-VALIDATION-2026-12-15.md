@@ -181,7 +181,7 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 
 ## 8. 未完成与边界
 
-1. Windows GUI 真机验收未完成：CI 已通过构建与启动冒烟（`/api/status`、密钥文件、强杀后 sidecar/端口释放）；托盘、服务管理页、OAuth、关闭隐藏需真机验证。`desktop/tauri-app` 暂不删除。
+1. Windows GUI 真机验收未完成：CI 已通过构建与启动冒烟（`/api/status`、密钥文件、强杀后 sidecar/端口释放）；托盘、服务管理页、OAuth、关闭隐藏需真机验证。`desktop/tauri-app` 暂不删除。（2026-12-16 更新：Tauri 已按用户指示删除，见 §10.5）
 2. 签名更新的端到端安装未验证：需要创建 `desktop-v` tag 并跑一次 `desktop-release.yml` 产生 draft release，再由已安装旧版执行下载、验签、替换和回滚演练；涉及发布 tag/资产，待版本与发布授权。
 3. `Updater.Check` 在测试环境返回 403（GitHub API 未认证限流）或找不到 `desktop-v` tag；按设计只记日志，未验证真实 feed 的版本比较与 Notes 展示。
 4. macOS traffic lights 与顶栏重叠：Tauri 与 MyGo 都使用 overlay/hidden title bar，属于既有窗口样式；是否调整需设计确认，不是迁移逻辑失败。
@@ -203,12 +203,12 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 | macOS 真机 | 部分已验证 | 主窗口、隔离 HOME、数据目录、更新检查静默失败；Dock 可见性本次仅有单测 |
 | Linux 包依赖 | 已核对 | deb `Depends: libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4`；RPM 使用 MyGo 内置映射 |
 | macOS arm64 CI 容量取消 | 已规避 | 两 macOS 目标改在 `macos-15-intel` 交叉构建，最终轮成功 |
-| Windows GUI 真机验收 | 待环境 | 托盘、服务管理页、OAuth、关闭隐藏需 Windows 真机；当前不删除 Tauri |
+| Windows GUI 真机验收 | 待环境 | 托盘、服务管理页、OAuth、关闭隐藏需 Windows 真机；Tauri 已于 2026-12-16 删除（§10.5），验收与删除解耦 |
 | 签名更新端到端 | 待发布授权 | 尚未创建 `desktop-v` tag/跑 `desktop-release.yml`；未验证公开 feed 下载、验签、安装、回滚与篡改拒绝 |
 | 老数据升级、OAuth、导航/服务页安全 | 待真机复验 | 代码与单测已覆盖路径，验证矩阵尚未逐项做实机复验 |
 | macOS 顶栏与 traffic lights 重叠 | 待设计决定 | Tauri 与 MyGo 均使用 overlay/hidden title bar，属既有样式 |
 | 隔离开发库口令轮换 | 待环境所有者 | 轮换 `DEV_POSTGRES_PASSWORD` 会重启隔离 PG/new-api，避免打断并行会话 |
-| 删除 `desktop/tauri-app` | 阻塞 | 需 Windows GUI 与更新端到端验证完成后再删除 |
+| 删除 `desktop/tauri-app` | 已完成（2026-12-16） | 按用户指示直接删除（`980e08a07`）；Windows GUI 与更新端到端验收仍未做，与删除解耦（§10.5） |
 
 ## 10. 全面复核审查记录
 
@@ -251,11 +251,33 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 
 1. **Windows GUI 真机交互**：CI 只覆盖启动与 Job Object 清理；托盘、服务管理页、OAuth、关闭隐藏仍需 Windows 真机。Windows 退出走 TerminateJobObject，不具备 Unix SIGTERM 的优雅关停（与 Tauri 版相同限制），已在 desktop README 记录。
 2. **签名更新端到端**：仍需 `desktop-v` tag、draft release 上传、公开 feed 下载验签、安装与回滚演练；需发布版本/授权决定。
-3. **残留加固项**：Unix 看门狗未校验进程启动时间（PID 复用/zombie 理论窗口）；就绪探针无实例 token（端口被抢占的 TOCTOU）；服务协议标记头不是调用页隔离边界（与 Tauri 相同）。
-4. **环境阻断**：`desktop/tauri-app` 删除、Windows 真机验收、隔离开发库口令轮换需要 Windows 环境/环境所有者确认。
+3. **残留加固项**：Unix 看门狗未校验进程启动时间（PID 复用/zombie 理论窗口）；就绪探针无实例 token（端口被抢占的 TOCTOU）；服务协议标记头不是调用页隔离边界（与 Tauri 相同）。（2026-12-16 更新：父进程关系校验与实例 token 已落地，PID 复用窗口关闭、TOCTOU 关闭，见 §10.5）
+4. **环境阻断**：`desktop/tauri-app` 删除、Windows 真机验收、隔离开发库口令轮换需要 Windows 环境/环境所有者确认。（2026-12-16 更新：Tauri 已删除，不再受阻）
 
 ### 10.4 仓库级待办（2026-12-16）
 
 1. **main 与 dev 分叉**：`origin/main` 在 `01d390321`，`origin/dev` 在 `2c9fc5074`（2026-12-16 复核）；main 独有 118 个历史合并提交，dev 独有 62 个提交。`git merge-tree origin/main origin/dev` 无冲突。发布流程只从 dev 出 tag，是否以及何时把 dev 合回 main 仍由发布分支策略决定。
-2. **Dependabot**：9 个 PR（#10-#18）仍基于 main 未处理。`oven/bun` 1.4.3→1.4.5 不能只 rebase：`.bun-version`、两个前端 `packageManager` 与 Dockerfile 镜像 digest 必须同步，否则 `operational-contracts` 的版本一致性断言会失败；其余为 GitHub Actions、Docker 与 Tauri crate 更新，其中 `actions/download-artifact` 4→8、`docker/metadata-action` 5→6 属于大版本跳变，需要逐个评审。
-3. **仓库告警设置**：GitHub Dependabot alerts 关闭，code scanning 未配置分析；CI 侧 `govulncheck` 与两个前端 `bun audit --production` 已通过，属于告警面板缺口而非已知漏洞。
+2. **Dependabot**：9 个 PR（#10-#18）仍基于 main 未处理。`oven/bun` 1.4.3→1.4.5 不能只 rebase：`.bun-version`、两个前端 `packageManager` 与 Dockerfile 镜像 digest 必须同步，否则 `operational-contracts` 的版本一致性断言会失败；其余为 GitHub Actions、Docker 与 Tauri crate 更新，其中 `actions/download-artifact` 4→8、`docker/metadata-action` 5→6 属于大版本跳变，需要逐个评审。（2026-12-16 更新：9 个 PR 与 cookie PR #19 已全部关闭，依赖按上述约束直接合入 dev，见 §10.5）
+3. **仓库告警设置**：GitHub Dependabot alerts 关闭，code scanning 未配置分析；CI 侧 `govulncheck` 与两个前端 `bun audit --production` 已通过，属于告警面板缺口而非已知漏洞。（2026-12-16 更新：已启用 vulnerability alerts、Dependabot security updates 与 CodeQL default setup，见 §10.5）
+
+### 10.5 状态更新（2026-12-16）
+
+本节只记状态变化，不改上面的当日结论。采样时间：2026-12-16，仓库 `MisonL/new-api`，`dev` = `c1832dc8a`、`origin/main` = `01d390321`。
+
+| 原结论（2026-12-15） | 现状 | 依据 |
+| --- | --- | --- |
+| Tauri 保留，待 Windows GUI 与更新验证后再删 | 已删除，桌面端只留 MyGo | `980e08a07`；`desktop/tauri-app` 51 个受控文件与 CI/Dependabot/版本清单引用同步清理 |
+| 就绪探针无实例 token（端口抢占 TOCTOU） | 已关闭：每次启动生成实例 token，网关在 `/api/status` 回显，壳层只接受匹配响应 | `e5932d50c`；`controller/user_auth_status_test.go`、`desktop/mygo-app` 测试 |
+| Unix 看门狗未校验父进程关系（PID 复用） | 已关闭：先比 `Getppid()`，再 `Kill(pid,0)` 并接受 EPERM | `22643829e`；`common/desktop_watchdog_unix.go` |
+| 9 个 Dependabot PR 待逐个评审 | 已全部关闭（#10-#19），依赖直接合入 `dev` | `gh pr list --state all`：全部 CLOSED，无 open PR |
+| 仓库告警面板未配置 | 已启用 vulnerability alerts、Dependabot security updates、CodeQL default setup | 首轮扫描覆盖 actions/go/javascript/python/rust |
+| CodeQL 未处理 | 首轮修 critical（邮件头注入、重置链接转义）与 4 条 SSRF 复核 dismiss；二轮清 34 条误报并修 3 类真实项 | 详见 `docs/reviews/CR-BACKLOG-CLOSURE-2026-12-16.md` |
+
+仍然成立、没有变化的：
+
+- Windows GUI 真机交互验收（托盘、服务管理页、OAuth、关闭隐藏）未做；CI 只覆盖构建与启动冒烟。
+- 签名更新端到端安装、回滚与篡改拒绝未演练：需要第二个 `desktop-v` 版本才能从旧版更新。
+- 服务协议标记头仍不是调用页隔离边界（与 Tauri 相同）。
+- Windows 退出走 `TerminateJobObject`，不具备 Unix `SIGTERM` 的优雅关停。
+- 隔离开发库口令轮换仍待环境所有者决定。
+- `main` 与 `dev` 仍分叉：main 独有 118 个历史提交（其中多数是与 dev 同内容的重复提交对象），dev 独有 80 个提交；`git diff --stat origin/main dev` 为 199 个文件（新增 89、删除 50、修改 57、重命名 3），差异主要由 Tauri→MyGo 迁移构成。是否合回 main 由发布分支策略决定；CodeQL 与 Dependabot 按默认分支评估，因此 dev 上的修复要等 main 同步才会在面板关闭（Dependabot 现存 2 条 medium 告警都指向已删除的 `desktop/tauri-app/src-tauri/Cargo.lock`）。
