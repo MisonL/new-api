@@ -280,4 +280,4 @@ Windows runner 新增启动冒烟（`c3c03074a`）：用独立端口 3199 启动
 - 服务协议标记头仍不是调用页隔离边界（与 Tauri 相同）。
 - Windows 退出走 `TerminateJobObject`，不具备 Unix `SIGTERM` 的优雅关停。
 - 隔离开发库口令轮换仍待环境所有者决定。
-- `main` 与 `dev` 仍分叉：main 独有 118 个历史提交（其中多数是与 dev 同内容的重复提交对象），dev 独有 80 个提交；`git diff --stat origin/main dev` 为 199 个文件（新增 89、删除 50、修改 57、重命名 3），差异主要由 Tauri→MyGo 迁移构成。是否合回 main 由发布分支策略决定；CodeQL 与 Dependabot 按默认分支评估，因此 dev 上的修复要等 main 同步才会在面板关闭（Dependabot 现存 2 条 medium 告警都指向已删除的 `desktop/tauri-app/src-tauri/Cargo.lock`）。
+- `main` 与 `dev` 仍分叉：main 独有 118 个历史提交（其中多数是与 dev 同内容的重复提交对象），dev 独有 81 个提交（`git rev-list --count origin/main..dev`，量于 `dev = c1832dc8a`）；`git diff --stat origin/main dev` 为 199 个文件（新增 89、删除 50、修改 57、重命名 3），差异主要由 Tauri→MyGo 迁移构成。是否合回 main 由发布分支策略决定；CodeQL 与 Dependabot 按默认分支评估，因此 dev 上的修复要等 main 同步才会在面板关闭（Dependabot 现存 2 条 medium 告警都指向已删除的 `desktop/tauri-app/src-tauri/Cargo.lock`）。
