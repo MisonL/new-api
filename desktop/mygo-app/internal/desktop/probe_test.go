@@ -150,3 +150,24 @@ func TestWaitForReadyReportsLastObservation(t *testing.T) {
 		t.Fatalf("error %q does not carry the last observation", err)
 	}
 }
+
+func TestProbeReadinessRequiresTheInstanceToken(t *testing.T) {
+	const token = "desktop-instance-token"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(desktopInstanceHeader, token)
+		fmt.Fprint(w, `{"success":true,"data":{"version":"v1.2.1"}}`)
+	}))
+	defer server.Close()
+
+	port := serverPort(t, server)
+	if result := probeReadinessWithToken(context.Background(), server.Client(), port, token); !result.Ready {
+		t.Fatalf("matching token must be ready: %q", result.Observation)
+	}
+	result := probeReadinessWithToken(context.Background(), server.Client(), port, "another-token")
+	if result.Ready {
+		t.Fatal("a different instance must not be ready")
+	}
+	if !strings.Contains(result.Observation, "instance=token_mismatch") {
+		t.Fatalf("observation %q does not report the token mismatch", result.Observation)
+	}
+}

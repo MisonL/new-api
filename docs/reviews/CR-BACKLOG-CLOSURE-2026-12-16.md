@@ -28,6 +28,7 @@
 - 修复 `go/email-injection`：邮件收件人、发件人与系统名拒绝 CR/LF。
 - 修复 `go/unsafe-quoting`：密码重置链接对邮箱与令牌做 `url.QueryEscape`，HTML 中做 `html.EscapeString`。
 - 4 个 `go/request-forgery` 告警经复核后 dismiss：下载路径已有 `ValidateURLWithFetchSetting` + `WithSSRFValidation`，其余目标来自管理员配置的渠道/同步/发现端点。
+- 桌面启动就绪探针增加每次启动的实例 token 校验（`NEW_API_DESKTOP_INSTANCE_TOKEN`），关闭端口被本机其他进程抢占的 TOCTOU 窗口。
 - `glib` 告警随 `desktop/tauri-app` 移除而失效，不再需要单独升级 gtk-rs。
 
 ## 桌面发布

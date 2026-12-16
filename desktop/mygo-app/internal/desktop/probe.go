@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 )
 
 const (
+	desktopInstanceHeader = "X-New-Api-Desktop-Instance"
 	probeBodyLimit        = 64 * 1024
 	probeObservationLimit = 120
 	probeRequestTimeout   = 2 * time.Second
@@ -27,6 +29,10 @@ type ProbeResult struct {
 }
 
 func probeReadiness(ctx context.Context, client *http.Client, port uint16) ProbeResult {
+	return probeReadinessWithToken(ctx, client, port, "")
+}
+
+func probeReadinessWithToken(ctx context.Context, client *http.Client, port uint16, instanceToken string) ProbeResult {
 	if client == nil {
 		client = &http.Client{Timeout: probeRequestTimeout}
 	}
@@ -48,6 +54,12 @@ func probeReadiness(ctx context.Context, client *http.Client, port uint16) Probe
 	observation := summarizeProbeResponse(response.StatusCode, body)
 	if response.StatusCode != http.StatusOK {
 		return ProbeResult{Observation: observation}
+	}
+	if instanceToken != "" {
+		got := response.Header.Get(desktopInstanceHeader)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(instanceToken)) != 1 {
+			return ProbeResult{Observation: observation + "; instance=token_mismatch"}
+		}
 	}
 
 	var payload struct {
@@ -82,6 +94,10 @@ func truncateRunes(value string, limit int) string {
 }
 
 func waitForReady(ctx context.Context, port uint16, attempts int, interval time.Duration) error {
+	return waitForReadyWithToken(ctx, port, "", attempts, interval)
+}
+
+func waitForReadyWithToken(ctx context.Context, port uint16, instanceToken string, attempts int, interval time.Duration) error {
 	if attempts <= 0 {
 		attempts = readyProbeAttempts
 	}
@@ -96,7 +112,7 @@ func waitForReady(ctx context.Context, port uint16, attempts int, interval time.
 			return fmt.Errorf("timed out waiting for ready local server: %w (last probe observation: %s)", ctx.Err(), last.Observation)
 		default:
 		}
-		last = probeReadiness(ctx, client, port)
+		last = probeReadinessWithToken(ctx, client, port, instanceToken)
 		if last.Ready {
 			return nil
 		}

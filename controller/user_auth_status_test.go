@@ -58,6 +58,9 @@ func TestGetStatusExposesRegisterSwitches(t *testing.T) {
 		customOAuthStatusCache.Unlock()
 	})
 
+	const instanceToken = "desktop-instance-token-for-test"
+	t.Setenv(common.DesktopInstanceTokenEnv, instanceToken)
+
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
@@ -65,6 +68,7 @@ func TestGetStatusExposesRegisterSwitches(t *testing.T) {
 	GetStatus(ctx)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, instanceToken, recorder.Header().Get("X-New-Api-Desktop-Instance"))
 	var response statusRegisterAPIResponse
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 	require.True(t, response.Success)

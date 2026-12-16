@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -216,6 +217,9 @@ func TestStatus(c *gin.Context) {
 }
 
 func GetStatus(c *gin.Context) {
+	if token := strings.TrimSpace(os.Getenv(common.DesktopInstanceTokenEnv)); token != "" {
+		c.Header("X-New-Api-Desktop-Instance", token)
+	}
 	serverAddress := resolveServerAddressForRequest(c.Request)
 	cs := console_setting.ConsoleSettingSnapshot()
 	customProviders := getCustomOAuthStatusPayload()

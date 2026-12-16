@@ -14,6 +14,11 @@ import (
 // of staying behind and holding the SQLite file and the local port.
 const DesktopParentPIDEnv = "NEW_API_DESKTOP_PARENT_PID"
 
+// DesktopInstanceTokenEnv carries a per-launch random token that the desktop
+// shell expects the gateway to echo on /api/status. It lets readiness probing
+// distinguish our sidecar from another local process that grabbed the port.
+const DesktopInstanceTokenEnv = "NEW_API_DESKTOP_INSTANCE_TOKEN"
+
 const desktopParentWatchdogInterval = time.Second
 
 // StartDesktopParentWatchdog returns a channel that closes once the parent

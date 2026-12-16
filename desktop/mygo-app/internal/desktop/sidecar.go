@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -90,8 +92,9 @@ type Manager struct {
 	logs          *ringBuffer
 	onExit        func(pid int, code int, signal string)
 
-	sidecarPath string
-	baseEnv     func() []string
+	sidecarPath   string
+	baseEnv       func() []string
+	instanceToken string
 }
 
 func NewManager() *Manager {
@@ -102,7 +105,15 @@ func sidecarPassthroughKeys() []string {
 	return append([]string(nil), sidecarPassthroughEnvKeys...)
 }
 
-func buildSidecarEnv(base []string, cfg RuntimeConfig, secrets Secrets, sqlitePath string) []string {
+func newDesktopInstanceToken() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+func buildSidecarEnv(base []string, cfg RuntimeConfig, secrets Secrets, sqlitePath, instanceToken string) []string {
 	allowed := make(map[string]struct{}, len(sidecarPassthroughEnvKeys))
 	for _, key := range sidecarPassthroughEnvKeys {
 		allowed[key] = struct{}{}
@@ -128,6 +139,7 @@ func buildSidecarEnv(base []string, cfg RuntimeConfig, secrets Secrets, sqlitePa
 		"CRYPTO_SECRET="+secrets.CryptoSecret,
 		"SQLITE_PATH="+sqlitePath,
 		"NEW_API_DESKTOP_PARENT_PID="+strconv.Itoa(os.Getpid()),
+		"NEW_API_DESKTOP_INSTANCE_TOKEN="+instanceToken,
 	)
 	return env
 }
@@ -195,13 +207,17 @@ func (m *Manager) Start(cfg RuntimeConfig, secrets Secrets, appDataDir string) e
 	}
 	sqlitePath := filepath.Join(dataDir, "new-api.db")
 
+	instanceToken, err := newDesktopInstanceToken()
+	if err != nil {
+		return fmt.Errorf("failed to create desktop instance token: %w", err)
+	}
 	baseEnv := os.Environ
 	if m.baseEnv != nil {
 		baseEnv = m.baseEnv
 	}
 	cmd := exec.Command(sidecarPath)
 	cmd.Dir = appDataDir
-	cmd.Env = buildSidecarEnv(baseEnv(), cfg, secrets, sqlitePath)
+	cmd.Env = buildSidecarEnv(baseEnv(), cfg, secrets, sqlitePath, instanceToken)
 	setProcessGroup(cmd)
 	// Bound the wait for stderr copying if a child of the sidecar inherits the
 	// pipe and outlives it.
@@ -236,6 +252,7 @@ func (m *Manager) Start(cfg RuntimeConfig, secrets Secrets, appDataDir string) e
 	m.job = job
 	m.exitCh = exitCh
 	m.running = true
+	m.instanceToken = instanceToken
 	m.mu.Unlock()
 
 	go m.wait(cmd, pid, exitCh, logWriter)
@@ -335,6 +352,13 @@ func (m *Manager) PID() int {
 
 // LastPID is the pid of the most recently started sidecar, retained after the
 // process exits so exit handlers can tell current exits from stale ones.
+// InstanceToken is the per-launch token echoed by the gateway's /api/status.
+func (m *Manager) InstanceToken() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.instanceToken
+}
+
 func (m *Manager) LastPID() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()

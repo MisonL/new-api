@@ -36,7 +36,7 @@ func TestBuildSidecarEnvFiltersHostEnvironment(t *testing.T) {
 	env := buildSidecarEnv(base, RuntimeConfig{Port: 4100}, Secrets{
 		SessionSecret: "session-value",
 		CryptoSecret:  "crypto-value",
-	}, "/data/new-api.db")
+	}, "/data/new-api.db", "instance-token")
 	joined := strings.Join(env, "\n")
 
 	for _, want := range []string{
@@ -65,6 +65,7 @@ func TestBuildSidecarEnvFiltersHostEnvironment(t *testing.T) {
 		"CRYPTO_SECRET=crypto-value",
 		"SQLITE_PATH=/data/new-api.db",
 		"NEW_API_DESKTOP_PARENT_PID=" + strconv.Itoa(os.Getpid()),
+		"NEW_API_DESKTOP_INSTANCE_TOKEN=instance-token",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("sidecar environment is missing %q:\n%s", want, joined)

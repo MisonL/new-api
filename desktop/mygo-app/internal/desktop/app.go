@@ -68,7 +68,13 @@ func NewApp(configPath, secretsPath, appDataDir string, manager *Manager, hooks 
 		app.hooks.PortAvailable = ensurePortAvailable
 	}
 	if app.hooks.WaitReady == nil {
-		app.hooks.WaitReady = waitForReady
+		app.hooks.WaitReady = func(ctx context.Context, port uint16, attempts int, interval time.Duration) error {
+			token := ""
+			if app.manager != nil {
+				token = app.manager.InstanceToken()
+			}
+			return waitForReadyWithToken(ctx, port, token, attempts, interval)
+		}
 	}
 	if app.hooks.OpenServiceWindow == nil {
 		app.hooks.OpenServiceWindow = func() {}
