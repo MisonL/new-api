@@ -184,7 +184,8 @@ export type WebPreviewBodyProps = ComponentProps<'iframe'> & {
 // allow-scripts 的 sandbox 会在框架内执行脚本。
 const resolvePreviewSrc = (candidate?: string) => {
   if (!candidate) return undefined
-  const base = typeof window === 'undefined' ? undefined : window.location.origin
+  const base =
+    typeof window === 'undefined' ? undefined : window.location.origin
   try {
     const parsed = new URL(candidate, base)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
