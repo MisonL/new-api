@@ -5,6 +5,7 @@ version: 2
 updates:
   - package-ecosystem: gomod
     directory: "/"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -20,6 +21,7 @@ updates:
 
   - package-ecosystem: gomod
     directory: "/tools/relaykit-dto-compat"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -31,6 +33,7 @@ updates:
 
   - package-ecosystem: npm
     directory: "/web/default"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -46,6 +49,7 @@ updates:
 
   - package-ecosystem: npm
     directory: "/web/classic"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -61,6 +65,7 @@ updates:
 
   - package-ecosystem: npm
     directory: "/desktop/tauri-app"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -72,6 +77,7 @@ updates:
 
   - package-ecosystem: cargo
     directory: "/desktop/tauri-app/src-tauri"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -83,6 +89,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: "/"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -98,6 +105,7 @@ updates:
 
   - package-ecosystem: docker
     directory: "/"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
