@@ -83,11 +83,12 @@ git tag -a desktop-v1.2.0 -m desktop-v1.2.0
 git push origin desktop-v1.2.0
 ```
 
+`desktop-v*` tag 推送会直接触发 `desktop-release.yml`，不依赖默认分支是否已注册该工作流；需要重跑时仍可手动 dispatch 并传入同一个 tag。
+
 ```bash
 # --ref 必须指向待发布的 tag：workflow_dispatch 默认读取默认分支上的
 # 工作流定义，默认分支落后时新门禁与 Release 说明生成不会生效。
 gh workflow run release.yml --ref v1.2.0 -f tag=v1.2.0
-gh workflow run desktop-release.yml --ref desktop-v1.2.0 -f tag=desktop-v1.2.0
 gh workflow run docker-build.yml --ref v1.2.0 -f tag=v1.2.0
 ```
 
