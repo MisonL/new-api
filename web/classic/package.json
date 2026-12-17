@@ -104,7 +104,7 @@
     "prettier": "^3.9.10",
     "tailwindcss": "^4.3.3",
     "typescript": "^6.0.3",
-    "vite": "^8.3.5"
+    "vite": "8.3.7"
   },
   "overrides": {
     "baseline-browser-mapping": "^2.10.19",
@@ -124,7 +124,8 @@
     "katex": "^0.18.11",
     "dompurify": "^3.5.1",
     "cross-spawn": "7.1.2",
-    "ws": "^8.23.1"
+    "ws": "^8.23.1",
+    "semver": "6.3.2"
   },
   "prettier": {
     "singleQuote": true,
