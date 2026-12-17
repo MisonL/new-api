@@ -293,7 +293,7 @@ P-2.2–P-2.11 逐条把本地块往新版上贴，不需要反向找丢失的�
   `ToolChoice`、`TopP`、`Truncation`、`User`、`MaxToolCalls`、`Prompt`、`EnableThinking`、
   `Preset`、`Extra` 等）。
 - 钉点独有：`PromptCacheOptions` 相关字段随钉点结构保留（共有字段声明顺序采用本地顺序，
-  与钉点不同，见第四节 `order=1` 一条）。
+  与钉点不同，见第五节 `order=1` 一条）。
 
 ### P-2.7 `dto/channel_type_codes.go`（新文件）：22 个渠道类型码
 
@@ -306,7 +306,7 @@ P-2.2–P-2.11 逐条把本地块往新版上贴，不需要反向找丢失的�
   LingYiWanWu=31, Cloudflare=39, DeepSeek=43, VolcEngine=45, Xinference=47, Xai=48,
   Codex=57, Agnes=58`。
 - 未收口：文件注释承诺「值与宿主 `constant.ChannelType*` 一致由宿主侧测试钉住」，
-  该宿主测试尚未写，登记在第五节遗留项。
+  宿主测试已落地（`dto/relaykit_channel_type_parity_test.go`），见第六节遗留项 L-2.1 的记录。
 
 ### P-2.8 从宿主平移进 `relaykit/dto` 的 10 个本地独有协议文件
 
@@ -373,7 +373,47 @@ P-2.2–P-2.11 逐条把本地块往新版上贴，不需要反向找丢失的�
   兜底，`controller/relay_native_tool_identity_test.go` 的断言同步改为 `parsed.ClientMetadata`。
   这条是阶段 2 唯一由「字段类型化」引起的语义变化，重钉时要复核上游是否也做了同样处理。
 
-## 三、改动清单中尚未落地的行
+## 三、阶段 3 落地的 convmeta 接线
+
+阶段 3 只改宿主侧，relaykit 源码零改动；下面登记的是宿主为了实现 `convmeta.Meta`
+而做的改动，重钉上游时不需要回贴，但阶段 4 的切换依赖它们。
+
+### P-3.1 宿主 `RelayInfo` 实现 `convmeta.Meta`
+
+- 状态：已落地（阶段 3）
+- `relay/common/relay_info.go`：
+  - `ClaudeConvertInfo` 由本地结构体改为类型别名 `= convmeta.ClaudeConvertInfo`，
+    `LastMessageTypeNone/Text/Tools/Thinking` 四个常量改为 `convmeta` 同名常量的别名，
+    与上游终态一致（上游把状态搬进 convmeta，宿主保留别名）。
+  - 新增字段 `ReasoningConversion *dto.ReasoningConversionState`（阶段 4 的填充器写入，
+    此前恒为 nil，转换器只读请求体里的显式字段）与未导出字段 `convOptions *convmeta.Options`。
+  - 补齐 `convmeta.Meta` 的 13 个方法（接口 15 个减去宿主已有的 `AppendRequestConversion`
+    与 `GetEstimatePromptTokens`）：`GetOriginModelName`、`GetUpstreamModelName`、
+    `HasChannelMeta`、`GetChannelID`、`GetChannelType`、`GetIsStream`、`GetReasoningEffort`、
+    `SetReasoningEffort`、`ReasoningState`、`EnsureClaudeConvertInfo`、`GetSendResponseCount`、
+    `IncrSendResponseCount`、`ConvOptions`。加编译期断言 `var _ convmeta.Meta = (*RelayInfo)(nil)`。
+  - `InitChannelMeta` 补 `info.convOptions = nil`：渠道身份参与设置快照
+    （`OpenRouterDialect`、`ToolLossPolicy`），换渠道重试必须重建快照，
+    否则会读到上一个渠道的残留。
+  - `ConvOptions()` 的快照内容照抄上游：`Claude`/`Gemini` 两组选项、`OpenRouterDialect`、
+    `PreserveThinkingSuffix`、`ToolLossPolicy`。
+- 与上游的两处刻意差异：
+  - `PreserveEffortTail` 未接线：本地还没有 `model_setting.ShouldPreserveEffortTail`
+    （改动清单 A4，阶段 4 落地）。留 nil 即 convmeta.Options 的零值语义「从不保留」。
+  - 上游 `InitChannelMeta` 还会按请求重算 `ReasoningEffort`/`ReasoningConversion`，
+    本地不照抄：本地由各 relay handler 自己写 `info.ReasoningEffort`，
+    照抄会覆盖本地既有赋值点。
+- `service/convert.go` 的 22 处工具调用状态字段引用改写到 `convmeta.ClaudeStreamToolCall`：
+  本地原来的 4 张按 Claude 块索引编排的 map（`ToolCallStarted`/`ToolCallIDs`/
+  `ToolCallNames`/`ToolCallPendingArgs`）合并为 `ToolCallByIndex map[int]*ClaudeStreamToolCall`
+  一张表，键仍是 Claude 块索引（不是 OpenAI tool index），编排方式不变；
+  另新增私有助手 `claudeToolCallAt`/`ensureClaudeToolCallAt`。
+  这一步只为让宿主继续编译并保持现有行为，阶段 4 切换到 relaykit 实现后本地主体删除。
+- 新增用例 `relay/common/relay_info_convmeta_test.go`：nil 接收者安全、渠道作用域读取、
+  `EnsureClaudeConvertInfo` 同一实例、快照会话内复用，以及换渠道后快照必须重建
+  （反向验证：去掉 `info.convOptions = nil` 后该用例变红，失败原因是快照未重建）。
+
+## 四、改动清单中尚未落地的行
 
 以下行来自设计稿的改动清单，落地时移入第一节或第二节并补真实落点。
 
@@ -407,7 +447,7 @@ P-2.2–P-2.11 逐条把本地块往新版上贴，不需要反向找丢失的�
 | A6 | DeepSeek 空 thinking 的 UUID 形态 signature 豁免 | 宿主 `service/convert.go` 的 thinking 分支 | 计划中（阶段 4） |
 | 例外 | `IsDeepSeekModelName` 保留在宿主，不进 relaykit | 宿主 | 计划中（阶段 4） |
 
-## 四、dto-compat 的两个比较口径（阶段 2 有意重录）
+## 五、dto-compat 的两个比较口径（阶段 2 有意重录）
 
 阶段 2 把协议面整体搬进 `relaykit/dto`，宿主 `dto/` 只剩 6 个文件。dto-compat 的
 「本地侧」若继续取 HEAD，比较对象就从「合并前的宿主 dto 全量」退化成「合并后剩下的
@@ -450,7 +490,7 @@ LOCAL_REF=HEAD LOCAL_DIR=relaykit/dto scripts/relaykit-dto-compat.sh
 - `tag`/`embed`/`sig`/`equiv` 均为 0：`tag=0` 说明本地新增的 `Extra` 与未导出
   presence 字段没有改变 JSON 形状，阶段 4 切换协议映射时要再复核这一点。
 
-## 五、遗留项（阶段 2 未收口）
+## 六、遗留项（阶段 2 未收口）
 
 | 项 | 内容 | 落点 | 状态 |
 |---|---|---|---|
