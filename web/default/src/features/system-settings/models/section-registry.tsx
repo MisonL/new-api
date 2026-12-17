@@ -5,6 +5,9 @@ import { GeminiSettingsCard } from './gemini-settings-card'
 import { GlobalSettingsCard } from './global-settings-card'
 import { GrokSettingsCard } from './grok-settings-card'
 import { RatioSettingsCard } from './ratio-settings-card'
+import { SearchEngineTools } from './search-engine-tools'
+import { buildSearchDefaultValues } from './search-defaults'
+import { SearchSettings } from './search-settings'
 
 function formatJsonForEditor(value: string, fallback: string) {
   const raw = (value ?? '').toString().trim()
@@ -140,6 +143,27 @@ const MODELS_SECTIONS = [
             settings['group_ratio_setting.group_special_usable_group'],
         }}
       />
+    ),
+  },
+  {
+    id: 'search',
+    titleKey: 'Search Backend',
+    descriptionKey:
+      'Configure the built-in search backends and client protocol endpoints',
+    build: (settings: ModelSettings) => (
+      <>
+        <SearchSettings
+          defaultValues={buildSearchDefaultValues(
+            settings as unknown as Record<string, unknown>
+          )}
+        />
+        <SearchEngineTools
+          defaultDisabledProviders={
+            settings['search_setting.disabled_providers']
+          }
+          defaultProviders={settings['search_setting.providers']}
+        />
+      </>
     ),
   },
 ] as const
