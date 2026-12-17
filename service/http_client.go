@@ -118,10 +118,26 @@ func (t ssrfGuardedTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if req == nil || req.URL == nil {
 		return nil, fmt.Errorf("nil HTTP request or URL")
 	}
+	fetchSetting := system_setting.GetFetchSettingSnapshot()
+	if allowPrivate, isFetch := common.FetchSSRFAllowPrivate(req.Context()); isFetch {
+		// 内置搜索 fetch 端点：私网决定来自请求标记（显式传入），不读全局
+		// AllowPrivateIp，也不受全局 EnableSSRFProtection 开关的 fail-open
+		// 早退影响；开关关闭时的入口拒绝由 search.Fetch 负责 fail-closed，
+		// transport 侧对 fetch 标记请求一律逐跳校验并 pin。
+		validatedIPs, err := common.ValidateURLForFetch(
+			req.Context(),
+			req.URL.String(),
+			allowPrivate,
+			fetchSSRFPolicyFromSetting(),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("SSRF destination validation failed: %w", err)
+		}
+		return t.roundTripPinned(req, validatedIPs)
+	}
 	if !common.RequiresSSRFValidation(req.Context()) {
 		return t.base.RoundTrip(req)
 	}
-	fetchSetting := system_setting.GetFetchSettingSnapshot()
 	if !fetchSetting.EnableSSRFProtection {
 		return t.base.RoundTrip(req)
 	}
@@ -141,6 +157,14 @@ func (t ssrfGuardedTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if err != nil {
 		return nil, fmt.Errorf("SSRF destination validation failed: %w", err)
 	}
+	return t.roundTripPinned(req, validatedIPs)
+}
+
+// roundTripPinned 是两条校验路径（全局 fetch 策略与 fetch 端点显式策略）共用
+// 的发送尾部：HTTP 代理请求改为连到已校验的目标地址，直连请求用
+// WithValidatedURLIPs 把连接 pin 在校验过的 DNS 结果上，避免 DNS 重绑定
+// TOCTOU 窗口。
+func (t ssrfGuardedTransport) roundTripPinned(req *http.Request, validatedIPs []net.IP) (*http.Response, error) {
 	proxyURL, proxyErr := proxyURLForRequest(t.base, req)
 	if proxyErr != nil {
 		return nil, fmt.Errorf("SSRF proxy selection failed: %w", proxyErr)
@@ -154,6 +178,21 @@ func (t ssrfGuardedTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	}
 	requestCopy := req.Clone(common.WithValidatedURLIPs(req.Context(), req.URL.Hostname(), validatedIPs))
 	return t.base.RoundTrip(requestCopy)
+}
+
+// fetchSSRFPolicyFromSetting 把全局 FetchSetting 快照转成 fetch 校验策略。
+// 只取黑白名单与端口白名单；私网决定由请求标记显式传入，EnableSSRFProtection
+// 开关与全局 AllowPrivateIp 都不参与 fetch 路径。
+func fetchSSRFPolicyFromSetting() common.FetchSSRFPolicy {
+	fetchSetting := system_setting.GetFetchSettingSnapshot()
+	return common.FetchSSRFPolicy{
+		DomainFilterMode:       fetchSetting.DomainFilterMode,
+		DomainList:             fetchSetting.DomainList,
+		IpFilterMode:           fetchSetting.IpFilterMode,
+		IpList:                 fetchSetting.IpList,
+		AllowedPorts:           fetchSetting.AllowedPorts,
+		ApplyIPFilterForDomain: fetchSetting.ApplyIPFilterForDomain,
+	}
 }
 
 func proxyURLForRequest(transport *http.Transport, req *http.Request) (*url.URL, error) {
@@ -405,6 +444,103 @@ func checkRedirectWithRemoteDNSMode(req *http.Request, via []*http.Request, remo
 	return nil
 }
 
+// fetchRedirectKeepHeaders 是 fetch 重定向跨 origin（或 https 降级 http）时
+// 保留的请求头白名单：只有抓取语义需要的 UA 与内容协商头。Cookie、
+// Authorization、Referer 与其余自定义头一律剥离。
+var fetchRedirectKeepHeaders = map[string]struct{}{
+	"User-Agent":      {},
+	"Accept":          {},
+	"Accept-Language": {},
+}
+
+// stripFetchSensitiveHeaders 按白名单剥离请求头。由 checkRedirectForFetch 在
+// 每一跳调用：net/http 每跳都会从初始请求重新复制 header，因此 sticky 语义
+// 必须靠逐跳重剥实现，剥一次拦不住后续跳把凭据带回来。
+func stripFetchSensitiveHeaders(header http.Header) {
+	if header == nil {
+		return
+	}
+	for name := range header {
+		if _, keep := fetchRedirectKeepHeaders[http.CanonicalHeaderKey(name)]; !keep {
+			header.Del(name)
+		}
+	}
+}
+
+// effectivePort 返回 URL 的有效端口（显式端口或 scheme 默认端口）。
+func effectivePort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+// sameFetchOrigin 按 scheme、小写 host 与有效端口比较 origin。scheme 参与
+// 比较，https 降级 http 天然视为跨源。
+func sameFetchOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+// fetchChainCrossedOrigin 判断"当前跳为止"的重定向链是否发生过跨 origin 或
+// https 降级。sticky 语义：一旦跨越，后续所有跳都剥离敏感头，回到原 host 也
+// 不恢复。via 保存的是各跳实际发出的请求（CheckRedirect 的原地修改会保留在
+// 请求值里），因此从 via 逐段推导不需要在请求对象之间传递额外状态；最后一段
+// 用 via 末项与当前跳 URL 比较，当前跳正是跨界跳时同样立即剥离。
+func fetchChainCrossedOrigin(via []*http.Request, next *url.URL) bool {
+	crossed := func(from, to *url.URL) bool {
+		return from != nil && to != nil && !sameFetchOrigin(from, to)
+	}
+	for i := 1; i < len(via); i++ {
+		if via[i] == nil || via[i].URL == nil || via[i-1] == nil {
+			continue
+		}
+		if crossed(via[i-1].URL, via[i].URL) {
+			return true
+		}
+	}
+	if len(via) > 0 && via[len(via)-1] != nil {
+		return crossed(via[len(via)-1].URL, next)
+	}
+	return false
+}
+
+// checkRedirectForFetch 是 fetch 端点客户端的逐跳重定向校验：最多跟随 5 跳
+// （via 含初始请求，长度超过 5 即第 6 跳）；每跳用 ValidateURLForFetch 复检
+// 目标（私网决定来自请求标记，不读全局策略）；跨界或已跨界后按白名单剥离
+// 请求头。校验与剥离独立于全局 WithSSRFValidation 重定向路径
+// （checkRedirectWithRemoteDNSMode），后者读全局私网策略且白名单含 Referer，
+// 不满足 fetch 的更严策略。
+func checkRedirectForFetch(req *http.Request, via []*http.Request) error {
+	if req == nil || req.URL == nil {
+		return fmt.Errorf("invalid fetch redirect request")
+	}
+	if len(via) > 5 {
+		return fmt.Errorf("stopped after 5 fetch redirects")
+	}
+	allowPrivate, marked := common.FetchSSRFAllowPrivate(req.Context())
+	if !marked {
+		return fmt.Errorf("fetch redirect request is missing the fetch SSRF policy marker")
+	}
+	if _, err := common.ValidateURLForFetch(req.Context(), req.URL.String(), allowPrivate, fetchSSRFPolicyFromSetting()); err != nil {
+		return fmt.Errorf("redirect to %s blocked: %v", req.URL.String(), err)
+	}
+	if fetchChainCrossedOrigin(via, req.URL) {
+		stripFetchSensitiveHeaders(req.Header)
+	}
+	return nil
+}
+
 // newRelayTransport 构造共享中继 Transport。
 // ResponseHeaderTimeout 只限制等待响应头的时间，不会切断已经开始的流；
 // RELAY_TIMEOUT=0（默认）时 client 没有整体超时，没有这个上限的话，上游
@@ -469,6 +605,29 @@ func NewSearchBackendHTTPClient() (*http.Client, error) {
 	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	return &cloned, nil
+}
+
+// NewFetchEndpointHTTPClient 返回内置搜索 fetch 端点使用的客户端。浅拷贝共享
+// client 以复用代理配置、Transport（含逐跳 SSRF 校验与 IP pin）与连接池，但
+// 必须做两处覆盖：
+//   - Timeout 置 0：fetch 的时长只由调用方 context（fetch_timeout_ms）控制，
+//     不继承 RELAY_TIMEOUT，避免更短的整体超时静默截断；
+//   - CheckRedirect 换成 fetch 专用逐跳校验：最多 5 跳，每跳用
+//     ValidateURLForFetch（私网决定来自请求标记）复检目标，跨 origin 或
+//     https 降级 http 后只保留 UA/Accept/Accept-Language，回到原 host 也不
+//     恢复 Cookie/Authorization/Referer。
+//
+// 私网决定由调用方放在初始请求 context 的 WithFetchSSRFValidation 标记里，
+// 本函数不接收 allowPrivate 参数。InitHttpClient 之前返回错误，不隐式另建
+// 一套客户端。
+func NewFetchEndpointHTTPClient() (*http.Client, error) {
+	if httpClient == nil {
+		return nil, errors.New("http client is not initialized")
+	}
+	cloned := *httpClient
+	cloned.Timeout = 0
+	cloned.CheckRedirect = checkRedirectForFetch
 	return &cloned, nil
 }
 
