@@ -146,3 +146,9 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	modernc.org/sqlite v1.61.0 // indirect
 )
+
+require (
+	github.com/QuantumNous/new-api/relaykit v0.0.0
+)
+
+replace github.com/QuantumNous/new-api/relaykit => ./relaykit
