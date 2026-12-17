@@ -12,6 +12,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/reasonmap"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/samber/lo"
 )
 
@@ -780,21 +781,43 @@ func NormalizeCacheCreationSplit(totalTokens int, tokens5m int, tokens1h int) (i
 	return tokens5m + remainder, tokens1h
 }
 
+// claudeToolCallAt 返回指定 Claude 内容块索引上的工具调用状态；没有则返回 nil。
+// 本地实现的工具调用状态按 Claude 块索引编排（而不是按 OpenAI tool index），
+// 与 relaykit 的 convmeta.ClaudeStreamToolCall 字段合并后仍保持这一编排方式。
+func claudeToolCallAt(info *relaycommon.RelayInfo, blockIndex int) *convmeta.ClaudeStreamToolCall {
+	if info == nil || info.ClaudeConvertInfo == nil {
+		return nil
+	}
+	return info.ClaudeConvertInfo.ToolCallByIndex[blockIndex]
+}
+
+// ensureClaudeToolCallAt 返回指定 Claude 内容块索引上的工具调用状态，缺失时创建。
+func ensureClaudeToolCallAt(info *relaycommon.RelayInfo, blockIndex int) *convmeta.ClaudeStreamToolCall {
+	if info == nil || info.ClaudeConvertInfo == nil {
+		return nil
+	}
+	state := info.EnsureClaudeConvertInfo()
+	if state.ToolCallByIndex == nil {
+		state.ToolCallByIndex = make(map[int]*convmeta.ClaudeStreamToolCall)
+	}
+	tool, ok := state.ToolCallByIndex[blockIndex]
+	if !ok {
+		tool = &convmeta.ClaudeStreamToolCall{BlockIndex: blockIndex}
+		state.ToolCallByIndex[blockIndex] = tool
+	}
+	return tool
+}
+
 func ensureClaudeToolCallState(info *relaycommon.RelayInfo) {
 	if info == nil || info.ClaudeConvertInfo == nil {
 		return
 	}
-	if info.ClaudeConvertInfo.ToolCallStarted == nil {
-		info.ClaudeConvertInfo.ToolCallStarted = make(map[int]bool)
+	state := info.EnsureClaudeConvertInfo()
+	if state.ToolCallByIndex == nil {
+		state.ToolCallByIndex = make(map[int]*convmeta.ClaudeStreamToolCall)
 	}
-	if info.ClaudeConvertInfo.ToolCallIDs == nil {
-		info.ClaudeConvertInfo.ToolCallIDs = make(map[int]string)
-	}
-	if info.ClaudeConvertInfo.ToolCallNames == nil {
-		info.ClaudeConvertInfo.ToolCallNames = make(map[int]string)
-	}
-	if info.ClaudeConvertInfo.ToolCallPendingArgs == nil {
-		info.ClaudeConvertInfo.ToolCallPendingArgs = make(map[int]string)
+	if state.ToolCallByID == nil {
+		state.ToolCallByID = make(map[string]*convmeta.ClaudeStreamToolCall)
 	}
 }
 
@@ -802,12 +825,12 @@ func resetClaudeToolCallState(info *relaycommon.RelayInfo) {
 	if info == nil || info.ClaudeConvertInfo == nil {
 		return
 	}
-	info.ClaudeConvertInfo.ToolCallBaseIndex = 0
-	info.ClaudeConvertInfo.ToolCallMaxIndexOffset = 0
-	info.ClaudeConvertInfo.ToolCallStarted = nil
-	info.ClaudeConvertInfo.ToolCallIDs = nil
-	info.ClaudeConvertInfo.ToolCallNames = nil
-	info.ClaudeConvertInfo.ToolCallPendingArgs = nil
+	state := info.ClaudeConvertInfo
+	state.ToolCallBaseIndex = 0
+	state.ToolCallMaxIndexOffset = 0
+	state.ToolCalls = nil
+	state.ToolCallByIndex = nil
+	state.ToolCallByID = nil
 }
 
 func appendClaudeToolDelta(responses *[]*dto.ClaudeResponse, blockIndex int, arguments string) {
@@ -872,7 +895,7 @@ func streamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 			base := info.ClaudeConvertInfo.ToolCallBaseIndex
 			for offset := 0; offset <= info.ClaudeConvertInfo.ToolCallMaxIndexOffset; offset++ {
 				blockIndex := base + offset
-				if info.ClaudeConvertInfo.ToolCallStarted[blockIndex] {
+				if tool := claudeToolCallAt(info, blockIndex); tool != nil && tool.Started {
 					claudeResponses = append(claudeResponses, generateStopBlock(blockIndex))
 				}
 			}
@@ -978,22 +1001,23 @@ func streamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 				maxOffset = offset
 			}
 			blockIndex := base + offset
+			tool := ensureClaudeToolCallAt(info, blockIndex)
 			if toolCall.ID != "" {
-				info.ClaudeConvertInfo.ToolCallIDs[blockIndex] = toolCall.ID
+				tool.ID = toolCall.ID
 			}
 			if toolCall.Function.Name != "" {
-				info.ClaudeConvertInfo.ToolCallNames[blockIndex] = toolCall.Function.Name
+				tool.Name = toolCall.Function.Name
 			}
 
-			if !info.ClaudeConvertInfo.ToolCallStarted[blockIndex] {
+			if !tool.Started {
 				if toolCall.Function.Arguments != "" {
-					info.ClaudeConvertInfo.ToolCallPendingArgs[blockIndex] += toolCall.Function.Arguments
+					tool.PendingArguments += toolCall.Function.Arguments
 				}
-				name := info.ClaudeConvertInfo.ToolCallNames[blockIndex]
+				name := tool.Name
 				if name == "" {
 					continue
 				}
-				id := info.ClaudeConvertInfo.ToolCallIDs[blockIndex]
+				id := tool.ID
 				if id == "" {
 					id = fmt.Sprintf("call_%d", blockIndex)
 				}
@@ -1008,9 +1032,9 @@ func streamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 						Input: map[string]interface{}{},
 					},
 				})
-				info.ClaudeConvertInfo.ToolCallStarted[blockIndex] = true
-				appendClaudeToolDelta(&claudeResponses, blockIndex, info.ClaudeConvertInfo.ToolCallPendingArgs[blockIndex])
-				delete(info.ClaudeConvertInfo.ToolCallPendingArgs, blockIndex)
+				tool.Started = true
+				appendClaudeToolDelta(&claudeResponses, blockIndex, tool.PendingArguments)
+				tool.PendingArguments = ""
 				continue
 			}
 

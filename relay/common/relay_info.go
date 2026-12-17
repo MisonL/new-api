@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
@@ -74,27 +75,15 @@ func (t *ThinkingContentInfo) MarkClosed(index int) {
 }
 
 const (
-	LastMessageTypeNone     = "none"
-	LastMessageTypeText     = "text"
-	LastMessageTypeTools    = "tools"
-	LastMessageTypeThinking = "thinking"
+	LastMessageTypeNone     = convmeta.LastMessageTypeNone
+	LastMessageTypeText     = convmeta.LastMessageTypeText
+	LastMessageTypeTools    = convmeta.LastMessageTypeTools
+	LastMessageTypeThinking = convmeta.LastMessageTypeThinking
 )
 
-// ClaudeConvertInfo stores incremental conversion state for Claude-compatible streaming.
-type ClaudeConvertInfo struct {
-	LastMessagesType string
-	Index            int
-	Usage            *dto.Usage
-	FinishReason     string
-	Done             bool
-
-	ToolCallBaseIndex      int
-	ToolCallMaxIndexOffset int
-	ToolCallStarted        map[int]bool
-	ToolCallIDs            map[int]string
-	ToolCallNames          map[int]string
-	ToolCallPendingArgs    map[int]string
-}
+// ClaudeConvertInfo 现在与转换器放在一起（convmeta）；这里的别名让宿主代码与
+// 适配层无需改动即可继续编译。
+type ClaudeConvertInfo = convmeta.ClaudeConvertInfo
 
 // GeminiConvertInfo stores incremental state while an OpenAI-compatible
 // upstream stream is converted to the Gemini GenerateContent stream format.
@@ -215,13 +204,17 @@ type RelayInfo struct {
 	IsFirstRequest                      bool
 	AudioUsage                          bool
 	ReasoningEffort                     string
-	UserSetting                         dto.UserSetting
-	UserEmail                           string
-	UserQuota                           int
-	RelayFormat                         types.RelayFormat
-	SendResponseCount                   int
-	ReceivedResponseCount               int
-	FinalPreConsumedQuota               int // 最终预消耗的配额
+	// ReasoningConversion 是入口层根据模型名后缀推导出的推理意图，转换器通过
+	// convmeta.Meta.ReasoningState() 读取。填充器接线前它一直是 nil，此时转换器
+	// 只使用请求体里的显式字段。
+	ReasoningConversion   *dto.ReasoningConversionState
+	UserSetting           dto.UserSetting
+	UserEmail             string
+	UserQuota             int
+	RelayFormat           types.RelayFormat
+	SendResponseCount     int
+	ReceivedResponseCount int
+	FinalPreConsumedQuota int // 最终预消耗的配额
 	// ForcePreConsume 为 true 时禁用 BillingSession 的信任额度旁路，
 	// 强制预扣全额。用于异步任务（视频/音乐生成等），因为请求返回后任务仍在运行，
 	// 必须在提交前锁定全额。
@@ -325,6 +318,10 @@ type RelayInfo struct {
 	// RetryIndex because auto-group selection and compact fallbacks may reset
 	// the retry counter while still issuing another upstream request.
 	ResponsesStreamAttemptStarted bool
+
+	// convOptions 缓存转换器设置快照（见 ConvOptions）。同一 relay 会话内复用
+	// 同一份快照；换渠道时由 InitChannelMeta 置 nil 重建。
+	convOptions *convmeta.Options
 
 	ThinkingContentInfo
 	TokenCountMeta
@@ -505,6 +502,10 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 
 	info.ChannelMeta = channelMeta
 	info.ChannelOtherSettings = channelMeta.ChannelOtherSettings
+
+	// 渠道身份参与转换器设置快照（例如 OpenRouterDialect）；换渠道重试时必须
+	// 丢弃缓存，否则会读到上一个渠道的设置。
+	info.convOptions = nil
 
 	// reset some fields based on channel meta
 	// 重置某些字段，例如模型名称等
@@ -948,6 +949,133 @@ func (info *RelayInfo) AppendRequestConversion(format types.RelayFormat) {
 		return
 	}
 	info.RequestConversionChain = append(info.RequestConversionChain, format)
+}
+
+// ---------------------------------------------------------------------------
+// convmeta.Meta 实现：relaykit 转换器读取协议状态的唯一视图。这些方法刻意保持
+// 很薄——只暴露协议状态，不暴露计费与用户字段。nil 接收者必须安全（转换器会把
+// typed-nil 当非 nil 接口传入）。
+// ---------------------------------------------------------------------------
+
+var _ convmeta.Meta = (*RelayInfo)(nil)
+
+func (info *RelayInfo) GetOriginModelName() string {
+	if info == nil {
+		return ""
+	}
+	return info.OriginModelName
+}
+
+func (info *RelayInfo) GetUpstreamModelName() string {
+	if info == nil || info.ChannelMeta == nil {
+		return ""
+	}
+	return info.UpstreamModelName
+}
+
+func (info *RelayInfo) HasChannelMeta() bool { return info != nil && info.ChannelMeta != nil }
+
+func (info *RelayInfo) GetChannelID() int {
+	if info == nil || info.ChannelMeta == nil {
+		return 0
+	}
+	return info.ChannelId
+}
+
+func (info *RelayInfo) GetChannelType() int {
+	if info == nil || info.ChannelMeta == nil {
+		return 0
+	}
+	return info.ChannelType
+}
+
+func (info *RelayInfo) GetIsStream() bool {
+	return info != nil && info.IsStream
+}
+
+func (info *RelayInfo) GetReasoningEffort() string {
+	if info == nil {
+		return ""
+	}
+	return info.ReasoningEffort
+}
+
+func (info *RelayInfo) SetReasoningEffort(effort string) {
+	if info == nil {
+		return
+	}
+	info.ReasoningEffort = strings.TrimSpace(effort)
+}
+
+func (info *RelayInfo) ReasoningState() *dto.ReasoningConversionState {
+	if info == nil {
+		return nil
+	}
+	return info.ReasoningConversion
+}
+
+func (info *RelayInfo) EnsureClaudeConvertInfo() *convmeta.ClaudeConvertInfo {
+	if info == nil {
+		return &convmeta.ClaudeConvertInfo{
+			LastMessagesType: convmeta.LastMessageTypeNone,
+		}
+	}
+	if info.ClaudeConvertInfo == nil {
+		info.ClaudeConvertInfo = &convmeta.ClaudeConvertInfo{
+			LastMessagesType: convmeta.LastMessageTypeNone,
+		}
+	}
+	return info.ClaudeConvertInfo
+}
+
+func (info *RelayInfo) GetSendResponseCount() int {
+	if info == nil {
+		return 0
+	}
+	return info.SendResponseCount
+}
+
+func (info *RelayInfo) IncrSendResponseCount() {
+	if info == nil {
+		return
+	}
+	info.SendResponseCount++
+}
+
+// ConvOptions 为转换器快照宿主设置。首次调用建快照并缓存，同一 relay 会话复用；
+// InitChannelMeta 在换渠道时清空缓存，使重试读到新渠道的设置而不是上一渠道的残留。
+func (info *RelayInfo) ConvOptions() *convmeta.Options {
+	if info != nil && info.convOptions != nil {
+		return info.convOptions
+	}
+
+	claudeSettings := model_setting.GetClaudeSettings()
+	geminiSettings := model_setting.GetGeminiSettings()
+	options := &convmeta.Options{
+		Claude: convmeta.ClaudeOptions{
+			ThinkingAdapterEnabled:                claudeSettings.ThinkingAdapterEnabled,
+			ThinkingAdapterBudgetTokensPercentage: claudeSettings.ThinkingAdapterBudgetTokensPercentage,
+			DefaultMaxTokens:                      claudeSettings.GetDefaultMaxTokens,
+		},
+		Gemini: convmeta.GeminiOptions{
+			ThinkingAdapterEnabled:                geminiSettings.ThinkingAdapterEnabled,
+			ThinkingAdapterBudgetTokensPercentage: geminiSettings.ThinkingAdapterBudgetTokensPercentage,
+			FunctionCallThoughtSignatureEnabled:   geminiSettings.FunctionCallThoughtSignatureEnabled,
+			SupportsImagine:                       model_setting.IsGeminiModelSupportImagine,
+			SafetySetting:                         model_setting.GetGeminiSafetySetting,
+		},
+		OpenRouterDialect:      info != nil && info.GetChannelType() == constant.ChannelTypeOpenRouter,
+		PreserveThinkingSuffix: model_setting.ShouldPreserveThinkingSuffix,
+		// PreserveEffortTail 留待阶段 4 接线（本地还没有对应的设置项）；
+		// nil 表示「从不保留」，与 convmeta.Options 的零值语义一致。
+	}
+	if info != nil {
+		if info.ChannelMeta != nil {
+			options.ToolLossPolicy = types.ConversionLossPolicy(info.ChannelOtherSettings.ToolLossPolicy)
+		}
+		info.convOptions = options
+	}
+	return options
 }
 
 func (info *RelayInfo) GetFinalRequestRelayFormat() types.RelayFormat {
