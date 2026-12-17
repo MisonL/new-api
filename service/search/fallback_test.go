@@ -835,3 +835,29 @@ func TestBuildCacheKeyDimensions(t *testing.T) {
 	// 空 scope 禁用缓存
 	require.Empty(t, buildCacheKey(ChainRequest{}, "q", opt, "searxng", nil, nil))
 }
+
+func TestSearchWithChainMultiExplicitEnginesWhitelist(t *testing.T) {
+	captureSearchSettings(t)
+	bing := &fakeProvider{id: "bing", perCall: func(int, string, Options) (Response, error) {
+		return Response{Provider: "bing", Results: []Result{
+			{Title: "A", URL: "https://a.example.com/", Snippet: "a"},
+		}}, nil
+	}}
+	registerFake(t, "bing", bing)
+	applySearchSetting(t, map[string]string{
+		"provider": "multi", "provider_order": `["bing"]`, "disabled_providers": "[]",
+	})
+
+	// 显式 engines 含未启用 id：参数错误且上游零请求（验收 31/35）。
+	_, _, err := SearchWithChain(context.Background(), "q", Options{},
+		ChainRequest{Engine: "multi", Engines: []string{"kimi"}})
+	require.ErrorIs(t, err, ErrEngineNotAllowed)
+	require.Zero(t, bing.callCount())
+
+	// 启用集合内的 id 正常执行。
+	response, _, err := SearchWithChain(context.Background(), "q", Options{},
+		ChainRequest{Engine: "multi", Engines: []string{"bing"}})
+	require.NoError(t, err)
+	require.Equal(t, "multi", response.Provider)
+	require.Equal(t, 1, bing.callCount())
+}

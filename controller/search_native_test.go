@@ -69,6 +69,8 @@ func setupSearchHandlerTest(t *testing.T) (*gin.Context, *httptest.ResponseRecor
 	t.Cleanup(func() {
 		require.NoError(t, config.GlobalConfig.Update(operation_setting.ConfigName, searchFields))
 	})
+	// search_setting.enabled 默认 false（搜索功能默认关闭）；通道 D 用例默认开启。
+	require.NoError(t, config.GlobalConfig.Update(operation_setting.ConfigName, map[string]string{"enabled": "true"}))
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -147,6 +149,46 @@ func TestSearchHandlerGates(t *testing.T) {
 	SearchHandler(c2)
 	require.Equal(t, http.StatusBadRequest, recorder2.Code)
 	require.Contains(t, recorder2.Body.String(), "auto")
+
+	// search_setting.enabled=false 是总开关：即使 enable_search_api=true 也 404。
+	applySearchHandlerSetting(t, map[string]string{"enabled": "false", "enable_search_api": "true"})
+	recorder3 := httptest.NewRecorder()
+	c3, _ := gin.CreateTestContext(recorder3)
+	c3.Request = httptest.NewRequest(http.MethodPost, "/v1/search", bytes.NewBufferString(`{"query":"hello"}`))
+	c3.Request.Header.Set("Content-Type", "application/json")
+	copySearchContext(c, c3)
+	SearchHandler(c3)
+	require.Equal(t, http.StatusNotFound, recorder3.Code, "总开关关闭必须 404")
+
+	recorder4 := httptest.NewRecorder()
+	c4, _ := gin.CreateTestContext(recorder4)
+	c4.Request = httptest.NewRequest(http.MethodGet, "/v1/search/manual?topic=list", nil)
+	SearchManualHandler(c4)
+	require.Equal(t, http.StatusNotFound, recorder4.Code, "manual 同样受总开关约束")
+}
+
+func TestSearchHandlerEngineNotAllowed(t *testing.T) {
+	server := searxngFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"hit","url":"https://example.com/hit","content":"c"}]}`))
+	})
+	applySearchHandlerSetting(t, map[string]string{
+		"enable_search_api":  "true",
+		"provider":           "searxng",
+		"provider_order":     "[]",
+		"disabled_providers": "[]",
+		"providers":          fmt.Sprintf(`{"searxng":{"endpoint":%q,"searxng_mode":"local"}}`, server.URL),
+	})
+	c, recorder := setupSearchHandlerTest(t)
+	postSearchJSON(c, `{"query":"hello","engine":"kimi"}`)
+	SearchHandler(c)
+	require.Equal(t, http.StatusBadRequest, recorder.Code, "未启用的 engine 必须 400 而不是 502")
+	require.Contains(t, recorder.Body.String(), "enabled set")
+
+	// multi 的显式 engines 同样受白名单约束。
+	postSearchJSON(c, `{"query":"hello","engine":"multi","engines":["kimi"]}`)
+	SearchHandler(c)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
 }
 
 func TestSearchHandlerBodyLimit(t *testing.T) {

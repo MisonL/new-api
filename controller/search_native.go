@@ -11,6 +11,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -70,7 +71,9 @@ func readSearchJSONBody(c *gin.Context, v any) bool {
 // 错误响应并返回 nil。
 func prepareSearchNative(c *gin.Context) (*operation_setting.SearchSetting, *service.SearchPriceSnapshot, int, *relaycommon.RelayInfo, bool) {
 	settings := operation_setting.GetSearchSetting()
-	if !settings.EnableSearchAPI {
+	// search_setting.enabled 是所有搜索端点与边车钩子的总开关（方案 §3.3），
+	// 关闭时通道 D 一律 404，不依赖 enable_search_api。
+	if !settings.Enabled || !settings.EnableSearchAPI {
 		writeSearchError(c, http.StatusNotFound, "not found")
 		return nil, nil, 0, nil, false
 	}
@@ -182,6 +185,11 @@ func SearchHandler(c *gin.Context) {
 		CacheScope: cacheScopeForUser(settings, relayInfo),
 	})
 	if err != nil {
+		if errors.Is(err, search.ErrEngineNotAllowed) {
+			service.RefundSearchQuota(c, relayInfo)
+			writeSearchError(c, http.StatusBadRequest, err.Error())
+			return
+		}
 		refundAndSettleFailure(c, relayInfo, err)
 		return
 	}
@@ -418,7 +426,7 @@ func cookieTableMatchesURL(table, rawURL string) bool {
 
 func SearchManualHandler(c *gin.Context) {
 	settings := operation_setting.GetSearchSetting()
-	if !settings.EnableSearchAPI {
+	if !settings.Enabled || !settings.EnableSearchAPI {
 		writeSearchError(c, http.StatusNotFound, "not found")
 		return
 	}

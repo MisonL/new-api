@@ -407,12 +407,16 @@ func enabledEngineSet(settings operation_setting.SearchSetting, disabled []strin
 	return set
 }
 
+// ErrEngineNotAllowed 表示请求显式指定的 engine/engines 不在启用集合与显式
+// 白名单内。通道 D handler 据此返回 400（参数错误）而不是 502。
+var ErrEngineNotAllowed = errors.New("search engine is not in the enabled set")
+
 func validateExplicitEngine(preferred string, settings operation_setting.SearchSetting, disabled []string) error {
 	if preferred == operation_setting.ProviderAuto || preferred == operation_setting.ProviderMulti {
 		return nil
 	}
 	if !enabledEngineSet(settings, disabled)[preferred] {
-		return fmt.Errorf("engine %q 不在已启用集合与显式白名单内", preferred)
+		return fmt.Errorf("%w: engine %q 不在已启用集合与显式白名单内", ErrEngineNotAllowed, preferred)
 	}
 	return nil
 }
@@ -766,6 +770,20 @@ func searchWithMulti(
 	disabled []string,
 	notes []string,
 ) (Response, CacheStatus, error) {
+	// 显式并发列表同样受白名单约束（验收 31/35）：任何未启用 id 都是参数错误。
+	if len(req.Engines) > 0 {
+		allowed := enabledEngineSet(settings, disabled)
+		for _, id := range req.Engines {
+			normalized := normalizeProviderID(id)
+			if normalized == "" {
+				continue
+			}
+			if !allowed[normalized] {
+				return Response{}, CacheDisabled,
+					fmt.Errorf("%w: engine %q 不在已启用集合与显式白名单内", ErrEngineNotAllowed, normalized)
+			}
+		}
+	}
 	targets, explicit := multiTargets(settings, req, query, hasTime, disabled)
 	if len(targets) == 0 {
 		return Response{}, CacheDisabled, errors.New("multi 没有可用的目标后端")
