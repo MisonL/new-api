@@ -13,7 +13,7 @@ import (
 
 	appcommon "github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
@@ -26,19 +26,19 @@ import (
 func TestHasRecognizedMidjourneyPollingStatusRequiresRequestedTask(t *testing.T) {
 	require.False(t, hasRecognizedMidjourneyPollingStatus(nil, []string{"mj-a"}))
 	require.False(t, hasRecognizedMidjourneyPollingStatus(
-		[]dto.MidjourneyDto{{MjId: "mj-other", Status: "SUCCESS"}},
+		[]hostdto.MidjourneyDto{{MjId: "mj-other", Status: "SUCCESS"}},
 		[]string{"mj-a"},
 	))
 	require.False(t, hasRecognizedMidjourneyPollingStatus(
-		[]dto.MidjourneyDto{{MjId: "mj-a", Status: ""}},
+		[]hostdto.MidjourneyDto{{MjId: "mj-a", Status: ""}},
 		[]string{"mj-a"},
 	))
 	require.False(t, hasRecognizedMidjourneyPollingStatus(
-		[]dto.MidjourneyDto{{MjId: "mj-a", Status: "PROVIDER_PENDING_UNKNOWN"}},
+		[]hostdto.MidjourneyDto{{MjId: "mj-a", Status: "PROVIDER_PENDING_UNKNOWN"}},
 		[]string{"mj-a"},
 	))
 	require.True(t, hasRecognizedMidjourneyPollingStatus(
-		[]dto.MidjourneyDto{{MjId: "mj-a", Status: "IN_PROGRESS"}},
+		[]hostdto.MidjourneyDto{{MjId: "mj-a", Status: "IN_PROGRESS"}},
 		[]string{"mj-a"},
 	))
 }
@@ -368,7 +368,7 @@ func TestFetchMidjourneyTaskBatchWithClaimsSkipsBusyTaskAndReleasesClaim(t *test
 		"credential",
 		[]string{"mj-a", "mj-b"},
 		tasksByID,
-		func(_ context.Context, _ []string, _ []dto.MidjourneyDto, _ map[string]*model.Midjourney) error {
+		func(_ context.Context, _ []string, _ []hostdto.MidjourneyDto, _ map[string]*model.Midjourney) error {
 			applyObservedClaim = true
 			claimDuringApply, claimErr := service.AcquireTaskPollingClaim(context.Background(), midjourneyPollingClaimTask(taskB))
 			require.ErrorIs(t, claimErr, service.ErrTaskPollingClaimBusy)

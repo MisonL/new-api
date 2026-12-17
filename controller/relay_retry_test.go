@@ -13,17 +13,18 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
-	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -245,19 +246,19 @@ func TestShouldRetryTaskStopsAfterOneUpstreamRateLimitFollowup(t *testing.T) {
 	})
 
 	ctx, _ := gin.CreateTestContext(nil)
-	firstRateLimit := &dto.TaskError{StatusCode: http.StatusTooManyRequests}
+	firstRateLimit := &hostdto.TaskError{StatusCode: http.StatusTooManyRequests}
 	service.ObserveUpstreamRateLimitRetry(ctx, 206)
 	require.True(t, shouldRetryTaskRelay(ctx, 206, firstRateLimit, 3))
 
 	service.StartUpstreamRateLimitRetryFollowup(ctx)
-	followupFailure := &dto.TaskError{StatusCode: http.StatusBadGateway}
+	followupFailure := &hostdto.TaskError{StatusCode: http.StatusBadGateway}
 	require.False(t, shouldRetryTaskRelay(ctx, 207, followupFailure, 2))
 }
 
 func TestShouldRetryTaskRelayDoesNotSwitchForLocalRateLimit(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(nil)
-	taskErr := &dto.TaskError{
+	taskErr := &hostdto.TaskError{
 		StatusCode: http.StatusTooManyRequests,
 		LocalError: true,
 	}
@@ -267,7 +268,7 @@ func TestShouldRetryTaskRelayDoesNotSwitchForLocalRateLimit(t *testing.T) {
 func TestShouldRetryTaskRelayStopsForAmbiguousAcceptedSubmission(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(nil)
-	taskErr := &dto.TaskError{
+	taskErr := &hostdto.TaskError{
 		StatusCode: http.StatusBadGateway,
 		NoRefund:   true,
 	}
@@ -322,7 +323,7 @@ func TestTaskErrorFromChannelSelectionErrorPreservesCapacitySemantics(t *testing
 func TestShouldRetryTaskRelayAllowsModelCapacityMessage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(nil)
-	taskErr := &dto.TaskError{
+	taskErr := &hostdto.TaskError{
 		StatusCode: http.StatusBadRequest,
 		Message:    "Selected model is at capacity. Please try a different model.",
 	}
@@ -344,13 +345,13 @@ func TestShouldRetryTaskRelayAllowsModelCapacityDespiteChannelAffinitySkip(t *te
 	ctx, _ := gin.CreateTestContext(nil)
 	ctx.Set("channel_affinity_skip_retry_on_failure", true)
 
-	capacityErr := &dto.TaskError{
+	capacityErr := &hostdto.TaskError{
 		StatusCode: http.StatusBadRequest,
 		Message:    "selected MODEL is at capacity.\nplease try a different model.",
 	}
 	require.True(t, shouldRetryTaskRelay(ctx, 150, capacityErr, 1))
 
-	unrelatedCapacityErr := &dto.TaskError{
+	unrelatedCapacityErr := &hostdto.TaskError{
 		StatusCode: http.StatusBadRequest,
 		Message:    "token cache capacity exceeded",
 	}
@@ -388,8 +389,8 @@ func TestShouldStopLockedTaskUpstreamRateLimitRetry(t *testing.T) {
 		TaskRelayInfo: &relaycommon.TaskRelayInfo{LockedChannel: &model.Channel{Id: 206}},
 	}
 	unlockedInfo := &relaycommon.RelayInfo{}
-	upstreamRateLimit := &dto.TaskError{StatusCode: http.StatusTooManyRequests}
-	localRateLimit := &dto.TaskError{StatusCode: http.StatusTooManyRequests, LocalError: true}
+	upstreamRateLimit := &hostdto.TaskError{StatusCode: http.StatusTooManyRequests}
+	localRateLimit := &hostdto.TaskError{StatusCode: http.StatusTooManyRequests, LocalError: true}
 
 	require.True(t, shouldStopLockedTaskUpstreamRateLimitRetry(lockedInfo, upstreamRateLimit))
 	require.False(t, shouldStopLockedTaskUpstreamRateLimitRetry(lockedInfo, localRateLimit))
@@ -853,7 +854,7 @@ func TestShouldRetryTaskRelayAllowsRateLimitDespiteChannelAffinitySkip(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(nil)
 			c.Set("channel_affinity_skip_retry_on_failure", true)
-			taskErr := &dto.TaskError{StatusCode: tc.statusCode}
+			taskErr := &hostdto.TaskError{StatusCode: tc.statusCode}
 
 			require.Equal(t, tc.want, shouldRetryTaskRelay(c, 1, taskErr, 1))
 		})

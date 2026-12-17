@@ -3,7 +3,7 @@ package relay
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -28,7 +28,7 @@ func TestMidjourneySubmitChargeConditionRequiresAcceptedCode(t *testing.T) {
 // code 21 携带 image/status 时归一并落到任务行；缺少字段时保持 21，
 // 从而不满足计费条件。
 func TestApplyMidjourneyExistingTaskResultOnlyBillsCompleteCode21(t *testing.T) {
-	complete := &dto.MidjourneyResponse{
+	complete := &hostdto.MidjourneyResponse{
 		Code: 21,
 		Properties: map[string]interface{}{
 			"imageUrl": "https://cdn.example/a.png",
@@ -44,7 +44,7 @@ func TestApplyMidjourneyExistingTaskResultOnlyBillsCompleteCode21(t *testing.T) 
 		t.Fatalf("归一时必须把图片与状态写到任务行，得到 %+v", row)
 	}
 
-	partial := &dto.MidjourneyResponse{Code: 21, Properties: map[string]interface{}{"status": "PENDING"}}
+	partial := &hostdto.MidjourneyResponse{Code: 21, Properties: map[string]interface{}{"status": "PENDING"}}
 	partialRow := &model.Midjourney{}
 	applyMidjourneyExistingTaskResult(partial, partialRow)
 	if partial.Code != 21 {
@@ -55,7 +55,7 @@ func TestApplyMidjourneyExistingTaskResultOnlyBillsCompleteCode21(t *testing.T) 
 	}
 
 	// 其它 code 一律不动。
-	other := &dto.MidjourneyResponse{Code: 22, Properties: complete.Properties}
+	other := &hostdto.MidjourneyResponse{Code: 22, Properties: complete.Properties}
 	applyMidjourneyExistingTaskResult(other, &model.Midjourney{})
 	if other.Code != 22 {
 		t.Fatalf("code 22 不得被改写，得到 %d", other.Code)

@@ -14,12 +14,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -995,7 +996,7 @@ func (a *plannedURLTaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (st
 
 func (a *testTaskAdaptor) Init(_ *relaycommon.RelayInfo) {}
 
-func (a *testTaskAdaptor) ValidateRequestAndSetAction(_ *gin.Context, _ *relaycommon.RelayInfo) *dto.TaskError {
+func (a *testTaskAdaptor) ValidateRequestAndSetAction(_ *gin.Context, _ *relaycommon.RelayInfo) *hostdto.TaskError {
 	return nil
 }
 
@@ -1028,7 +1029,7 @@ func (a *testTaskAdaptor) DoRequest(_ *gin.Context, _ *relaycommon.RelayInfo, _ 
 	return nil, fmt.Errorf("DoRequest should not be called in this test")
 }
 
-func (a *testTaskAdaptor) DoResponse(_ *gin.Context, _ *http.Response, _ *relaycommon.RelayInfo) (string, []byte, *dto.TaskError) {
+func (a *testTaskAdaptor) DoResponse(_ *gin.Context, _ *http.Response, _ *relaycommon.RelayInfo) (string, []byte, *hostdto.TaskError) {
 	return "", nil, nil
 }
 

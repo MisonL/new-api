@@ -9,12 +9,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	relayhelper "github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
@@ -131,7 +131,7 @@ func TestGetChannelSkipsResponsesViaChatForParsedCodexLiteNativeToolIdentity(t *
 	request, err := relayhelper.GetAndValidateResponsesRequest(ctx)
 	require.NoError(t, err)
 	parsed := request
-	require.Equal(t, "object", common.GetJsonType(parsed.Extra[codexResponsesLiteClientMetadataKey]))
+	require.Equal(t, "object", common.GetJsonType(parsed.ClientMetadata))
 
 	info := relaycommon.GenRelayInfoResponses(ctx, parsed)
 	require.Nil(t, middleware.SetupContextForSelectedChannel(ctx, chatOnly, "gpt-5.5"))

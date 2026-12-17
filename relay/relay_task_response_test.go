@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -107,7 +107,7 @@ func TestNormalizeTaskSubmitResponseErrorPreservesProviderRejection(t *testing.T
 }
 
 func TestNormalizeTaskSubmitResponseErrorKeepsExistingAmbiguousError(t *testing.T) {
-	original := &dto.TaskError{Code: "ambiguous_task_submission", NoRefund: true}
+	original := &hostdto.TaskError{Code: "ambiguous_task_submission", NoRefund: true}
 	err := normalizeTaskSubmitResponseError(original, "task_public")
 	require.Same(t, original, err)
 	require.True(t, err.LocalError)

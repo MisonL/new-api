@@ -3,7 +3,7 @@ package openai
 import (
 	"testing"
 
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 // The tiered billing expression can price cache creation, image, and audio

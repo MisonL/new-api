@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 )
 
@@ -136,12 +136,19 @@ func isCodexNativeToolPathCharacter(value rune) bool {
 }
 
 func codexLiteCodeModeToolIdentities(request *dto.OpenAIResponsesRequest) (map[responsesNativeToolIdentity]bool, error) {
-	if request == nil || len(request.Extra) == 0 {
+	if request == nil {
 		return nil, nil
 	}
-	rawClientMetadata, exists := request.Extra[codexResponsesLiteClientMetadataKey]
-	if !exists {
-		return nil, nil
+	// client_metadata is a typed field on relaykit's OpenAIResponsesRequest, so
+	// JSON-decoded requests carry it there; the Codex 413-recovery ingress
+	// decoder keeps unlisted fields in Extra instead.
+	rawClientMetadata := request.ClientMetadata
+	if len(rawClientMetadata) == 0 {
+		extra, exists := request.Extra[codexResponsesLiteClientMetadataKey]
+		if !exists {
+			return nil, nil
+		}
+		rawClientMetadata = extra
 	}
 	if common.GetJsonType(rawClientMetadata) != "object" {
 		return nil, fmt.Errorf("Codex Lite client metadata must be an object")

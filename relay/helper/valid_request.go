@@ -8,9 +8,10 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 
@@ -151,7 +152,7 @@ func getAndValidateResponsesCompactionRelayRequest(c *gin.Context) (dto.Request,
 	return GetAndValidateResponsesCompactionRequest(c)
 }
 
-func opaqueResponsesRequestFromMetadata(c *gin.Context) (*dto.OpaqueOpenAIResponsesRequest, bool, error) {
+func opaqueResponsesRequestFromMetadata(c *gin.Context) (*hostdto.OpaqueOpenAIResponsesRequest, bool, error) {
 	metadata, ok := common.GetResponsesRequestMetadata(c)
 	if !ok || !metadata.HasOpaqueEncryptedContent {
 		return nil, false, nil
@@ -162,7 +163,7 @@ func opaqueResponsesRequestFromMetadata(c *gin.Context) (*dto.OpaqueOpenAIRespon
 	if !metadata.InputPresent || metadata.InputKind == common.ResponsesJSONValueKindNull {
 		return nil, true, errors.New("input is required")
 	}
-	return dto.NewOpaqueOpenAIResponsesRequest(metadata), true, nil
+	return hostdto.NewOpaqueOpenAIResponsesRequest(metadata), true, nil
 }
 
 func GetAndValidateResponsesCompactionRequest(c *gin.Context) (*dto.OpenAIResponsesCompactionRequest, error) {

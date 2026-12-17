@@ -5,19 +5,19 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
-func chatResponseCreatedAt(created any) int {
+func chatResponseCreatedAt(created any) dto.IntValue {
 	switch v := created.(type) {
 	case int:
-		return v
+		return dto.IntValue(v)
 	case int64:
-		return int(v)
+		return dto.IntValue(v)
 	case float64:
-		return int(v)
+		return dto.IntValue(int(v))
 	default:
-		return 0
+		return dto.IntValue(0)
 	}
 }
 

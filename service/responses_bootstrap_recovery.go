@@ -6,12 +6,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -189,7 +189,7 @@ func EnsureResponsesBootstrapRecoveryStateFromRequest(c *gin.Context) (*Response
 	if err := common.UnmarshalBodyReusable(c, req); err != nil {
 		return nil, err
 	}
-	return EnsureResponsesBootstrapRecoveryState(c, req.IsStream(c)), nil
+	return EnsureResponsesBootstrapRecoveryState(c, req.IsStream(c.Request)), nil
 }
 
 // MarkResponsesBootstrapHeadersSent records that the SSE response headers have been emitted.

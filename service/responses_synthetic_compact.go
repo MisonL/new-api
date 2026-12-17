@@ -12,9 +12,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -873,7 +873,7 @@ func BuildSyntheticCompactResponse(ctx context.Context, scope SyntheticCompactSt
 	return &dto.OpenAIResponsesCompactionResponse{
 		ID:        id,
 		Object:    "response",
-		CreatedAt: int(createdAt),
+		CreatedAt: dto.IntValue(int(createdAt)),
 		Output:    output,
 		Usage:     usage,
 	}, usage, nil

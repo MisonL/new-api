@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/require"
 )
@@ -38,7 +38,7 @@ func TestMergeMidjourneyTaskNormalizesProviderStatusAliases(t *testing.T) {
 	for wire, want := range tests {
 		t.Run(wire, func(t *testing.T) {
 			task := &model.Midjourney{Status: string(model.TaskStatusNotStart), Progress: "0%"}
-			result, err := MergeMidjourneyTask(task, dto.MidjourneyDto{Status: wire})
+			result, err := MergeMidjourneyTask(task, hostdto.MidjourneyDto{Status: wire})
 			require.NoError(t, err)
 			require.True(t, result.Changed)
 			require.Equal(t, want, model.TaskStatus(task.Status))
@@ -47,11 +47,11 @@ func TestMergeMidjourneyTaskNormalizesProviderStatusAliases(t *testing.T) {
 }
 
 func TestMergeMidjourneyTaskPreservesDataForSparseUpdate(t *testing.T) {
-	properties, err := common.Marshal(&dto.Properties{FinalPrompt: "old prompt"})
+	properties, err := common.Marshal(&hostdto.Properties{FinalPrompt: "old prompt"})
 	require.NoError(t, err)
-	buttons, err := common.Marshal([]dto.ActionButton{{Label: "old button"}})
+	buttons, err := common.Marshal([]hostdto.ActionButton{{Label: "old button"}})
 	require.NoError(t, err)
-	videoURLs, err := common.Marshal([]dto.ImgUrls{{Url: "https://video.example/old.mp4"}})
+	videoURLs, err := common.Marshal([]hostdto.ImgUrls{{Url: "https://video.example/old.mp4"}})
 	require.NoError(t, err)
 
 	task := &model.Midjourney{
@@ -69,11 +69,11 @@ func TestMergeMidjourneyTaskPreservesDataForSparseUpdate(t *testing.T) {
 		Buttons:    string(buttons),
 	}
 
-	result, err := MergeMidjourneyTask(task, dto.MidjourneyDto{
+	result, err := MergeMidjourneyTask(task, hostdto.MidjourneyDto{
 		Status:     string(model.TaskStatusInProgress),
-		VideoUrls:  []dto.ImgUrls{},
-		Buttons:    []dto.ActionButton{},
-		Properties: &dto.Properties{},
+		VideoUrls:  []hostdto.ImgUrls{},
+		Buttons:    []hostdto.ActionButton{},
+		Properties: &hostdto.Properties{},
 	})
 	require.NoError(t, err)
 	require.False(t, result.Changed)
@@ -95,7 +95,7 @@ func TestMergeMidjourneyTaskEmptyStatusDoesNotInferFailure(t *testing.T) {
 		Progress: "40%",
 	}
 
-	result, err := MergeMidjourneyTask(task, dto.MidjourneyDto{
+	result, err := MergeMidjourneyTask(task, hostdto.MidjourneyDto{
 		Progress:   "50%",
 		FailReason: "provider diagnostic",
 	})
@@ -115,7 +115,7 @@ func TestMergeMidjourneyTaskRejectsStaleLifecycleAndProgress(t *testing.T) {
 		Progress: "70%",
 	}
 
-	result, err := MergeMidjourneyTask(task, dto.MidjourneyDto{
+	result, err := MergeMidjourneyTask(task, hostdto.MidjourneyDto{
 		Status:   string(model.TaskStatusQueued),
 		Progress: "20%",
 	})
@@ -132,7 +132,7 @@ func TestMergeMidjourneyTaskRefundTransitionIsIdempotent(t *testing.T) {
 		Progress: "70%",
 	}
 
-	first, err := MergeMidjourneyTask(task, dto.MidjourneyDto{Status: string(model.TaskStatusFailure)})
+	first, err := MergeMidjourneyTask(task, hostdto.MidjourneyDto{Status: string(model.TaskStatusFailure)})
 	require.NoError(t, err)
 	require.True(t, first.Changed)
 	require.True(t, first.TerminalFailureTransition)
@@ -140,7 +140,7 @@ func TestMergeMidjourneyTaskRefundTransitionIsIdempotent(t *testing.T) {
 	require.NotZero(t, task.FinishTime)
 	require.NotEmpty(t, task.FailReason)
 
-	second, err := MergeMidjourneyTask(task, dto.MidjourneyDto{Status: string(model.TaskStatusFailure)})
+	second, err := MergeMidjourneyTask(task, hostdto.MidjourneyDto{Status: string(model.TaskStatusFailure)})
 	require.NoError(t, err)
 	require.False(t, second.Changed)
 	require.False(t, second.TerminalFailureTransition)

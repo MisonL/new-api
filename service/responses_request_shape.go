@@ -6,8 +6,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
 )
@@ -60,7 +61,7 @@ func appendResponsesRequestShape(ctx *gin.Context, relayInfo *relaycommon.RelayI
 	if relayInfo == nil || other == nil {
 		return
 	}
-	if request, ok := relayInfo.Request.(*dto.OpaqueOpenAIResponsesRequest); ok {
+	if request, ok := relayInfo.Request.(*hostdto.OpaqueOpenAIResponsesRequest); ok {
 		appendOpaqueResponsesRequestShape(ctx, request, other)
 		return
 	}
@@ -96,7 +97,7 @@ func appendResponsesRequestShape(ctx *gin.Context, relayInfo *relaycommon.RelayI
 	other["responses_request_shape"] = shape
 }
 
-func appendOpaqueResponsesRequestShape(ctx *gin.Context, request *dto.OpaqueOpenAIResponsesRequest, other map[string]interface{}) {
+func appendOpaqueResponsesRequestShape(ctx *gin.Context, request *hostdto.OpaqueOpenAIResponsesRequest, other map[string]interface{}) {
 	if request == nil || other == nil {
 		return
 	}

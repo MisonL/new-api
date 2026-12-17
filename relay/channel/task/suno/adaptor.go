@@ -10,7 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	taskcommon "github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -26,7 +26,7 @@ type TaskAdaptor struct {
 
 // ParseTaskResult is not used for Suno tasks.
 // Suno polling uses a dedicated batch-fetch path (service.UpdateSunoTasks) that
-// receives dto.TaskResponse[[]dto.SunoDataResponse] from the upstream /fetch API.
+// receives hostdto.TaskResponse[[]hostdto.SunoDataResponse] from the upstream /fetch API.
 // This differs from the per-task polling used by video adaptors.
 func (a *TaskAdaptor) ParseTaskResult(_ []byte, _ string, _ ...http.Header) (*relaycommon.TaskInfo, error) {
 	return nil, fmt.Errorf("suno uses batch polling via UpdateSunoTasks, ParseTaskResult is not applicable")
@@ -36,10 +36,10 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	a.ChannelType = info.ChannelType
 }
 
-func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) (taskErr *dto.TaskError) {
+func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) (taskErr *hostdto.TaskError) {
 	action := strings.ToUpper(c.Param("action"))
 
-	var sunoRequest *dto.SunoSubmitReq
+	var sunoRequest *hostdto.SunoSubmitReq
 	err := common.UnmarshalBodyReusable(c, &sunoRequest)
 	if err != nil {
 		taskErr = service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
@@ -93,7 +93,7 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, req
 	return channel.DoTaskApiRequest(a, c, info, requestBody)
 }
 
-func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (taskID string, taskData []byte, taskErr *dto.TaskError) {
+func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (taskID string, taskData []byte, taskErr *hostdto.TaskError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
 	responseBody, err := io.ReadAll(resp.Body)
@@ -101,7 +101,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		taskErr = service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusInternalServerError)
 		return
 	}
-	var sunoResponse dto.TaskResponse[string]
+	var sunoResponse hostdto.TaskResponse[string]
 	err = common.Unmarshal(responseBody, &sunoResponse)
 	if err != nil {
 		taskErr = service.TaskErrorWrapper(err, "unmarshal_response_body_failed", http.StatusInternalServerError)
@@ -113,7 +113,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	}
 
 	// 使用公开 task_xxxx ID 替换上游 ID 返回给客户端
-	publicResponse := dto.TaskResponse[string]{
+	publicResponse := hostdto.TaskResponse[string]{
 		Code:    sunoResponse.Code,
 		Message: sunoResponse.Message,
 		Data:    info.PublicTaskID,
@@ -171,7 +171,7 @@ func (a *TaskAdaptor) FetchTaskWithContext(ctx context.Context, baseUrl, key str
 	return client.Do(req)
 }
 
-func actionValidate(c *gin.Context, sunoRequest *dto.SunoSubmitReq, action string) (err error) {
+func actionValidate(c *gin.Context, sunoRequest *hostdto.SunoSubmitReq, action string) (err error) {
 	switch action {
 	case constant.SunoActionMusic:
 		if sunoRequest.Mv == "" {

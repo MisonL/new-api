@@ -8,12 +8,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -238,7 +238,7 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 			Response: &dto.OpenAIResponsesResponse{
 				ID:        responseID,
 				Object:    "response",
-				CreatedAt: createdAt,
+				CreatedAt: dto.IntValue(createdAt),
 				Status:    statusInProgress,
 				Model:     model,
 			},
@@ -258,7 +258,7 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 			Response: &dto.OpenAIResponsesResponse{
 				ID:        responseID,
 				Object:    "response",
-				CreatedAt: createdAt,
+				CreatedAt: dto.IntValue(createdAt),
 				Status:    statusInProgress,
 				Model:     model,
 			},
@@ -1015,7 +1015,7 @@ func OaiChatToResponsesStreamHandlerWithOptionsAndState(c *gin.Context, info *re
 		Response: &dto.OpenAIResponsesResponse{
 			ID:                responseID,
 			Object:            "response",
-			CreatedAt:         createdAt,
+			CreatedAt:         dto.IntValue(createdAt),
 			Status:            terminalStatus,
 			IncompleteDetails: incompleteDetails,
 			Model:             model,

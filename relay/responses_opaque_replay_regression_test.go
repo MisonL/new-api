@@ -10,10 +10,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -260,7 +261,7 @@ func TestExecuteOpaqueOpenAIResponsesRequestForwardsFailuresExactlyOnceWithoutMa
 			c.Set(common.KeyBodyStorage, storage)
 			modelLocation, err := common.LocateTopLevelJSONString(storage, "model")
 			require.NoError(t, err)
-			request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+			request := hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 				Model:                     "gpt-5.6-sol",
 				ModelPresent:              true,
 				ModelLocation:             modelLocation,
@@ -297,7 +298,7 @@ func TestExecuteOpaqueOpenAIResponsesRequestForwardsFailuresExactlyOnceWithoutMa
 func TestExecuteOpaqueOpenAIResponsesRequestValidatesDirectInvocation(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 		Model:        "gpt-5.6-sol",
 		ModelPresent: true,
 		InputPresent: true,
@@ -324,7 +325,7 @@ func TestExecuteOpaqueOpenAIResponsesRequestValidatesDirectInvocation(t *testing
 func TestValidateOpaqueOpenAIResponsesReplayRequiresTopLevelModelMetadata(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 		Model:                     "gpt-5.6-sol",
 		InputPresent:              true,
 		InputKind:                 common.ResponsesJSONValueKindArray,
@@ -349,7 +350,7 @@ func TestValidateOpaqueOpenAIResponsesReplayRequiresTopLevelModelMetadata(t *tes
 func TestValidateOpaqueOpenAIResponsesReplayRejectsCompactWithoutNativeSupport(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
-	request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 		Model:                     "gpt-5.6-sol",
 		ModelPresent:              true,
 		InputPresent:              true,
@@ -385,7 +386,7 @@ func TestExecuteOpaqueOpenAIResponsesRequestReusesPrevalidatedReplay(t *testing.
 	c.Set(common.KeyBodyStorage, storage)
 	modelLocation, err := common.LocateTopLevelJSONString(storage, "model")
 	require.NoError(t, err)
-	request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 		Model:                     "gpt-5.6-sol",
 		ModelPresent:              true,
 		ModelLocation:             modelLocation,
@@ -457,7 +458,7 @@ func TestResponsesHelperKeepsOpaqueDTOReplaySelectedWhenModelMappingFails(t *tes
 	info := &relaycommon.RelayInfo{
 		RelayMode:       relayconstant.RelayModeResponses,
 		OriginModelName: "gpt-5.6-sol",
-		Request: dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+		Request: hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 			Model:                     "gpt-5.6-sol",
 			ModelPresent:              true,
 			InputPresent:              true,
@@ -554,7 +555,7 @@ func TestBuildOpaqueOpenAIResponsesReplayBodyRejectsMissingMetadataBodySize(t *t
 	modelLocation, err := common.LocateTopLevelJSONString(storage, "model")
 	require.NoError(t, err)
 
-	request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 		Model:                     "gpt-5.6-sol",
 		ModelPresent:              true,
 		ModelLocation:             modelLocation,
@@ -584,7 +585,7 @@ func TestBuildOpaqueOpenAIResponsesReplayBodyPreservesOriginalBytesExceptMappedM
 	c.Set(common.KeyBodyStorage, storage)
 	modelLocation, err := common.LocateTopLevelJSONString(storage, "model")
 	require.NoError(t, err)
-	request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 		Model:                     "client-gpt-5.6-sol",
 		ModelPresent:              true,
 		ModelLocation:             modelLocation,

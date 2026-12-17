@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,7 +37,7 @@ func TestRedactAmbiguousTaskDataBoundsLargeValidProviderBody(t *testing.T) {
 }
 
 func TestAmbiguousTaskFailureReasonIsBoundedAndMasked(t *testing.T) {
-	reason := ambiguousTaskFailureReason(&dto.TaskError{Message: "Authorization: Bearer provider-secret\n" + strings.Repeat("x", 1024)})
+	reason := ambiguousTaskFailureReason(&hostdto.TaskError{Message: "Authorization: Bearer provider-secret\n" + strings.Repeat("x", 1024)})
 
 	require.LessOrEqual(t, len([]rune(reason)), 512)
 	require.NotContains(t, reason, "provider-secret")

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 // buildLargeClaudeBody 构造接近生产形态的 Claude Messages 请求体（约 1.4MB）：

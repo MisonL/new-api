@@ -8,8 +8,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -47,7 +48,7 @@ func TestApplyMidjourneyRuntimeHeadersNoopsWithoutOverride(t *testing.T) {
 }
 
 func TestCoverPlusActionToNormalActionRejectsMalformedCustomIDWithoutPanic(t *testing.T) {
-	tests := []*dto.MidjourneyRequest{
+	tests := []*hostdto.MidjourneyRequest{
 		nil,
 		{CustomId: "MJ"},
 		{CustomId: "MJ::JOB"},
@@ -64,7 +65,7 @@ func TestCoverPlusActionToNormalActionRejectsMalformedCustomIDWithoutPanic(t *te
 }
 
 func TestCoverPlusActionToNormalActionSupportsNonJobIndexPosition(t *testing.T) {
-	request := &dto.MidjourneyRequest{CustomId: "MJ::upsample::2::task-id"}
+	request := &hostdto.MidjourneyRequest{CustomId: "MJ::upsample::2::task-id"}
 
 	require.Nil(t, CoverPlusActionToNormalAction(request))
 	require.Equal(t, constant.MjActionUpscale, request.Action)

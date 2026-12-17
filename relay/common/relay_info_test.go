@@ -11,8 +11,9 @@ import (
 
 	rootcommon "github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -604,7 +605,7 @@ func TestGenRelayInfoResponsesAcceptsOpaqueReplayRequest(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	stream := true
-	request := dto.NewOpaqueOpenAIResponsesRequest(rootcommon.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(rootcommon.ResponsesRequestMetadata{
 		Model:                     "gpt-5.6-sol",
 		ModelPresent:              true,
 		InputPresent:              true,
@@ -628,7 +629,7 @@ func TestGenRelayInfoAcceptsOpaqueResponsesReplayRequest(t *testing.T) {
 
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	request := dto.NewOpaqueOpenAIResponsesRequest(rootcommon.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(rootcommon.ResponsesRequestMetadata{
 		Model:                     "gpt-5.6-sol",
 		ModelPresent:              true,
 		InputPresent:              true,
@@ -651,7 +652,7 @@ func TestGenRelayInfoAcceptsOpaqueResponsesCompactionReplayRequest(t *testing.T)
 
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
-	request := dto.NewOpaqueOpenAIResponsesRequest(rootcommon.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(rootcommon.ResponsesRequestMetadata{
 		Model:                     "gpt-5.6-sol",
 		ModelPresent:              true,
 		InputPresent:              true,

@@ -10,7 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/stretchr/testify/require"
@@ -169,7 +169,7 @@ func TestResolveTaskChannelKeyFallsBackOnlyForSingleKeyChannel(t *testing.T) {
 
 func TestParseNewAPITaskPollingEnvelopeRequiresPersistedTaskIdentity(t *testing.T) {
 	providerBody, err := common.Marshal(map[string]any{
-		"code": dto.TaskSuccessCode,
+		"code": hostdto.TaskSuccessCode,
 		"data": map[string]any{
 			"task_id": "provider-task",
 			"status":  "success",
@@ -183,8 +183,8 @@ func TestParseNewAPITaskPollingEnvelopeRequiresPersistedTaskIdentity(t *testing.
 }
 
 func TestParseNewAPITaskPollingEnvelopeAcceptsPersistedTaskShape(t *testing.T) {
-	body, err := common.Marshal(dto.TaskResponse[model.Task]{
-		Code: dto.TaskSuccessCode,
+	body, err := common.Marshal(hostdto.TaskResponse[model.Task]{
+		Code: hostdto.TaskSuccessCode,
 		Data: model.Task{
 			ID:        901,
 			TaskID:    "public-task",
@@ -206,9 +206,9 @@ func TestParseNewAPITaskPollingEnvelopeAcceptsPersistedTaskShape(t *testing.T) {
 
 func TestParseNewAPITaskPollingEnvelopePreservesTaskDtoResultURL(t *testing.T) {
 	providerData := json.RawMessage(`{"response":{"video":"https://cdn.example/provider.mp4"}}`)
-	body, err := common.Marshal(dto.TaskResponse[any]{
-		Code: dto.TaskSuccessCode,
-		Data: dto.TaskDto{
+	body, err := common.Marshal(hostdto.TaskResponse[any]{
+		Code: hostdto.TaskSuccessCode,
+		Data: hostdto.TaskDto{
 			ID:        902,
 			TaskID:    "public-task-with-result",
 			Platform:  string(constant.TaskPlatformSuno),
@@ -323,8 +323,8 @@ func TestRedactVideoResponseBodyBoundsArbitraryStringsInNestedArrays(t *testing.
 }
 
 func TestParseNewAPITaskPollingEnvelopeRejectsDifferentExpectedUpstreamTask(t *testing.T) {
-	body, err := common.Marshal(dto.TaskResponse[model.Task]{
-		Code: dto.TaskSuccessCode,
+	body, err := common.Marshal(hostdto.TaskResponse[model.Task]{
+		Code: hostdto.TaskSuccessCode,
 		Data: model.Task{
 			ID:        901,
 			TaskID:    "remote-task-a",
@@ -351,8 +351,8 @@ func TestParseNewAPITaskPollingEnvelopeRejectsDifferentExpectedUpstreamTask(t *t
 }
 
 func TestParseNewAPITaskPollingEnvelopeAcceptsExpectedUpstreamTaskAndAction(t *testing.T) {
-	body, err := common.Marshal(dto.TaskResponse[model.Task]{
-		Code: dto.TaskSuccessCode,
+	body, err := common.Marshal(hostdto.TaskResponse[model.Task]{
+		Code: hostdto.TaskSuccessCode,
 		Data: model.Task{
 			ID:        901,
 			TaskID:    "remote-task-a",
@@ -767,9 +767,9 @@ func TestNormalizeSunoTaskStatusAcceptsWireValues(t *testing.T) {
 func TestHasRecognizedSunoPollingStatusRequiresRequestedTask(t *testing.T) {
 	expected := map[string]struct{}{"task-a": {}}
 	require.False(t, hasRecognizedSunoPollingStatus(nil, expected))
-	require.False(t, hasRecognizedSunoPollingStatus([]dto.SunoDataResponse{{TaskID: "task-other", Status: "success"}}, expected))
-	require.False(t, hasRecognizedSunoPollingStatus([]dto.SunoDataResponse{{TaskID: "task-a", Status: "unknown"}}, expected))
-	require.True(t, hasRecognizedSunoPollingStatus([]dto.SunoDataResponse{{TaskID: "task-a", Status: "processing"}}, expected))
+	require.False(t, hasRecognizedSunoPollingStatus([]hostdto.SunoDataResponse{{TaskID: "task-other", Status: "success"}}, expected))
+	require.False(t, hasRecognizedSunoPollingStatus([]hostdto.SunoDataResponse{{TaskID: "task-a", Status: "unknown"}}, expected))
+	require.True(t, hasRecognizedSunoPollingStatus([]hostdto.SunoDataResponse{{TaskID: "task-a", Status: "processing"}}, expected))
 }
 
 func TestApplySunoTaskResponseDoesNotEraseExistingDataOnSparsePoll(t *testing.T) {
@@ -782,7 +782,7 @@ func TestApplySunoTaskResponseDoesNotEraseExistingDataOnSparsePoll(t *testing.T)
 		SubmitTime: 100,
 	}
 
-	require.NoError(t, applySunoTaskResponse(context.Background(), task, dto.SunoDataResponse{
+	require.NoError(t, applySunoTaskResponse(context.Background(), task, hostdto.SunoDataResponse{
 		TaskID: "suno-sparse-data",
 		Status: "processing",
 	}))
@@ -797,7 +797,7 @@ func TestTaskNeedsUpdateComparesSunoDataByJSONSemantics(t *testing.T) {
 			Status: model.TaskStatusInProgress,
 			Data:   json.RawMessage(`{"a":1,"b":2}`),
 		}
-		response := dto.SunoDataResponse{
+		response := hostdto.SunoDataResponse{
 			Data: json.RawMessage(`{"a":2,"b":1}`),
 		}
 		require.True(t, taskNeedsUpdate(task, response))
@@ -808,7 +808,7 @@ func TestTaskNeedsUpdateComparesSunoDataByJSONSemantics(t *testing.T) {
 			Status: model.TaskStatusInProgress,
 			Data:   json.RawMessage(`{"a":1,"b":2}`),
 		}
-		response := dto.SunoDataResponse{
+		response := hostdto.SunoDataResponse{
 			Data: json.RawMessage(` { "b": 2, "a": 1 } `),
 		}
 		require.False(t, taskNeedsUpdate(task, response))
@@ -830,7 +830,7 @@ func TestApplySunoTaskResponseRefundsOnlyCASWinner(t *testing.T) {
 	require.NoError(t, model.DB.Create(task).Error)
 	stale := *task
 
-	response := dto.SunoDataResponse{
+	response := hostdto.SunoDataResponse{
 		TaskID:     task.TaskID,
 		Status:     "failed",
 		FailReason: "upstream rejected task",

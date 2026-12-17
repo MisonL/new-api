@@ -8,9 +8,10 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
@@ -82,7 +83,7 @@ func TestResolveIncomingBillingExprRequestInputRejectsOpaqueResponsesReplay(t *t
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	input, err := ResolveIncomingBillingExprRequestInput(
 		`tier("base", p * (param("service_tier") == "fast" ? 2 : 1))`, ctx, &relaycommon.RelayInfo{
-			Request: dto.NewOpaqueOpenAIResponsesRequest(metadata),
+			Request: hostdto.NewOpaqueOpenAIResponsesRequest(metadata),
 		})
 	require.ErrorIs(t, err, ErrOpaqueResponsesTieredBillingUnsupported)
 	require.Empty(t, input.Body)
@@ -96,7 +97,7 @@ func TestResolveIncomingBillingExprRequestInputAllowsNonParamExprForOpaqueReplay
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	input, err := ResolveIncomingBillingExprRequestInput(
 		`tier("base", p * 4 + c * 20 + cr * 0.4)`, ctx, &relaycommon.RelayInfo{
-			Request:        dto.NewOpaqueOpenAIResponsesRequest(metadata),
+			Request:        hostdto.NewOpaqueOpenAIResponsesRequest(metadata),
 			RequestHeaders: map[string]string{"X-Test": "1"},
 		})
 	require.NoError(t, err)
@@ -105,7 +106,7 @@ func TestResolveIncomingBillingExprRequestInputAllowsNonParamExprForOpaqueReplay
 }
 
 func TestBuildBillingExprRequestInputFromRequestRejectsOpaqueResponsesReplay(t *testing.T) {
-	request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 		Model:                     "gpt-5",
 		HasOpaqueEncryptedContent: true,
 	})

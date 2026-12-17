@@ -15,7 +15,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -23,8 +23,8 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -135,7 +135,7 @@ func isStructuralTaskSubmitResponseError(code string) bool {
 // not safely replayable: the provider may already have accepted the job. Keep
 // the public error generic, retain the task ID for operator correlation, and
 // prevent both refund and channel retry.
-func normalizeTaskSubmitResponseError(taskErr *dto.TaskError, publicTaskID string) *dto.TaskError {
+func normalizeTaskSubmitResponseError(taskErr *hostdto.TaskError, publicTaskID string) *hostdto.TaskError {
 	if taskErr == nil || (!isStructuralTaskSubmitResponseError(taskErr.Code) && !taskErr.NoRefund) {
 		return taskErr
 	}
@@ -159,7 +159,7 @@ func normalizeTaskSubmitResponseError(taskErr *dto.TaskError, publicTaskID strin
 // task-creation endpoint: the provider may have persisted the job before its
 // gateway generated the error. NoRefund makes the submission non-retryable and
 // prevents a duplicate provider job.
-func ambiguousTaskSubmitError(statusCode int, publicTaskID string) *dto.TaskError {
+func ambiguousTaskSubmitError(statusCode int, publicTaskID string) *hostdto.TaskError {
 	if statusCode == 524 {
 		statusCode = http.StatusGatewayTimeout
 	}
@@ -344,7 +344,7 @@ func cloneHTTPHeader(src http.Header) http.Header {
 // （通过 info.LockedChannel，重试时复用同一渠道并轮换 key），
 // 以及提取 OtherRatios（时长、分辨率）。
 // 该函数在控制器的重试循环之前调用一次，其结果通过 info 字段和上下文持久化。
-func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
+func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *hostdto.TaskError {
 	// 检测 remix action
 	path := c.Request.URL.Path
 	if strings.Contains(path, "/v1/videos/") && strings.HasSuffix(path, "/remix") {
@@ -609,7 +609,7 @@ func bindTaskSubmissionAction(c *gin.Context, info *relaycommon.RelayInfo, platf
 	return action
 }
 
-func taskSubmissionActionMismatchError(expected, actual string) *dto.TaskError {
+func taskSubmissionActionMismatchError(expected, actual string) *hostdto.TaskError {
 	return service.TaskErrorWrapperLocal(
 		fmt.Errorf("task action changed after route selection: selected=%s built=%s", expected, actual),
 		"task_route_action_mismatch",
@@ -648,7 +648,7 @@ func applyTaskSubmissionModel(c *gin.Context, info *relaycommon.RelayInfo, model
 // 估算计费(EstimateBilling) -> 计算价格 -> 预扣费（仅首次）->
 // 构建/发送/解析上游请求 -> 提交后计费调整(AdjustBillingOnSubmit)。
 // 控制器负责 defer Refund 和成功后 Settle。
-func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitResult, *dto.TaskError) {
+func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitResult, *hostdto.TaskError) {
 	if info == nil {
 		return nil, service.TaskErrorWrapperLocal(errors.New("task submission relay info is nil"), "invalid_task_submission", http.StatusBadRequest)
 	}
@@ -852,7 +852,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	c.Writer = bufferWriter
 	var upstreamTaskID string
 	var taskData []byte
-	var taskErr *dto.TaskError
+	var taskErr *hostdto.TaskError
 	func() {
 		// Adaptors are third-party/provider-specific code and may panic while
 		// decoding an unexpected response. Always restore Gin's writer before the
@@ -942,7 +942,7 @@ func syncTaskSubmissionChannelIdentity(info *relaycommon.RelayInfo) error {
 // PriceData，重建前的倍率必须在覆盖前保存、覆盖后灌回，否则 sora 等 remix
 // 适配器（EstimateBilling 对 remix 返回 nil）会按无倍率的基础价预扣，少扣
 // 整段时长/分辨率倍率。同名键以适配器估算为准。
-func priceTaskSubmission(c *gin.Context, info *relaycommon.RelayInfo, modelName string, estimator taskBillingEstimator) *dto.TaskError {
+func priceTaskSubmission(c *gin.Context, info *relaycommon.RelayInfo, modelName string, estimator taskBillingEstimator) *hostdto.TaskError {
 	info.OriginModelName = modelName
 	carriedRatios := info.PriceData.OtherRatios
 	priceData, err := helper.ModelPriceHelperPerCall(c, info)
@@ -1007,13 +1007,13 @@ func recalcQuotaFromRatios(info *relaycommon.RelayInfo, ratios map[string]float6
 	return common.SafeQuotaIntFromFloat64(result)
 }
 
-var fetchRespBuilders = map[int]func(c *gin.Context) (respBody []byte, taskResp *dto.TaskError){
+var fetchRespBuilders = map[int]func(c *gin.Context) (respBody []byte, taskResp *hostdto.TaskError){
 	relayconstant.RelayModeSunoFetchByID:  sunoFetchByIDRespBodyBuilder,
 	relayconstant.RelayModeSunoFetch:      sunoFetchRespBodyBuilder,
 	relayconstant.RelayModeVideoFetchByID: videoFetchByIDRespBodyBuilder,
 }
 
-func RelayTaskFetch(c *gin.Context, relayMode int) (taskResp *dto.TaskError) {
+func RelayTaskFetch(c *gin.Context, relayMode int) (taskResp *hostdto.TaskError) {
 	respBuilder, ok := fetchRespBuilders[relayMode]
 	if !ok {
 		taskResp = service.TaskErrorWrapperLocal(errors.New("invalid_relay_mode"), "invalid_relay_mode", http.StatusBadRequest)
@@ -1037,7 +1037,7 @@ func RelayTaskFetch(c *gin.Context, relayMode int) (taskResp *dto.TaskError) {
 	return
 }
 
-func sunoFetchRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.TaskError) {
+func sunoFetchRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *hostdto.TaskError) {
 	userId := c.GetInt("id")
 	var condition = struct {
 		IDs    []any  `json:"ids"`
@@ -1061,7 +1061,7 @@ func sunoFetchRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.Ta
 	} else {
 		tasks = make([]any, 0)
 	}
-	respBody, err = common.Marshal(dto.TaskResponse[[]any]{
+	respBody, err = common.Marshal(hostdto.TaskResponse[[]any]{
 		Code: "success",
 		Data: tasks,
 	})
@@ -1075,7 +1075,7 @@ func sunoFetchRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.Ta
 	return
 }
 
-func sunoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.TaskError) {
+func sunoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *hostdto.TaskError) {
 	taskId := c.Param("id")
 	userId := c.GetInt("id")
 
@@ -1089,7 +1089,7 @@ func sunoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dt
 		return
 	}
 
-	respBody, err = common.Marshal(dto.TaskResponse[any]{
+	respBody, err = common.Marshal(hostdto.TaskResponse[any]{
 		Code: "success",
 		Data: TaskModel2Dto(originTask),
 	})
@@ -1100,7 +1100,7 @@ func sunoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dt
 	return
 }
 
-func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.TaskError) {
+func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *hostdto.TaskError) {
 	taskId := c.Param("task_id")
 	if taskId == "" {
 		taskId = c.GetString("task_id")
@@ -1157,7 +1157,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	}
 
 	// 通用 TaskDto 格式
-	respBody, err = common.Marshal(dto.TaskResponse[any]{
+	respBody, err = common.Marshal(hostdto.TaskResponse[any]{
 		Code: "success",
 		Data: TaskModel2Dto(originTask),
 	})
@@ -1466,7 +1466,7 @@ func tryRealtimeFetch(c *gin.Context, task *model.Task, isOpenAIVideoAPI bool) (
 		"task_id":  task.TaskID,
 		"url":      task.GetResultURL(),
 	}
-	respBody, marshalErr := common.Marshal(dto.TaskResponse[any]{
+	respBody, marshalErr := common.Marshal(hostdto.TaskResponse[any]{
 		Code: "success",
 		Data: out,
 	})
@@ -1591,8 +1591,8 @@ func mapTaskStatusToSimple(status model.TaskStatus) string {
 	}
 }
 
-func TaskModel2Dto(task *model.Task) *dto.TaskDto {
-	return &dto.TaskDto{
+func TaskModel2Dto(task *model.Task) *hostdto.TaskDto {
+	return &hostdto.TaskDto{
 		ID:         task.ID,
 		CreatedAt:  task.CreatedAt,
 		UpdatedAt:  task.UpdatedAt,

@@ -8,7 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -45,11 +45,11 @@ func GetAPIVersion(c *gin.Context) string {
 	return apiVersion
 }
 
-func createTaskError(err error, code string, statusCode int, localError bool) *dto.TaskError {
+func createTaskError(err error, code string, statusCode int, localError bool) *hostdto.TaskError {
 	if err == nil {
 		err = fmt.Errorf("task request failed")
 	}
-	return &dto.TaskError{
+	return &hostdto.TaskError{
 		Code:       code,
 		Message:    common.MaskSensitiveInfo(err.Error()),
 		StatusCode: statusCode,
@@ -74,7 +74,7 @@ func GetTaskRequest(c *gin.Context) (TaskSubmitReq, error) {
 	return req, nil
 }
 
-func validatePrompt(prompt string) *dto.TaskError {
+func validatePrompt(prompt string) *hostdto.TaskError {
 	if strings.TrimSpace(prompt) == "" {
 		return createTaskError(fmt.Errorf("prompt is required"), "invalid_request", http.StatusBadRequest, true)
 	}
@@ -121,7 +121,7 @@ func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string
 	return req, nil
 }
 
-func ValidateMultipartDirect(c *gin.Context, info *RelayInfo) *dto.TaskError {
+func ValidateMultipartDirect(c *gin.Context, info *RelayInfo) *hostdto.TaskError {
 	var prompt string
 	var model string
 	var seconds int
@@ -198,7 +198,7 @@ func isKnownTaskField(field string) bool {
 	return knownFields[field]
 }
 
-func ValidateBasicTaskRequest(c *gin.Context, info *RelayInfo, action string) *dto.TaskError {
+func ValidateBasicTaskRequest(c *gin.Context, info *RelayInfo, action string) *hostdto.TaskError {
 	var err error
 	contentType := c.GetHeader("Content-Type")
 	var req TaskSubmitReq

@@ -9,10 +9,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -21,15 +22,15 @@ import (
 func TestMidjourneyResponseSucceededRequiresAcceptedProviderCode(t *testing.T) {
 	tests := []struct {
 		name     string
-		response *dto.MidjourneyResponseWithStatusCode
+		response *hostdto.MidjourneyResponseWithStatusCode
 		want     bool
 	}{
 		{name: "nil", response: nil, want: false},
-		{name: "success", response: &dto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusOK, Response: dto.MidjourneyResponse{Code: 1}}, want: true},
-		{name: "existing", response: &dto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusOK, Response: dto.MidjourneyResponse{Code: 21}}, want: true},
-		{name: "queued", response: &dto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusOK, Response: dto.MidjourneyResponse{Code: 22}}, want: true},
-		{name: "provider error with http 200", response: &dto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusOK, Response: dto.MidjourneyResponse{Code: 4}}, want: false},
-		{name: "http error", response: &dto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusBadGateway, Response: dto.MidjourneyResponse{Code: 1}}, want: false},
+		{name: "success", response: &hostdto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusOK, Response: hostdto.MidjourneyResponse{Code: 1}}, want: true},
+		{name: "existing", response: &hostdto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusOK, Response: hostdto.MidjourneyResponse{Code: 21}}, want: true},
+		{name: "queued", response: &hostdto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusOK, Response: hostdto.MidjourneyResponse{Code: 22}}, want: true},
+		{name: "provider error with http 200", response: &hostdto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusOK, Response: hostdto.MidjourneyResponse{Code: 4}}, want: false},
+		{name: "http error", response: &hostdto.MidjourneyResponseWithStatusCode{StatusCode: http.StatusBadGateway, Response: hostdto.MidjourneyResponse{Code: 1}}, want: false},
 	}
 
 	for _, tt := range tests {

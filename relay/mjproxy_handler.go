@@ -15,18 +15,19 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	relaykitdto "github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
-	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 )
@@ -87,7 +88,7 @@ func bindMidjourneyFollowupRoute(c *gin.Context, info *relaycommon.RelayInfo, ch
 		if proxyErr != nil {
 			return proxyErr
 		}
-		channelSetting, ok := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+		channelSetting, ok := common.GetContextKeyType[relaykitdto.ChannelSettings](c, constant.ContextKeyChannelSetting)
 		if !ok {
 			channelSetting = channel.GetSetting()
 		}
@@ -166,7 +167,7 @@ func bindMidjourneyFollowupRoute(c *gin.Context, info *relaycommon.RelayInfo, ch
 			return fmt.Errorf("persisted header profile %q is no longer enabled for channel %d", profileRef, channel.Id)
 		}
 		strategy := *otherSettings.HeaderProfileStrategy
-		strategy.Mode = dto.HeaderProfileModeFixed
+		strategy.Mode = relaykitdto.HeaderProfileModeFixed
 		strategy.SelectedProfileIDs = []string{profileRef}
 		otherSettings.HeaderProfileStrategy = &strategy
 		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, otherSettings)
@@ -212,12 +213,12 @@ func resolveMidjourneyFollowupKey(channel *model.Channel, task *model.Midjourney
 	return resolvedKey, nil
 }
 
-func ensureMidjourneyHealthSelection(c *gin.Context, info *relaycommon.RelayInfo, group string, modelName string) *dto.MidjourneyResponse {
+func ensureMidjourneyHealthSelection(c *gin.Context, info *relaycommon.RelayInfo, group string, modelName string) *hostdto.MidjourneyResponse {
 	if info == nil || info.ChannelMeta == nil || info.ChannelHealthRoute == nil {
 		if info != nil && info.ChannelMeta != nil {
 			service.ReleaseChannelHealthProbeForChannel(c, info.ChannelMeta.ChannelId)
 		}
-		return &dto.MidjourneyResponse{Code: 31, Description: "channel_health_route_unavailable"}
+		return &hostdto.MidjourneyResponse{Code: 31, Description: "channel_health_route_unavailable"}
 	}
 	routeModel := strings.TrimSpace(modelName)
 	if strings.TrimSpace(info.ChannelHealthRoute.RequestedModel) != "" {
@@ -228,7 +229,7 @@ func ensureMidjourneyHealthSelection(c *gin.Context, info *relaycommon.RelayInfo
 		return nil
 	}
 	service.ReleaseChannelHealthProbeForChannel(c, info.ChannelMeta.ChannelId)
-	return &dto.MidjourneyResponse{Code: 31, Description: "channel_health_unavailable"}
+	return &hostdto.MidjourneyResponse{Code: 31, Description: "channel_health_unavailable"}
 }
 
 const maxMidjourneyImageErrorBodyBytes = 8 << 10
@@ -282,7 +283,7 @@ func finalizeMidjourneyHealth(c *gin.Context, info *relaycommon.RelayInfo, succe
 	service.ReleaseChannelHealthProbe(c, info)
 }
 
-func midjourneyResponseSucceeded(response *dto.MidjourneyResponseWithStatusCode) bool {
+func midjourneyResponseSucceeded(response *hostdto.MidjourneyResponseWithStatusCode) bool {
 	if response == nil || response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusBadRequest {
 		return false
 	}
@@ -409,16 +410,16 @@ func RelayMidjourneyImage(c *gin.Context) {
 // loop. A saturated channel is represented as code 30 to preserve the
 // existing Midjourney 429 response contract; coordinator failures use code 31
 // and are mapped to 503 by the controller.
-func acquireMidjourneyChannelConcurrency(c *gin.Context, channel *model.Channel) *dto.MidjourneyResponse {
+func acquireMidjourneyChannelConcurrency(c *gin.Context, channel *model.Channel) *hostdto.MidjourneyResponse {
 	lease, err := service.AcquireChannelConcurrency(c, channel)
 	if err == nil {
 		service.SetChannelConcurrencyLease(c, lease)
 		return nil
 	}
 	if errors.Is(err, service.ErrChannelConcurrencyExceeded) {
-		return &dto.MidjourneyResponse{Code: 30, Description: "channel_concurrency_exceeded"}
+		return &hostdto.MidjourneyResponse{Code: 30, Description: "channel_concurrency_exceeded"}
 	}
-	return &dto.MidjourneyResponse{Code: 31, Description: "channel_concurrency_unavailable"}
+	return &hostdto.MidjourneyResponse{Code: 31, Description: "channel_concurrency_unavailable"}
 }
 
 // midjourneySubmitShouldCharge reports whether an accepted submit is billable.
@@ -434,7 +435,7 @@ func midjourneySubmitShouldCharge(consumeQuota bool, code int) bool {
 // processing or finished) to code 1 and copies the image/status fields onto the
 // task row, so billing and the caller see the same code. A 21 without
 // image/status stays 21 and is not billable.
-func applyMidjourneyExistingTaskResult(midjResponse *dto.MidjourneyResponse, midjourneyTask *model.Midjourney) {
+func applyMidjourneyExistingTaskResult(midjResponse *hostdto.MidjourneyResponse, midjourneyTask *model.Midjourney) {
 	if midjResponse == nil || midjourneyTask == nil || midjResponse.Code != 21 {
 		return
 	}
@@ -492,11 +493,11 @@ func chargeMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo, ac
 	return charged
 }
 
-func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
-	var midjRequest dto.MidjourneyDto
+func RelayMidjourneyNotify(c *gin.Context) *hostdto.MidjourneyResponse {
+	var midjRequest hostdto.MidjourneyDto
 	err := common.UnmarshalBodyReusable(c, &midjRequest)
 	if err != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "bind_request_body_failed",
 			Properties:  nil,
@@ -505,7 +506,7 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 	}
 	midjourneyTask := model.GetByOnlyMJId(midjRequest.MjId)
 	if midjourneyTask == nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "midjourney_task_not_found",
 			Properties:  nil,
@@ -531,7 +532,7 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 	}
 	mergeResult, mergeErr := service.MergeMidjourneyTask(midjourneyTask, midjRequest)
 	if mergeErr != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "merge_midjourney_task_failed",
 		}
@@ -552,7 +553,7 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 		}
 	}
 	if err != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "update_midjourney_task_failed",
 		}
@@ -561,7 +562,7 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 	return nil
 }
 
-func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjourneyTask dto.MidjourneyDto) {
+func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjourneyTask hostdto.MidjourneyDto) {
 	midjourneyTask.MjId = originTask.MjId
 	midjourneyTask.Progress = originTask.Progress
 	midjourneyTask.PromptEn = originTask.PromptEn
@@ -587,21 +588,21 @@ func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjo
 	midjourneyTask.Description = originTask.Description
 	midjourneyTask.Prompt = originTask.Prompt
 	if originTask.Buttons != "" {
-		var buttons []dto.ActionButton
+		var buttons []hostdto.ActionButton
 		err := common.Unmarshal([]byte(originTask.Buttons), &buttons)
 		if err == nil {
 			midjourneyTask.Buttons = buttons
 		}
 	}
 	if originTask.VideoUrls != "" {
-		var videoUrls []dto.ImgUrls
+		var videoUrls []hostdto.ImgUrls
 		err := common.Unmarshal([]byte(originTask.VideoUrls), &videoUrls)
 		if err == nil {
 			midjourneyTask.VideoUrls = videoUrls
 		}
 	}
 	if originTask.Properties != "" {
-		var properties dto.Properties
+		var properties hostdto.Properties
 		err := common.Unmarshal([]byte(originTask.Properties), &properties)
 		if err == nil {
 			midjourneyTask.Properties = &properties
@@ -610,8 +611,8 @@ func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjo
 	return
 }
 
-func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyResponse {
-	var swapFaceRequest dto.SwapFaceRequest
+func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *hostdto.MidjourneyResponse {
+	var swapFaceRequest hostdto.SwapFaceRequest
 	err := common.UnmarshalBodyReusable(c, &swapFaceRequest)
 	if err != nil {
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "bind_request_body_failed")
@@ -630,7 +631,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	}
 	priceData, err := helper.ModelPriceHelperPerCall(c, info)
 	if err != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: err.Error(),
 		}
@@ -638,14 +639,14 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 
 	userQuota, err := model.GetUserQuota(info.UserId, false)
 	if err != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: err.Error(),
 		}
 	}
 
 	if userQuota-priceData.Quota < 0 {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "quota_not_enough",
 		}
@@ -756,7 +757,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "insert_midjourney_task_failed")
 	}
 	if swapFaceChargeAttempted && !swapFaceCharged {
-		return &dto.MidjourneyResponse{Code: 4, Description: "billing_failed"}
+		return &hostdto.MidjourneyResponse{Code: 4, Description: "billing_failed"}
 	}
 
 	c.Writer.WriteHeader(mjResp.StatusCode)
@@ -771,7 +772,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	return nil
 }
 
-func RelayMidjourneyTaskImageSeed(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dto.MidjourneyResponse {
+func RelayMidjourneyTaskImageSeed(c *gin.Context, relayInfo *relaycommon.RelayInfo) *hostdto.MidjourneyResponse {
 	taskId := c.Param("id")
 	userId := c.GetInt("id")
 	originTask := model.GetByMJId(userId, taskId)
@@ -841,7 +842,7 @@ func RelayMidjourneyTaskImageSeed(c *gin.Context, relayInfo *relaycommon.RelayIn
 	return nil
 }
 
-func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse {
+func RelayMidjourneyTask(c *gin.Context, relayMode int) *hostdto.MidjourneyResponse {
 	userId := c.GetInt("id")
 	var err error
 	var respBody []byte
@@ -850,7 +851,7 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 		taskId := c.Param("id")
 		originTask := model.GetByMJId(userId, taskId)
 		if originTask == nil {
-			return &dto.MidjourneyResponse{
+			return &hostdto.MidjourneyResponse{
 				Code:        4,
 				Description: "task_no_found",
 			}
@@ -858,7 +859,7 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 		midjourneyTask := coverMidjourneyTaskDto(c, originTask)
 		respBody, err = common.Marshal(midjourneyTask)
 		if err != nil {
-			return &dto.MidjourneyResponse{
+			return &hostdto.MidjourneyResponse{
 				Code:        4,
 				Description: "unmarshal_response_body_failed",
 			}
@@ -869,12 +870,12 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 		}{}
 		err = c.BindJSON(&condition)
 		if err != nil {
-			return &dto.MidjourneyResponse{
+			return &hostdto.MidjourneyResponse{
 				Code:        4,
 				Description: "do_request_failed",
 			}
 		}
-		var tasks []dto.MidjourneyDto
+		var tasks []hostdto.MidjourneyDto
 		if len(condition.IDs) != 0 {
 			originTasks := model.GetByMJIds(userId, condition.IDs)
 			for _, originTask := range originTasks {
@@ -883,11 +884,11 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 			}
 		}
 		if tasks == nil {
-			tasks = make([]dto.MidjourneyDto, 0)
+			tasks = make([]hostdto.MidjourneyDto, 0)
 		}
 		respBody, err = common.Marshal(tasks)
 		if err != nil {
-			return &dto.MidjourneyResponse{
+			return &hostdto.MidjourneyResponse{
 				Code:        4,
 				Description: "unmarshal_response_body_failed",
 			}
@@ -898,7 +899,7 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 
 	_, err = io.Copy(c.Writer, bytes.NewBuffer(respBody))
 	if err != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "copy_response_body_failed",
 		}
@@ -906,10 +907,10 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 	return nil
 }
 
-func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dto.MidjourneyResponse {
+func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *hostdto.MidjourneyResponse {
 	consumeQuota := true
 	var originTask *model.Midjourney
-	var midjRequest dto.MidjourneyRequest
+	var midjRequest hostdto.MidjourneyRequest
 	err := common.UnmarshalBodyReusable(c, &midjRequest)
 	if err != nil {
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "bind_request_body_failed")
@@ -1074,7 +1075,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 
 	priceData, err := helper.ModelPriceHelperPerCall(c, relayInfo)
 	if err != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: err.Error(),
 		}
@@ -1082,14 +1083,14 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 
 	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
 	if err != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: err.Error(),
 		}
 	}
 
 	if consumeQuota && userQuota-priceData.Quota < 0 {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "quota_not_enough",
 		}
@@ -1189,14 +1190,14 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			// 这笔钱没有回退入口，必须在这里同步退还。
 			service.RefundMidjourneyTaskQuota(c.Request.Context(), midjourneyTask, "insert_midjourney_task_failed")
 		}
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "insert_midjourney_task_failed",
 		}
 	}
 
 	if shouldCharge && !charged {
-		return &dto.MidjourneyResponse{Code: 4, Description: "billing_failed"}
+		return &hostdto.MidjourneyResponse{Code: 4, Description: "billing_failed"}
 	}
 
 	if midjResponse.Code == 22 { //22-排队中，说明任务已存在
@@ -1214,14 +1215,14 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 
 	_, err = io.Copy(c.Writer, bodyReader)
 	if err != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "copy_response_body_failed",
 		}
 	}
 	err = bodyReader.Close()
 	if err != nil {
-		return &dto.MidjourneyResponse{
+		return &hostdto.MidjourneyResponse{
 			Code:        4,
 			Description: "close_response_body_failed",
 		}
@@ -1229,7 +1230,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	return nil
 }
 
-func observeMidjourneyFailure(c *gin.Context, info *relaycommon.RelayInfo, response *dto.MidjourneyResponseWithStatusCode, err error) {
+func observeMidjourneyFailure(c *gin.Context, info *relaycommon.RelayInfo, response *hostdto.MidjourneyResponseWithStatusCode, err error) {
 	if err == nil {
 		return
 	}
@@ -1241,7 +1242,7 @@ func observeMidjourneyFailure(c *gin.Context, info *relaycommon.RelayInfo, respo
 	service.ObserveChannelHealthFailure(c, info, apiErr)
 }
 
-func observeMidjourneyHTTPStatus(c *gin.Context, info *relaycommon.RelayInfo, response *dto.MidjourneyResponseWithStatusCode) {
+func observeMidjourneyHTTPStatus(c *gin.Context, info *relaycommon.RelayInfo, response *hostdto.MidjourneyResponseWithStatusCode) {
 	if response == nil || response.StatusCode < http.StatusBadRequest {
 		return
 	}

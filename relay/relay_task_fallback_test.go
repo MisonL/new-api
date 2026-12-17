@@ -13,7 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	taskcommon "github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"github.com/QuantumNous/new-api/service"
@@ -106,7 +106,7 @@ func TestVideoFetchFallsBackToPersistedTaskWhenRealtimeFetchFails(t *testing.T) 
 
 	body, taskErr := videoFetchByIDRespBodyBuilder(c)
 	require.Nil(t, taskErr)
-	var response dto.TaskResponse[any]
+	var response hostdto.TaskResponse[any]
 	require.NoError(t, common.Unmarshal(body, &response))
 	require.Equal(t, "success", response.Code)
 	data, ok := response.Data.(map[string]any)

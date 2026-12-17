@@ -16,11 +16,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/samber/lo"
@@ -902,7 +903,7 @@ func normalizeSunoTaskStatus(status string) model.TaskStatus {
 	}
 }
 
-func hasRecognizedSunoPollingStatus(items []dto.SunoDataResponse, expectedIDs map[string]struct{}) bool {
+func hasRecognizedSunoPollingStatus(items []hostdto.SunoDataResponse, expectedIDs map[string]struct{}) bool {
 	if len(items) == 0 || len(expectedIDs) == 0 {
 		return false
 	}
@@ -917,7 +918,7 @@ func hasRecognizedSunoPollingStatus(items []dto.SunoDataResponse, expectedIDs ma
 	return false
 }
 
-func applySunoTaskResponse(ctx context.Context, task *model.Task, responseItem dto.SunoDataResponse) error {
+func applySunoTaskResponse(ctx context.Context, task *model.Task, responseItem hostdto.SunoDataResponse) error {
 	if task == nil {
 		return errors.New("suno task is nil")
 	}
@@ -1324,7 +1325,7 @@ func updateSunoTasksWithKey(ctx context.Context, channelId int, ch *model.Channe
 		attempt.ObserveFailure(err, http.StatusBadGateway, types.ErrorCodeReadResponseBodyFailed)
 		return err
 	}
-	var responseItems dto.TaskResponse[[]dto.SunoDataResponse]
+	var responseItems hostdto.TaskResponse[[]hostdto.SunoDataResponse]
 	err = common.Unmarshal(responseBody, &responseItems)
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("Get Suno Task parse body error2: %v, response_bytes: %d", err, len(responseBody)))
@@ -1377,7 +1378,7 @@ func updateSunoTasksWithKey(ctx context.Context, channelId int, ch *model.Channe
 }
 
 // taskNeedsUpdate 检查 Suno 任务是否需要更新
-func taskNeedsUpdate(oldTask *model.Task, newTask dto.SunoDataResponse) bool {
+func taskNeedsUpdate(oldTask *model.Task, newTask hostdto.SunoDataResponse) bool {
 	if oldTask == nil {
 		return false
 	}
@@ -1519,7 +1520,7 @@ func parseNewAPITaskPollingEnvelope(body []byte, expectedTasks ...*model.Task) (
 		Code string            `json:"code"`
 		Data common.RawMessage `json:"data"`
 	}
-	if err := common.Unmarshal(body, &envelope); err != nil || envelope.Code != dto.TaskSuccessCode || common.GetJsonType(envelope.Data) != "object" {
+	if err := common.Unmarshal(body, &envelope); err != nil || envelope.Code != hostdto.TaskSuccessCode || common.GetJsonType(envelope.Data) != "object" {
 		return nil, false
 	}
 	var task model.Task

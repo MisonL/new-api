@@ -11,12 +11,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
-	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -679,7 +680,7 @@ func genRelayInfoResponses(c *gin.Context, request dto.Request) (*RelayInfo, err
 	}
 	responsesRequest, ok := request.(*dto.OpenAIResponsesRequest)
 	if !ok || responsesRequest == nil {
-		if _, opaque := request.(*dto.OpaqueOpenAIResponsesRequest); opaque {
+		if _, opaque := request.(*hostdto.OpaqueOpenAIResponsesRequest); opaque {
 			return info, nil
 		}
 		return info, errors.New("request is not a OpenAIResponsesRequest")
@@ -776,7 +777,7 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 	isStream := false
 
 	if request != nil {
-		isStream = request.IsStream(c)
+		isStream = request.IsStream(c.Request)
 	}
 	c.Set(string(constant.ContextKeyIsStream), isStream)
 
@@ -892,7 +893,7 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 		switch request := request.(type) {
 		case *dto.OpenAIResponsesCompactionRequest:
 			info = GenRelayInfoResponsesCompaction(c, request)
-		case *dto.OpaqueOpenAIResponsesRequest:
+		case *hostdto.OpaqueOpenAIResponsesRequest:
 			info = genRelayInfoResponsesCompaction(c, request)
 		default:
 			err = errors.New("request is not a OpenAIResponsesCompactionRequest")

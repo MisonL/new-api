@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 // 这些基准覆盖网关每请求都会经过的 JSON 路径：请求体解码、流式 usage 帧

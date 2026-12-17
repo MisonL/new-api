@@ -9,21 +9,22 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
-	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 func TestFastTokenCountMetaForPricingKeepsOpaqueResponsesMaxOutputTokens(t *testing.T) {
 	maxOutputTokens := uint(4096)
-	request := dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+	request := hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 		Model:           "gpt-5.6-sol",
 		ModelPresent:    true,
 		InputPresent:    true,
@@ -123,7 +124,7 @@ func TestDetectAndMarkOpaqueResponsesReplay(t *testing.T) {
 	}{
 		{
 			name: "opaque request metadata",
-			request: dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+			request: hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 				Model:                     "gpt-5.6-sol",
 				ModelPresent:              true,
 				InputPresent:              true,
@@ -544,7 +545,7 @@ func opaqueReplayRouteInfoForTest() *relaycommon.RelayInfo {
 		UserGroup:       "default",
 		RelayMode:       relayconstant.RelayModeResponses,
 		OriginModelName: "gpt-5.5",
-		Request: dto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
+		Request: hostdto.NewOpaqueOpenAIResponsesRequest(common.ResponsesRequestMetadata{
 			Model:                     "gpt-5.5",
 			ModelPresent:              true,
 			InputPresent:              true,

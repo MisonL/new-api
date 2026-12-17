@@ -8,12 +8,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -208,6 +208,15 @@ func reasoningTextDoneDelta(prev, snapshot, delta string) (string, string) {
 		return prev, ""
 	}
 	return prev + delta, delta
+}
+
+// responsesStreamString dereferences a ResponsesStreamResponse text/arguments
+// pointer; nil means the event did not carry the field.
+func responsesStreamString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func outputTextFromResponsesOutput(item *dto.ResponsesOutput) string {
@@ -803,7 +812,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 		case "response.reasoning_text.done":
 			key := resolveResponsesReasoningTextKey(reasoningTextByKey, streamResp.ItemID, streamResp.OutputIndex)
-			if !emitReasoningTextDone(key, streamResp.Text, streamResp.Delta) {
+			if !emitReasoningTextDone(key, responsesStreamString(streamResp.Text), streamResp.Delta) {
 				sr.Stop(streamErr)
 				return
 			}
@@ -820,7 +829,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 		case "response.output_text.done":
 			key := resolveResponsesOutputTextKey(outputTextByKey, streamResp.ItemID, streamResp.OutputIndex)
-			if !emitOutputTextSnapshot(key, streamResp.Text) {
+			if !emitOutputTextSnapshot(key, responsesStreamString(streamResp.Text)) {
 				sr.Stop(streamErr)
 				return
 			}
@@ -957,9 +966,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			}
 			if callID == "" {
 				if itemID != "" {
-					pendingToolCallArgsByItemID[itemID] = streamResp.Arguments
+					pendingToolCallArgsByItemID[itemID] = responsesStreamString(streamResp.Arguments)
 				} else if streamResp.OutputIndex != nil {
-					pendingToolCallArgsByOutputIndex[*streamResp.OutputIndex] = streamResp.Arguments
+					pendingToolCallArgsByOutputIndex[*streamResp.OutputIndex] = responsesStreamString(streamResp.Arguments)
 				}
 				break
 			}
@@ -970,7 +979,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				}
 			}
 			previousArgs := toolCallArgsByID[callID]
-			finalArgs := streamResp.Arguments
+			finalArgs := responsesStreamString(streamResp.Arguments)
 			if finalArgs == "" {
 				break
 			}

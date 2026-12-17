@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -46,7 +46,7 @@ func NormalizeMidjourneyTaskStatus(status string) (model.TaskStatus, bool) {
 // timestamps, empty arrays, and empty objects are treated as absent values.
 // Status and progress remain monotonic; an empty status can update non-empty
 // metadata but can never infer a terminal lifecycle state.
-func MergeMidjourneyTask(task *model.Midjourney, incoming dto.MidjourneyDto) (MidjourneyTaskMergeResult, error) {
+func MergeMidjourneyTask(task *model.Midjourney, incoming hostdto.MidjourneyDto) (MidjourneyTaskMergeResult, error) {
 	if task == nil {
 		return MidjourneyTaskMergeResult{}, errors.New("midjourney task is nil")
 	}
@@ -213,7 +213,7 @@ func MergeMidjourneyTask(task *model.Midjourney, incoming dto.MidjourneyDto) (Mi
 	}, nil
 }
 
-func hasMidjourneyProperties(properties *dto.Properties) bool {
+func hasMidjourneyProperties(properties *hostdto.Properties) bool {
 	return properties != nil && (strings.TrimSpace(properties.FinalPrompt) != "" || strings.TrimSpace(properties.FinalZhPrompt) != "")
 }
 

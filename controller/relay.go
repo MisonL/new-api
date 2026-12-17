@@ -11,7 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -20,12 +20,13 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
-	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/samber/lo"
@@ -672,7 +673,7 @@ func detectAndMarkOpaqueResponsesReplay(c *gin.Context, request dto.Request) (bo
 
 func requestHasOpaqueResponsesReplay(c *gin.Context, request dto.Request) (bool, error) {
 	switch typedRequest := request.(type) {
-	case *dto.OpaqueOpenAIResponsesRequest:
+	case *hostdto.OpaqueOpenAIResponsesRequest:
 		return typedRequest != nil && typedRequest.OpaqueResponsesMetadata().HasOpaqueEncryptedContent, nil
 	case *dto.OpenAIResponsesRequest:
 		if typedRequest == nil {
@@ -1093,7 +1094,7 @@ func fastTokenCountMetaForPricing(request dto.Request) *types.TokenCountMeta {
 		meta.MaxTokens = int(lo.FromPtrOr(r.MaxOutputTokens, uint(0)))
 	case *dto.OpenAIResponsesCompactionRequest:
 		meta.MaxTokens = int(lo.FromPtrOr(r.MaxOutputTokens, uint(0)))
-	case *dto.OpaqueOpenAIResponsesRequest:
+	case *hostdto.OpaqueOpenAIResponsesRequest:
 		meta.MaxTokens = r.GetTokenCountMeta().MaxTokens
 	case *dto.ClaudeRequest:
 		meta.MaxTokens = int(lo.FromPtr(r.MaxTokens))
@@ -1659,7 +1660,7 @@ func shouldSkipChannelForResponsesToChatCompatibility(c *gin.Context, info *rela
 	var opaqueMetadata common.ResponsesRequestMetadata
 	isOpaqueReplayRequest := false
 	switch typedRequest := info.Request.(type) {
-	case *dto.OpaqueOpenAIResponsesRequest:
+	case *hostdto.OpaqueOpenAIResponsesRequest:
 		if typedRequest != nil {
 			opaqueMetadata = typedRequest.OpaqueResponsesMetadata()
 			isOpaqueReplayRequest = opaqueMetadata.HasOpaqueEncryptedContent
@@ -4086,7 +4087,7 @@ func appendChannelErrorAdminInfo(c *gin.Context, adminInfo map[string]interface{
 func RelayMidjourney(c *gin.Context) {
 	var relayInfo *relaycommon.RelayInfo
 	var genRelayInfoErr error
-	var mjErr *dto.MidjourneyResponse
+	var mjErr *hostdto.MidjourneyResponse
 	defer func() {
 		// Midjourney handlers own health success/failure finalization after they
 		// inspect the upstream HTTP and provider response. The controller only
@@ -4219,7 +4220,7 @@ func RelayTask(c *gin.Context) {
 	}
 
 	var result *relay.TaskSubmitResult
-	var taskErr *dto.TaskError
+	var taskErr *hostdto.TaskError
 	defer func() {
 		finalizeRelayChannelHealthProbe(c, relayInfo, taskErr == nil)
 		if taskErr != nil && relayInfo.Billing != nil && !taskErr.NoRefund {
@@ -4496,7 +4497,7 @@ func finalizeAmbiguousTaskBilling(c *gin.Context, info *relaycommon.RelayInfo, r
 // poller cannot later interpret it as a normal task and issue an automatic
 // refund. The captured route snapshot and redacted response body are retained
 // only for operator reconciliation; no second upstream request is attempted.
-func persistAmbiguousTaskSubmission(c *gin.Context, info *relaycommon.RelayInfo, result *relay.TaskSubmitResult, taskErr *dto.TaskError) error {
+func persistAmbiguousTaskSubmission(c *gin.Context, info *relaycommon.RelayInfo, result *relay.TaskSubmitResult, taskErr *hostdto.TaskError) error {
 	if info == nil {
 		return errors.New("relay info is nil")
 	}
@@ -4567,7 +4568,7 @@ func omittedAmbiguousTaskData(size int) []byte {
 	return nil
 }
 
-func ambiguousTaskFailureReason(taskErr *dto.TaskError) string {
+func ambiguousTaskFailureReason(taskErr *hostdto.TaskError) string {
 	reason := "ambiguous_task_submission"
 	if taskErr != nil && strings.TrimSpace(taskErr.Message) != "" {
 		reason += ": " + strings.TrimSpace(taskErr.Message)
@@ -4590,7 +4591,7 @@ func ambiguousTaskFailureReason(taskErr *dto.TaskError) string {
 // taskErrorFromChannelSelectionError keeps selector-level capacity semantics
 // visible to task clients. In particular, an ordinary task route that cannot
 // find a free channel must remain a 429 instead of being flattened into a 500.
-func taskErrorFromChannelSelectionError(channelErr *types.NewAPIError) *dto.TaskError {
+func taskErrorFromChannelSelectionError(channelErr *types.NewAPIError) *hostdto.TaskError {
 	if channelErr == nil {
 		return nil
 	}
@@ -4613,7 +4614,7 @@ func taskErrorFromChannelSelectionError(channelErr *types.NewAPIError) *dto.Task
 	return service.TaskErrorWrapperLocal(err, code, statusCode)
 }
 
-func shouldStopLockedTaskUpstreamRateLimitRetry(info *relaycommon.RelayInfo, taskErr *dto.TaskError) bool {
+func shouldStopLockedTaskUpstreamRateLimitRetry(info *relaycommon.RelayInfo, taskErr *hostdto.TaskError) bool {
 	if info == nil || info.TaskRelayInfo == nil || taskErr == nil || taskErr.LocalError || !isUpstreamRateLimitError(taskErr.StatusCode) {
 		return false
 	}
@@ -4622,14 +4623,14 @@ func shouldStopLockedTaskUpstreamRateLimitRetry(info *relaycommon.RelayInfo, tas
 }
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
-func respondTaskError(c *gin.Context, taskErr *dto.TaskError) {
+func respondTaskError(c *gin.Context, taskErr *hostdto.TaskError) {
 	if taskErr.StatusCode == http.StatusTooManyRequests {
 		taskErr.Message = "当前分组上游负载已饱和，请稍后再试"
 	}
 	c.JSON(taskErr.StatusCode, taskErr)
 }
 
-func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError, retryTimes int) bool {
+func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *hostdto.TaskError, retryTimes int) bool {
 	if taskErr == nil {
 		return false
 	}

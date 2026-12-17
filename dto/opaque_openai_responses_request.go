@@ -2,10 +2,10 @@ package dto
 
 import (
 	"errors"
+	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/gin-gonic/gin"
 )
 
 // OpaqueOpenAIResponsesRequest represents a locally spooled Responses request
@@ -45,7 +45,7 @@ func (r *OpaqueOpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta
 	return &types.TokenCountMeta{MaxTokens: maxTokens}
 }
 
-func (r *OpaqueOpenAIResponsesRequest) IsStream(_ *gin.Context) bool {
+func (r *OpaqueOpenAIResponsesRequest) IsStream(_ *http.Request) bool {
 	return r != nil && r.metadata.Stream != nil && *r.metadata.Stream
 }
 

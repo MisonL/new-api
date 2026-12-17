@@ -5,7 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 const syntheticCompactSummaryPrompt = "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a self-contained handoff summary for another LLM that will resume the same task.\nThe summary will be injected as developer context in a future request, so it must preserve working memory rather than answer the user.\nReturn only the compact summary text in this exact Markdown outline:\nCurrent task:\n- ...\nProgress and decisions:\n- ...\nImportant context and constraints:\n- ...\nRemaining work:\n- ...\nFiles, commands, and evidence:\n- ...\nDo not output an acknowledgement. Do not say there is no task unless the visible conversation and previous summary truly contain no active or recently completed task. If repository instructions, AGENTS.md, skill notices, or setup messages appear after a compact marker, treat them as background and preserve the latest user task from the conversation or previous summary. Do not invent facts."

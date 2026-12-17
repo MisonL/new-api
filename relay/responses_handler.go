@@ -11,15 +11,16 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/reasoning"
-	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -31,7 +32,7 @@ const maxResponsesCompatibilityRetries = 8
 const opaqueOpenAIResponsesReplayValidationContextKey = "opaque_openai_responses_replay_validation"
 
 type opaqueOpenAIResponsesReplayValidation struct {
-	request *dto.OpaqueOpenAIResponsesRequest
+	request *hostdto.OpaqueOpenAIResponsesRequest
 	info    *relaycommon.RelayInfo
 }
 
@@ -81,7 +82,7 @@ func closeManagedResponsesRequestBody(body io.Reader) {
 	}
 }
 
-func relayOpaqueOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpaqueOpenAIResponsesRequest) *types.NewAPIError {
+func relayOpaqueOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request *hostdto.OpaqueOpenAIResponsesRequest) *types.NewAPIError {
 	if err := validateOpaqueOpenAIResponsesReplay(c, info, request); err != nil {
 		return err
 	}
@@ -102,7 +103,7 @@ func relayOpaqueOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayIn
 	return settleOpenAIResponsesUsage(c, info, usage)
 }
 
-func validateOpaqueOpenAIResponsesReplay(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpaqueOpenAIResponsesRequest) *types.NewAPIError {
+func validateOpaqueOpenAIResponsesReplay(c *gin.Context, info *relaycommon.RelayInfo, request *hostdto.OpaqueOpenAIResponsesRequest) *types.NewAPIError {
 	if request == nil {
 		return types.NewErrorWithStatusCode(
 			errors.New("opaque Responses request is required"),
@@ -166,7 +167,7 @@ func validateOpaqueOpenAIResponsesReplay(c *gin.Context, info *relaycommon.Relay
 	return nil
 }
 
-func hasValidatedOpaqueOpenAIResponsesReplay(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpaqueOpenAIResponsesRequest) bool {
+func hasValidatedOpaqueOpenAIResponsesReplay(c *gin.Context, info *relaycommon.RelayInfo, request *hostdto.OpaqueOpenAIResponsesRequest) bool {
 	if c == nil {
 		return false
 	}
@@ -195,7 +196,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 
 	var responsesReq *dto.OpenAIResponsesRequest
 	switch req := info.Request.(type) {
-	case *dto.OpaqueOpenAIResponsesRequest:
+	case *hostdto.OpaqueOpenAIResponsesRequest:
 		return relayOpaqueOpenAIResponsesRequest(c, info, req)
 	case *dto.OpenAIResponsesRequest:
 		responsesReq = req
@@ -581,7 +582,7 @@ func executeOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 
 // executeOpaqueOpenAIResponsesRequest forwards an opaque disk-backed body once.
 // It intentionally does not enter compatibility conversion or retry handling.
-func executeOpaqueOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor relaychannel.Adaptor, request *dto.OpaqueOpenAIResponsesRequest) (*dto.Usage, *types.NewAPIError) {
+func executeOpaqueOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor relaychannel.Adaptor, request *hostdto.OpaqueOpenAIResponsesRequest) (*dto.Usage, *types.NewAPIError) {
 	if !hasValidatedOpaqueOpenAIResponsesReplay(c, info, request) {
 		if err := validateOpaqueOpenAIResponsesReplay(c, info, request); err != nil {
 			return nil, err
@@ -688,7 +689,7 @@ func shouldPreemptivelyReduceCodexLocalCompactionForBodySize(c *gin.Context, inf
 		bodySize <= int64(service.CodexLocalCompaction413RecoverySafeBodyMaxBytes) ||
 		info.RelayMode != relayconstant.RelayModeResponses || !info.IsStream ||
 		!service.IsCodexLocalResponsesCompaction(c) || request.HasCompactionTrigger() ||
-		!request.IsStream(c) || c.Writer.Written() {
+		!request.IsStream(c.Request) || c.Writer.Written() {
 		return false
 	}
 	hasOpaqueEncryptedContent, err := service.ResponsesInputHasOpaqueEncryptedContent(relaycommon.GinRequestContext(c), request.Input)
@@ -774,7 +775,7 @@ func shouldRecoverCodexLocalCompactionAfter413(c *gin.Context, info *relaycommon
 	if c == nil || info == nil || info.ChannelMeta == nil || err == nil ||
 		info.RelayMode != relayconstant.RelayModeResponses || !info.IsStream ||
 		!service.IsCodexLocalResponsesCompaction(c) || request.HasCompactionTrigger() ||
-		!request.IsStream(c) || c.Writer.Written() {
+		!request.IsStream(c.Request) || c.Writer.Written() {
 		return false
 	}
 	hasOpaqueEncryptedContent, parseErr := service.ResponsesInputHasOpaqueEncryptedContent(relaycommon.GinRequestContext(c), request.Input)
@@ -1518,7 +1519,7 @@ func applyOpaqueResponsesReasoningContextCapability(c *gin.Context, info *relayc
 	return updatedBody, strippedRequest, nil
 }
 
-func buildOpaqueOpenAIResponsesReplayBody(c *gin.Context, info *relaycommon.RelayInfo, request *dto.OpaqueOpenAIResponsesRequest) (io.Reader, *types.NewAPIError) {
+func buildOpaqueOpenAIResponsesReplayBody(c *gin.Context, info *relaycommon.RelayInfo, request *hostdto.OpaqueOpenAIResponsesRequest) (io.Reader, *types.NewAPIError) {
 	if request == nil {
 		return nil, types.NewErrorWithStatusCode(
 			errors.New("opaque Responses request is required"),

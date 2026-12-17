@@ -11,8 +11,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting"
 
 	"github.com/gin-gonic/gin"
@@ -26,7 +27,7 @@ func CovertMjpActionToModelName(mjAction string) string {
 	return modelName
 }
 
-func GetMjRequestModel(relayMode int, midjRequest *dto.MidjourneyRequest) (string, *dto.MidjourneyResponse, bool) {
+func GetMjRequestModel(relayMode int, midjRequest *hostdto.MidjourneyRequest) (string, *hostdto.MidjourneyResponse, bool) {
 	action := ""
 	if relayMode == relayconstant.RelayModeMidjourneyAction {
 		// plus request
@@ -73,7 +74,7 @@ func GetMjRequestModel(relayMode int, midjRequest *dto.MidjourneyRequest) (strin
 	return modelName, nil, true
 }
 
-func CoverPlusActionToNormalAction(midjRequest *dto.MidjourneyRequest) *dto.MidjourneyResponse {
+func CoverPlusActionToNormalAction(midjRequest *hostdto.MidjourneyRequest) *hostdto.MidjourneyResponse {
 	if midjRequest == nil {
 		return MidjourneyErrorWrapper(constant.MjRequestError, "request_is_required")
 	}
@@ -151,14 +152,14 @@ func CoverPlusActionToNormalAction(midjRequest *dto.MidjourneyRequest) *dto.Midj
 	return nil
 }
 
-func ConvertSimpleChangeParams(content string) *dto.MidjourneyRequest {
+func ConvertSimpleChangeParams(content string) *hostdto.MidjourneyRequest {
 	split := strings.Fields(content)
 	if len(split) != 2 {
 		return nil
 	}
 
 	action := strings.ToLower(split[1])
-	changeParams := &dto.MidjourneyRequest{}
+	changeParams := &hostdto.MidjourneyRequest{}
 	changeParams.TaskId = split[0]
 
 	if action == "" {
@@ -186,7 +187,7 @@ func ConvertSimpleChangeParams(content string) *dto.MidjourneyRequest {
 	return changeParams
 }
 
-func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestURL string) (*dto.MidjourneyResponseWithStatusCode, []byte, error) {
+func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestURL string) (*hostdto.MidjourneyResponseWithStatusCode, []byte, error) {
 	var nullBytes []byte
 	//var requestBody io.Reader
 	//requestBody = c.Request.Body
@@ -278,8 +279,8 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 	// failures. A deferred close is required here because a body read can fail
 	// before the old success-only close was reached.
 	defer CloseResponseBodyGracefully(resp)
-	var midjResponse dto.MidjourneyResponse
-	var midjourneyUploadsResponse dto.MidjourneyUploadResponse
+	var midjResponse hostdto.MidjourneyResponse
+	var midjourneyUploadsResponse hostdto.MidjourneyUploadResponse
 	// Midjourney 响应是任务 JSON（含图片 URL），封顶 16MB
 	const maxMidjourneyResponseBodyBytes int64 = 16 << 20
 	responseBody, err := common.ReadAllWithLimit(resp.Body, maxMidjourneyResponseBodyBytes)
@@ -302,7 +303,7 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 	//for k, v := range resp.Header {
 	//	c.Writer.Header().Set(k, v[0])
 	//}
-	return &dto.MidjourneyResponseWithStatusCode{
+	return &hostdto.MidjourneyResponseWithStatusCode{
 		StatusCode: statusCode,
 		Response:   midjResponse,
 	}, responseBody, nil

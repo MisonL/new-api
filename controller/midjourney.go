@@ -12,14 +12,14 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
-	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 )
@@ -404,7 +404,7 @@ func markMidjourneyTaskPollingFailure(task *model.Midjourney, reason string) (bo
 	return true, nil
 }
 
-func fetchMidjourneyTaskBatchForTask(ctx context.Context, channel *model.Channel, task *model.Midjourney, key string, taskIDs []string) ([]dto.MidjourneyDto, error) {
+func fetchMidjourneyTaskBatchForTask(ctx context.Context, channel *model.Channel, task *model.Midjourney, key string, taskIDs []string) ([]hostdto.MidjourneyDto, error) {
 	if channel == nil {
 		return nil, fmt.Errorf("midjourney polling channel is required")
 	}
@@ -518,7 +518,7 @@ func fetchMidjourneyTaskBatchForTask(ctx context.Context, channel *model.Channel
 		attempt.ObserveFailure(errors.New("midjourney polling returned empty response body"), http.StatusBadGateway, types.ErrorCodeEmptyResponse)
 		return nil, fmt.Errorf("midjourney polling returned empty response body")
 	}
-	var responseItems []dto.MidjourneyDto
+	var responseItems []hostdto.MidjourneyDto
 	if err = common.Unmarshal(responseBody, &responseItems); err != nil {
 		attempt.ObserveFailure(err, http.StatusBadGateway, types.ErrorCodeBadResponseBody)
 		return nil, fmt.Errorf("parse midjourney polling response: %w", err)
@@ -541,7 +541,7 @@ func fetchMidjourneyTaskBatchForTask(ctx context.Context, channel *model.Channel
 	return responseItems, nil
 }
 
-func hasRecognizedMidjourneyPollingStatus(items []dto.MidjourneyDto, taskIDs []string) bool {
+func hasRecognizedMidjourneyPollingStatus(items []hostdto.MidjourneyDto, taskIDs []string) bool {
 	expected := make(map[string]struct{}, len(taskIDs))
 	for _, taskID := range taskIDs {
 		if taskID = strings.TrimSpace(taskID); taskID != "" {
@@ -602,11 +602,11 @@ func midjourneyPollingClaimTask(task *model.Midjourney) *model.Task {
 // callers that only need the provider response. It releases its leases when
 // the request returns. The polling loop uses the apply variant below so the
 // leases also cover response reconciliation and the guarded database writes.
-func fetchMidjourneyTaskBatchWithClaims(ctx context.Context, channel *model.Channel, key string, taskIDs []string, tasksByID map[string]*model.Midjourney) ([]string, []dto.MidjourneyDto, error) {
+func fetchMidjourneyTaskBatchWithClaims(ctx context.Context, channel *model.Channel, key string, taskIDs []string, tasksByID map[string]*model.Midjourney) ([]string, []hostdto.MidjourneyDto, error) {
 	return fetchMidjourneyTaskBatchWithClaimsAndApply(ctx, channel, key, taskIDs, tasksByID, nil)
 }
 
-type midjourneyTaskPollingResponseApplier func(context.Context, []string, []dto.MidjourneyDto, map[string]*model.Midjourney) error
+type midjourneyTaskPollingResponseApplier func(context.Context, []string, []hostdto.MidjourneyDto, map[string]*model.Midjourney) error
 
 // fetchMidjourneyTaskBatchWithClaimsAndApply acquires a task-level lease for
 // every ID included in one provider batch. A batch-level representative lease
@@ -614,7 +614,7 @@ type midjourneyTaskPollingResponseApplier func(context.Context, []string, []dto.
 // owned by this worker. Busy tasks are skipped; coordinator failures are
 // fail-closed and do not send an unclaimed request. When apply is non-nil, the
 // leases remain held until response reconciliation and its CAS updates finish.
-func fetchMidjourneyTaskBatchWithClaimsAndApply(ctx context.Context, channel *model.Channel, key string, taskIDs []string, tasksByID map[string]*model.Midjourney, apply midjourneyTaskPollingResponseApplier) ([]string, []dto.MidjourneyDto, error) {
+func fetchMidjourneyTaskBatchWithClaimsAndApply(ctx context.Context, channel *model.Channel, key string, taskIDs []string, tasksByID map[string]*model.Midjourney, apply midjourneyTaskPollingResponseApplier) ([]string, []hostdto.MidjourneyDto, error) {
 	if len(taskIDs) == 0 {
 		return nil, nil, nil
 	}
@@ -682,7 +682,7 @@ func fetchMidjourneyTaskBatchWithClaimsAndApply(ctx context.Context, channel *mo
 	return claimedTaskIDs, responseItems, err
 }
 
-func applyMidjourneyTaskPollingResponse(ctx context.Context, claimedTaskIDs []string, responseItems []dto.MidjourneyDto, tasksByID map[string]*model.Midjourney) error {
+func applyMidjourneyTaskPollingResponse(ctx context.Context, claimedTaskIDs []string, responseItems []hostdto.MidjourneyDto, tasksByID map[string]*model.Midjourney) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -762,7 +762,7 @@ func applyMidjourneyTaskPollingResponse(ctx context.Context, claimedTaskIDs []st
 	return nil
 }
 
-func checkMjTaskNeedUpdate(oldTask *model.Midjourney, newTask dto.MidjourneyDto) bool {
+func checkMjTaskNeedUpdate(oldTask *model.Midjourney, newTask hostdto.MidjourneyDto) bool {
 	if oldTask == nil {
 		return false
 	}
