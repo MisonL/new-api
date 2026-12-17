@@ -1,5 +1,6 @@
-// 通道 D（/v1/search*）路由注册与中间件链测试：TokenAuth 先行（无 token 401），
-// 路由集合固定，且这些路径不会落到 SPA fallback。
+// 搜索路由注册与中间件链测试：通道 D（/v1/search*）与通道 A（/coding/v1/*、
+// /v1/alpha/search、/v1/code/sessions/:sessionId/worker/*）TokenAuth 先行
+// （无 token 401），路由集合固定，且这些路径不会落到 SPA fallback。
 package router
 
 import (
@@ -25,6 +26,11 @@ func TestSearchRoutesReachTokenAuth(t *testing.T) {
 		{http.MethodPost, "/v1/search/video"},
 		{http.MethodPost, "/v1/search/fetch"},
 		{http.MethodGet, "/v1/search/manual"},
+		{http.MethodPost, "/coding/v1/search"},
+		{http.MethodPost, "/coding/v1/fetch"},
+		{http.MethodPost, "/v1/alpha/search"},
+		{http.MethodPost, "/v1/code/sessions/sess-1/worker/web-search"},
+		{http.MethodPost, "/v1/code/sessions/sess-1/worker/web-fetch"},
 	}
 	for _, tc := range cases {
 		recorder := httptest.NewRecorder()
@@ -49,14 +55,22 @@ func TestSearchRouteSetIsExact(t *testing.T) {
 		"POST /v1/search/video",
 		"POST /v1/search/fetch",
 		"GET /v1/search/manual",
+		"POST /coding/v1/search",
+		"POST /coding/v1/fetch",
+		"POST /v1/alpha/search",
+		"POST /v1/code/sessions/:sessionId/worker/web-search",
+		"POST /v1/code/sessions/:sessionId/worker/web-fetch",
 	} {
 		require.True(t, seen[want], "缺少路由 %s", want)
 	}
-	require.Len(t, seen, 5, "通道 D 路由集合必须恰好 5 条")
+	require.Len(t, seen, 10, "搜索路由集合必须恰好 10 条（通道 D 5 条 + 通道 A 5 条）")
 }
 
 func TestSearchPathsAreRelayNotFoundFamily(t *testing.T) {
-	// 未注册的 /v1/search* 路径（例如拼错的子路径）必须走 relay 404 JSON，
-	// 而不是 SPA HTML。
+	// 未注册的 /v1/search*、/coding* 路径（例如拼错的子路径）必须走 relay 404
+	// JSON，而不是 SPA HTML。
 	require.True(t, isRelayNotFoundPath("/v1/search/typo"))
+	require.True(t, isRelayNotFoundPath("/coding/v1/typo"))
+	require.True(t, isRelayNotFoundPath("/v1/alpha/typo"))
+	require.True(t, isRelayNotFoundPath("/v1/code/sessions/x/worker/typo"))
 }

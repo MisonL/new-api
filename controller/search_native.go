@@ -66,14 +66,14 @@ func readSearchJSONBody(c *gin.Context, v any) bool {
 	return true
 }
 
-// prepareSearchNative 准备通道 D 请求的公共前置：开关检查、relayInfo 构造、
-// auto 组 400、价格快照与 1 次预扣。返回 settings 与价格快照；失败时已写出
-// 错误响应并返回 nil。
-func prepareSearchNative(c *gin.Context) (*operation_setting.SearchSetting, *service.SearchPriceSnapshot, int, *relaycommon.RelayInfo, bool) {
+// prepareSearchEndpoint 准备通道 A/D 请求的公共前置：总开关与分开关检查、
+// relayInfo 构造、auto 组 400、价格快照与预扣。count 是本次请求的计费单位数
+// （通道 A 的 Codex 多查询按条数，其余为 1）。失败时已写出错误响应。
+func prepareSearchEndpoint(c *gin.Context, gate func(*operation_setting.SearchSetting) bool, count int) (*operation_setting.SearchSetting, *service.SearchPriceSnapshot, int, *relaycommon.RelayInfo, bool) {
 	settings := operation_setting.GetSearchSetting()
 	// search_setting.enabled 是所有搜索端点与边车钩子的总开关（方案 §3.3），
-	// 关闭时通道 D 一律 404，不依赖 enable_search_api。
-	if !settings.Enabled || !settings.EnableSearchAPI {
+	// 关闭时一律 404，不依赖分开关。
+	if !settings.Enabled || !gate(&settings) {
 		writeSearchError(c, http.StatusNotFound, "not found")
 		return nil, nil, 0, nil, false
 	}
@@ -90,7 +90,7 @@ func prepareSearchNative(c *gin.Context) (*operation_setting.SearchSetting, *ser
 			"search billing price is not configured: "+err.Error())
 		return nil, nil, 0, nil, false
 	}
-	quota, err := service.ComputeSearchQuota(snapshot, 1)
+	quota, err := service.ComputeSearchQuota(snapshot, count)
 	if err != nil {
 		writeSearchError(c, http.StatusInternalServerError, "search quota computation failed: "+err.Error())
 		return nil, nil, 0, nil, false
@@ -100,6 +100,11 @@ func prepareSearchNative(c *gin.Context) (*operation_setting.SearchSetting, *ser
 		return nil, nil, 0, nil, false
 	}
 	return &settings, &snapshot, quota, relayInfo, true
+}
+
+// prepareSearchNative 是通道 D 的公共前置（enable_search_api，单次计费）。
+func prepareSearchNative(c *gin.Context) (*operation_setting.SearchSetting, *service.SearchPriceSnapshot, int, *relaycommon.RelayInfo, bool) {
+	return prepareSearchEndpoint(c, func(s *operation_setting.SearchSetting) bool { return s.EnableSearchAPI }, 1)
 }
 
 // refundAndSettleFailure 在 Provider 执行阶段失败时退款并返回 502。

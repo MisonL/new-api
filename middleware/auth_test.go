@@ -16,6 +16,7 @@ import (
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -282,4 +283,63 @@ func TestUserAuthRefreshesLatestGroupFromDatabase(t *testing.T) {
 	if info.Role != common.RoleCommonUser {
 		t.Fatalf("expected role to remain common user, got %d", info.Role)
 	}
+}
+
+// CCR worker 端点接受 Anthropic 风格 x-api-key（Claude Code 用该头），但该映射
+// 只覆盖 /v1/messages、/v1/models 与 /v1/code/sessions/*/worker/*；搜索类路径
+// 不得扩大 x-api-key 的接受面。
+func TestTokenAuthAcceptsAnthropicKeyOnlyOnAnthropicFamilies(t *testing.T) {
+	setupAuthMiddlewareTestDB(t)
+	model.KeyColumn()
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+
+	user := &model.User{
+		Username:    "ccr-worker-user",
+		Password:    "12345678",
+		DisplayName: "CCR Worker User",
+		Role:        1,
+		Status:      common.UserStatusEnabled,
+		Group:       "default",
+	}
+	require.NoError(t, user.Insert(0))
+	token := &model.Token{
+		UserId:         user.Id,
+		Key:            "skccrworkerkey0001",
+		Status:         common.TokenStatusEnabled,
+		Name:           "ccr-worker",
+		CreatedTime:    common.GetTimestamp(),
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+	}
+	require.NoError(t, model.DB.Create(token).Error)
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	ok := func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) }
+	engine.POST("/v1/code/sessions/:sessionId/worker/web-search", TokenAuth(), ok)
+	engine.POST("/coding/v1/search", TokenAuth(), ok)
+
+	do := func(path string, header map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		for key, value := range header {
+			req.Header.Set(key, value)
+		}
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		return recorder
+	}
+
+	workerPath := "/v1/code/sessions/sess-1/worker/web-search"
+	recorder := do(workerPath, map[string]string{"x-api-key": token.Key})
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+
+	recorder = do("/coding/v1/search", map[string]string{"x-api-key": token.Key})
+	require.Equal(t, http.StatusUnauthorized, recorder.Code,
+		"x-api-key 只允许 Anthropic 端点族，搜索路径必须仍要求 Authorization")
+
+	recorder = do(workerPath, nil)
+	require.Equal(t, http.StatusUnauthorized, recorder.Code, "去掉 x-api-key 必须 401")
+
+	recorder = do(workerPath, map[string]string{"Authorization": "Bearer " + token.Key})
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 }

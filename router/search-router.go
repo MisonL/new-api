@@ -26,4 +26,33 @@ func SetSearchRouter(router *gin.Engine) {
 		searchRouter.POST("/fetch", controller.SearchFetchHandler)
 		searchRouter.GET("/manual", controller.SearchManualHandler)
 	}
+
+	// 通道 A：Kimi（/coding/v1/search|fetch）。
+	codingRouter := router.Group("/coding/v1")
+	codingRouter.Use(middleware.RouteTag("relay"))
+	codingRouter.Use(middleware.TokenAuth())
+	codingRouter.Use(middleware.SearchEndpointRateLimit())
+	{
+		codingRouter.POST("/search", controller.CodingSearchHandler)
+		codingRouter.POST("/fetch", controller.CodingFetchHandler)
+	}
+
+	// 通道 A：Codex standalone（/v1/alpha/search）。
+	codexRouter := router.Group("/v1/alpha")
+	codexRouter.Use(middleware.RouteTag("relay"))
+	codexRouter.Use(middleware.TokenAuth())
+	codexRouter.Use(middleware.SearchEndpointRateLimit())
+	{
+		codexRouter.POST("/search", controller.CodexSearchHandler)
+	}
+
+	// 通道 A：Claude Code CCR（/v1/code/sessions/{id}/worker/web-search|web-fetch）。
+	workerRouter := router.Group("/v1/code/sessions/:sessionId/worker")
+	workerRouter.Use(middleware.RouteTag("relay"))
+	workerRouter.Use(middleware.TokenAuth())
+	workerRouter.Use(middleware.SearchEndpointRateLimit())
+	{
+		workerRouter.POST("/web-search", controller.WorkerSearchHandler)
+		workerRouter.POST("/web-fetch", controller.WorkerFetchHandler)
+	}
 }

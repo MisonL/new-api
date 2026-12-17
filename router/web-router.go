@@ -113,6 +113,7 @@ func stripQuery(rawPath string) string {
 func isRelayNotFoundPath(pathOrURI string) bool {
 	return strings.HasPrefix(pathOrURI, "/v1") ||
 		strings.HasPrefix(pathOrURI, "/api") ||
+		strings.HasPrefix(pathOrURI, "/coding") ||
 		middleware.IsWebStaticResourcePath(pathOrURI) ||
 		isRootWebStaticFilePath(pathOrURI)
 }

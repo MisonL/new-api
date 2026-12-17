@@ -6,15 +6,18 @@ package controller
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -376,4 +379,92 @@ func TestSearchEngineTestAndProbeHandlers(t *testing.T) {
 	c2.Request.Header.Set("Content-Type", "application/json")
 	SearchProbeHandler(c2)
 	require.Equal(t, http.StatusBadRequest, recorder2.Code, "探测拒绝 userinfo")
+}
+
+// 64KB 边界按字节精确断言：恰好 64KB 通过并真的搜到上游；64KB+1 拒绝且
+// 上游零请求。两个子测试各自 setup（ResponseRecorder 对同一 context 只能
+// 写一次状态码）。
+func TestSearchHandlerBodyLimitExactBoundary(t *testing.T) {
+	jsonPrefix := `{"query":"`
+	jsonSuffix := `"}`
+	limit := int(searchMaxBodyBytes)
+	exactLen := limit - len(jsonPrefix) - len(jsonSuffix)
+	exactBody := jsonPrefix + strings.Repeat("x", exactLen) + jsonSuffix
+	require.Len(t, exactBody, limit)
+
+	setup := func(t *testing.T) *int32 {
+		t.Helper()
+		var hits int32
+		server := searxngFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"results":[{"title":"ok","url":"https://example.com/b","content":"c"}],"answers":[]}`))
+		})
+		applySearchHandlerSetting(t, map[string]string{
+			"enable_search_api":  "true",
+			"provider":           "searxng",
+			"provider_order":     "[]",
+			"disabled_providers": "[]",
+			"providers":          fmt.Sprintf(`{"searxng":{"endpoint":%q,"searxng_mode":"local"}}`, server.URL),
+		})
+		return &hits
+	}
+
+	t.Run("exact_64KB_passes", func(t *testing.T) {
+		hits := setup(t)
+		c, recorder := setupSearchHandlerTest(t)
+		postSearchJSON(c, exactBody)
+		SearchHandler(c)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		require.EqualValues(t, 1, atomic.LoadInt32(hits), "恰好 64KB 必须读到 body 并调用上游")
+	})
+
+	t.Run("64KB_plus_one_rejected", func(t *testing.T) {
+		hits := setup(t)
+		c, recorder := setupSearchHandlerTest(t)
+		postSearchJSON(c, exactBody+"x")
+		SearchHandler(c)
+		require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
+		require.Zero(t, atomic.LoadInt32(hits), "超限请求不得调用上游")
+	})
+}
+
+// gzip 解压后超过 64KB：DecompressRequestMiddleware（relay 全局链）解压后由
+// handler 的 MaxBytesReader 判 413，且不调用 Provider。
+func TestSearchHandlerGzipBodyLimit(t *testing.T) {
+	var hits int32
+	server := searxngFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[],"answers":[]}`))
+	})
+	applySearchHandlerSetting(t, map[string]string{
+		"enable_search_api":  "true",
+		"provider":           "searxng",
+		"provider_order":     "[]",
+		"disabled_providers": "[]",
+		"providers":          fmt.Sprintf(`{"searxng":{"endpoint":%q,"searxng_mode":"local"}}`, server.URL),
+	})
+
+	payload := `{"query":"` + strings.Repeat("x", 64<<10) + `"}`
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	_, err := zw.Write([]byte(payload))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+
+	c, recorder := setupSearchHandlerTest(t)
+	engine := gin.New()
+	engine.Use(middleware.DecompressRequestMiddleware())
+	engine.POST("/v1/search", func(ginCtx *gin.Context) {
+		c.Request = ginCtx.Request
+		SearchHandler(c)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/search", bytes.NewReader(compressed.Bytes()))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Encoding", "gzip")
+	engine.ServeHTTP(recorder, request)
+
+	require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
+	require.Zero(t, atomic.LoadInt32(&hits), "超限请求不得调用上游")
 }
