@@ -61,15 +61,16 @@ type FetchField struct {
 // FetchResult 是抓取输出。Text/Markdown/Extracted 三选一（按内容分派与
 // fields 存在与否）；Note 只在网关原生端点输出。
 type FetchResult struct {
-	URL        string       `json:"url"`
-	FinalURL   string       `json:"final_url"`
-	Markdown   string       `json:"markdown,omitempty"`
-	Text       string       `json:"text,omitempty"`
-	Extracted  []FetchField `json:"extracted,omitempty"`
-	Scope      string       `json:"scope,omitempty"`
-	Note       string       `json:"note,omitempty"`
-	Truncated  bool         `json:"truncated"`
-	StatusCode int          `json:"-"`
+	URL         string       `json:"url"`
+	FinalURL    string       `json:"final_url"`
+	Markdown    string       `json:"markdown,omitempty"`
+	Text        string       `json:"text,omitempty"`
+	Extracted   []FetchField `json:"extracted,omitempty"`
+	Scope       string       `json:"scope,omitempty"`
+	Note        string       `json:"note,omitempty"`
+	Truncated   bool         `json:"truncated"`
+	ContentType string       `json:"content_type,omitempty"`
+	StatusCode  int          `json:"-"`
 }
 
 // Fetch 是抓取内核入口。ctx 的超时由调用方按 fetch_timeout_ms 设置。
@@ -103,13 +104,13 @@ func Fetch(ctx context.Context, rawURL string, opt FetchOptions) (*FetchResult, 
 		text := SmartTruncate(decoded, limit)
 		return &FetchResult{URL: rawURL, FinalURL: finalURL, Text: text,
 			Truncated: utf8.RuneCountInString(text) < utf8.RuneCountInString(decoded),
-			Note:      "rss/atom xml passed through", StatusCode: status}, nil
+			Note:      "rss/atom xml passed through", ContentType: contentTypeOrUnknown(lowerType), StatusCode: status}, nil
 	}
 	if strings.Contains(lowerType, "json") {
 		text := SmartTruncate(decoded, limit)
 		return &FetchResult{URL: rawURL, FinalURL: finalURL, Text: text,
 			Truncated: utf8.RuneCountInString(text) < utf8.RuneCountInString(decoded),
-			Note:      "json body passed through", StatusCode: status}, nil
+			Note:      "json body passed through", ContentType: contentTypeOrUnknown(lowerType), StatusCode: status}, nil
 	}
 	looksLikeHTML := strings.Contains(lowerType, "html") || strings.Contains(lowerType, "xml") ||
 		(strings.TrimSpace(lowerType) == "" && fetchHTMLHintRe.MatchString(decoded[:minInt(len(decoded), 512)]))
@@ -117,7 +118,7 @@ func Fetch(ctx context.Context, rawURL string, opt FetchOptions) (*FetchResult, 
 		out := extractBySelector(decoded, opt.Selector, opt.Fields, opt.Mode, finalURL)
 		if out.extracted != nil {
 			return &FetchResult{URL: rawURL, FinalURL: finalURL, Extracted: out.extracted,
-				Scope: out.scope, Note: out.note, StatusCode: status}, nil
+				Scope: out.scope, Note: out.note, ContentType: contentTypeOrUnknown(lowerType), StatusCode: status}, nil
 		}
 		md := out.markdown
 		md = absolutizeRelativeLinks(md, finalURL)
@@ -137,13 +138,13 @@ func Fetch(ctx context.Context, rawURL string, opt FetchOptions) (*FetchResult, 
 		truncatedMD := SmartTruncate(md, limit)
 		return &FetchResult{URL: rawURL, FinalURL: finalURL, Markdown: truncatedMD,
 			Truncated: utf8.RuneCountInString(md) > limit,
-			Scope:     out.scope, Note: strings.Join(extraNotes, "; "), StatusCode: status}, nil
+			Scope:     out.scope, Note: strings.Join(extraNotes, "; "), ContentType: contentTypeOrUnknown(lowerType), StatusCode: status}, nil
 	}
 	plain := strings.ReplaceAll(decoded, "\r\n", "\n")
 	text := SmartTruncate(plain, limit)
 	return &FetchResult{URL: rawURL, FinalURL: finalURL, Text: text,
 		Truncated: utf8.RuneCountInString(text) < utf8.RuneCountInString(plain),
-		Note:      fmt.Sprintf("content-type %q passed through as text", contentTypeOrUnknown(lowerType)), StatusCode: status}, nil
+		Note:      fmt.Sprintf("content-type %q passed through as text", contentTypeOrUnknown(lowerType)), ContentType: contentTypeOrUnknown(lowerType), StatusCode: status}, nil
 }
 
 func minInt(a, b int) int {
@@ -347,6 +348,13 @@ func matchFetchCookieEntry(entries []fetchCookieEntry, hostname string) string {
 		}
 	}
 	return ""
+}
+
+// CookieTableMatchesHost 报告 Cookie 表原始文本是否含 hostname 的条目。
+// fetch 端点的 Cookie 组门控用：目标 host 命中条目但用户组不在
+// fetch_cookie_groups 时，handler 必须返回 403 而不是静默去掉 Cookie。
+func CookieTableMatchesHost(raw string, hostname string) bool {
+	return matchFetchCookieEntry(parseFetchCookieMap(raw), hostname) != ""
 }
 
 // ReadFetchCookieMapEnv 从 fetch_cookie_map_env 指定的环境变量读 Cookie 表。

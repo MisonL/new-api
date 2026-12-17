@@ -219,6 +219,10 @@ var (
 	SearchRateLimitNum            = 10
 	SearchRateLimitDuration int64 = 60
 
+	// 通道 D 网关原生搜索 API 的独立限流（mark SW），不与 SR 共享预算
+	SearchEndpointRateLimitNum            = 10
+	SearchEndpointRateLimitDuration int64 = 60
+
 	// Per-user suggestion rate limit for autocomplete endpoints
 	SuggestionRateLimitEnable         = true
 	SuggestionRateLimitNum            = 60

@@ -227,6 +227,20 @@ func engineTestFailure(result EngineTestResult, err error) EngineTestResult {
 	return result
 }
 
+// MissingCredentialEnv 返回需要密钥的后端缺失的环境变量名；已配置或免 key
+// 返回空。管理端 engines 手册与引擎测试的缺 key 提示用它。
+func MissingCredentialEnv(id string) string {
+	normalized := normalizeProviderID(id)
+	if !requiresCredential(normalized) {
+		return ""
+	}
+	cfg := ProviderConfig{Name: normalized, CredentialEnv: credentialEnvOr(normalized)}
+	if lookupCredential(normalized, cfg) == "" {
+		return CredentialEnvName(normalized, cfg)
+	}
+	return ""
+}
+
 func fillSample(result *EngineTestResult, response Response) {
 	if len(response.Results) == 0 {
 		return
