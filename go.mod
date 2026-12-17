@@ -12,12 +12,12 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.49.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.65.0
-	github.com/aws/smithy-go v1.29.0
+	github.com/aws/smithy-go v1.30.0
 	github.com/bytedance/gopkg v0.1.4
 	github.com/expr-lang/expr v1.18.2
 	github.com/gin-contrib/cors v1.7.11
 	github.com/gin-contrib/gzip v1.2.10
-	github.com/gin-contrib/sessions v1.1.4
+	github.com/gin-contrib/sessions v1.1.5
 	github.com/gin-contrib/static v1.1.10
 	github.com/gin-gonic/gin v1.12.0
 	github.com/glebarez/sqlite v1.11.0

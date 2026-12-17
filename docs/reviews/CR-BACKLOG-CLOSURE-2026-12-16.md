@@ -76,9 +76,35 @@ dismiss 34 条，判据写进告警评论：
 - `go/incorrect-integer-conversion` 会把显式溢出守卫读成不安全窄化，看到 `int64(int(x)) != x` 这种写法先别改。
 - 测试里的 `replace(a, a)` 这类空操作扰动会让用例名与断言不符；发现后要用探针证明新旧文本报的错不同，才算修好。
 
+## 合并回 main（2026-12-16）
+
+- PR #20（`dev` → `main`），合并提交 `2358af7db`；`main` 从 `01d390321` 前进到该提交，`dev` 头为 `580f81c1a`。
+- 合并前 `git merge-tree --write-tree origin/main dev` 无冲突（exit 0）；合并树里 `desktop/tauri-app` 0 个文件、`desktop/mygo-app` 72 个、`VERSION` 仍为 `v1.2.1`。main 独有的 118 个历史提交保留。
+- PR 上 28 项检查全绿，含 Repo Gates 八个 job、CodeQL 四个语言分析与六目标桌面构建。
+- 合并后 main 侧 Repo Gates、Build MyGo Desktop、CodeQL push、两个依赖图更新全部 success。
+- 告警面板：CodeQL open 从 6 条降到 0；Dependabot 的 `glib`、`cookie` 转 fixed。
+
+合并过程中处理的三处：
+
+1. `Analyze (rust)` 在 PR 上 43 秒失败。Tauri 删除后仓库里已没有 `Cargo.toml`/`*.rs`（`git ls-files` 计数 0），Rust 分析无代码可分析；合并前把 CodeQL 默认扫描语言改为 `actions / go / javascript-typescript / python`，否则 main 会常驻一条红。
+2. PR 变更里 CodeQL 报了一条新的 critical：`desktop/mygo-app/internal/desktop/preload.go` 的 `go/unsafe-quoting`。核对后确认 `dataDir` 先经 `json.Marshal` 再插值——引号、反斜杠、`<>&`、U+2028/2029 都被转义，产物是合法 JS 字符串字面量，且该值来自本机应用数据目录，dismiss 并写明判据。
+3. main 重扫后 `controller/misc.go` 与 `common/email.go` 的三条告警因行号变化重新出现（#39/#40/#46）。它们此前已修复：邮件收件人/发件人/系统名先经 `validateEmailHeaders` 拒绝 CR/LF，Subject 走 base64，正文在空行之后不参与头解析；href 参数经 `html.EscapeString`。查询看不到这些校验分支，逐条 dismiss 并写明判据。
+
+合并后 Dependabot 重新评估，开了 5 个 PR（#21-#25），全部在 `dev` 直接应用后关闭：
+
+| PR | 内容 | 处理 |
+| --- | --- | --- |
+| #21 | `aws/smithy-go` 1.30.0、`gin-contrib/sessions` 1.1.5 | `fbdd27e53`；`go build`/`go vet` 与六个相关包测试通过 |
+| #22 | `peakoss/anti-slop` v0.4.0 | `1d746e3fa`；SHA 与上游标签核对一致 |
+| #23 | `cloudflare/circl` 1.6.3 | 先前已手动升级到 1.6.3（`98cc2d079`） |
+| #24 | `softprops/action-gh-release` v3.0.6 | `59464bebb`；v3 只换 Node 24 运行时，注释同步改成 `# v3.0.6` |
+| #25 | `actions/upload-artifact` v7.0.2 | `59464bebb`；v6 起要求 runner ≥ 2.327.1，仓库只用托管 runner，v7 默认仍打包 |
+
+`release.yml` 只在 tag 推送时运行，action-gh-release 的端到端验证要等下一次正式发布；`upload-artifact` 的实际上传路径由本次 push 触发的 Build MyGo Desktop 覆盖。
+
 ## 残留
 
 1. Windows GUI 真机交互验收仍延后；`desktop/tauri-app` 已在 2026-12-16 移除。
 2. 桌面安装/更新/回滚演练：本次是首个桌面 release，没有旧版本可更新；下一次 `desktop-v` 发布时可验证。
-3. `main` 仍在 `01d390321`，`dev` 已到 `e5932d50c`（main 独有 118、dev 独有 80）。发布从 `dev` 出 tag；是否合回 `main` 由发布分支策略决定。Dependabot 告警与 CodeQL 默认扫描按默认分支评估，因此 dev 上的修复要等 main 同步后才会在面板关闭。
-4. CodeQL 剩 6 条 open 告警，全部是 dev 已修、main 未同步（见上一节）；另有 34 条已按判据 dismiss。
+3. `main` 已通过 PR #20 合并到 `2358af7db`，与 `dev` 分叉收口（见上一节）；后续 `dev` 的 4 个依赖提交是否再做一次同步，按发布节奏决定。
+4. 告警面板当前 CodeQL `state=open` 为 0；`state=dismissed` 42 条、`state=fixed` 5 条（按 `state=` 分别查询计数；`state=all` 只返回 46 条，少的那条 alert #8 仅在 fixed 查询里出现）。Dependabot 仅 `cloudflare/circl`（low）一条 open，等它的升级随下一次 `dev` 合入 main 后关闭。
