@@ -57,7 +57,14 @@ Files relaykit/dto/openai_response.go differ
 Files relaykit/dto/openai_responses_compaction_request.go differ
 Files relaykit/dto/realtime.go differ
 Files relaykit/dto/user_settings.go differ
+Files relaykit/relayconvert/convmeta/options.go differ
+Files relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go differ
+Files relaykit/relayconvert/internal/claude_messages/to_oai_responses_req.go differ
+Files relaykit/relayconvert/internal/media/media.go differ
 Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_test.go differ
+Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go differ
+Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go differ
+Files relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go differ
 Files relaykit/relayconvert/internal/shared/claude/schema.go differ
 Files relaykit/relayconvert/internal/toolconv/encode.go differ
 Files relaykit/relayconvert/kitutil/json.go differ
@@ -66,9 +73,13 @@ Files relaykit/relayconvert/request_registry_test.go differ
 Files relaykit/types/error.go differ
 ```
 
-计数口径：新增 30 个文件（根目录 2 + `dto` 25 + `types` 3）、改动 17 个文件。
+计数口径：新增 35 个文件（根目录 2 + `dto` 25 + `relayconvert` 5 + `types` 3）、
+改动 24 个文件。
 `dto` 的 25 个新增文件里，10 个是宿主 `dto/` 平移过来的本地独有协议文件、
 1 个是新写的 `channel_type_codes.go`、14 个是平移过来的本地测试。
+`relayconvert` 的 5 个新增文件是阶段 4 的四个转换补丁（见第四节）：
+`think_tags.go`、`thinking_blocks_test.go`、`to_claude_messages_req_media.go`、
+`to_claude_messages_resp_gate_test.go`、`shared/claude/media.go`。
 `kitutil/json.go`、`kitutil/mask.go`、`types/error.go` 属阶段 1 的既有分叉。
 
 ### P-1.1 `relaykit/relayconvert/kitutil/mask.go`：脱敏实现替换为本地加强版
@@ -413,23 +424,117 @@ P-2.2–P-2.11 逐条把本地块往新版上贴，不需要反向找丢失的�
   `EnsureClaudeConvertInfo` 同一实例、快照会话内复用，以及换渠道后快照必须重建
   （反向验证：去掉 `info.convOptions = nil` 后该用例变红，失败原因是快照未重建）。
 
-## 四、改动清单中尚未落地的行
+## 四、阶段 4 落地的 relaykit 侧转换补丁
+
+宿主切换（facade 改指、钩子接线）之前，先把四个宿主语义差异以补丁形式
+落进 relaykit 内部。这些补丁全部通过 `convmeta.Options` 钩子取宿主开关，
+钩子为 nil 时保持上游钉点的默认行为——上游默认暴露测试保持绿就是
+nil 语义的验证条件（改动清单第 9 行）。
+
+### P-4.1 `convmeta.Options` 新增思考暴露钩子（改动清单第 4 行）
+
+- 落点：`relaykit/relayconvert/convmeta/options.go`。
+- 新增字段与 nil 语义：
+  - `RetainEmptyReasoning func(modelName string) bool`：nil = 从不保留
+    （空 thinking 且带 signature 时按 opaque 错误处理）；
+  - `RetainReasoningInClaudeResponse func(modelName string) bool`：
+    nil = 始终保留（上游默认，响应方向）；
+  - `IsDeepSeekModel func(modelName string) bool`：nil = 从不按 DeepSeek 处理。
+- 新增 nil 安全方法：`ShouldRetainEmptyReasoning`、`ShouldRetainReasoningInClaudeResponse`、
+  `IsDeepSeekModelName`，指针接收者带 nil 接收者检查，供内部包直接调用。
+- 宿主接线：`IsDeepSeekModel` 传宿主映射后的上游模型名判定（relaykit 只有
+  模型名可用，宿主路由信息不在钩子覆盖范围内，见 P-4.2 的测试教训）。
+
+### P-4.2 Claude thinking 块入站映射（补丁 1，改动清单第 1 行 + 第 5 行）
+
+- 落点：`relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go`（Chat 方向）、
+  `to_oai_responses_req.go`（Responses 方向）、新文件 `think_tags.go`（改动清单第 5 行，
+  宿主 `service/convert.go` 的 think 标签剥离纯函数原样迁入）、
+  新文件 `thinking_blocks_test.go`（10 个用例）。
+- Chat 方向：content 块循环加 `case "thinking"`（非 assistant role 跳过；
+  空 thinking 带 signature 时经 `Options.IsDeepSeekModelName` 判定，非 DeepSeek
+  返回 `opaqueThinkingConversionError`，错误文案逐字迁自宿主）、
+  `case "redacted_thinking"`（assistant 消息报错）、`default:` 显报错；
+  text 块对 DeepSeek 模型拆 think 标签；循环结束后 `ReasoningContent`
+  在 reasoningBuilder 非空时写回消息。
+- Responses 方向：thinking 非空时 flush 当前内容后 append
+  `{type:"reasoning", content:[{type:"reasoning_text", text:...}]}`，
+  opaque/DeepSeek 豁免/redacted/default 语义与 Chat 方向一致。
+- 测试教训（已写进用例注释）：relaykit 侧只见模型名，`deepSeekMeta` 的谓词
+  用 `strings.Contains(modelName, "deepseek")` 而非全等——全等谓词会让
+  非 DeepSeek 模型名（如 `claude-x`）意外命中豁免分支，暴露出宿主接线时
+  必须传「映射后的上游模型名」。
+
+### P-4.3 响应方向 reasoning 暴露门控（补丁 3，改动清单第 3 行）
+
+- 落点：`relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go`
+  流式与非流式两条入口；新文件 `to_claude_messages_resp_gate_test.go`（5 个用例）。
+- `retainReasoningInClaudeResponse(info, modelName)` 三名字门控：对
+  `openAIResponse.Model`、`info.GetOriginModelName()`、（`HasChannelMeta()` 时的）
+  `info.GetUpstreamModelName()` 各调一次 `ShouldRetainReasoningInClaudeResponse` 取或。
+- 流式入口：在 reasoning/text 二选一**之前**归零被抑制的 reasoning（不是只守
+  内层 thinking 分支——否则同一 chunk 携带的 text 会被静默丢弃），门控在索引
+  分配之前执行，不留索引空洞；空串 reasoning 保持原样不改写（末块判定依赖
+  `ReasoningContent != nil && *ReasoningContent != ""` 的上游语义）。
+- 非流式入口：`ResponseOpenAI2Claude` 在 `reasoningContent != ""` 判断前同样归零。
+- 上游两条依赖「无条件暴露 reasoning」的默认测试保持绿（改动清单第 9 行
+  验证条件满足）；新增门控用例覆盖：门关闭时非流式抑制、门开启时保留、
+  nil 钩子保留、流式抑制不留索引空洞、同 chunk text 不被丢弃。
+
+### P-4.4 工具 schema 归一化严格语义（改动清单第 10 行）
+
+- 落点：`relaykit/relayconvert/internal/shared/claude/schema.go` 重写；
+  调用点 `internal/oai_chat/to_claude_messages_req.go` 工具循环、
+  `internal/oai_responses/to_claude_messages_req.go`
+  （`responsesFunctionDeclarationsToClaudeTools` 改 `([]any, error)` 返回）。
+- 语义（设计稿 12.15.4.1 D1–D4）：nil parameters 补 `{"type":"object"}`；
+  `json.RawMessage`/`[]byte` 直通（保序）；非 object 顶层、`type` 非 string、
+  `type` 非 "object"、重复 `type` 键一律报错而非静默降级；
+  `type` 缺失时按原键序注入 `{"type":"object",...}`（文本拼接保序）。
+- 错误带工具名（`schemaErrorf`/`schemaWrap` 两个助手，`%w` 不得经
+  Sprintf 中转——go vet 拦截过这一条）。
+- 测试：`to_claude_messages_req_test.go` 按宿主 fail-closed 语义重写
+  （上游旧测试断言非 string type 原样透传、补空 properties，与宿主语义冲突，
+  已废弃），覆盖 omitted/missing type 注入、三类非法 schema 报错（含工具名）、
+  RawMessage 字节级保序、重复 type 键报错。
+
+### P-4.5 媒体分派补齐（改动清单第 11 行）
+
+- 落点：新文件 `relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_media.go`
+  与 `internal/shared/claude/media.go`；`internal/oai_chat/to_claude_messages_req.go`
+  媒体循环改调 `claudeMediaMessageFromContent`；`internal/media/media.go`
+  `MediaResolver` 新增可选钩子 `MimeTypeByExtension func(ext string) string`
+  与包级 `MimeTypeByExtension`（nil 钩子回退 `mime.TypeByExtension`，ext 归一去前导点）。
+- 分派语义（设计稿 12.15.4.2 M1–M7）：`text`/`input_text` 含 CacheControl 走 text 块；
+  `ContentTypeFile` 独立分支（`file_data`/`file_id`/`file_url`，handled=false 时
+  落到文件源路径）；`ContentTypeImageURL` 断言结果为 image；
+  `input_audio`/`video_url`/未知类型报错。
+- MIME 三级探测：声明值 → 扩展名表（`MediaResolver.MimeTypeByExtension`）→
+  `http.DetectContentType`，三级都到 octet-stream 报错。
+- `shared/claude` 新增：`ClaudeMediaMessageFromResolvedFile`（`text/*` 解码为 text 块、
+  `image/*`、`application/pdf` 前缀为 document、其余报错）、
+  `NormalizeClaudeMimeType`（去 `;` 参数 + 小写 + trim）、
+  `ResolveClaudeMediaBlock`（nil source 报错，经 `relaymedia.ResolveBase64Data`）。
+- 宿主接线（阶段 4 后续）：`SetMediaResolver` 注册宿主的 GetBase64Data/
+  DecodeBase64FileData/MimeTypeByExtension。
+
+## 五、改动清单中尚未落地的行
 
 以下行来自设计稿的改动清单，落地时移入第一节或第二节并补真实落点。
 
 | # | 改动 | 落点 | 阶段 | 状态 |
 |---|---|---|---|---|
-| 1 | content block switch 加 `case "thinking"`、非 assistant role 门控、补 `default:` 显报错 | `relayconvert/internal/claude_messages/to_oai_chat_req.go`、`to_oai_responses_req.go` | 4 | 计划中 |
+| 1 | content block switch 加 `case "thinking"`、非 assistant role 门控、补 `default:` 显报错 | `relayconvert/internal/claude_messages/to_oai_chat_req.go`、`to_oai_responses_req.go` | 4 | 已落地（见 P-4.2） |
 | 2 | DTO presence 保真（本地既有实现带进 relaykit） | `relaykit/dto/openai_request.go`（`StreamOptions`/`Reasoning`/`OpenAIResponsesRequest` 的 `Extra` + 未导出 presence 字段） | 2 | 已落地（见 P-2.1） |
-| 3 | 响应方向 reasoning 暴露门控（在索引分配之前） | `relayconvert/internal/oai_chat/to_claude_messages_resp.go` 流式与非流式两条入口 | 4 | 计划中 |
-| 4 | `convmeta.Options` 新增钩子字段 `RetainEmptyReasoning`、`RetainReasoningInClaudeResponse` | `relayconvert/convmeta/options.go` | 4 | 计划中 |
-| 5 | think 标签剥离纯函数迁入 | 新增文件（宿主 `service/convert.go` 原样移入） | 4 | 计划中 |
+| 3 | 响应方向 reasoning 暴露门控（在索引分配之前） | `relayconvert/internal/oai_chat/to_claude_messages_resp.go` 流式与非流式两条入口 | 4 | 已落地（见 P-4.3） |
+| 4 | `convmeta.Options` 新增钩子字段 `RetainEmptyReasoning`、`RetainReasoningInClaudeResponse` | `relayconvert/convmeta/options.go` | 4 | 已落地（见 P-4.1） |
+| 5 | think 标签剥离纯函数迁入 | 新增文件（宿主 `service/convert.go` 原样移入） | 4 | 已落地（见 P-4.2，`think_tags.go`） |
 | 6 | `ParseContentStrict`/`ParseToolCallsStrict` 迁入 | `relaykit/dto/openai_request.go` | 2 | 已落地（见 P-2.1） |
 | 7 | `EffectiveTools()` 及缓存字段 | `relaykit/dto`（`openai_request.go` 的 4 个缓存字段 + `responses_tools.go` 的 `EffectiveTools`） | 2 | 已落地（见 P-2.1、P-2.8） |
 | 8 | 4 个本地专有 `ErrorCode` 与 2 个判定函数 | `relaykit/types` | 1 | 已落地（见 P-1.3） |
-| 9 | 上游两条依赖「无条件暴露 reasoning」的测试保持绿 | `internal/oai_chat/to_claude_messages_resp_test.go` | 4 | 计划中（验证条件） |
-| 10 | schema 归一化改回本地严格语义（补 error 返回与 `type` 非 string 校验） | `relayconvert/internal/shared/claude/schema.go` | 4 | 计划中 |
-| 11 | 媒体分派补齐（`ContentTypeFile` 独立 case、`text/*`、不支持 MIME 报错、`ToFileSource()==nil` 报错、MIME 归一化） | `relayconvert/internal/oai_chat/to_claude_messages_req.go` | 4 | 计划中 |
+| 9 | 上游两条依赖「无条件暴露 reasoning」的测试保持绿 | `internal/oai_chat/to_claude_messages_resp_test.go` | 4 | 已落地（验证条件满足，见 P-4.3） |
+| 10 | schema 归一化改回本地严格语义（补 error 返回与 `type` 非 string 校验） | `relayconvert/internal/shared/claude/schema.go` | 4 | 已落地（见 P-4.4） |
+| 11 | 媒体分派补齐（`ContentTypeFile` 独立 case、`text/*`、不支持 MIME 报错、`ToFileSource()==nil` 报错、MIME 归一化） | `relayconvert/internal/oai_chat/to_claude_messages_req.go` | 4 | 已落地（见 P-4.5） |
 | 12 | finish_reason 严格语义注入 | 定案 B：`relaykit/reasonmap` 零改动 | 4 | 不适用 |
 | 13 | 共享助手 `stopReasonOpenAI2ClaudeStrict` + `openAIFinishReasonToGemini` 迁出 | 宿主新文件（不进 relaykit） | 4 | 计划中 |
 | 14 | 填充器 A1–A5 移植 + A6 保持本地实现 | 宿主侧文件（见下 A1–A6 逐项） | 4 | 计划中 |
@@ -447,7 +552,7 @@ P-2.2–P-2.11 逐条把本地块往新版上贴，不需要反向找丢失的�
 | A6 | DeepSeek 空 thinking 的 UUID 形态 signature 豁免 | 宿主 `service/convert.go` 的 thinking 分支 | 计划中（阶段 4） |
 | 例外 | `IsDeepSeekModelName` 保留在宿主，不进 relaykit | 宿主 | 计划中（阶段 4） |
 
-## 五、dto-compat 的两个比较口径（阶段 2 有意重录）
+## 六、dto-compat 的两个比较口径（阶段 2 有意重录）
 
 阶段 2 把协议面整体搬进 `relaykit/dto`，宿主 `dto/` 只剩 6 个文件。dto-compat 的
 「本地侧」若继续取 HEAD，比较对象就从「合并前的宿主 dto 全量」退化成「合并后剩下的
@@ -490,7 +595,7 @@ LOCAL_REF=HEAD LOCAL_DIR=relaykit/dto scripts/relaykit-dto-compat.sh
 - `tag`/`embed`/`sig`/`equiv` 均为 0：`tag=0` 说明本地新增的 `Extra` 与未导出
   presence 字段没有改变 JSON 形状，阶段 4 切换协议映射时要再复核这一点。
 
-## 六、遗留项（阶段 2 未收口）
+## 七、遗留项（阶段 2 未收口）
 
 | 项 | 内容 | 落点 | 状态 |
 |---|---|---|---|

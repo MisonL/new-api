@@ -47,7 +47,11 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		return nil, err
 	}
 	if len(functions) > 0 {
-		claudeRequest.Tools = responsesFunctionDeclarationsToClaudeTools(functions)
+		tools, err := responsesFunctionDeclarationsToClaudeTools(functions)
+		if err != nil {
+			return nil, err
+		}
+		claudeRequest.Tools = tools
 	}
 
 	toolChoice, err := RequestToolChoiceToChat(req.ToolChoice)
@@ -146,16 +150,20 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 	return claudeRequest, nil
 }
 
-func responsesFunctionDeclarationsToClaudeTools(functions []dto.FunctionRequest) []any {
+func responsesFunctionDeclarationsToClaudeTools(functions []dto.FunctionRequest) ([]any, error) {
 	tools := make([]any, 0, len(functions))
 	for _, function := range functions {
+		inputSchema, err := sharedclaude.FunctionParametersToInputSchemaForTool(function.Parameters, function.Name)
+		if err != nil {
+			return nil, err
+		}
 		tools = append(tools, &dto.Tool{
 			Name:        function.Name,
 			Description: function.Description,
-			InputSchema: sharedclaude.FunctionParametersToInputSchema(function.Parameters),
+			InputSchema: inputSchema,
 		})
 	}
-	return tools
+	return tools, nil
 }
 
 func responsesInputContentToClaudeMediaMessages(c context.Context, content any) ([]dto.ClaudeMediaMessage, error) {

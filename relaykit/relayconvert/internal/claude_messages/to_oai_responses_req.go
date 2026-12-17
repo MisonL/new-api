@@ -19,7 +19,7 @@ func ClaudeMessagesRequestToOpenAIResponses(ctx context.Context, claudeRequest d
 		return nil, errors.New("model is required")
 	}
 
-	input, err := claudeMessagesToResponsesInput(claudeRequest.Messages)
+	input, err := claudeMessagesToResponsesInput(claudeRequest.Messages, convmeta.OptionsOf(info), claudeRequest.Model)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +128,7 @@ func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest) (json.RawMe
 	return kitutil.Marshal(instructions.String())
 }
 
-func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessage, error) {
+func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, options *convmeta.Options, model string) (json.RawMessage, error) {
 	input := make([]map[string]any, 0, len(messages))
 	for messageIndex := range messages {
 		message := messages[messageIndex]
@@ -186,6 +186,32 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 						"file_data": source,
 					})
 				}
+			case "thinking":
+				// 非 assistant 角色的 thinking 块静默跳过。
+				if role != "assistant" {
+					break
+				}
+				if block.Thinking != nil && *block.Thinking != "" {
+					flushContent()
+					input = append(input, map[string]any{
+						"type": "reasoning",
+						"content": []map[string]any{{
+							"type": "reasoning_text",
+							"text": *block.Thinking,
+						}},
+					})
+					break
+				}
+				// 只有签名没有文本的 opaque 块无法安全表示；DeepSeek 的
+				// display=omitted 产物按空块处理（判断由宿主注入）。
+				if strings.TrimSpace(block.Signature) != "" && !options.IsDeepSeekModelName(model) {
+					return nil, opaqueThinkingConversionError(messageIndex, blockIndex, "thinking")
+				}
+			case "redacted_thinking":
+				if role != "assistant" {
+					break
+				}
+				return nil, opaqueThinkingConversionError(messageIndex, blockIndex, "redacted_thinking")
 			case "tool_use":
 				flushContent()
 				arguments, err := kitutil.Marshal(block.Input)
@@ -212,6 +238,11 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 					"call_id": block.ToolUseId,
 					"output":  output,
 				})
+			default:
+				// 未知块类型显式报错，不静默丢弃（补丁 1）。
+				return nil, fmt.Errorf(
+					"Claude content block at messages[%d].content[%d] has unsupported type %q",
+					messageIndex, blockIndex, block.Type)
 			}
 		}
 		flushContent()

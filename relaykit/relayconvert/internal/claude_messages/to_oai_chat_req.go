@@ -154,13 +154,15 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 		}
 	}
 
+	options := convmeta.OptionsOf(info)
+
 	type unnamedToolResult struct {
 		index int
 		id    string
 	}
 	toolNames := make(map[string]string)
 	var unnamedToolResults []unnamedToolResult
-	for _, claudeMessage := range claudeRequest.Messages {
+	for messageIndex, claudeMessage := range claudeRequest.Messages {
 		openAIMessage := dto.Message{
 			Role: claudeMessage.Role,
 		}
@@ -173,16 +175,29 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 			}
 			var toolCalls []dto.ToolCallRequest
 			mediaMessages := make([]dto.MediaContent, 0, len(content))
+			var reasoningBuilder strings.Builder
 
-			for _, mediaMsg := range content {
+			for contentIndex, mediaMsg := range content {
 				if _, exists := toolNames[mediaMsg.Id]; !exists {
 					toolNames[mediaMsg.Id] = mediaMsg.Name
 				}
 				switch mediaMsg.Type {
 				case "text", "input_text":
+					text := mediaMsg.GetText()
+					if claudeMessage.Role == "assistant" && options.IsDeepSeekModelName(claudeRequest.Model) {
+						// DeepSeek 的 Anthropic 兼容端点把推理内容以 <think> 标签塞在
+						// 正文里；不拆出来就会作为普通文本发给上游。
+						visibleText, reasoningTexts, hasTaggedReasoning := splitThinkTaggedText(text)
+						if hasTaggedReasoning {
+							for _, reasoningText := range reasoningTexts {
+								appendTrimmedReasoningText(&reasoningBuilder, reasoningText)
+							}
+							text = visibleText
+						}
+					}
 					message := dto.MediaContent{
 						Type:         "text",
-						Text:         mediaMsg.GetText(),
+						Text:         text,
 						CacheControl: mediaMsg.CacheControl,
 					}
 					mediaMessages = append(mediaMessages, message)
@@ -193,6 +208,27 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						ImageUrl: &dto.MessageImageUrl{Url: imageData},
 					}
 					mediaMessages = append(mediaMessages, mediaMessage)
+				case "thinking":
+					// 非 assistant 角色的 thinking 块静默跳过：它不是模型自己的推理。
+					if claudeMessage.Role != "assistant" {
+						break
+					}
+					if mediaMsg.Thinking != nil && *mediaMsg.Thinking != "" {
+						appendReasoningText(&reasoningBuilder, *mediaMsg.Thinking)
+						break
+					}
+					// 空 thinking 块上带 UUID 形态 signature 的，是 DeepSeek Anthropic
+					// 兼容端点 display=omitted 的产物，不承载可恢复状态；DeepSeek
+					// 按空块处理，其他渠道 fail-closed（判断由宿主注入）。
+					if strings.TrimSpace(mediaMsg.Signature) != "" &&
+						!options.IsDeepSeekModelName(claudeRequest.Model) {
+						return nil, opaqueThinkingConversionError(messageIndex, contentIndex, "thinking")
+					}
+				case "redacted_thinking":
+					if claudeMessage.Role != "assistant" {
+						break
+					}
+					return nil, opaqueThinkingConversionError(messageIndex, contentIndex, "redacted_thinking")
 				case "tool_use":
 					toolCall := dto.ToolCallRequest{
 						ID:   mediaMsg.Id,
@@ -224,9 +260,18 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 						mediaMessages = append(mediaMessages, media...)
 					}
 					openAIMessages = append(openAIMessages, oaiToolMessage)
+				default:
+					// 未知块类型显式报错，不静默丢弃（补丁 1）。
+					return nil, fmt.Errorf(
+						"Claude content block at messages[%d].content[%d] has unsupported type %q",
+						messageIndex, contentIndex, mediaMsg.Type)
 				}
 			}
 
+			if reasoningBuilder.Len() > 0 {
+				reasoning := reasoningBuilder.String()
+				openAIMessage.ReasoningContent = &reasoning
+			}
 			if len(toolCalls) > 0 {
 				openAIMessage.SetToolCalls(toolCalls)
 			}

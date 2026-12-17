@@ -340,6 +340,14 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 			}
 		} else {
 			reasoning := chosenChoice.Delta.GetReasoningContent()
+			// Gate before the reasoning/text dichotomy, not inside the
+			// thinking branch: zeroing here makes a suppressed reasoning
+			// behave exactly like "no reasoning present", so the text in the
+			// same chunk still reaches the client and no content-block index
+			// is allocated for a block that will never start.
+			if reasoning != "" && !retainReasoningInClaudeResponse(info, openAIResponse.Model) {
+				reasoning = ""
+			}
 			textContent := chosenChoice.Delta.GetContentString()
 			if reasoning != "" || textContent != "" {
 				if reasoning != "" {
@@ -458,6 +466,12 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta
 	for _, choice := range openAIResponse.Choices {
 		stopReason = stopReasonOpenAI2Claude(choice.FinishReason)
 		reasoningContent := choice.Message.GetReasoningContent()
+		// Same gate as the stream path: suppress reasoning before deciding
+		// whether a thinking block exists, so its absence never disturbs the
+		// content-block order.
+		if reasoningContent != "" && !retainReasoningInClaudeResponse(info, openAIResponse.Model) {
+			reasoningContent = ""
+		}
 		textContent := choice.Message.StringContent()
 		toolCalls := choice.Message.ParseToolCalls()
 		if reasoningContent != "" {
@@ -496,6 +510,36 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta
 	claudeResponse.Usage = buildClaudeUsageFromOpenAIUsage(&openAIResponse.Usage)
 
 	return claudeResponse
+}
+
+// retainReasoningInClaudeResponse reports whether reasoning content may be
+// surfaced as a Claude thinking block.
+//
+// The host owns the policy (convmeta.Options.RetainReasoningInClaudeResponse):
+// only some upstreams expose reasoning this way, and the decision depends on
+// the model names of the session. The nil hook means "always retain", which
+// is upstream's own default.
+//
+// The three names are consulted separately and OR-ed, because a routed session
+// may be known by one name and forwarded under another.
+func retainReasoningInClaudeResponse(info convmeta.Meta, modelName string) bool {
+	if info == nil {
+		return true
+	}
+	opts := info.ConvOptions()
+	if opts == nil {
+		return true
+	}
+	if opts.ShouldRetainReasoningInClaudeResponse(modelName) {
+		return true
+	}
+	if opts.ShouldRetainReasoningInClaudeResponse(info.GetOriginModelName()) {
+		return true
+	}
+	if info.HasChannelMeta() && opts.ShouldRetainReasoningInClaudeResponse(info.GetUpstreamModelName()) {
+		return true
+	}
+	return false
 }
 
 func stopReasonOpenAI2Claude(reason string) string {

@@ -1,15 +1,12 @@
 package oaichat
 
 import (
-	"fmt"
-	"strings"
-
 	"context"
+	"fmt"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
-	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
@@ -23,10 +20,14 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		if _, ok := tool.Function.Parameters.(map[string]any); !ok && tool.Type != "function" {
 			continue
 		}
+		inputSchema, err := sharedclaude.FunctionParametersToInputSchemaForTool(tool.Function.Parameters, tool.Function.Name)
+		if err != nil {
+			return nil, err
+		}
 		claudeTools = append(claudeTools, &dto.Tool{
 			Name:        tool.Function.Name,
 			Description: tool.Function.Description,
-			InputSchema: sharedclaude.FunctionParametersToInputSchema(tool.Function.Parameters),
+			InputSchema: inputSchema,
 		})
 	}
 
@@ -252,38 +253,12 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		} else {
 			claudeMediaMessages := make([]dto.ClaudeMediaMessage, 0)
 			for _, mediaMessage := range message.ParseContent() {
-				switch mediaMessage.Type {
-				case "text":
-					if mediaMessage.Text != "" {
-						claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
-							Type: "text",
-							Text: kitutil.GetPointer[string](mediaMessage.Text),
-						})
-					}
-				default:
-					source := mediaMessage.ToFileSource()
-					if source == nil {
-						continue
-					}
-					base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting image for Claude")
-					if err != nil {
-						return nil, fmt.Errorf("get file data failed: %s", err.Error())
-					}
-					claudeMediaMessage := dto.ClaudeMediaMessage{
-						Source: &dto.ClaudeMessageSource{
-							Type: "base64",
-						},
-					}
-					if strings.HasPrefix(mimeType, "application/pdf") {
-						claudeMediaMessage.Type = "document"
-					} else {
-						claudeMediaMessage.Type = "image"
-					}
-
-					claudeMediaMessage.Source.MediaType = mimeType
-					claudeMediaMessage.Source.Data = base64Data
-					claudeMediaMessages = append(claudeMediaMessages, claudeMediaMessage)
-					continue
+				claudeBlock, handled, err := claudeMediaMessageFromContent(c, mediaMessage)
+				if err != nil {
+					return nil, err
+				}
+				if handled && claudeBlock != nil {
+					claudeMediaMessages = append(claudeMediaMessages, *claudeBlock)
 				}
 			}
 

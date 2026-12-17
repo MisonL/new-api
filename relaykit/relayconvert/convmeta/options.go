@@ -31,6 +31,31 @@ type Options struct {
 	// PreserveEffortTail reports real model IDs whose names already end in an
 	// effort-like token (for example qwen-max). Nil means "never preserve".
 	PreserveEffortTail func(modelName string) bool
+
+	// IsDeepSeekModel reports whether the request targets a DeepSeek model.
+	// The host owns the decision because model names are opaque strings at
+	// the routing boundary: it knows the requested, origin and resolved
+	// upstream names. Converters use it for the DeepSeek-only compatibility
+	// rules: <think>-tagged history must be split into reasoning content, and
+	// a thinking block that carries only an opaque signature is dropped
+	// instead of rejected. Nil means "never a DeepSeek model".
+	IsDeepSeekModel func(modelName string) bool
+
+	// RetainEmptyReasoning reports whether a prior assistant turn that
+	// carries tool_calls (or an empty thinking block while the request has
+	// tools) must still receive an explicit empty reasoning_content field.
+	// DeepSeek's thinking mode rejects prior assistant turns whose
+	// reasoning_content key is missing entirely. Nil means "never retain"
+	// (upstream behavior: no fabricated empty field).
+	RetainEmptyReasoning func(modelName string) bool
+
+	// RetainReasoningInClaudeResponse reports whether reasoning content in an
+	// OpenAI response may be exposed as a Claude thinking block. The host
+	// gates this per model (only DeepSeek exposes reasoning this way); the
+	// gate must run before content-block index allocation so suppressing the
+	// reasoning leaves no index hole. Nil means "always retain" (upstream
+	// behavior: reasoning is exposed unconditionally).
+	RetainReasoningInClaudeResponse func(modelName string) bool
 }
 
 type ClaudeOptions struct {
@@ -99,6 +124,28 @@ func (o *Options) ShouldPreserveThinkingSuffix(modelName string) bool {
 
 func (o *Options) ShouldPreserveEffortTail(modelName string) bool {
 	return o != nil && o.PreserveEffortTail != nil && o.PreserveEffortTail(modelName)
+}
+
+// IsDeepSeekModelName reports whether modelName is a DeepSeek model according
+// to the host-provided hook. Nil hook means "never".
+func (o *Options) IsDeepSeekModelName(modelName string) bool {
+	return o != nil && o.IsDeepSeekModel != nil && o.IsDeepSeekModel(modelName)
+}
+
+// ShouldRetainEmptyReasoning reports whether an empty reasoning_content field
+// must be fabricated for a qualifying assistant turn. Nil hook means "never".
+func (o *Options) ShouldRetainEmptyReasoning(modelName string) bool {
+	return o != nil && o.RetainEmptyReasoning != nil && o.RetainEmptyReasoning(modelName)
+}
+
+// ShouldRetainReasoningInClaudeResponse reports whether reasoning content may
+// surface as a Claude thinking block. Nil hook means "always" (the upstream
+// default); the opposite of the other hooks' nil direction, deliberately.
+func (o *Options) ShouldRetainReasoningInClaudeResponse(modelName string) bool {
+	if o == nil || o.RetainReasoningInClaudeResponse == nil {
+		return true
+	}
+	return o.RetainReasoningInClaudeResponse(modelName)
 }
 
 func (o *Options) EffectiveToolLossPolicy() types.ConversionLossPolicy {
