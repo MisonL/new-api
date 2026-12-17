@@ -1,7 +1,10 @@
 package oaichat
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -75,7 +78,30 @@ func TestOpenAIChatRequestToClaudeMessagesNormalizesToolInputSchema(t *testing.T
 			tool, ok := tools[0].(*dto.Tool)
 			require.True(t, ok)
 			assert.Equal(t, "get_current_time", tool.Name)
-			assert.Equal(t, tt.wantSchema, tool.InputSchema)
+			// InputSchema 现在是保序 json.RawMessage。用 UseNumber 解码并把
+			// json.Number 归一成数值形态，使非字符串 type（如 123）与期望一致。
+			decoder := json.NewDecoder(bytes.NewReader(tool.InputSchema))
+			decoder.UseNumber()
+			var gotSchema map[string]any
+			require.NoError(t, decoder.Decode(&gotSchema))
+			normalizeJSONNumbers(gotSchema)
+			assert.Equal(t, tt.wantSchema, gotSchema)
 		})
+	}
+}
+
+func normalizeJSONNumbers(value any) {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, item := range typed {
+			switch n := item.(type) {
+			case json.Number:
+				if i, err := strconv.ParseInt(n.String(), 10, 64); err == nil {
+					typed[key] = int(i)
+				}
+			default:
+				normalizeJSONNumbers(item)
+			}
+		}
 	}
 }

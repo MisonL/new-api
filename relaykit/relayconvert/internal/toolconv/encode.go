@@ -221,7 +221,11 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 			if definition.Function == nil {
 				continue
 			}
-			inputSchema, err := functionParametersMap(definition.Function.Parameters)
+			inputSchemaMap, err := functionParametersMap(definition.Function.Parameters)
+			if err != nil {
+				return nil, diagnostics, fmt.Errorf("tools[%d].input_schema: %w", index, err)
+			}
+			inputSchema, err := kitutil.Marshal(inputSchemaMap)
 			if err != nil {
 				return nil, diagnostics, fmt.Errorf("tools[%d].input_schema: %w", index, err)
 			}

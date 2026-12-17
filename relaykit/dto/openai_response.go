@@ -11,6 +11,9 @@ import (
 
 const (
 	ResponsesOutputTypeImageGenerationCall = "image_generation_call"
+	ResponsesOutputTypeCompaction          = "compaction"
+	ResponsesOutputTypeCompactionSummary   = "compaction_summary"
+	ResponsesOutputTypeContextCompaction   = "context_compaction"
 )
 
 type SimpleResponse struct {
@@ -89,6 +92,7 @@ type ChatCompletionsStreamResponseChoice struct {
 type ChatCompletionsStreamResponseChoiceDelta struct {
 	Content          *string            `json:"content,omitempty"`
 	ReasoningContent *string            `json:"reasoning_content,omitempty"`
+	ThinkingContent  *string            `json:"thinking_content,omitempty"`
 	Reasoning        *string            `json:"reasoning,omitempty"`
 	Role             string             `json:"role,omitempty"`
 	ToolCalls        []ToolCallResponse `json:"tool_calls,omitempty"`
@@ -110,11 +114,14 @@ func (c *ChatCompletionsStreamResponseChoiceDelta) GetContentString() string {
 }
 
 func (c *ChatCompletionsStreamResponseChoiceDelta) GetReasoningContent() string {
-	if c.ReasoningContent == nil && c.Reasoning == nil {
+	if c.ReasoningContent == nil && c.ThinkingContent == nil && c.Reasoning == nil {
 		return ""
 	}
 	if c.ReasoningContent != nil {
 		return *c.ReasoningContent
+	}
+	if c.ThinkingContent != nil {
+		return *c.ThinkingContent
 	}
 	return *c.Reasoning
 }
@@ -130,6 +137,7 @@ type ToolCallResponse struct {
 	ID       string           `json:"id,omitempty"`
 	Type     any              `json:"type"`
 	Function FunctionResponse `json:"function"`
+	Custom   json.RawMessage  `json:"custom,omitempty"`
 }
 
 func (c *ToolCallResponse) SetIndex(i int) {
@@ -180,11 +188,21 @@ func (c *ChatCompletionsStreamResponse) ClearToolCalls() {
 		return
 	}
 	for choiceIdx := range c.Choices {
-		for callIdx := range c.Choices[choiceIdx].Delta.ToolCalls {
-			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].ID = ""
-			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Type = nil
-			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Function.Name = ""
-		}
+		c.ClearToolCallsAt(choiceIdx)
+	}
+}
+
+// ClearToolCallsAt 只清掉指定 choice 的工具调用身份。n>1 的流式转换先为
+// choice 0 单独下发了启动帧，其余 choice 的身份必须随各自增量帧下发；
+// 对全部 choice 统一清理会让未发送过的 choice 丢失 id/type/name。
+func (c *ChatCompletionsStreamResponse) ClearToolCallsAt(choiceIdx int) {
+	if choiceIdx < 0 || choiceIdx >= len(c.Choices) {
+		return
+	}
+	for callIdx := range c.Choices[choiceIdx].Delta.ToolCalls {
+		c.Choices[choiceIdx].Delta.ToolCalls[callIdx].ID = ""
+		c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Type = nil
+		c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Function.Name = ""
 	}
 }
 
@@ -328,6 +346,16 @@ type OutputTokenDetails struct {
 	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
+func (u *Usage) GetOutputTokenDetails() OutputTokenDetails {
+	if u == nil {
+		return OutputTokenDetails{}
+	}
+	if u.OutputTokensDetails != nil {
+		return *u.OutputTokensDetails
+	}
+	return u.CompletionTokenDetails
+}
+
 type OpenAIResponsesResponse struct {
 	ID                 string             `json:"id"`
 	Object             string             `json:"object"`
@@ -358,8 +386,71 @@ func (o *OpenAIResponsesResponse) GetOpenAIError() *types.OpenAIError {
 	return GetOpenAIError(o.Error)
 }
 
+func (o *OpenAIResponsesResponse) HasImageGenerationCall() bool {
+	if o == nil || len(o.Output) == 0 {
+		return false
+	}
+	for _, output := range o.Output {
+		if output.Type == ResponsesOutputTypeImageGenerationCall {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *OpenAIResponsesResponse) HasCompactionOutput() bool {
+	if o == nil || len(o.Output) == 0 {
+		return false
+	}
+	for _, output := range o.Output {
+		if output.Type == ResponsesOutputTypeCompaction || output.Type == ResponsesOutputTypeCompactionSummary || output.Type == ResponsesOutputTypeContextCompaction {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *OpenAIResponsesResponse) GetQuality() string {
+	if o == nil || len(o.Output) == 0 {
+		return ""
+	}
+	for _, output := range o.Output {
+		if output.Type == ResponsesOutputTypeImageGenerationCall {
+			return output.Quality
+		}
+	}
+	return ""
+}
+
+func (o *OpenAIResponsesResponse) GetSize() string {
+	if o == nil || len(o.Output) == 0 {
+		return ""
+	}
+	for _, output := range o.Output {
+		if output.Type == ResponsesOutputTypeImageGenerationCall {
+			return output.Size
+		}
+	}
+	return ""
+}
+
 type IncompleteDetails struct {
-	Reason string `json:"reason"`
+	// Reason uses the relaykit tag (no omitempty). Reasoning remains for
+	// compatibility with legacy upstream payloads that used a non-standard field.
+	Reason    string `json:"reason"`
+	Reasoning string `json:"reasoning,omitempty"`
+}
+
+// EffectiveReason returns the standard incomplete reason and falls back to
+// the legacy reasoning field used by older upstream Responses implementations.
+func (d *IncompleteDetails) EffectiveReason() string {
+	if d == nil {
+		return ""
+	}
+	if reason := strings.TrimSpace(d.Reason); reason != "" {
+		return reason
+	}
+	return strings.TrimSpace(d.Reasoning)
 }
 
 type ResponsesOutput struct {
@@ -374,7 +465,11 @@ type ResponsesOutput struct {
 	Result              string                          `json:"result,omitempty"`
 	CallId              string                          `json:"call_id,omitempty"`
 	Name                string                          `json:"name,omitempty"`
+	Namespace           string                          `json:"namespace,omitempty"`
+	Execution           string                          `json:"execution,omitempty"`
 	Arguments           json.RawMessage                 `json:"arguments,omitempty"`
+	Input               string                          `json:"input,omitempty"`
+	EncryptedContent    json.RawMessage                 `json:"encrypted_content,omitempty"`
 	Action              json.RawMessage                 `json:"action,omitempty"`
 	Queries             json.RawMessage                 `json:"queries,omitempty"`
 	Results             json.RawMessage                 `json:"results,omitempty"`
@@ -518,6 +613,7 @@ func ResponsesArgumentsString(arguments json.RawMessage) string {
 type ResponsesOutputContent struct {
 	Type        string `json:"type"`
 	Text        string `json:"text"`
+	Refusal     string `json:"refusal,omitempty"`
 	Annotations []any  `json:"annotations"`
 }
 
@@ -527,11 +623,12 @@ type ResponsesReasoningSummaryPart struct {
 }
 
 const (
-	BuildInToolWebSearchPreview = "web_search_preview"
-	BuildInToolWebSearch        = "web_search"
-	BuildInToolFileSearch       = "file_search"
-	BuildInToolGoogleSearch     = "google_search"
-	BuildInToolImageGeneration  = "image_generation"
+	BuildInToolWebSearchPreview           = "web_search_preview"
+	BuildInToolWebSearch                  = "web_search"
+	BuildInToolWebSearchPreview2025_03_11 = "web_search_preview_2025_03_11"
+	BuildInToolFileSearch                 = "file_search"
+	BuildInToolGoogleSearch               = "google_search"
+	BuildInToolImageGeneration            = "image_generation"
 )
 
 const (
@@ -550,11 +647,13 @@ const (
 type ResponsesStreamResponse struct {
 	Type            string                   `json:"type"`
 	Response        *OpenAIResponsesResponse `json:"response,omitempty"`
+	Error           *types.OpenAIError       `json:"error,omitempty"`
 	Code            string                   `json:"code,omitempty"`
 	Message         string                   `json:"message,omitempty"`
 	Param           string                   `json:"param,omitempty"`
 	Delta           string                   `json:"delta,omitempty"`
 	Arguments       *string                  `json:"arguments,omitempty"`
+	CallId          string                   `json:"call_id,omitempty"`
 	Name            string                   `json:"name,omitempty"`
 	Text            *string                  `json:"text,omitempty"`
 	Item            *ResponsesOutput         `json:"item,omitempty"`

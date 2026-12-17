@@ -1,15 +1,23 @@
 package dto
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
+)
+
+const (
+	ResponsesInputTypeCompactionTrigger = "compaction_trigger"
 )
 
 type ResponseFormat struct {
@@ -202,13 +210,10 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		texts = append(texts, inputs...)
 	}
 
-	maxTokens := lo.FromPtrOr(r.MaxTokens, uint(0))
-	maxCompletionTokens := lo.FromPtrOr(r.MaxCompletionTokens, uint(0))
-	if maxCompletionTokens > maxTokens {
-		tokenCountMeta.MaxTokens = int(maxCompletionTokens)
-	} else {
-		tokenCountMeta.MaxTokens = int(maxTokens)
-	}
+	// 与 GetMaxTokens 及上游语义一致：max_completion_tokens 非零时优先。
+	// 取两者最大值会在客户端同时发送较小的 max_completion_tokens 时把预估
+	// 输出放大，预扣费随之放大。
+	tokenCountMeta.MaxTokens = int(r.GetMaxTokens())
 
 	var dynamicTools []ToolCallRequest
 	for _, message := range r.Messages {
@@ -404,10 +409,121 @@ type StreamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitempty"`
 	// IncludeObfuscation is only for /v1/responses stream payload.
 	// This field is filtered by default and can be enabled via channel setting allow_include_obfuscation.
-	IncludeObfuscation bool `json:"include_obfuscation,omitempty"`
+	IncludeObfuscation    bool                       `json:"include_obfuscation,omitempty"`
+	Extra                 map[string]json.RawMessage `json:"-"`
+	includeUsageSet       bool                       `json:"-"`
+	includeObfuscationSet bool                       `json:"-"`
+	includeUsageRaw       json.RawMessage            `json:"-"`
+	includeObfuscationRaw json.RawMessage            `json:"-"`
 	// ContinuousUsageStats is a vLLM stream_options extension that emits
 	// usage on intermediate chunks. Optional so an explicit false is kept.
 	// ContinuousUsageStats *bool `json:"continuous_usage_stats,omitempty"`
+}
+
+// Clone returns a detached copy while preserving explicit field presence.
+func (s *StreamOptions) Clone() *StreamOptions {
+	if s == nil {
+		return nil
+	}
+	cloned := *s
+	if s.includeUsageRaw != nil {
+		cloned.includeUsageRaw = append(json.RawMessage(nil), s.includeUsageRaw...)
+	}
+	if s.includeObfuscationRaw != nil {
+		cloned.includeObfuscationRaw = append(json.RawMessage(nil), s.includeObfuscationRaw...)
+	}
+	if s.Extra != nil {
+		cloned.Extra = make(map[string]json.RawMessage, len(s.Extra))
+		for key, value := range s.Extra {
+			cloned.Extra[key] = append(json.RawMessage(nil), value...)
+		}
+	}
+	return &cloned
+}
+
+var streamOptionsKnownFields = sync.OnceValue(func() map[string]struct{} {
+	return GetJSONFieldNames(reflect.TypeOf(StreamOptions{}))
+})
+
+func (s *StreamOptions) UnmarshalJSON(data []byte) error {
+	var rawMap map[string]json.RawMessage
+	if err := kitutil.Unmarshal(data, &rawMap); err != nil {
+		return err
+	}
+
+	type Alias StreamOptions
+	var known Alias
+	if err := kitutil.Unmarshal(data, &known); err != nil {
+		return err
+	}
+	*s = StreamOptions(known)
+	s.Extra = collectUnknownJSONFields(rawMap, streamOptionsKnownFields())
+	if raw, ok := rawMap["include_usage"]; ok {
+		s.includeUsageSet = true
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			s.includeUsageRaw = append(json.RawMessage(nil), raw...)
+		}
+	}
+	if raw, ok := rawMap["include_obfuscation"]; ok {
+		s.includeObfuscationSet = true
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			s.includeObfuscationRaw = append(json.RawMessage(nil), raw...)
+		}
+	}
+	return nil
+}
+
+func (s *StreamOptions) HasIncludeUsageField() bool {
+	return s != nil && (s.IncludeUsage || s.includeUsageSet)
+}
+
+func (s *StreamOptions) HasIncludeObfuscationField() bool {
+	return s != nil && (s.IncludeObfuscation || s.includeObfuscationSet)
+}
+
+func (s *StreamOptions) RemoveIncludeUsage() {
+	if s == nil {
+		return
+	}
+	s.IncludeUsage = false
+	s.includeUsageSet = false
+	s.includeUsageRaw = nil
+}
+
+func (s StreamOptions) MarshalJSON() ([]byte, error) {
+	var includeUsage json.RawMessage
+	if s.includeUsageRaw != nil {
+		includeUsage = append(json.RawMessage(nil), s.includeUsageRaw...)
+	} else if s.IncludeUsage || s.includeUsageSet {
+		value := s.IncludeUsage
+		var err error
+		includeUsage, err = kitutil.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var includeObfuscation json.RawMessage
+	if s.includeObfuscationRaw != nil {
+		includeObfuscation = append(json.RawMessage(nil), s.includeObfuscationRaw...)
+	} else if s.IncludeObfuscation || s.includeObfuscationSet {
+		value := s.IncludeObfuscation
+		var err error
+		includeObfuscation, err = kitutil.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+	}
+	base, err := kitutil.Marshal(struct {
+		IncludeUsage       json.RawMessage `json:"include_usage,omitempty"`
+		IncludeObfuscation json.RawMessage `json:"include_obfuscation,omitempty"`
+	}{
+		IncludeUsage:       includeUsage,
+		IncludeObfuscation: includeObfuscation,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return marshalWithExtraJSONFields(base, s.Extra)
 }
 
 func (r *GeneralOpenAIRequest) GetMaxTokens() uint {
@@ -438,14 +554,19 @@ func (r *GeneralOpenAIRequest) ParseInput() []string {
 }
 
 type Message struct {
-	Role             string          `json:"role"`
-	Content          any             `json:"content"`
-	Name             *string         `json:"name,omitempty"`
-	Prefix           *bool           `json:"prefix,omitempty"`
-	ReasoningContent *string         `json:"reasoning_content,omitempty"`
-	Reasoning        *string         `json:"reasoning,omitempty"`
-	ToolCalls        json.RawMessage `json:"tool_calls,omitempty"`
-	ToolCallId       string          `json:"tool_call_id,omitempty"`
+	Role             string  `json:"role"`
+	Content          any     `json:"content"`
+	Name             *string `json:"name,omitempty"`
+	Prefix           *bool   `json:"prefix,omitempty"`
+	ReasoningContent *string `json:"reasoning_content,omitempty"`
+	// ThinkingContent is used by providers such as SenseNova DeepSeek V4 Pro.
+	// Keep it alongside the OpenAI-compatible reasoning aliases so protocol
+	// conversion can preserve the provider's documented field without losing
+	// the common reasoning accessor.
+	ThinkingContent *string         `json:"thinking_content,omitempty"`
+	Reasoning       *string         `json:"reasoning,omitempty"`
+	ToolCalls       json.RawMessage `json:"tool_calls,omitempty"`
+	ToolCallId      string          `json:"tool_call_id,omitempty"`
 	// Tools carries Kimi K3 dynamic tool loading declarations on a system message.
 	// Same shape as the top-level tools array; passthrough-only for OpenAI-compatible upstreams.
 	Tools json.RawMessage `json:"tools,omitempty"`
@@ -472,11 +593,17 @@ func (m *MediaContent) GetImageMedia() *MessageImageUrl {
 		if _, ok := m.ImageUrl.(*MessageImageUrl); ok {
 			return m.ImageUrl.(*MessageImageUrl)
 		}
+		if imageURL, ok := m.ImageUrl.(string); ok {
+			return &MessageImageUrl{Url: imageURL}
+		}
 		if itemMap, ok := m.ImageUrl.(map[string]any); ok {
 			out := &MessageImageUrl{
 				Url:      kitutil.Interface2String(itemMap["url"]),
 				Detail:   kitutil.Interface2String(itemMap["detail"]),
 				MimeType: kitutil.Interface2String(itemMap["mime_type"]),
+			}
+			if out.MimeType == "" {
+				out.MimeType = kitutil.Interface2String(itemMap["mimeType"])
 			}
 			return out
 		}
@@ -506,10 +633,22 @@ func (m *MediaContent) GetFile() *MessageFile {
 			return m.File.(*MessageFile)
 		}
 		if itemMap, ok := m.File.(map[string]any); ok {
+			fileName := kitutil.Interface2String(itemMap["filename"])
+			if fileName == "" {
+				fileName = kitutil.Interface2String(itemMap["file_name"])
+			}
 			out := &MessageFile{
-				FileName: kitutil.Interface2String(itemMap["file_name"]),
+				FileName: fileName,
 				FileData: kitutil.Interface2String(itemMap["file_data"]),
 				FileId:   kitutil.Interface2String(itemMap["file_id"]),
+				FileUrl:  kitutil.Interface2String(itemMap["file_url"]),
+				MimeType: kitutil.Interface2String(itemMap["mime_type"]),
+			}
+			if out.MimeType == "" {
+				out.MimeType = kitutil.Interface2String(itemMap["mimeType"])
+			}
+			if out.FileUrl == "" {
+				out.FileUrl = kitutil.Interface2String(itemMap["url"])
 			}
 			return out
 		}
@@ -552,10 +691,16 @@ func (m *MediaContent) ToFileSource() types.FileSource {
 		return types.NewFileSourceFromData(audio.Data, mimeType)
 	case ContentTypeFile:
 		file := m.GetFile()
-		if file == nil || file.FileData == "" {
+		if file == nil {
 			return nil
 		}
-		return types.NewFileSourceFromData(file.FileData, "")
+		if file.FileData != "" {
+			return types.NewFileSourceFromData(file.FileData, file.MimeType)
+		}
+		if file.FileUrl != "" {
+			return types.NewFileSourceFromData(file.FileUrl, file.MimeType)
+		}
+		return nil
 	case ContentTypeVideoUrl:
 		video := m.GetVideoUrl()
 		if video == nil || video.Url == "" {
@@ -585,6 +730,8 @@ type MessageFile struct {
 	FileName string `json:"filename,omitempty"`
 	FileData string `json:"file_data,omitempty"`
 	FileId   string `json:"file_id,omitempty"`
+	FileUrl  string `json:"file_url,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
 }
 
 type MessageVideoUrl struct {
@@ -601,11 +748,14 @@ const (
 )
 
 func (m *Message) GetReasoningContent() string {
-	if m.ReasoningContent == nil && m.Reasoning == nil {
+	if m.ReasoningContent == nil && m.ThinkingContent == nil && m.Reasoning == nil {
 		return ""
 	}
 	if m.ReasoningContent != nil {
 		return *m.ReasoningContent
+	}
+	if m.ThinkingContent != nil {
+		return *m.ThinkingContent
 	}
 	return *m.Reasoning
 }
@@ -632,32 +782,71 @@ func (m *Message) ParseToolCalls() []ToolCallRequest {
 	return toolCalls
 }
 
+// ParseToolCallsStrict parses the OpenAI tool_calls field without treating a
+// malformed value as an empty tool list. Protocol adapters use this method at
+// conversion boundaries where silently dropping a tool call would change the
+// request semantics.
+func (m *Message) ParseToolCallsStrict() ([]ToolCallRequest, error) {
+	if m == nil || len(m.ToolCalls) == 0 || kitutil.GetJsonType(m.ToolCalls) == "null" {
+		return nil, nil
+	}
+	if kitutil.GetJsonType(m.ToolCalls) != "array" {
+		return nil, fmt.Errorf("tool_calls must be an array")
+	}
+	var toolCalls []ToolCallRequest
+	if err := kitutil.Unmarshal(m.ToolCalls, &toolCalls); err != nil {
+		return nil, fmt.Errorf("tool_calls must be an array: %w", err)
+	}
+	return toolCalls, nil
+}
+
 func (m *Message) SetToolCalls(toolCalls any) {
 	toolCallsJson, _ := kitutil.Marshal(toolCalls)
 	m.ToolCalls = toolCallsJson
 }
 
 func (m *Message) StringContent() string {
-	switch m.Content.(type) {
+	switch content := m.Content.(type) {
 	case string:
-		return m.Content.(string)
+		return content
+	case []MediaContent:
+		return mediaContentsString(content)
 	case []any:
-		var contentStr strings.Builder
-		for _, contentItem := range m.Content.([]any) {
-			contentMap, ok := contentItem.(map[string]any)
-			if !ok {
-				continue
+		return mediaContentsStringFromAny(content)
+	}
+	if len(m.parsedContent) > 0 {
+		return mediaContentsString(m.parsedContent)
+	}
+	return ""
+}
+
+func mediaContentsString(messages []MediaContent) string {
+	var contentStr string
+	for _, contentItem := range messages {
+		if contentItem.Type == ContentTypeText {
+			contentStr += contentItem.Text
+		}
+	}
+	return contentStr
+}
+
+func mediaContentsStringFromAny(messages []any) string {
+	var contentStr string
+	for _, contentItem := range messages {
+		switch item := contentItem.(type) {
+		case MediaContent:
+			if item.Type == ContentTypeText {
+				contentStr += item.Text
 			}
-			if contentMap["type"] == ContentTypeText {
-				if subStr, ok := contentMap["text"].(string); ok {
-					contentStr.WriteString(subStr)
+		case map[string]any:
+			if item["type"] == ContentTypeText {
+				if subStr, ok := item["text"].(string); ok {
+					contentStr += subStr
 				}
 			}
 		}
-		return contentStr.String()
 	}
-
-	return ""
+	return contentStr
 }
 
 func (m *Message) SetNullContent() {
@@ -781,30 +970,61 @@ func (m *Message) ParseContent() []MediaContent {
 			}
 		case ContentTypeFile:
 			if fileData, ok := contentItem["file"].(map[string]any); ok {
-				fileId, ok3 := fileData["file_id"].(string)
-				if ok3 {
+				fileName, _ := fileData["filename"].(string)
+				if fileName == "" {
+					fileName, _ = fileData["file_name"].(string)
+				}
+				fileID, _ := fileData["file_id"].(string)
+				fileDataStr, _ := fileData["file_data"].(string)
+				fileURL, _ := fileData["file_url"].(string)
+				if fileURL == "" {
+					fileURL, _ = fileData["url"].(string)
+				}
+				mimeType, _ := fileData["mime_type"].(string)
+				if mimeType == "" {
+					mimeType, _ = fileData["mimeType"].(string)
+				}
+				if fileID != "" || fileDataStr != "" || fileURL != "" {
 					contentList = append(contentList, MediaContent{
 						Type: ContentTypeFile,
 						File: &MessageFile{
-							FileId: fileId,
+							FileName: fileName,
+							FileData: fileDataStr,
+							FileId:   fileID,
+							FileUrl:  fileURL,
+							MimeType: mimeType,
 						},
 					})
-				} else {
-					fileName, ok1 := fileData["filename"].(string)
-					fileDataStr, ok2 := fileData["file_data"].(string)
-					if ok1 && ok2 {
-						contentList = append(contentList, MediaContent{
-							Type: ContentTypeFile,
-							File: &MessageFile{
-								FileName: fileName,
-								FileData: fileDataStr,
-							},
-						})
-					}
+				}
+			} else {
+				fileName, _ := contentItem["filename"].(string)
+				fileID, _ := contentItem["file_id"].(string)
+				fileDataStr, _ := contentItem["file_data"].(string)
+				fileURL, _ := contentItem["file_url"].(string)
+				if fileURL == "" {
+					fileURL, _ = contentItem["url"].(string)
+				}
+				mimeType, _ := contentItem["mime_type"].(string)
+				if mimeType == "" {
+					mimeType, _ = contentItem["mimeType"].(string)
+				}
+				if fileID != "" || fileDataStr != "" || fileURL != "" {
+					contentList = append(contentList, MediaContent{
+						Type: ContentTypeFile,
+						File: &MessageFile{FileName: fileName, FileData: fileDataStr, FileId: fileID, FileUrl: fileURL, MimeType: mimeType},
+					})
 				}
 			}
 		case ContentTypeVideoUrl:
-			if videoUrl, ok := contentItem["video_url"].(string); ok {
+			videoValue := contentItem["video_url"]
+			var videoUrl string
+			switch value := videoValue.(type) {
+			case string:
+				videoUrl = value
+			case map[string]any:
+				videoUrl, _ = value["url"].(string)
+			}
+			if videoUrl != "" {
 				contentList = append(contentList, MediaContent{
 					Type: ContentTypeVideoUrl,
 					VideoUrl: &MessageVideoUrl{
@@ -819,6 +1039,68 @@ func (m *Message) ParseContent() []MediaContent {
 		m.parsedContent = contentList
 	}
 	return contentList
+}
+
+// ParseContentStrict parses string or array-form OpenAI message content and
+// reports malformed array members instead of silently ignoring them. The
+// method validates only the common envelope; protocol-specific adapters still
+// decide which media types they can represent.
+func (m *Message) ParseContentStrict() ([]MediaContent, error) {
+	if m == nil || m.Content == nil {
+		return nil, nil
+	}
+	if content, ok := m.Content.(string); ok {
+		return []MediaContent{{
+			Type: ContentTypeText,
+			Text: content,
+		}}, nil
+	}
+	if content, ok := m.Content.([]MediaContent); ok {
+		parts := append([]MediaContent(nil), content...)
+		for index, part := range parts {
+			if strings.TrimSpace(part.Type) == "" {
+				return nil, fmt.Errorf("content[%d].type is required", index)
+			}
+		}
+		return parts, nil
+	}
+
+	var raw []byte
+	switch content := m.Content.(type) {
+	case json.RawMessage:
+		raw = content
+	case []byte:
+		raw = content
+	default:
+		encoded, err := kitutil.Marshal(content)
+		if err != nil {
+			return nil, fmt.Errorf("content cannot be encoded: %w", err)
+		}
+		raw = encoded
+	}
+	if kitutil.GetJsonType(raw) != "array" {
+		return nil, fmt.Errorf("content must be a string or array")
+	}
+
+	var rawParts []json.RawMessage
+	if err := kitutil.Unmarshal(raw, &rawParts); err != nil {
+		return nil, fmt.Errorf("content must be an array: %w", err)
+	}
+	parts := make([]MediaContent, 0, len(rawParts))
+	for index, rawPart := range rawParts {
+		if kitutil.GetJsonType(rawPart) != "object" {
+			return nil, fmt.Errorf("content[%d] must be an object", index)
+		}
+		var part MediaContent
+		if err := kitutil.Unmarshal(rawPart, &part); err != nil {
+			return nil, fmt.Errorf("content[%d] must be an object: %w", index, err)
+		}
+		if strings.TrimSpace(part.Type) == "" {
+			return nil, fmt.Errorf("content[%d].type is required", index)
+		}
+		parts = append(parts, part)
+	}
+	return parts, nil
 }
 
 // old code
@@ -1060,10 +1342,40 @@ type OpenAIResponsesRequest struct {
 	Stop              json.RawMessage `json:"stop,omitempty"`
 	CacheSalt         json.RawMessage `json:"cache_salt,omitempty"`
 	// perplexity
-	Preset json.RawMessage `json:"preset,omitempty"`
+	Preset json.RawMessage            `json:"preset,omitempty"`
+	Extra  map[string]json.RawMessage `json:"-"`
+
+	// effectiveToolsCache avoids reparsing the same top-level and additional
+	// tool declarations during Responses preflight. The signature invalidates
+	// the cache when callers replace Tools or Input in-place.
+	effectiveToolsCacheSignature string
+	effectiveToolsCache          []json.RawMessage
+	effectiveToolsCacheErr       error
+	effectiveToolsCacheReady     bool
 
 	// Internal conversion state; never serialized to an upstream protocol.
 	ReasoningConversion *ReasoningConversionState `json:"-"`
+}
+
+var openAIResponsesRequestKnownFields = sync.OnceValue(func() map[string]struct{} {
+	return GetJSONFieldNames(reflect.TypeOf(OpenAIResponsesRequest{}))
+})
+
+func (r *OpenAIResponsesRequest) UnmarshalJSON(data []byte) error {
+	var rawMap map[string]json.RawMessage
+	if err := kitutil.Unmarshal(data, &rawMap); err != nil {
+		return err
+	}
+
+	type Alias OpenAIResponsesRequest
+	var known Alias
+	if err := kitutil.Unmarshal(data, &known); err != nil {
+		return err
+	}
+	*r = OpenAIResponsesRequest(known)
+
+	r.Extra = collectUnknownJSONFields(rawMap, openAIResponsesRequestKnownFields())
+	return nil
 }
 
 func (r OpenAIResponsesRequest) MarshalJSON() ([]byte, error) {
@@ -1071,35 +1383,23 @@ func (r OpenAIResponsesRequest) MarshalJSON() ([]byte, error) {
 	if !IsQwenThinkingBudgetModel(r.Model) {
 		r.ThinkingBudget = nil
 	}
-	return kitutil.Marshal((*Alias)(&r))
+	alias := Alias(r)
+	base, err := kitutil.Marshal(alias)
+	if err != nil {
+		return nil, err
+	}
+	return marshalWithExtraJSONFields(base, r.Extra)
 }
 
 func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	var fileMeta = make([]*types.FileMeta, 0)
 	var texts = make([]string, 0)
+	toolsCount := 0
 
 	if r.Input != nil {
-		inputs := r.ParseInput()
-		for _, input := range inputs {
-			if input.Type == "input_image" {
-				if input.ImageUrl != "" {
-					fileMeta = append(fileMeta, &types.FileMeta{
-						FileType: types.FileTypeImage,
-						Source:   types.NewFileSourceFromData(input.ImageUrl, ""),
-						Detail:   input.Detail,
-					})
-				}
-			} else if input.Type == "input_file" {
-				if input.FileUrl != "" {
-					fileMeta = append(fileMeta, &types.FileMeta{
-						FileType: types.FileTypeFile,
-						Source:   types.NewFileSourceFromData(input.FileUrl, ""),
-					})
-				}
-			} else {
-				texts = append(texts, input.Text)
-			}
-		}
+		inputText, inputFiles := responsesInputTokenCountMeta(r.Input)
+		texts = append(texts, inputText...)
+		fileMeta = append(fileMeta, inputFiles...)
 	}
 
 	if len(r.Instructions) > 0 {
@@ -1122,7 +1422,14 @@ func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		texts = append(texts, string(r.Prompt))
 	}
 
-	if len(r.Tools) > 0 {
+	if effectiveTools, err := r.EffectiveTools(); err == nil {
+		for _, tool := range effectiveTools {
+			texts = append(texts, string(tool))
+		}
+		toolsCount = len(effectiveTools)
+	} else if len(r.Tools) > 0 {
+		// Invalid additional_tools requests are rejected at the request boundary.
+		// Preserve the previous top-level tools estimate for direct callers.
 		texts = append(texts, string(r.Tools))
 	}
 
@@ -1130,6 +1437,7 @@ func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		CombineText: strings.Join(texts, "\n"),
 		Files:       fileMeta,
 		MaxTokens:   int(lo.FromPtrOr(r.MaxOutputTokens, uint(0))),
+		ToolsCount:  toolsCount,
 	}
 }
 
@@ -1151,11 +1459,161 @@ func (r *OpenAIResponsesRequest) GetToolsMap() []map[string]any {
 	return toolsMap
 }
 
+func (r *OpenAIResponsesRequest) HasCompactionTrigger() bool {
+	if r == nil {
+		return false
+	}
+	return ResponsesInputHasCompactionTrigger(r.Input)
+}
+
+// ResponsesInputHasCompactionTrigger reports whether the Responses input array
+// carries a compaction_trigger item. It walks the top-level items with a
+// streaming decoder so a large input is not materialized in memory.
+func ResponsesInputHasCompactionTrigger(input json.RawMessage) bool {
+	if len(bytes.TrimSpace(input)) == 0 || kitutil.GetJsonType(input) != "array" {
+		return false
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	decoder.UseNumber()
+	token, err := decoder.Token()
+	if err != nil {
+		return false
+	}
+	delimiter, ok := token.(json.Delim)
+	if !ok || delimiter != '[' {
+		return false
+	}
+
+	found := false
+	for decoder.More() {
+		var item struct {
+			Type string `json:"type"`
+		}
+		if err := decoder.Decode(&item); err != nil {
+			return false
+		}
+		found = found || item.Type == ResponsesInputTypeCompactionTrigger
+	}
+	if _, err := decoder.Token(); err != nil {
+		return false
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return false
+	}
+	return found
+}
+
 type Reasoning struct {
-	Effort  string          `json:"effort,omitempty"`
-	Summary string          `json:"summary,omitempty"`
-	Mode    json.RawMessage `json:"mode,omitempty"`
-	Context json.RawMessage `json:"context,omitempty"`
+	Effort     string                     `json:"effort,omitempty"`
+	Summary    string                     `json:"summary,omitempty"`
+	Mode       json.RawMessage            `json:"mode,omitempty"`
+	Context    json.RawMessage            `json:"context,omitempty"`
+	Extra      map[string]json.RawMessage `json:"-"`
+	effortSet  bool                       `json:"-"`
+	summarySet bool                       `json:"-"`
+	effortRaw  json.RawMessage            `json:"-"`
+	summaryRaw json.RawMessage            `json:"-"`
+}
+
+// Clone returns a detached copy while preserving explicit field presence.
+func (r *Reasoning) Clone() *Reasoning {
+	if r == nil {
+		return nil
+	}
+	cloned := *r
+	if r.effortRaw != nil {
+		cloned.effortRaw = append(json.RawMessage(nil), r.effortRaw...)
+	}
+	if r.summaryRaw != nil {
+		cloned.summaryRaw = append(json.RawMessage(nil), r.summaryRaw...)
+	}
+	if r.Mode != nil {
+		cloned.Mode = append(json.RawMessage(nil), r.Mode...)
+	}
+	if r.Context != nil {
+		cloned.Context = append(json.RawMessage(nil), r.Context...)
+	}
+	if r.Extra != nil {
+		cloned.Extra = make(map[string]json.RawMessage, len(r.Extra))
+		for key, value := range r.Extra {
+			cloned.Extra[key] = append(json.RawMessage(nil), value...)
+		}
+	}
+	return &cloned
+}
+
+var reasoningKnownFields = sync.OnceValue(func() map[string]struct{} {
+	return GetJSONFieldNames(reflect.TypeOf(Reasoning{}))
+})
+
+func (r *Reasoning) UnmarshalJSON(data []byte) error {
+	var rawMap map[string]json.RawMessage
+	if err := kitutil.Unmarshal(data, &rawMap); err != nil {
+		return err
+	}
+
+	type Alias Reasoning
+	var known Alias
+	if err := kitutil.Unmarshal(data, &known); err != nil {
+		return err
+	}
+	*r = Reasoning(known)
+	r.Extra = collectUnknownJSONFields(rawMap, reasoningKnownFields())
+	if raw, ok := rawMap["effort"]; ok {
+		r.effortSet = true
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			r.effortRaw = append(json.RawMessage(nil), raw...)
+		}
+	}
+	if raw, ok := rawMap["summary"]; ok {
+		r.summarySet = true
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			r.summaryRaw = append(json.RawMessage(nil), raw...)
+		}
+	}
+	return nil
+}
+
+func (r Reasoning) MarshalJSON() ([]byte, error) {
+	var effort json.RawMessage
+	if r.effortRaw != nil {
+		effort = append(json.RawMessage(nil), r.effortRaw...)
+	} else if r.effortSet || r.Effort != "" {
+		effortValue := r.Effort
+		var err error
+		effort, err = kitutil.Marshal(effortValue)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var summary json.RawMessage
+	if r.summaryRaw != nil {
+		summary = append(json.RawMessage(nil), r.summaryRaw...)
+	} else if r.summarySet || r.Summary != "" {
+		summaryValue := r.Summary
+		var err error
+		summary, err = kitutil.Marshal(summaryValue)
+		if err != nil {
+			return nil, err
+		}
+	}
+	base, err := kitutil.Marshal(struct {
+		Effort  json.RawMessage `json:"effort,omitempty"`
+		Summary json.RawMessage `json:"summary,omitempty"`
+		Mode    json.RawMessage `json:"mode,omitempty"`
+		Context json.RawMessage `json:"context,omitempty"`
+	}{
+		Effort:  effort,
+		Summary: summary,
+		Mode:    r.Mode,
+		Context: r.Context,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return marshalWithExtraJSONFields(base, r.Extra)
 }
 
 type Input struct {
@@ -1165,18 +1623,20 @@ type Input struct {
 }
 
 type MediaInput struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	FileUrl  string `json:"file_url,omitempty"`
-	ImageUrl string `json:"image_url,omitempty"`
-	Detail   string `json:"detail,omitempty"` // 仅 input_image 有效
+	Type        string `json:"type"`
+	Text        string `json:"text,omitempty"`
+	FileUrl     string `json:"file_url,omitempty"`
+	ImageUrl    string `json:"image_url,omitempty"`
+	Detail      string `json:"detail,omitempty"` // 仅 input_image 有效
+	AudioData   string `json:"audio_data,omitempty"`
+	AudioFormat string `json:"audio_format,omitempty"`
 }
 
 // ParseInput parses the Responses API `input` field into a normalized slice of MediaInput.
 // Reference implementation mirrors Message.ParseContent:
 //   - input can be a string, treated as an input_text item
 //   - input can be an array of objects with a `type` field
-//     supported types: input_text, input_image, input_file
+//     supported types: input_text, input_image, input_audio, input_file
 func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 	if r.Input == nil {
 		return nil
@@ -1184,11 +1644,6 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 
 	var mediaInputs []MediaInput
 
-	// Try string first
-	// if str, ok := kitutil.GetJsonType(r.Input); ok {
-	// 	inputs = append(inputs, MediaInput{Type: "input_text", Text: str})
-	// 	return inputs
-	// }
 	if kitutil.GetJsonType(r.Input) == "string" {
 		var str string
 		_ = kitutil.Unmarshal(r.Input, &str)
@@ -1196,70 +1651,87 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 		return mediaInputs
 	}
 
-	// Try array of parts
-	if kitutil.GetJsonType(r.Input) == "array" {
-		var inputs []Input
-		_ = kitutil.Unmarshal(r.Input, &inputs)
-		for _, input := range inputs {
-			if kitutil.GetJsonType(input.Content) == "string" {
-				var str string
-				_ = kitutil.Unmarshal(input.Content, &str)
-				mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: str})
+	if kitutil.GetJsonType(r.Input) != "array" {
+		return mediaInputs
+	}
+
+	var inputs []any
+	if err := kitutil.Unmarshal(r.Input, &inputs); err != nil {
+		return mediaInputs
+	}
+	for _, inputAny := range inputs {
+		switch input := inputAny.(type) {
+		case string:
+			mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: input})
+		case map[string]any:
+			if content, exists := input["content"]; exists {
+				mediaInputs = appendResponsesInputContent(mediaInputs, content)
+				continue
 			}
-
-			if kitutil.GetJsonType(input.Content) == "array" {
-				var array []any
-				_ = kitutil.Unmarshal(input.Content, &array)
-				for _, itemAny := range array {
-					// Already parsed MediaContent
-					if media, ok := itemAny.(MediaInput); ok {
-						mediaInputs = append(mediaInputs, media)
-						continue
-					}
-
-					// Generic map
-					item, ok := itemAny.(map[string]any)
-					if !ok {
-						continue
-					}
-
-					typeVal, ok := item["type"].(string)
-					if !ok {
-						continue
-					}
-					switch typeVal {
-					case "input_text":
-						text, _ := item["text"].(string)
-						mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: text})
-					case "input_image":
-						// image_url may be string or object with url field
-						var imageUrl string
-						switch v := item["image_url"].(type) {
-						case string:
-							imageUrl = v
-						case map[string]any:
-							if url, ok := v["url"].(string); ok {
-								imageUrl = url
-							}
-						}
-						mediaInputs = append(mediaInputs, MediaInput{Type: "input_image", ImageUrl: imageUrl})
-					case "input_file":
-						// file_url may be string or object with url field
-						var fileUrl string
-						switch v := item["file_url"].(type) {
-						case string:
-							fileUrl = v
-						case map[string]any:
-							if url, ok := v["url"].(string); ok {
-								fileUrl = url
-							}
-						}
-						mediaInputs = append(mediaInputs, MediaInput{Type: "input_file", FileUrl: fileUrl})
-					}
-				}
+			if mediaInput, ok := parseResponsesMediaInput(input); ok {
+				mediaInputs = append(mediaInputs, mediaInput)
 			}
 		}
 	}
 
 	return mediaInputs
+}
+
+func appendResponsesInputContent(inputs []MediaInput, content any) []MediaInput {
+	switch value := content.(type) {
+	case string:
+		return append(inputs, MediaInput{Type: "input_text", Text: value})
+	case []any:
+		for _, itemAny := range value {
+			item, ok := itemAny.(map[string]any)
+			if !ok {
+				continue
+			}
+			if mediaInput, ok := parseResponsesMediaInput(item); ok {
+				inputs = append(inputs, mediaInput)
+			}
+		}
+	}
+	return inputs
+}
+
+func parseResponsesMediaInput(item map[string]any) (MediaInput, bool) {
+	itemType, ok := item["type"].(string)
+	if !ok {
+		return MediaInput{}, false
+	}
+
+	switch itemType {
+	case "input_text":
+		return MediaInput{Type: itemType, Text: kitutil.Interface2String(item["text"])}, true
+	case "input_image":
+		imageURL, detail := responsesInputURLAndDetail(item["image_url"])
+		return MediaInput{Type: itemType, ImageUrl: imageURL, Detail: detail}, true
+	case "input_audio":
+		audio, ok := item["input_audio"].(map[string]any)
+		if !ok {
+			return MediaInput{}, false
+		}
+		return MediaInput{
+			Type:        itemType,
+			AudioData:   kitutil.Interface2String(audio["data"]),
+			AudioFormat: kitutil.Interface2String(audio["format"]),
+		}, true
+	case "input_file":
+		fileURL, _ := responsesInputURLAndDetail(item["file_url"])
+		return MediaInput{Type: itemType, FileUrl: fileURL}, true
+	default:
+		return MediaInput{}, false
+	}
+}
+
+func responsesInputURLAndDetail(value any) (string, string) {
+	switch typed := value.(type) {
+	case string:
+		return typed, ""
+	case map[string]any:
+		return kitutil.Interface2String(typed["url"]), kitutil.Interface2String(typed["detail"])
+	default:
+		return "", ""
+	}
 }

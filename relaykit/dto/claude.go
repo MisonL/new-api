@@ -187,10 +187,10 @@ func (c *ClaudeMessage) ParseContent() ([]ClaudeMediaMessage, error) {
 }
 
 type Tool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	InputSchema map[string]any `json:"input_schema"`
-	Strict      *bool          `json:"strict,omitempty"`
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"input_schema"`
+	Strict      *bool           `json:"strict,omitempty"`
 }
 
 type InputSchema struct {
@@ -298,6 +298,13 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 							Source:   source,
 						})
 					}
+				case "document":
+					if source := media.ToFileSource(); source != nil {
+						fileMeta = append(fileMeta, &types.FileMeta{
+							FileType: types.FileTypeFile,
+							Source:   source,
+						})
+					}
 				}
 			}
 		}
@@ -327,6 +334,13 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 						Source:   source,
 					})
 				}
+			case "document":
+				if source := media.ToFileSource(); source != nil {
+					fileMeta = append(fileMeta, &types.FileMeta{
+						FileType: types.FileTypeFile,
+						Source:   source,
+					})
+				}
 			case "tool_use":
 				if media.Name != "" {
 					texts = append(texts, media.Name)
@@ -340,6 +354,8 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 					b, _ := kitutil.Marshal(media.Content)
 					texts = append(texts, string(b))
 				}
+			case "thinking", "redacted_thinking":
+				texts = appendClaudeThinkingBlockTokenText(texts, media)
 			}
 		}
 	}
@@ -358,8 +374,7 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 					texts = append(texts, t.Description)
 				}
 				if t.InputSchema != nil {
-					b, _ := kitutil.Marshal(t.InputSchema)
-					texts = append(texts, string(b))
+					texts = append(texts, string(t.InputSchema))
 				}
 			}
 		}
@@ -382,6 +397,19 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	return &tokenCountMeta
 }
 
+func appendClaudeThinkingBlockTokenText(texts []string, media ClaudeMediaMessage) []string {
+	if media.Thinking != nil && *media.Thinking != "" {
+		texts = append(texts, *media.Thinking)
+	}
+	if media.Data != "" {
+		texts = append(texts, media.Data)
+	}
+	if media.Signature != "" {
+		texts = append(texts, media.Signature)
+	}
+	return texts
+}
+
 func (c *ClaudeRequest) IsStream(ctx *http.Request) bool {
 	if c.Stream == nil {
 		return false
@@ -393,6 +421,18 @@ func (c *ClaudeRequest) SetModelName(modelName string) {
 	if modelName != "" {
 		c.Model = modelName
 	}
+}
+
+func (c *ClaudeRequest) SearchToolNameByToolCallId(toolCallId string) string {
+	for _, message := range c.Messages {
+		content, _ := message.ParseContent()
+		for _, mediaMessage := range content {
+			if mediaMessage.Id == toolCallId {
+				return mediaMessage.Name
+			}
+		}
+	}
+	return ""
 }
 
 // AddTool 添加工具到请求中
@@ -449,12 +489,44 @@ func ProcessTools(tools []any) ([]*Tool, []*ClaudeWebSearchTool) {
 		case ClaudeWebSearchTool:
 			webSearchTools = append(webSearchTools, &t)
 		default:
-			// 未知类型，跳过
-			continue
+			normalTool, webSearchTool := parseClaudeTool(tool)
+			if normalTool != nil {
+				normalTools = append(normalTools, normalTool)
+			}
+			if webSearchTool != nil {
+				webSearchTools = append(webSearchTools, webSearchTool)
+			}
 		}
 	}
 
 	return normalTools, webSearchTools
+}
+
+func parseClaudeTool(tool any) (*Tool, *ClaudeWebSearchTool) {
+	if tool == nil {
+		return nil, nil
+	}
+	if isClaudeWebSearchTool(tool) {
+		webSearchTool, err := kitutil.Any2Type[ClaudeWebSearchTool](tool)
+		if err == nil && (webSearchTool.Type != "" || webSearchTool.Name != "") {
+			return nil, &webSearchTool
+		}
+		return nil, nil
+	}
+	normalTool, err := kitutil.Any2Type[Tool](tool)
+	if err == nil && normalTool.Name != "" {
+		return &normalTool, nil
+	}
+	return nil, nil
+}
+
+func isClaudeWebSearchTool(tool any) bool {
+	toolMap, ok := tool.(map[string]any)
+	if !ok {
+		return false
+	}
+	toolType, ok := toolMap["type"].(string)
+	return ok && strings.HasPrefix(toolType, "web_search")
 }
 
 type Thinking struct {

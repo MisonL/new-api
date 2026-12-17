@@ -13,10 +13,20 @@
 # checkout concurrently, and a worktree read would move the numbers under us.
 set -euo pipefail
 
-LOCAL_REF="${LOCAL_REF:-HEAD}"
+# 阶段 2 把宿主 dto 的协议面整体搬进了 relaykit/dto，宿主 dto 只剩 6 个文件
+# （midjourney/suno/task/video/opaque request + Request 接口）。本地侧若继续取
+# HEAD，比较对象就从「合并前的宿主 dto 全量」退化成「合并后剩下的骨架」，七维
+# 计数会变成 (0,0,0,7,0,0,0) 而不再表示任何东西。所以本地侧冻结在合并前的最后一
+# 个提交：这个快照就是设计文档 12.0.6/12.0.8 记录合并面时用的那一份，钉住它才
+# 让「上游一动就报警」成立（KIT_REF 换新锚点时，计数变化即上游相对我们合并源的漂移）。
+# 想复现「合并后我们的 dto 相对上游的分叉面」，改用本地侧也指 relaykit：
+#   LOCAL_REF=HEAD LOCAL_DIR=relaykit/dto scripts/relaykit-dto-compat.sh
+# 该口径的当前计数记录在 relaykit/LOCAL_PATCHES.md 第三节。
+PRE_MERGE_SNAPSHOT="c375b094ba42f3b479bb967a25330a255e562938"
+LOCAL_REF="${LOCAL_REF:-$PRE_MERGE_SNAPSHOT}"
 KIT_REF="${KIT_REF:-upstream/main}"
-KIT_DIR="${KIT_DIR:-relaykit/dto}"
 LOCAL_DIR="${LOCAL_DIR:-dto}"
+KIT_DIR="${KIT_DIR:-relaykit/dto}"
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"

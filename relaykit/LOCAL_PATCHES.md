@@ -13,17 +13,63 @@
 
 ## 一、已落地的 relaykit 源码改动
 
-差异清单（与钉点的机械对比，`diff -rq` 口径）：
+差异清单（与钉点的机械对比，`diff -rq` 口径；只保留 `relaykit` 一侧的路径，
+`Only in` 行按目录分组）：
 
 ```
+Only in relaykit: LOCAL_PATCHES.md
 Only in relaykit: VERSION
+Only in relaykit/dto: channel_health.go
+Only in relaykit/dto: channel_routing.go
+Only in relaykit/dto: channel_settings_encrypted_replay_observation_test.go
+Only in relaykit/dto: channel_settings_max_prompt_tokens_test.go
+Only in relaykit/dto: channel_settings_opaque_replay_test.go
+Only in relaykit/dto: channel_type_codes.go
+Only in relaykit/dto: claude_test.go
+Only in relaykit/dto: clear_tool_calls_test.go
+Only in relaykit/dto: gemini_tools_malformed_test.go
+Only in relaykit/dto: header_policy.go
+Only in relaykit/dto: header_profile.go
+Only in relaykit/dto: header_profile_test.go
+Only in relaykit/dto: header_profile_version.go
+Only in relaykit/dto: json_extra_fields.go
+Only in relaykit/dto: openai_message_test.go
+Only in relaykit/dto: openai_request_compaction_test.go
+Only in relaykit/dto: openai_request_strict_test.go
+Only in relaykit/dto: openai_response_test.go
+Only in relaykit/dto: openai_responses_token_count_test.go
+Only in relaykit/dto: responses_input_token_meta.go
+Only in relaykit/dto: responses_routing.go
+Only in relaykit/dto: responses_tools.go
+Only in relaykit/dto: responses_tools_test.go
+Only in relaykit/dto: tool_name.go
+Only in relaykit/dto: tool_name_test.go
 Only in relaykit/types: claude_error_code_test.go
 Only in relaykit/types: error_test.go
 Only in relaykit/types: error_type_vocabulary_test.go
+Files relaykit/dto/channel_settings.go differ
+Files relaykit/dto/claude.go differ
+Files relaykit/dto/gemini.go differ
+Files relaykit/dto/notify.go differ
+Files relaykit/dto/openai_image.go differ
+Files relaykit/dto/openai_request.go differ
+Files relaykit/dto/openai_response.go differ
+Files relaykit/dto/openai_responses_compaction_request.go differ
+Files relaykit/dto/realtime.go differ
+Files relaykit/dto/user_settings.go differ
+Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_test.go differ
+Files relaykit/relayconvert/internal/shared/claude/schema.go differ
+Files relaykit/relayconvert/internal/toolconv/encode.go differ
 Files relaykit/relayconvert/kitutil/json.go differ
 Files relaykit/relayconvert/kitutil/mask.go differ
+Files relaykit/relayconvert/request_registry_test.go differ
 Files relaykit/types/error.go differ
 ```
+
+计数口径：新增 30 个文件（根目录 2 + `dto` 25 + `types` 3）、改动 17 个文件。
+`dto` 的 25 个新增文件里，10 个是宿主 `dto/` 平移过来的本地独有协议文件、
+1 个是新写的 `channel_type_codes.go`、14 个是平移过来的本地测试。
+`kitutil/json.go`、`kitutil/mask.go`、`types/error.go` 属阶段 1 的既有分叉。
 
 ### P-1.1 `relaykit/relayconvert/kitutil/mask.go`：脱敏实现替换为本地加强版
 
@@ -122,19 +168,224 @@ Files relaykit/types/error.go differ
   （本次改写 269 个宿主文件：258 个纯迁出符号、11 个同时用到保留符号的文件拆成
   `hosttypes` + `relaykit/types` 两个 import、2 个单行 import 文件）。
 
-## 二、改动清单中尚未落地的行
+## 二、阶段 2 落地的 `relaykit/dto` 分叉
 
-以下行来自设计稿的改动清单，落地时移入第一节并补真实落点。
+合并方向是「以钉点的 `relaykit/dto` 为底，回植本地独有内容」，与阶段 1 的
+`types/error.go` 同法。逐文件核对（口径：`grep -E '^type |^func '` 的符号集合 +
+共有结构体的字段名集合，脚本化对比）：
+
+- 类型：钉点 156 → 本地 195，钉点独有 0 个。
+- 函数/方法名：钉点 142 → 本地 295，钉点独有 0 个。
+- 包级常量名：钉点 62 → 本地 164，钉点独有 0 个。
+- 148 个共有结构体：钉点有、本地缺的字段 0 个。
+
+即本地 `relaykit/dto` 是钉点 `relaykit/dto` 的符号超集，重钉时只需按下面
+P-2.2–P-2.11 逐条把本地块往新版上贴，不需要反向找丢失的上游内容。
+
+### P-2.1 `dto/openai_request.go`：presence 保真、严格解析、本地媒体与输入语义
+
+- 状态：已落地（阶段 2，改动清单第 2 行与第 6 行）
+- 规模：钉点 1265 行 → 本地 1737 行。
+- 新增字段（均为钉点没有的本地字段）：
+  - `StreamOptions`：`Extra json.RawMessage` + 未导出 presence 字段
+    `includeUsageSet`、`includeObfuscationSet`、`includeUsageRaw`、`includeObfuscationRaw`。
+  - `Reasoning`：`Extra` + `effortSet`、`summarySet`、`effortRaw`、`summaryRaw`。
+  - `OpenAIResponsesRequest`：`Extra` + `effectiveToolsCache`、`effectiveToolsCacheSignature`、
+    `effectiveToolsCacheErr`、`effectiveToolsCacheReady`（`EffectiveTools()` 的记忆化，改动清单第 7 行）。
+  - `Message`：`ThinkingContent *string`（思考内容回传）。
+  - `MessageFile`：`FileUrl`、`MimeType`。
+  - `MediaInput`：`AudioData`、`AudioFormat`。
+- 新增方法/函数：`StreamOptions.{Clone,UnmarshalJSON,MarshalJSON,HasIncludeUsageField,HasIncludeObfuscationField,RemoveIncludeUsage}`、
+  `Reasoning.{Clone,UnmarshalJSON,MarshalJSON}`、`OpenAIResponsesRequest.{UnmarshalJSON,MarshalJSON,GetTokenCountMeta,HasCompactionTrigger}`、
+  `ParseContentStrict`、`ParseToolCallsStrict`、`ResponsesInputHasCompactionTrigger`、
+  `StringContent`（本地实现）、`GetReasoningContent`（三级回退）、`GetImageMedia`（string 形态 + `mimeType` 别名）、
+  `GetFile`/`ToFileSource`（本地字段名兼容）、`ParseContent`/`ParseInput`（本地语义），
+  以及私有助手 `mediaContentsString`、`mediaContentsStringFromAny`、`appendResponsesInputContent`、
+  `parseResponsesMediaInput`、`responsesInputURLAndDetail`。
+- 语义差异（钉点有同名符号但本地行为不同，重钉时必须逐处比对）：
+  - `GeneralOpenAIRequest.GetTokenCountMeta()` 的 `MaxTokens` 取本地语义
+    `int(r.GetMaxTokens())`，不采用上游「取 `max_completion_tokens` 与 `max_tokens` 最大值」，
+    否则会放大预扣费（钉点之后上游版本若改成取大值，这里要显式保留本地写法）。
+  - `OpenAIResponsesRequest.GetTokenCountMeta()` 走本地 `responsesInputTokenCountMeta` +
+    `EffectiveTools()`，不使用上游实现。
+  - `ParseInput`/`ParseContent` 的 file/video 分派与 URL/detail 提取按本地实现。
+  - `ResponsesInputHasCompactionTrigger` 用标准库 `json.NewDecoder` + `UseNumber` 直接构造，
+    不调宿主 `common.NewJsonDecoderUseNumber/JsonDelim/DecodeJsonFromDecoder`（边界门禁禁止），
+    这是对 P-1.2 里「阶段 2 还要用到那 3 个符号」的收口：改为在 kit 内自给，未新增 `kitutil` 导出。
+
+### P-2.2 `dto/openai_response.go`：compaction、tool_calls 清理与 Responses 响应侧扩展
+
+- 状态：已落地（阶段 2）
+- 规模：钉点 614 行 → 本地 713 行。
+- 新增常量：`ResponsesOutputTypeCompaction`、`ResponsesOutputTypeCompactionSummary`、
+  `ResponsesOutputTypeContextCompaction`、`BuildInToolWebSearchPreview2025_03_11`。
+- 新增字段：`ChatCompletionsStreamResponseChoiceDelta.ThinkingContent`、
+  `ToolCallResponse.Custom`、`IncompleteDetails.Reasoning`、
+  `ResponsesOutput.{Namespace,Execution,Input,EncryptedContent}`、
+  `ResponsesOutputContent.Refusal`、`ResponsesStreamResponse.{Error,CallId}`。
+- 新增方法：`(*ChatCompletionsStreamResponse).ClearToolCallsAt`（`ClearToolCalls` 改为按 choice
+  逐个调用，钉点版本是全量清理）、`(*Usage).GetOutputTokenDetails`、
+  `(*OpenAIResponsesResponse).{HasImageGenerationCall,HasCompactionOutput,GetQuality,GetSize}`、
+  `(*IncompleteDetails).EffectiveReason`。
+- `IncompleteDetails.Reason` 的 tag 采用钉点形态（无 `omitempty`），`Reasoning` 为本地补充字段。
+
+### P-2.3 `dto/claude.go`：thinking 块计入 token、document 块、未知工具类型不再静默跳过
+
+- 状态：已落地（阶段 2）
+- 规模：钉点 616 行 → 本地 688 行。
+- `Tool.InputSchema` 由钉点的 `map[string]any` 改回本地 `json.RawMessage`，
+  保留客户端 `input_schema` 的属性声明顺序（设计稿 12.0.8 的 12 处类型差异里唯一
+  「不采用 relaykit 形态」的一处，即 dto-compat 基线 `type=7` 的由来）；
+  钉点的 `Strict *bool` 一并保留。连带改动见 P-2.10。
+- `GetTokenCountMeta`：system 与 messages 两处 content switch 各加 `case "document"`；
+  messages switch 加 `case "thinking", "redacted_thinking"`，经新增助手
+  `appendClaudeThinkingBlockTokenText`（取 `Thinking`/`Data`/`Signature`）计入 token；
+  tools 循环改为直接 `string(t.InputSchema)`。
+- `ProcessTools` 的 `default` 分支由钉点的「未知类型跳过」改为 `parseClaudeTool` +
+  `isClaudeWebSearchTool`：无法识别的条目显式分流，不再静默丢弃。
+- 新增 `(*ClaudeRequest).SearchToolNameByToolCallId`。
+
+### P-2.4 `dto/gemini.go`：流式错误不被静默丢弃
+
+- 状态：已落地（阶段 2）
+- 规模：钉点 652 行 → 本地 664 行。
+- 新增类型 `GeminiStreamError` 与字段 `GeminiChatResponse.Error`，并在
+  `UnmarshalJSON` 的 aux 结构里加 `Error *GeminiStreamError json:"error,omitempty"` 后回写
+  `r.Error = aux.Error`——不写这一行时自定义反序列化会静默丢掉错误体，属于本文件唯一
+  必须与钉点 `UnmarshalJSON` 同步的位置。
+- `GenerationConfig.IncludeThoughts` 采用钉点的 `*bool`（宿主合并前是 `bool`），
+  宿主 7 处赋值点因此改为 `common.GetPointer(...)`，见 P-2.11。
+
+### P-2.5 `dto/channel_settings.go`：以本地 1149 行版为基线重建
+
+- 状态：已落地（阶段 2）
+- 规模：宿主合并前 1149 行、钉点 680 行、合并后 1772 行。
+- 本地独有（钉点没有）：Responses 能力注册表家族（`ResponsesChannelCapabilityRegistry`、
+  `ResponsesChannelCapabilitySnapshot`、`ResponsesCapabilityObservation`、
+  `ResponsesEncryptedReasoningReplayCapability`、`ResponsesEncryptedReplayObservation`、
+  `ResponsesReasoningContextCapability`、`ResponsesToolCapabilityObservation`、
+  `ResponsesToolCapabilityState`、`ResponsesRoutingChannelSkip`、`ResponsesUpstreamProfile` 等
+  13 个类型 + 64 个函数/方法，其中 9 个是 `defaultSupports*Capability` 助手）、compact mode 家族
+  （`ResponsesCompactMode`、`ResponsesCompactAutoFallbackDate`、
+  `DefaultResponsesCompactSyntheticFallbackModel`）、`ChannelRequestBodyLimit`、
+  `ChannelSettings.RepairToolHistory`、`ChannelOtherSettings` 的 23 个本地字段
+  （`HeaderProfileStrategy`、`MaxPromptTokens`、`StripCodexEncryptedContext`、
+  `AllowMissingCodexDynamicRequestHeaders`、`ResponsesUpstreamProfile` 等）。
+- 钉点独有（本地合并前没有，整块拼入）：`ChannelSettings` 的 `TaskPluginKey`、
+  `ResponsesWebSocketEnabled`、`TaskExtendPluginKeys`、`HTTPProtocol`、`HTTP2ConnectionShards`；
+  `ChannelOtherSettings` 的 `DisableTaskPollingSleep`、`AdvancedCustom`、`OllamaOpenAIChat`、
+  `ToolLossPolicy`；方法 `BindsTaskPlugin`、`TaskPluginBindings`、`ValidateHTTPTransport`、
+  `ValidateToolLossPolicy`；以及 `AdvancedCustom` 整块（4 个类型
+  `AdvancedCustomConfig`/`AdvancedCustomRoute`/`AdvancedCustomRouteAuth`/
+  `advancedCustomPathModelState` + 27 个函数/方法，其中 4 个是上面那 4 个 TaskPlugin 与传输校验方法）。
+- 合并结果是宿主版与钉点版两者的超集：钉点独有的 4 个类型 + 27 个函数、宿主独有的
+  13 个类型 + 64 个函数，在合并后的文件里全部存在（脚本化符号集合比对）。
+- 钉点文件里的 `constant.ChannelType*` 引用全部替换为本地常量（见 P-2.7）。
+
+### P-2.6 `dto/openai_responses_compaction_request.go`：以本地 146 行版为基线
+
+- 状态：已落地（阶段 2）
+- 规模：钉点 50 行 → 本地 146 行。
+- 本地独有：`UnmarshalJSON`/`MarshalJSON`（经 `collectUnknownJSONFields` 维护 `Extra`，
+  见 P-2.8）、`ToResponsesRequest`、`clonePtr`、`IsStream(c *http.Request)`，以及
+  `OpenAIResponsesCompactionRequest` 的 20 个钉点没有的字段（`Include`、`Conversation`、
+  `ContextManagement`、`MaxOutputTokens`、`Stream`、`StreamOptions`、`Temperature`、
+  `ToolChoice`、`TopP`、`Truncation`、`User`、`MaxToolCalls`、`Prompt`、`EnableThinking`、
+  `Preset`、`Extra` 等）。
+- 钉点独有：`PromptCacheOptions` 相关字段随钉点结构保留（共有字段声明顺序采用本地顺序，
+  与钉点不同，见第四节 `order=1` 一条）。
+
+### P-2.7 `dto/channel_type_codes.go`（新文件）：22 个渠道类型码
+
+- 状态：已落地（阶段 2）
+- 原因：钉点的 `channel_settings.go` 直接引用宿主 `constant.ChannelType*`，而
+  `relayconvert/boundary_test.go` 禁止 kit 包 import 宿主 module。照 kit 的既有做法
+  在 dto 内定义同值常量，避免为了一个引用放开边界。
+- 内容：`OpenAI=1, Azure=3, OpenAIMax=6, OhMyGPT=7, Custom=8, AILS=9, AIProxy=10,
+  API2GPT=12, AIGC2D=13, Ali=17, 360=19, OpenRouter=20, FastGPT=22, Perplexity=27,
+  LingYiWanWu=31, Cloudflare=39, DeepSeek=43, VolcEngine=45, Xinference=47, Xai=48,
+  Codex=57, Agnes=58`。
+- 未收口：文件注释承诺「值与宿主 `constant.ChannelType*` 一致由宿主侧测试钉住」，
+  该宿主测试尚未写，登记在第五节遗留项。
+
+### P-2.8 从宿主平移进 `relaykit/dto` 的 10 个本地独有协议文件
+
+- 状态：已落地（阶段 2）
+- 文件：`channel_health.go`、`channel_routing.go`、`header_policy.go`、`header_profile.go`、
+  `header_profile_version.go`、`json_extra_fields.go`、`responses_input_token_meta.go`、
+  `responses_routing.go`、`responses_tools.go`、`tool_name.go`。
+- 平移时的机械改写：`common.Marshal/Unmarshal/...` → `kitutil.*`；
+  `common.RawMessage` → `json.RawMessage`。符号与语义均与宿主合并前一致，不做加工。
+- `tool_name.go` 是工具名契约（native tool 身份识别）的唯一实现处，宿主侧不得再留副本。
+
+### P-2.9 `dto/notify.go`、`realtime.go`、`user_settings.go`、`openai_image.go`：本地专有常量与字段
+
+- 状态：已落地（阶段 2）
+- `notify.go`：新增 `NotifyTypeGiftCode = "gift_code"`。
+- `realtime.go`：新增 `RealtimeEventResponseTextDelta`、`RealtimeEventResponseOutputTextDelta`、
+  `RealtimeEventResponseOutputAudioDelta`、`RealtimeEventResponseOutputAudioTranscriptDelta`。
+  GA 与 beta 两套事件名都要认，漏认会让逐事件计数得 0。钉点这 5 行的对齐空格随 gofmt 变动，
+  不是语义改动。
+- `user_settings.go`：新增 `RecordRequestContentLog`、`RecordResponseContentLog`、
+  `HeaderProfiles []HeaderProfile`。`HeaderProfiles` 放在结构末尾以保持 JSON 字段顺序
+  （该结构无 `order` 差异，靠位置约定维持）。
+- `openai_image.go`：`ImageRequest` 在 `ResponseFormat` 之后插入 `ReturnBase64 *bool`、
+  `ExtraBody json.RawMessage`，保持与宿主合并前一致的语义位置。
+
+### P-2.10 `relayconvert` 侧随 `Tool.InputSchema` 保序的两处签名改动
+
+- 状态：已落地（阶段 2）
+- `relayconvert/internal/shared/claude/schema.go`：
+  `FunctionParametersToInputSchema(parameters any)` 的返回类型由 `map[string]any` 改为
+  `json.RawMessage`（末尾 `kitutil.Marshal(schema)`）。原因见 P-2.3。
+- `relayconvert/internal/toolconv/encode.go`：`functionParametersMap` 的结果先
+  `kitutil.Marshal` 再赋给 `input_schema`，错误分支保持 `tools[%d].input_schema: %w` 包装。
+- 两个测试随之适配：`relayconvert/request_registry_test.go`、
+  `relayconvert/internal/oai_chat/to_claude_messages_req_test.go`（后者新增
+  `normalizeJSONNumbers` 助手，把 `json.Number` 归一到数值再比较，
+  因为宿主 codec 用 `UseNumber` 语义）。
+- 与改动清单第 10 行（schema 归一化改回本地严格语义）无关，那一行仍是计划中。
+
+### P-2.11 宿主侧接线（阶段 2）
+
+- 状态：已落地（阶段 2）
+- 宿主 `dto/` 收缩为 6 个文件：`midjourney.go`、`opaque_openai_responses_request.go`、
+  `opaque_openai_responses_request_test.go`、`suno.go`、`task.go`、`video.go`，
+  加新增的 `dto/request.go`（`Request` 接口：`GetTokenCountMeta()`、`IsStream(*http.Request)`、
+  `SetModelName(string)`）。`Request` 接口留在宿主是因为它的实现分散在宿主 relay 层。
+- `dto/opaque_openai_responses_request.go` 的 `IsStream` 签名改为 `*http.Request`，
+  与 `relaykit/dto.Request` 对齐。
+- 改写 438 个宿主文件的 dto import：44 个文件同时用到宿主保留符号，拆成
+  `hostdto "github.com/QuantumNous/new-api/dto"` + `relaykit/dto` 两个 import；
+  其余直接指向 `relaykit/dto`。
+- 因 `*bool`/`IntValue` 等形态差异需要的宿主改动：
+  `relay/channel/gemini/relay-gemini.go`（7 处 `common.GetPointer`）、
+  `service/openaicompat/chat_to_responses_response.go`、`service/responses_synthetic_compact.go`、
+  `relay/channel/openai/responses_via_chat.go`（3 处 `dto.IntValue(createdAt)`）、
+  `relay/channel/openai/chat_via_responses.go`（新增 `responsesStreamString` 解引用助手，替换
+  4 处 `Text`/`Arguments` 读写）、`relay/common/relay_info.go`、`relay/common/relay_utils.go`、
+  `service/responses_bootstrap_recovery.go`、`relay/responses_handler.go`、`relay/relay_task.go`、
+  `relay/channel/openai/relay_responses_synthetic_compact.go`、
+  `service/midjourney_task_merge.go`、`controller/midjourney.go`、`controller/task.go`、
+  `relay/mjproxy_handler.go`、三个 task adaptor。
+- 行为面变化：`client_metadata` 在 relaykit dto 里是类型化字段（不再落进 `Extra`），
+  `controller/responses_native_tool_identity.go` 改读 `request.ClientMetadata` 并以 `Extra`
+  兜底，`controller/relay_native_tool_identity_test.go` 的断言同步改为 `parsed.ClientMetadata`。
+  这条是阶段 2 唯一由「字段类型化」引起的语义变化，重钉时要复核上游是否也做了同样处理。
+
+## 三、改动清单中尚未落地的行
+
+以下行来自设计稿的改动清单，落地时移入第一节或第二节并补真实落点。
 
 | # | 改动 | 落点 | 阶段 | 状态 |
 |---|---|---|---|---|
 | 1 | content block switch 加 `case "thinking"`、非 assistant role 门控、补 `default:` 显报错 | `relayconvert/internal/claude_messages/to_oai_chat_req.go`、`to_oai_responses_req.go` | 4 | 计划中 |
-| 2 | DTO presence 保真（本地既有实现带进 relaykit） | `relaykit/dto/*` | 2 | 计划中 |
+| 2 | DTO presence 保真（本地既有实现带进 relaykit） | `relaykit/dto/openai_request.go`（`StreamOptions`/`Reasoning`/`OpenAIResponsesRequest` 的 `Extra` + 未导出 presence 字段） | 2 | 已落地（见 P-2.1） |
 | 3 | 响应方向 reasoning 暴露门控（在索引分配之前） | `relayconvert/internal/oai_chat/to_claude_messages_resp.go` 流式与非流式两条入口 | 4 | 计划中 |
 | 4 | `convmeta.Options` 新增钩子字段 `RetainEmptyReasoning`、`RetainReasoningInClaudeResponse` | `relayconvert/convmeta/options.go` | 4 | 计划中 |
 | 5 | think 标签剥离纯函数迁入 | 新增文件（宿主 `service/convert.go` 原样移入） | 4 | 计划中 |
-| 6 | `ParseContentStrict`/`ParseToolCallsStrict` 迁入 | `relaykit/dto/openai_request.go` | 2 | 计划中 |
-| 7 | `EffectiveTools()` 及缓存字段 | `relaykit/dto` | 2 | 计划中 |
+| 6 | `ParseContentStrict`/`ParseToolCallsStrict` 迁入 | `relaykit/dto/openai_request.go` | 2 | 已落地（见 P-2.1） |
+| 7 | `EffectiveTools()` 及缓存字段 | `relaykit/dto`（`openai_request.go` 的 4 个缓存字段 + `responses_tools.go` 的 `EffectiveTools`） | 2 | 已落地（见 P-2.1、P-2.8） |
 | 8 | 4 个本地专有 `ErrorCode` 与 2 个判定函数 | `relaykit/types` | 1 | 已落地（见 P-1.3） |
 | 9 | 上游两条依赖「无条件暴露 reasoning」的测试保持绿 | `internal/oai_chat/to_claude_messages_resp_test.go` | 4 | 计划中（验证条件） |
 | 10 | schema 归一化改回本地严格语义（补 error 返回与 `type` 非 string 校验） | `relayconvert/internal/shared/claude/schema.go` | 4 | 计划中 |
@@ -155,3 +406,54 @@ Files relaykit/types/error.go differ
 | A5 | 请求改写入口 `relay/helper/model_modifier.go` 保留 | `relay/helper/model_modifier.go` | 计划中（阶段 4） |
 | A6 | DeepSeek 空 thinking 的 UUID 形态 signature 豁免 | 宿主 `service/convert.go` 的 thinking 分支 | 计划中（阶段 4） |
 | 例外 | `IsDeepSeekModelName` 保留在宿主，不进 relaykit | 宿主 | 计划中（阶段 4） |
+
+## 四、dto-compat 的两个比较口径（阶段 2 有意重录）
+
+阶段 2 把协议面整体搬进 `relaykit/dto`，宿主 `dto/` 只剩 6 个文件。dto-compat 的
+「本地侧」若继续取 HEAD，比较对象就从「合并前的宿主 dto 全量」退化成「合并后剩下的
+骨架」，七维计数会变成 `(0,0,0,7,0,0,0)`，不再表示任何东西。因此口径分两个：
+
+**口径 1（门禁口径）：本地侧冻结在合并前的最后一个提交。**
+`scripts/relaykit-dto-compat.sh` 的默认 `LOCAL_REF` 已写成
+`c375b094ba42f3b479bb967a25330a255e562938`（该提交的 `dto/` 仍是 55 个 .go 文件），
+`KIT_REF` 仍取钉点。命令、计数与设计文档 12.0.6/12.0.8 的自述一字未改：
+
+```bash
+KIT_REF=789c97019 scripts/relaykit-dto-compat.sh --strict
+# 计数: fieldSet=33 tag=5 type=7 embed=0 order=4 sig=12 equiv=20
+# strict: counts match the recorded expectation
+```
+
+`scripts/relaykit-gate-selfcheck.py` 的调用不需要额外传参（它只覆盖 `KIT_REF`），
+2026-12-17 实测：自述计数 22 处全部一致，退出码 0。重钉上游时只改 `KIT_REF`：
+计数变化即「上游相对我们合并源的漂移」，这正是这个门禁要报警的东西。
+
+**口径 2（分叉口径）：本地侧也指 `relaykit/dto`，看我们相对钉点的分叉面。**
+
+```bash
+LOCAL_REF=HEAD LOCAL_DIR=relaykit/dto scripts/relaykit-dto-compat.sh
+# 计数: fieldSet=18 tag=0 type=1 embed=0 order=1 sig=0 equiv=0
+```
+
+口径说明：该计数只统计「两侧同名类型」的差异，不含本地独有的 39 个类型，也不含
+新增的 25 个文件；文件级分叉面看第一节的 `diff -rq` 清单。两个口径互补，不可互相替代。
+
+2026-12-17 实测（本地 `relaykit/dto` 对钉点 `relaykit/dto`）：
+
+- `fieldSet=18`：18 个共有类型的字段集合与钉点不同（本地多出的 presence 字段与本地专有字段）；
+- `type=1`：`Tool.InputSchema`（钉点 `map[string]any`、本地 `json.RawMessage`），
+  即设计稿 12.0.8 的 12 处类型差异中唯一保留本地形态的一处；
+- `order=1`：`OpenAIResponsesCompactionRequest` 的共有字段声明顺序不同——
+  本地在 `Instructions` 之后是 `ParallelToolCalls`、`Reasoning`、`ServiceTier`、
+  `PromptCacheKey`、`PromptCacheOptions`、`PromptCacheRetention`、`Text`，
+  钉点在 `Instructions` 之后直接接 `PreviousResponseID`、`Tools`；
+- `tag`/`embed`/`sig`/`equiv` 均为 0：`tag=0` 说明本地新增的 `Extra` 与未导出
+  presence 字段没有改变 JSON 形状，阶段 4 切换协议映射时要再复核这一点。
+
+## 五、遗留项（阶段 2 未收口）
+
+| 项 | 内容 | 落点 | 状态 |
+|---|---|---|---|
+| L-2.1 | 22 个渠道类型码与宿主 `constant.ChannelType*` 的一致性测试（`channel_type_codes.go` 的注释已承诺） | `dto/relaykit_channel_type_parity_test.go` | 已落地（阶段 2 收尾，22 项逐一断言；反向验证：把 kit 侧 `ChannelTypeDeepSeek` 改成 44 后该用例变红并点名 DeepSeek，改回 43 后恢复） |
+| L-2.2 | 口径 2（分叉口径）尚未接入 `relaykit-gate-selfcheck.py`：接进去要新增一类声明与自述计数，属门禁自述体系改动 | `scripts/relaykit-gate-selfcheck.py` | 未做，阶段 7 重钉前补 |
+| L-2.3 | `client_metadata` 类型化后，代码走 `request.ClientMetadata`、`Extra` 仅作兜底；现有用例只覆盖类型化路径，兜底路径无独立回归用例 | `controller/responses_native_tool_identity.go` | 未做 |

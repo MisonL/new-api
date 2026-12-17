@@ -491,6 +491,16 @@ type GeminiChatResponse struct {
 	PromptFeedback   *GeminiChatPromptFeedback `json:"promptFeedback,omitempty"`
 	UsageMetadata    GeminiUsageMetadata       `json:"usageMetadata"`
 	HasUsageMetadata bool                      `json:"-"`
+	// Error 是上游在流中途下发的错误对象（配额超限、后端故障等）。不识别
+	// 它会把错误帧当空分片吞掉，客户端拿到静默截断的流。
+	Error *GeminiStreamError `json:"error,omitempty"`
+}
+
+// GeminiStreamError 是 Gemini 错误响应体的形状（非 SSE 错误也用它反序列化）。
+type GeminiStreamError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Status  string `json:"status"`
 }
 
 // UnmarshalJSON records whether Gemini returned usageMetadata while preserving
@@ -504,12 +514,14 @@ func (r *GeminiChatResponse) UnmarshalJSON(data []byte) error {
 		Candidates     []GeminiChatCandidate     `json:"candidates"`
 		PromptFeedback *GeminiChatPromptFeedback `json:"promptFeedback,omitempty"`
 		UsageMetadata  *GeminiUsageMetadata      `json:"usageMetadata"`
+		Error          *GeminiStreamError        `json:"error,omitempty"`
 	}
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
 		return err
 	}
 	r.Candidates = aux.Candidates
 	r.PromptFeedback = aux.PromptFeedback
+	r.Error = aux.Error
 	r.HasUsageMetadata = aux.UsageMetadata != nil
 	if aux.UsageMetadata != nil {
 		r.UsageMetadata = *aux.UsageMetadata
