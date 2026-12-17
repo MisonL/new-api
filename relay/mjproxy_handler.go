@@ -25,7 +25,8 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
-	"github.com/QuantumNous/new-api/types"
+	hosttypes "github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 )
@@ -466,7 +467,7 @@ func applyMidjourneyExistingTaskResult(midjResponse *dto.MidjourneyResponse, mid
 // skipped silently. The boolean reports whether the debit succeeded: the caller
 // must not leave a refundable amount on the task row when it did not, or the
 // asynchronous failure refund will mint quota that was never charged.
-func chargeMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo, action string, result string, priceData types.PriceData, modelName string) (charged bool) {
+func chargeMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo, action string, result string, priceData hosttypes.PriceData, modelName string) (charged bool) {
 	other := service.GenerateMjOtherInfo(relayInfo, priceData)
 	if err := service.PostConsumeQuotaGuarded(relayInfo, priceData.Quota, 0, true); err != nil {
 		common.SysLog("error consuming token remain quota: " + err.Error())

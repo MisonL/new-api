@@ -26,6 +26,7 @@ import (
 	"github.com/QuantumNous/new-api/oauth"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
 	_ "github.com/QuantumNous/new-api/setting/log_retention_setting"
@@ -57,6 +58,11 @@ var classicIndexPage []byte
 func main() {
 	startTime := time.Now()
 
+	kitutil.SetLogging(common.SysLog, func(message string) {
+		logger.LogError(nil, message)
+	})
+	kitutil.SetSystemErrorLogging(common.SysError)
+
 	watchdogCtx, cancelWatchdog := context.WithCancel(context.Background())
 	defer cancelWatchdog()
 	parentGone := common.StartDesktopParentWatchdog(watchdogCtx)
@@ -84,6 +90,8 @@ func main() {
 	if common.DebugEnabled {
 		common.SysLog("running in debug mode")
 	}
+
+	kitutil.Debug.Store(common.DebugEnabled)
 
 	defer func() {
 		err := model.CloseDB()

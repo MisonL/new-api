@@ -6,7 +6,8 @@ import (
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
-	"github.com/QuantumNous/new-api/types"
+	hosttypes "github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -30,8 +31,8 @@ func TestFirstDispatchPriceRebindsWhenSelectedGroupChanges(t *testing.T) {
 	info := &relaycommon.RelayInfo{OriginModelName: "first-dispatch-probe", UserGroup: "default"}
 	info.UsingGroup = "vip" // selection resolved the auto group to vip
 
-	stale := types.PriceData{
-		GroupRatioInfo:    types.GroupRatioInfo{GroupRatio: 1},
+	stale := hosttypes.PriceData{
+		GroupRatioInfo:    hosttypes.GroupRatioInfo{GroupRatio: 1},
 		QuotaToPreConsume: 123,
 	}
 	rebound, pricedGroup, err := firstDispatchPrice(c, info, 100, &types.TokenCountMeta{}, stale, "default")

@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 //	type ZhipuMessage struct {

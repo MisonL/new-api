@@ -15,7 +15,8 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/model_setting"
-	"github.com/QuantumNous/new-api/types"
+	hosttypes "github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -299,7 +300,7 @@ type RelayInfo struct {
 	// produced by NormalizeResponsesToolNamesWithRestorer at request entry.
 	ResponsesToolNameRestorer *ResponsesToolNameRestorer
 
-	PriceData types.PriceData
+	PriceData hosttypes.PriceData
 
 	// TieredBillingSnapshot is a frozen snapshot of tiered billing rules
 	// captured at pre-consume time. Non-nil only when billing mode is "tiered_expr".
@@ -334,15 +335,15 @@ type RelayInfo struct {
 	*TaskRelayInfo
 }
 
-func (info *RelayInfo) SyntheticCompactScope() types.SyntheticCompactStateScope {
+func (info *RelayInfo) SyntheticCompactScope() hosttypes.SyntheticCompactStateScope {
 	if info == nil {
-		return types.SyntheticCompactStateScope{}
+		return hosttypes.SyntheticCompactStateScope{}
 	}
 	group := strings.TrimSpace(info.UsingGroup)
 	if group == "" {
 		group = strings.TrimSpace(info.TokenGroup)
 	}
-	scope := types.SyntheticCompactStateScope{
+	scope := hosttypes.SyntheticCompactStateScope{
 		UserID:  info.UserId,
 		TokenID: info.TokenId,
 		Group:   group,

@@ -18,7 +18,8 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
-	"github.com/QuantumNous/new-api/types"
+	hosttypes "github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -118,12 +119,12 @@ func TestSettleTestQuotaAppliesCacheReadAndWriteRatios(t *testing.T) {
 			CachedCreationTokens: 200,
 		},
 	}
-	priceData := types.PriceData{
+	priceData := hosttypes.PriceData{
 		ModelRatio:         2.5,
 		CompletionRatio:    6,
 		CacheRatio:         0.1,
 		CacheCreationRatio: 1.25,
-		GroupRatioInfo: types.GroupRatioInfo{
+		GroupRatioInfo: hosttypes.GroupRatioInfo{
 			GroupRatio: 1,
 		},
 	}
@@ -146,14 +147,14 @@ func TestSettleTestQuotaAppliesAnthropicCacheReadAndWriteRatios(t *testing.T) {
 		ClaudeCacheCreation5mTokens: 10,
 		ClaudeCacheCreation1hTokens: 20,
 	}
-	priceData := types.PriceData{
+	priceData := hosttypes.PriceData{
 		ModelRatio:           2,
 		CompletionRatio:      3,
 		CacheRatio:           0.1,
 		CacheCreationRatio:   1.25,
 		CacheCreation5mRatio: 1.25,
 		CacheCreation1hRatio: 2,
-		GroupRatioInfo: types.GroupRatioInfo{
+		GroupRatioInfo: hosttypes.GroupRatioInfo{
 			GroupRatio: 1,
 		},
 	}
@@ -177,13 +178,13 @@ func TestSettleTestQuotaAppliesSplitCacheCreationUnderOpenAISemantic(t *testing.
 		ClaudeCacheCreation5mTokens: 60,
 		ClaudeCacheCreation1hTokens: 40,
 	}
-	priceData := types.PriceData{
+	priceData := hosttypes.PriceData{
 		ModelRatio:           1,
 		CompletionRatio:      1,
 		CacheCreationRatio:   1.25,
 		CacheCreation5mRatio: 1.25,
 		CacheCreation1hRatio: 2,
-		GroupRatioInfo:       types.GroupRatioInfo{GroupRatio: 1},
+		GroupRatioInfo:       hosttypes.GroupRatioInfo{GroupRatio: 1},
 	}
 
 	quota, tieredResult := settleTestQuota(&relaycommon.RelayInfo{}, priceData, usage)
@@ -202,13 +203,13 @@ func TestBuildTestLogOtherIncludesCacheWriteSnapshot(t *testing.T) {
 			CachedCreationTokens: 200,
 		},
 	}
-	priceData := types.PriceData{
+	priceData := hosttypes.PriceData{
 		ModelRatio:         2.5,
 		CompletionRatio:    6,
 		CacheRatio:         0.1,
 		CacheCreationRatio: 1.25,
 		ModelPrice:         -1,
-		GroupRatioInfo: types.GroupRatioInfo{
+		GroupRatioInfo: hosttypes.GroupRatioInfo{
 			GroupRatio: 1,
 		},
 	}
@@ -1142,7 +1143,7 @@ func TestSettleTestQuotaUsesTieredBilling(t *testing.T) {
 		},
 	}
 
-	quota, result := settleTestQuota(info, types.PriceData{
+	quota, result := settleTestQuota(info, hosttypes.PriceData{
 		ModelRatio:      1,
 		CompletionRatio: 2,
 	}, &dto.Usage{
@@ -1165,8 +1166,8 @@ func TestBuildTestLogOtherInjectsTieredInfo(t *testing.T) {
 		},
 		ChannelMeta: &relaycommon.ChannelMeta{},
 	}
-	priceData := types.PriceData{
-		GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1},
+	priceData := hosttypes.PriceData{
+		GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1},
 	}
 	usage := &dto.Usage{
 		PromptTokensDetails: dto.InputTokenDetails{

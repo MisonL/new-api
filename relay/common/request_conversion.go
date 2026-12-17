@@ -2,7 +2,7 @@ package common
 
 import (
 	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 func GuessRelayFormatFromRequest(req any) (types.RelayFormat, bool) {

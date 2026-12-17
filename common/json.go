@@ -10,7 +10,35 @@ import (
 	"io"
 	"reflect"
 	"strings"
+
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 )
+
+// hostJSONCodec is the single place where the host chooses its JSON engine for
+// the conversion kit. Injected from init() rather than main() so tests run on
+// the same engine as production: common is imported by virtually every root
+// package and test binary, while main() never executes under `go test`.
+type hostJSONCodec struct{}
+
+func (hostJSONCodec) Marshal(v any) ([]byte, error) {
+	return Marshal(v)
+}
+
+func (hostJSONCodec) Unmarshal(data []byte, v any) error {
+	return Unmarshal(data, v)
+}
+
+func (hostJSONCodec) Decode(r io.Reader, v any) error {
+	return DecodeJson(r, v)
+}
+
+func (hostJSONCodec) Valid(data []byte) bool {
+	return ValidJson(data)
+}
+
+func init() {
+	kitutil.SetCodec(hostJSONCodec{})
+}
 
 // jsonV2UnmarshalOptions 让 v2 解码引擎保持 v1 的宽容语义。三者缺一不可：
 //   - AllowInvalidUTF8：上游内容偶尔带非法 UTF-8，v1 用替换字符继续解码，

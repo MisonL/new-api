@@ -24,7 +24,8 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/types"
+	hosttypes "github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/samber/lo"
@@ -130,13 +131,13 @@ func relayRequestProducedNormalEnd(info *relaycommon.RelayInfo) bool {
 // original pre-loop group, otherwise a later selection round that returns to
 // the original group would reuse a snapshot priced for an intermediate group
 // (for example a free group).
-func firstDispatchPrice(c *gin.Context, info *relaycommon.RelayInfo, tokens int, meta *types.TokenCountMeta, priceData types.PriceData, pricedGroup string) (types.PriceData, string, error) {
+func firstDispatchPrice(c *gin.Context, info *relaycommon.RelayInfo, tokens int, meta *types.TokenCountMeta, priceData hosttypes.PriceData, pricedGroup string) (hosttypes.PriceData, string, error) {
 	if info == nil || info.UsingGroup == pricedGroup {
 		return priceData, pricedGroup, nil
 	}
 	recomputed, err := helper.ModelPriceHelper(c, info, tokens, meta)
 	if err != nil {
-		return types.PriceData{}, pricedGroup, err
+		return hosttypes.PriceData{}, pricedGroup, err
 	}
 	return recomputed, info.UsingGroup, nil
 }

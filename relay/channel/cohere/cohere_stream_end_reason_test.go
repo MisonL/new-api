@@ -1,7 +1,7 @@
 package cohere
 
 import (
-	"github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"io"
 	"net/http"
 	"net/http/httptest"
