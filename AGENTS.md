@@ -232,6 +232,8 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
   - `docs/reviews/CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-14-2.md`
   - `docs/reviews/CR-THINK-TAG-RELAY-CONVERSION-2026-10-09.md`
   - `docs/reviews/CR-AI-TOOLS-SEARCH-PLAN-2026-10-10.md`
+  - `docs/reviews/CR-AI-TOOLS-SEARCH-PLAN-REVIEW-2026-12-16.md`（内置搜索方案多路复核：第 1 轮 3 P0 / 5 P1 / 15 P2 / 4 P3；第 2 轮 7 项与第 3 轮 R17-R23 已修入；v2.3 全量移植后第 4 轮记录计价快照、结算部分提交与重定向安全，v2.4 第 5/6 轮记录 Magpie 选择性吸收及其收口；方案已升级 v2.4（M1-M17：dsh 全量移植、显式引擎白名单、Magpie 选择性吸收，29 个后端），执行依据 `docs/architecture/ai-tools-search-support-plan-v2.md`，作业单 `docs/architecture/ai-tools-search-support-handoff.md`）
+  - `docs/reviews/CR-DSH-UNION-SEARCH-RESEARCH-2026-12-17.md`（dsh-union-search 聚合搜索插件调研与本机实测，§8 对照 guotree/magpie-websearch；方案 v2.3/v2.4 移植依据：29 个后端 + 显式回退链 + 通道 D `/v1/search*` + 平台/视频/抓取全量）
   - 历史索引（已归档至 `docs/reviews/archive/`）：CR-DEV-ISOLATED-VERIFY-2026-05-11、CR-UPSTREAM-UI-INTAKE-PHASE-1-2026-05-11、CR-HEADER-PROFILE-STRATEGY-2026-04-21、CR-DESKTOP-OAUTH-HANDOFF-STORE-2026-04-17、CR-DEPLOY-BUILD-TRACEABILITY-2026-05-01
   - `docs/architecture/enterprise-auth-three-phase-plan.md`
 
