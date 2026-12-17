@@ -141,6 +141,10 @@ func TestHasResponsesBootstrapRecoveryCandidateChannelValidatesModelMapping(t *t
 }
 
 func TestHasResponsesBootstrapRecoveryCandidateChannelRespectsRouteHelperFlag(t *testing.T) {
+	previousGroupModelRouteHelperEnabled := common.GroupModelRouteHelperEnabled
+	t.Cleanup(func() {
+		common.GroupModelRouteHelperEnabled = previousGroupModelRouteHelperEnabled
+	})
 	withResponsesBootstrapCacheFixture(t, map[int]*Channel{
 		1: {
 			Id:            1,
