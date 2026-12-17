@@ -250,6 +250,11 @@ func isKnownPlatform(id string) bool {
 	return false
 }
 
+// IsKnownPlatform 报告平台 id 是否在 10 个平台清单内（搜索包与 handler 校验用）。
+func IsKnownPlatform(id string) bool {
+	return isKnownPlatform(id)
+}
+
 // providerFieldWhitelist 决定每个后端允许出现的配置字段。字段出现在不允许的
 // 后端上会被拒绝：拼错后端或把 searxng 的 endpoint 写到别处，都会静默失效，
 // 不如在保存时报错。
