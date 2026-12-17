@@ -8,26 +8,29 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
-// normalizeLocale 转小写在比较阶段是对的，但返回值会被直接拼进上游 i18n
-// 路径。上游按大小写敏感目录名提供数据，返回小写会静默回退到英文数据，
-// 而响应里仍回显请求的 locale。
-func TestNormalizeLocaleReturnsCanonicalPathSegment(t *testing.T) {
+// 上游 llm-metadata 只提供 zh / en / ja 三个 i18n 目录；zh-CN 等中文变体
+// 归一到 zh，空 locale 默认 zh（与上游 new-api 一致）。zh-TW 等没有对应
+// 目录的值返回 invalid，由调用方显式报错，不能拼出不存在的路径。
+func TestNormalizeLocaleMapsToUpstreamDirectories(t *testing.T) {
 	cases := map[string]string{
-		"zh-CN": "zh-CN",
-		"zh-cn": "zh-CN",
-		"ZH-cn": "zh-CN",
-		"zh-TW": "zh-TW",
-		"zh-tw": "zh-TW",
+		"":      "zh",
+		"zh":    "zh",
+		"ZH":    "zh",
+		"zh-CN": "zh",
+		"zh-cn": "zh",
+		"ZH-cn": "zh",
 		"en":    "en",
 		"EN":    "en",
 		"ja":    "ja",
+		"zh-TW": "",
+		"zh-tw": "",
 		"ja-JP": "",
 		"fr":    "",
-		"":      "",
 	}
 	for input, want := range cases {
 		got, ok := normalizeLocale(input)
@@ -36,15 +39,47 @@ func TestNormalizeLocaleReturnsCanonicalPathSegment(t *testing.T) {
 	}
 }
 
-// getUpstreamURLs 拼出的 URL 必须使用规范大小写。
-func TestGetUpstreamURLsUsesCanonicalLocaleCase(t *testing.T) {
+// getUpstreamURLs 必须拼到上游实际存在的目录名上。
+func TestGetUpstreamURLsUsesExistingLocaleDirectories(t *testing.T) {
 	modelsURL, vendorsURL := getUpstreamURLs("zh-CN")
-	require.Contains(t, modelsURL, "/api/i18n/zh-CN/newapi/models.json")
-	require.Contains(t, vendorsURL, "/api/i18n/zh-CN/newapi/vendors.json")
+	require.Contains(t, modelsURL, "/api/i18n/zh/newapi/models.json")
+	require.Contains(t, vendorsURL, "/api/i18n/zh/newapi/vendors.json")
 
-	modelsURL, _ = getUpstreamURLs("zh-cn")
-	require.Contains(t, modelsURL, "/api/i18n/zh-CN/newapi/models.json",
-		"lowercase input must still produce the canonical upstream segment")
+	modelsURL, _ = getUpstreamURLs("zh")
+	require.Contains(t, modelsURL, "/api/i18n/zh/newapi/models.json")
+
+	modelsURL, _ = getUpstreamURLs("en")
+	require.Contains(t, modelsURL, "/api/i18n/en/newapi/models.json")
+
+	modelsURL, _ = getUpstreamURLs("ja")
+	require.Contains(t, modelsURL, "/api/i18n/ja/newapi/models.json")
+}
+
+// 不支持的 locale 必须显式失败：静默回退到无 i18n 的默认 URL 会把英文
+// 数据当作所选语言返回，上游原版对同样输入返回 unsupported metadata language。
+func TestSyncUpstreamPreviewRejectsUnsupportedLocale(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/models/sync_upstream/preview?locale=zh-TW", nil)
+
+	SyncUpstreamPreview(c)
+
+	require.Contains(t, recorder.Body.String(), `"success":false`)
+	require.Contains(t, recorder.Body.String(), "不支持的同步语言")
+	require.NotContains(t, recorder.Body.String(), "models_url",
+		"an unsupported locale must not fall back to the default catalog URL")
+}
+
+func TestSyncUpstreamModelsRejectsUnsupportedLocale(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/models/sync_upstream", strings.NewReader(`{"locale":"zh-TW"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	SyncUpstreamModels(c)
+
+	require.Contains(t, recorder.Body.String(), `"success":false`)
+	require.Contains(t, recorder.Body.String(), "不支持的同步语言")
 }
 
 type syncProbeModel struct {

@@ -27,17 +27,15 @@ const (
 )
 
 // normalizeLocale 把请求里的 locale 归一化成上游 i18n 路径片段。
-// 返回的是可拼进 URL 的形式（zh-CN 而不是 zh-cn）：上游按大小写敏感的
-// 目录名提供 i18n 数据，转小写只用于比较，不能用于拼接。
+// 上游 llm-metadata 只有 zh / en / ja 三个目录（api/i18n/<locale>/newapi/），
+// 映射与上游 new-api 一致：空值与 zh-CN 等中文变体都归一到 zh；zh-TW 等
+// 没有对应目录的值返回 false，由调用方显式报错，不能拼出不存在的路径。
 func normalizeLocale(locale string) (string, bool) {
-	l := strings.TrimSpace(locale)
-	switch strings.ToLower(l) {
+	switch strings.ToLower(strings.TrimSpace(locale)) {
+	case "", "zh", "zh-cn":
+		return "zh", true
 	case "en":
 		return "en", true
-	case "zh-cn":
-		return "zh-CN", true
-	case "zh-tw":
-		return "zh-TW", true
 	case "ja":
 		return "ja", true
 	default:
@@ -293,6 +291,10 @@ func SyncUpstreamModels(c *gin.Context) {
 	var req syncRequest
 	// 允许空体
 	_ = c.ShouldBindJSON(&req)
+	if _, ok := normalizeLocale(req.Locale); !ok {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "不支持的同步语言: " + req.Locale, "locale": req.Locale})
+		return
+	}
 	// 1) 获取未配置模型列表
 	missing, err := model.GetMissingModels()
 	if err != nil {
@@ -557,6 +559,10 @@ func SyncUpstreamPreview(c *gin.Context) {
 	defer cancel()
 
 	locale := c.Query("locale")
+	if _, ok := normalizeLocale(locale); !ok {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "不支持的同步语言: " + locale, "locale": locale})
+		return
+	}
 	modelsURL, vendorsURL := getUpstreamURLs(locale)
 
 	var vendorsEnv upstreamEnvelope[upstreamVendor]
