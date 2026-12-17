@@ -1417,6 +1417,26 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 	return true
 }
 
+// claudeStreamWebSearchRequests 从流式事件里取 server_tool_use.web_search_requests。
+// Anthropic 流式在 message_delta.usage 上报；部分上游在 message_start 的
+// message.usage 也携带。取两者较大值，与「不叠加、只取最新」的 usage 口径
+// 一致；没有该字段时返回 0（不写 context key）。
+func claudeStreamWebSearchRequests(claudeResponse *dto.ClaudeResponse) int {
+	if claudeResponse == nil {
+		return 0
+	}
+	requests := 0
+	if claudeResponse.Usage != nil && claudeResponse.Usage.ServerToolUse != nil {
+		requests = claudeResponse.Usage.ServerToolUse.WebSearchRequests
+	}
+	if claudeResponse.Message != nil && claudeResponse.Message.Usage != nil && claudeResponse.Message.Usage.ServerToolUse != nil {
+		if value := claudeResponse.Message.Usage.ServerToolUse.WebSearchRequests; value > requests {
+			requests = value
+		}
+	}
+	return requests
+}
+
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
@@ -1426,6 +1446,15 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.HasContent() {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+	}
+	// 流式 server_tool_use.web_search_requests 必须在两条格式分支之前消费：
+	// Anthropic 与 AWS Bedrock 流式都在 message_delta 的 usage 上报，Claude
+	// 透传与 OpenAI 转换两条路径共用本函数，计费在
+	// service.calculateTextToolCallSurcharge 里读这个 context key。缺了这段，
+	// 流式请求的 web search 工具费会整笔漏记（非流式在
+	// HandleClaudeResponseData 里单独写入）。
+	if webSearchRequests := claudeStreamWebSearchRequests(&claudeResponse); webSearchRequests > 0 {
+		c.Set("claude_web_search_requests", webSearchRequests)
 	}
 	if claudeResponse.Type == "message_stop" {
 		claudeInfo.SawMessageStop = true
