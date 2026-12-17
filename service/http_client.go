@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -448,6 +449,27 @@ func InitHttpClient() {
 
 func GetHttpClient() *http.Client {
 	return httpClient
+}
+
+// NewSearchBackendHTTPClient 返回用于搜索后端请求的客户端。浅拷贝共享 client
+// 以复用代理配置、Transport 与连接池，但必须做两处覆盖：
+//   - Timeout 置 0：InitHttpClient 在 RELAY_TIMEOUT>0 时给共享 client 设了整体
+//     超时，不置 0 会与 context.WithTimeout 的单次/总预算冲突并静默截断；
+//   - CheckRedirect 返回 http.ErrUseLastResponse：搜索端点由管理员固定配置，
+//     不允许一次搜索把查询或凭据带到未配置的重定向目标；3xx 由调用方按
+//     transient 分类处理，不重试、直接回退。
+//
+// InitHttpClient 之前返回错误，不隐式另建一套客户端。
+func NewSearchBackendHTTPClient() (*http.Client, error) {
+	if httpClient == nil {
+		return nil, errors.New("http client is not initialized")
+	}
+	cloned := *httpClient
+	cloned.Timeout = 0
+	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cloned, nil
 }
 
 // GetHttpClientWithProxy returns the default client or a proxy-enabled one when proxyURL is provided.
