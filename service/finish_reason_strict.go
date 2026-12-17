@@ -1,0 +1,147 @@
+package service
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/QuantumNous/new-api/relay/reasonmap"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+)
+
+// 本文件承载 finish_reason 的严格语义（设计稿 12.11.3 定案 B、处置清单第 9 项）。
+//
+// 两个严格函数原先住在 service/convert.go 的转换主体里。阶段 4 的 C1 会把该文件
+// 改写为 facade，主体随之删除，因此严格语义必须在切换前迁到宿主共享助手，
+// 并在 12 个生产调用点（Claude 方向 7 处、Gemini 方向 5 处）调 relaykit 之前调用。
+//
+// 为什么是「前置校验 + 归一」而不是改 relaykit：relaykit 作为通用套件保留宽松
+// default（未知值透传），`reasonmap.OpenAIFinishReasonToClaudeStopReason` 与
+// `geminiFinishReason` 都不返回 error，宿主无法经它拿到「未知值报错」。前置归一
+// 让 relaykit 的映射结果与本地严格函数逐字一致，同时不在宿主复制 OpenAI→Claude
+// 的映射表本身。
+
+// stopReasonOpenAI2ClaudeStrict 从 service/convert.go 原样迁入，覆盖三条与
+// relaykit 不同的分支：a) 未知值报错，b) 空串 -> end_turn，c) TrimSpace 归一，
+// d) function_call -> tool_use。e) content_filter 两侧同值。
+func stopReasonOpenAI2ClaudeStrict(reason string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(reason))
+	switch normalized {
+	case "":
+		return "end_turn", nil
+	case "stop", "stop_sequence", "length", "max_tokens", "content_filter", "tool_calls":
+		return reasonmap.OpenAIFinishReasonToClaudeStopReason(normalized), nil
+	case "function_call":
+		return "tool_use", nil
+	default:
+		return "", fmt.Errorf("OpenAI finish_reason %q is not supported by Claude Messages", reason)
+	}
+}
+
+// openAIFinishReasonToGemini 从 service/convert.go 原样迁入。
+func openAIFinishReasonToGemini(reason string) (string, error) {
+	switch strings.TrimSpace(reason) {
+	case "", "stop", "tool_calls", "function_call":
+		return "STOP", nil
+	case "length":
+		return "MAX_TOKENS", nil
+	case "content_filter":
+		return "SAFETY", nil
+	default:
+		return "", fmt.Errorf("finish_reason %q is not supported by Gemini", reason)
+	}
+}
+
+// NormalizeOpenAIFinishReasonsForClaude 在非流式响应交给 relaykit 之前，逐个校验并
+// 归一 Choices[].FinishReason：未知值直接报错，其余归一到 OpenAI 词汇表
+// （"" -> stop、function_call -> tool_calls、TrimSpace+ToLower）。
+// 归一后 relaykit 的 reasonmap 映射与本地严格函数逐字一致
+// （stop -> end_turn、tool_calls -> tool_use）。
+func NormalizeOpenAIFinishReasonsForClaude(openAIResponse *dto.OpenAITextResponse) error {
+	if openAIResponse == nil {
+		return nil
+	}
+	for choiceIndex := range openAIResponse.Choices {
+		choice := &openAIResponse.Choices[choiceIndex]
+		if _, err := stopReasonOpenAI2ClaudeStrict(choice.FinishReason); err != nil {
+			return fmt.Errorf("choice[%d]: %w", choiceIndex, err)
+		}
+		choice.FinishReason = openAIFinishReasonForClaudeMapping(choice.FinishReason)
+	}
+	return nil
+}
+
+// NormalizeOpenAIFinishReasonsForClaudeStream 是流式版本。与
+// NormalizeOpenAIFinishReasonsForClaude 的差别只有一处：空串不得改写为非空——
+// 流式的终止判定依赖 `FinishReason != nil && *FinishReason != ""`
+// （relaykit 的 oai_chat/to_claude_messages_resp.go 同样按这个条件推进状态），
+// 把空串填成 "stop" 会让未结束的分片被误判为终止块。
+func NormalizeOpenAIFinishReasonsForClaudeStream(openAIResponse *dto.ChatCompletionsStreamResponse) error {
+	if openAIResponse == nil {
+		return nil
+	}
+	for choiceIndex := range openAIResponse.Choices {
+		choice := &openAIResponse.Choices[choiceIndex]
+		if choice.FinishReason == nil {
+			continue
+		}
+		if _, err := stopReasonOpenAI2ClaudeStrict(*choice.FinishReason); err != nil {
+			return fmt.Errorf("choice[%d]: %w", choiceIndex, err)
+		}
+		if strings.TrimSpace(*choice.FinishReason) == "" {
+			// 空串保持原样，交给 relaykit 的空串 guard 下发 end_turn。
+			continue
+		}
+		normalized := openAIFinishReasonForClaudeMapping(*choice.FinishReason)
+		choice.FinishReason = &normalized
+	}
+	return nil
+}
+
+// NormalizeOpenAIFinishReasonsForGemini 校验非流式响应的 finish_reason。
+// 本方向只有「未知值报错」一条与 relaykit 不同（其余值 relaykit 的
+// geminiFinishReason 与本地严格函数逐值相同），因此这里只校验、不改写取值：
+// 把 STOP/MAX_TOKENS 之类的 Gemini 词汇写回 Choices[].FinishReason，
+// relaykit 会再映射一次并把 MAX_TOKENS 落进 default -> STOP，反而是回归。
+func NormalizeOpenAIFinishReasonsForGemini(openAIResponse *dto.OpenAITextResponse) error {
+	if openAIResponse == nil {
+		return nil
+	}
+	for choiceIndex := range openAIResponse.Choices {
+		if _, err := openAIFinishReasonToGemini(openAIResponse.Choices[choiceIndex].FinishReason); err != nil {
+			return fmt.Errorf("choice[%d]: %w", choiceIndex, err)
+		}
+	}
+	return nil
+}
+
+// NormalizeOpenAIFinishReasonsForGeminiStream 是流式版本，同样只校验不改写。
+func NormalizeOpenAIFinishReasonsForGeminiStream(openAIResponse *dto.ChatCompletionsStreamResponse) error {
+	if openAIResponse == nil {
+		return nil
+	}
+	for choiceIndex := range openAIResponse.Choices {
+		choice := &openAIResponse.Choices[choiceIndex]
+		if choice.FinishReason == nil {
+			continue
+		}
+		if _, err := openAIFinishReasonToGemini(*choice.FinishReason); err != nil {
+			return fmt.Errorf("choice[%d]: %w", choiceIndex, err)
+		}
+	}
+	return nil
+}
+
+// openAIFinishReasonForClaudeMapping 返回交给 relaykit 的 finish_reason：
+// 空串给 "stop"、function_call 给 "tool_calls"，其余一律 TrimSpace+ToLower 后
+// 原样交给 relaykit 的 reasonmap。
+func openAIFinishReasonForClaudeMapping(reason string) string {
+	normalized := strings.ToLower(strings.TrimSpace(reason))
+	switch normalized {
+	case "":
+		return "stop"
+	case "function_call":
+		return "tool_calls"
+	default:
+		return normalized
+	}
+}

@@ -1297,20 +1297,6 @@ func claudeStopReasonForStream(info *relaycommon.RelayInfo) string {
 	return stopReason
 }
 
-func stopReasonOpenAI2ClaudeStrict(reason string) (string, error) {
-	normalized := strings.ToLower(strings.TrimSpace(reason))
-	switch normalized {
-	case "":
-		return "end_turn", nil
-	case "stop", "stop_sequence", "length", "max_tokens", "content_filter", "tool_calls":
-		return reasonmap.OpenAIFinishReasonToClaudeStopReason(normalized), nil
-	case "function_call":
-		return "tool_use", nil
-	default:
-		return "", fmt.Errorf("OpenAI finish_reason %q is not supported by Claude Messages", reason)
-	}
-}
-
 func toJSONString(v interface{}) (string, error) {
 	b, err := common.Marshal(v)
 	if err != nil {
@@ -2105,19 +2091,6 @@ func ResponseOpenAI2GeminiWithError(openAIResponse *dto.OpenAITextResponse, info
 	}
 
 	return geminiResponse, nil
-}
-
-func openAIFinishReasonToGemini(reason string) (string, error) {
-	switch strings.TrimSpace(reason) {
-	case "", "stop", "tool_calls", "function_call":
-		return "STOP", nil
-	case "length":
-		return "MAX_TOKENS", nil
-	case "content_filter":
-		return "SAFETY", nil
-	default:
-		return "", fmt.Errorf("finish_reason %q is not supported by Gemini", reason)
-	}
 }
 
 func openAIMediaContentToGemini(messages []dto.MediaContent) ([]dto.GeminiPart, error) {

@@ -323,6 +323,12 @@ type RelayInfo struct {
 	// 同一份快照；换渠道时由 InitChannelMeta 置 nil 重建。
 	convOptions *convmeta.Options
 
+	// 转换诊断：记录跨协议转换过程中的语义损失，供消费日志读取。
+	// 上限由 maxConversionDiagnostics 控制，畸形流不会让请求状态无界增长。
+	conversionDiagnostics          []types.ConversionDiagnostic
+	conversionDiagnosticKeys       map[conversionDiagnosticKey]struct{}
+	conversionDiagnosticsTruncated bool
+
 	ThinkingContentInfo
 	TokenCountMeta
 	*ClaudeConvertInfo
