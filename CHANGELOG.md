@@ -11,6 +11,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- 内置搜索后端：网关自建搜索，支持 29 个后端（SearXNG 三态、Bing/DDG 免费抓取、免 key 与付费 API、4 个模型内置显式专用引擎），显式回退链、失败分类与冷却、auto/multi 路由、按用户隔离的进程内缓存（默认关闭）、snippet 清洗、时间过滤映射与工具定价计费
+- 四条调用通道：通道 A 显式端点（`/coding/v1/search|fetch`、`/v1/alpha/search`、`/v1/code/sessions/*/worker/web-search|web-fetch`）、通道 B Claude `web_search` 边车仿真、通道 D 原生 `/v1/search*`（搜索、平台、视频、抓取、手册）
+- `advance_fetch` 抓取内核：逐跳 SSRF 校验、5 跳重定向、Cookie 环境变量映射、HTML 转 Markdown
+- 管理端搜索设置页（`web/default`）与引擎诊断：引擎测试、SearXNG 实例探测、引擎手册
+- 内置搜索运维文档 `docs/operations/search-backend.md`
+
 ### Changed
 
 - 桌面客户端迁移到 MyGo 壳层：服务管理窗口、崩溃日志、签名自动更新与父进程看门狗，保留原有数据目录、sidecar 隔离与 OAuth handoff；桌面发布改用独立的 `desktop-v` tag，Tauri 工程已移除

@@ -327,6 +327,20 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			// rewritten, so it is the value to restore.
 			relayInfo.IsStream = common.GetContextKeyBool(c, constant.ContextKeyIsStream)
 
+			// 通道 B：Claude 内置 web_search 边车请求由网关本地应答（方案 §3.4）。
+			// 位置固定：模型计价与选路之后、模型预扣与 addUsedChannel 之前——
+			// 边车不发上游，不能进入 use_channel 或累加渠道用量。
+			if relayFormat == types.RelayFormatClaude {
+				if handled, apiErr := relay.TryHandleClaudeSearchSidecar(c, relayInfo); handled {
+					newAPIError = apiErr
+					completeResponsesRoutingAttempt(c, attemptIndex, apiErr)
+					if apiErr == nil {
+						return
+					}
+					break
+				}
+			}
+
 			if relayInfo.Billing == nil {
 				priceData, pricedGroup, err = firstDispatchPrice(c, relayInfo, tokens, meta, priceData, pricedGroup)
 				if err != nil {

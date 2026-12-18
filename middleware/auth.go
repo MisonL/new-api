@@ -453,8 +453,11 @@ func TokenAuth() func(c *gin.Context) {
 			}
 			c.Request.Header.Set("Authorization", "Bearer "+key)
 		}
-		// 检查path包含/v1/messages 或 /v1/models
-		if strings.Contains(c.Request.URL.Path, "/v1/messages") || strings.Contains(c.Request.URL.Path, "/v1/models") {
+		// 检查 path 包含 /v1/messages 或 /v1/models，或为 CCR worker 端点：
+		// Claude Code 用 Anthropic 风格的 x-api-key 调 /v1/code/sessions/*/worker/*。
+		path := c.Request.URL.Path
+		if strings.Contains(path, "/v1/messages") || strings.Contains(path, "/v1/models") ||
+			(strings.Contains(path, "/v1/code/sessions/") && strings.Contains(path, "/worker/")) {
 			anthropicKey := c.Request.Header.Get("x-api-key")
 			if anthropicKey != "" {
 				c.Request.Header.Set("Authorization", "Bearer "+anthropicKey)

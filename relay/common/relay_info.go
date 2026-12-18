@@ -648,6 +648,14 @@ func GenRelayInfoRerank(c *gin.Context, request *dto.RerankRequest) *RelayInfo {
 	return info
 }
 
+// GenRelayInfoSearch 为通道 D 网关原生搜索端点构造 RelayInfo：无转发模型请求
+// （request 为 nil、不挂 Distribute），计费走内置搜索价格表（service/search_billing.go）。
+func GenRelayInfoSearch(c *gin.Context) *RelayInfo {
+	info := genBaseRelayInfo(c, nil)
+	info.RelayMode = relayconstant.RelayModeSearchNative
+	return info
+}
+
 // GenRelayInfoOpenAIAudio builds RelayInfo for OpenAI audio endpoints.
 func GenRelayInfoOpenAIAudio(c *gin.Context, request dto.Request) *RelayInfo {
 	info := genBaseRelayInfo(c, request)
