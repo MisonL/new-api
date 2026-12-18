@@ -107,6 +107,13 @@ func RebuildToolPriceIndex() {
 		prices = toolPriceSetting.Prices
 	}
 
+	idx := buildToolPriceIndex(prices)
+	currentIndex.Store(idx)
+}
+
+// buildToolPriceIndex 把内置默认价、内置覆盖价与管理员覆盖价合成查询索引。
+// 单独抽出以便候选合并快照（尚未写库的新价格表）也能做存在性判定。
+func buildToolPriceIndex(prices map[string]float64) *toolPriceIndex {
 	merged := make(map[string]float64, len(defaultToolPrices)+len(defaultToolPriceOverrides)+len(prices))
 	for k, v := range defaultToolPrices {
 		merged[k] = v
@@ -143,7 +150,7 @@ func RebuildToolPriceIndex() {
 		idx.prefixes[tool] = entries
 	}
 
-	currentIndex.Store(idx)
+	return idx
 }
 
 // GetToolPriceForModel returns the price ($/1K calls) for a tool given a model name.
@@ -174,6 +181,56 @@ func GetToolPriceForModel(toolName, modelName string) float64 {
 // GetToolPrice is a convenience wrapper when no model name is needed.
 func GetToolPrice(toolName string) float64 {
 	return GetToolPriceForModel(toolName, "")
+}
+
+// ResolveToolPriceForModel 返回 (价格, 是否存在)。与 GetToolPriceForModel 不同，
+// 它区分「未配置」与「显式配置为 0」：未命中任何前缀键且无默认键时 ok=false，
+// 调用方必须显式失败，不得把未配置当免费。
+func ResolveToolPriceForModel(toolName, modelName string) (float64, bool) {
+	return resolveToolPrice(currentIndex.Load(), toolName, modelName)
+}
+
+func resolveToolPrice(idx *toolPriceIndex, toolName, modelName string) (float64, bool) {
+	if idx == nil {
+		if v, ok := defaultToolPrices[toolName]; ok {
+			return v, true
+		}
+		return 0, false
+	}
+	if entries, ok := idx.prefixes[toolName]; ok && modelName != "" {
+		for _, e := range entries {
+			if strings.HasPrefix(modelName, e.prefix) {
+				return e.price, true
+			}
+		}
+	}
+	if p, ok := idx.defaults[toolName]; ok {
+		return p, true
+	}
+	return 0, false
+}
+
+// HasToolPrice 判断工具级键是否存在（默认键或任意 tool:model* 前缀键）。
+// 保存 search_setting.billing_tool_name 与候选快照联动校验使用。
+func HasToolPrice(toolName string) bool {
+	return toolPriceExists(currentIndex.Load(), toolName)
+}
+
+func toolPriceExists(idx *toolPriceIndex, toolName string) bool {
+	if idx == nil {
+		_, ok := defaultToolPrices[toolName]
+		return ok
+	}
+	if _, ok := idx.defaults[toolName]; ok {
+		return true
+	}
+	return len(idx.prefixes[toolName]) > 0
+}
+
+// ToolPriceExistsIn 用给定的管理员覆盖价（候选合并快照，尚未写库）判断工具级
+// 键是否存在。内置默认价与默认覆盖价按同一规则合入。
+func ToolPriceExistsIn(overrides map[string]float64, toolName string) bool {
+	return toolPriceExists(buildToolPriceIndex(overrides), toolName)
 }
 
 func getWebSearchToolName(modelName string) string {

@@ -1,6 +1,6 @@
 # AI 工具内置搜索支持：架构设计与实施方案
 
-> **已被取代（2026-10-10）**：本文件已被 `ai-tools-search-support-plan-v2.md` 取代，后者是核实修正版并修正了本文件的多处错误结论（含 Codex `commands` 形状、`parseClaudeToolsForOpenAI` 行号、边车 system 提示词、渠道拒绝数量等）。**本文件仅作为调研记录保留，不得据其实现**；执行时以 v2 为准，本文件的"任务分解"编号被 v2 引用。
+> **已被取代（2026-10-10，2026-12-16 再修订，2026-12-17 更新）**：本文件已被 `ai-tools-search-support-plan-v2.md`（当前 v2.4，以文件顶部版本号为准）取代，后者是核实修正版并修正了本文件的多处错误结论。**本文件仅作为调研记录保留，不得据其实现**；执行时以最新 v2 系列为准，本文件的"任务分解"编号被 v2 系列引用。已知历史错误（不得采用）：3.3 与任务 4/5/6 的 Codex `commands` 数组形状、Kimi 三字段请求体、CCR 旧响应形状；3.4/任务 7 的边车拦截位置与识别条件；3.5/任务 3 的 402、直接 `DecreaseUserQuota`、一次请求一次计费；3.6 的 `commands` 上限 16、SSRF 描述等（重定向 5 跳已在 v2.4 §3.6 恢复为最终口径）。修正值以 v2.4 为准（v2 系列 §0）。
 
 > **面向执行者**：本文件是可执行计划。按「任务分解」逐条推进，每个任务独立提交、独立验收、可独立回滚。第 1-3 节内联了全部已核实的现状事实与外部协议结论，实现时直接引用，无需回查外部资料。
 >
@@ -146,10 +146,10 @@ AI 工具客户端
 | 客户端 | 触发路径 | 网关处理 | 阶段 |
 |---|---|---|---|
 | Claude Code（默认） | `/v1/messages` 边车 | 本地仿真 SSE，不调上游 | 3 |
-| Claude Code（CCR 模式） | `/v1/code/sessions/{id}/worker/web-search|fetch` | 显式端点 | 2 |
+| Claude Code（CCR 模式） | `/v1/code/sessions/{id}/worker/web-search\|fetch` | 显式端点 | 2 |
 | Codex（standalone） | `/v1/alpha/search` | 显式端点 | 2 |
 | Codex（hosted，非 lite 模型） | `/v1/responses` `tools:[web_search]` | 本次不改（透传或 400 由渠道能力决定） | 6 可选 |
-| Kimi | `/coding/v1/search|fetch` | 显式端点 | 2 |
+| Kimi | `/coding/v1/search\|fetch` | 显式端点 | 2 |
 | omp | `/v1/messages`（同边车）或 TAVILY 直连 | 复用通道 B / 不涉及网关 | 3 |
 | Grok | `/v1/responses`（hosted） | 本次不改 | 6 可选 |
 | 通用 OpenAI SDK | `/v1/chat/completions` `web_search_options` | 维持现状（openai/azure 透传、claude 转换、其余 400/丢弃） | 不改动 |
@@ -221,7 +221,7 @@ type Provider interface {
 
 前端：在系统设置「模型与计费」分组内新增 `search` 分区（与「工具定价」并列），文件 `web/default/src/features/system-settings/models/search-settings.tsx`，按 `section-registry.tsx:113-144` 注册，经既有 `/api/option` 读写；i18n 走 `bun run i18n:sync`。
 
-### 3.3 端点契约（通道 A）
+### 3.3 端点契约（通道 A）【历史错误，不得采用：以 v2.4 §3.3 为准】
 
 统一约定：全部为 `POST`，`Content-Type: application/json`（fetch 响应除外）；鉴权走 `middleware.TokenAuth()`（Bearer 或 x-api-key，与 relay 一致）；限流走 `middleware.SearchRateLimit()`；**不挂 `Distribute`**；请求体上限 64KB（处理器内检查 `c.Request.ContentLength`，超限 413）。
 
@@ -263,7 +263,7 @@ POST /v1/alpha/search
 
 处理规则：遍历 `commands`，对 `type == "search_query"` 取 `query`（兼容 `q` 字段名）逐条搜索；其余 command 类型（`open`/`click`/`find` 等）本次不实现，遇到即返回 501 + 明确错误文案。`output` 为面向模型的文本摘要（标题 + URL + 摘要逐条拼接），`results` 为结构化数组。字段名以真实 codex 0.160.0 的请求为准，任务 8 含实测校正步骤。
 
-### 3.4 Claude 边车仿真（通道 B，本次最高价值项）
+### 3.4 Claude 边车仿真（通道 B，本次最高价值项）【历史错误，不得采用：以 v2.4 §3.4 为准】
 
 **识别条件**（`relay/claude_search_sidecar.go`，判定必须保守，宁可漏判不可误判）：
 
@@ -309,7 +309,7 @@ data: {"type":"message_stop"}
 
 **失败语义**：搜索后端失败时，流式返回一个 `event: error` 帧（`{"type":"error","error":{"type":"api_error","message":"..."}}`）后停止，绝不返回空结果的"成功"。注意错误帧必须包含非空 message（仓库既有教训：空错误帧会中止健康流）。
 
-### 3.5 计费
+### 3.5 计费【历史错误，不得采用：以 v2.4 §3.5 为准】
 
 统一按次计费公式（与 `service/text_quota.go:106-128` 同口径）：
 
@@ -324,7 +324,7 @@ groupRatio   = ratio_setting.GetGroupRatio(c.GetString("group"))
 - 边车仿真与显式端点的单次调用计数：一次 HTTP 请求 = 一次搜索调用（Kimi 限流参数里的 limit 影响结果条数，不影响调用次数）。
 - 既有缺口修复（任务 11）：Claude 流式路径的 `server_tool_use.web_search_requests` 目前不计数（`relay-claude.go:1379` 只在非流式），补齐流式 `message_delta` 的 usage 解析与计数写入。
 
-### 3.6 安全
+### 3.6 安全【历史错误，不得采用：以 v2.4 §3.6 为准】
 
 - fetch 端点必须复用既有 SSRF 框架：`common.ValidateURLWithFetchSettingAndResolveContext`（含私网拦截、DNS pin）；配置读取 `setting/system_setting/fetch_setting.go` 的 `FetchSetting`（`EnableSSRFProtection` 默认开）。fetch 默认关闭（`allow_fetch=false`）。
 - 抓取响应的内容长度上限（1MB）、超时（复用 `timeout_ms`）、重定向上限（5 次）、仅接受 `text/html` 与 `text/plain`（其余 415）。
@@ -600,7 +600,7 @@ git add service/search/provider.go service/search/searxng.go service/search/prov
 git commit -m "feat(search): add search provider abstraction with SearXNG backend"
 ```
 
-### 任务 3：按次计费 search_billing
+### 任务 3：按次计费 search_billing【历史错误，不得采用：以 v2.4 §3.5 为准】
 
 **Files**:
 - Create: `service/search_billing.go`
@@ -696,7 +696,7 @@ git add service/search_billing.go service/search_billing_test.go
 git commit -m "feat(billing): per-call search billing on the existing tool price index"
 ```
 
-### 任务 4：路由挂载 + Kimi 端点 /coding/v1/search|fetch
+### 任务 4：路由挂载 + Kimi 端点 /coding/v1/search|fetch【历史错误，不得采用：以 v2.4 §3.3 为准】
 
 **Files**:
 - Create: `controller/search_endpoints.go`
@@ -771,7 +771,7 @@ git add controller/search_endpoints.go controller/search_endpoints_test.go route
 git commit -m "feat(api): Kimi-compatible /coding/v1 search and fetch endpoints"
 ```
 
-### 任务 5：Codex standalone 端点 /v1/alpha/search
+### 任务 5：Codex standalone 端点 /v1/alpha/search【历史错误，不得采用：以 v2.4 §3.3 为准】
 
 **Files**:
 - Modify: `controller/search_endpoints.go`（追加 `AlphaSearch` 处理器与注册）
@@ -811,7 +811,7 @@ alphaRouter.POST("/search", controller.AlphaSearch)
 - [ ] **Step 4: 跑测试确认通过**
 - [ ] **Step 5: 提交**（`git add controller/search_endpoints*.go`，消息 `feat(api): Codex standalone /v1/alpha/search endpoint`）
 
-### 任务 6：Claude Code CCR worker 端点
+### 任务 6：Claude Code CCR worker 端点【历史错误，不得采用：以 v2.4 §3.3 为准】
 
 **Files**:
 - Modify: `controller/search_endpoints.go`、`controller/search_endpoints_test.go`
@@ -825,7 +825,7 @@ alphaRouter.POST("/search", controller.AlphaSearch)
 - [ ] **Step 4: 跑测试确认通过**
 - [ ] **Step 5: 提交**（`feat(api): Claude Code CCR worker search and fetch endpoints`）
 
-### 任务 7：Claude 边车仿真
+### 任务 7：Claude 边车仿真【历史错误，不得采用：以 v2.4 §3.4 为准】
 
 **Files**:
 - Create: `relay/claude_search_sidecar.go`

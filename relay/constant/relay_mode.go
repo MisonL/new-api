@@ -54,6 +54,8 @@ const (
 	RelayModeGemini
 
 	RelayModeResponsesCompact
+
+	RelayModeSearchNative // 网关原生搜索 API（通道 D，无转发模型请求）
 )
 
 func Path2RelayMode(path string) int {

@@ -1,0 +1,31 @@
+# SearXNG settings.yml for the new-api built-in search backend (phase 0).
+#
+# 放在宿主配置目录里，由 deploy/compose/search-searxng.yml 挂到容器
+# /etc/searxng/settings.yml。要点：
+# - use_default_settings 保留上游默认引擎集合；
+# - search.formats 必须包含 json：网关的 SearXNG 适配器请求
+#   `GET /search?q=...&format=json`，缺 json 时上游返回 403；
+# - server.secret_key 只是占位，实际值由容器的 SEARXNG_SECRET 环境变量
+#   覆盖（settings_defaults 对该字段声明 environ_name=SEARXNG_SECRET）。
+
+use_default_settings: true
+
+general:
+  instance_name: "new-api search"
+
+server:
+  secret_key: "ultrasecretkey"
+  image_proxy: false
+  limiter: false
+  public_instance: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  # json 是网关依赖的格式；html 保留给人工浏览器调试。
+  formats:
+    - html
+    - json
+
+ui:
+  static_use_hash: true

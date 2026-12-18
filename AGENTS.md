@@ -218,6 +218,8 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
   - `docs/reviews/CR-CHANNEL-PROMPT-TOKEN-LIMIT-AND-CLASSIC-PARITY-2026-12-09.md`（渠道级 max_prompt_tokens 与 classic 功能补齐）
   - `docs/reviews/CR-RELEASE-REVIEW-2026-12-10.md`（发布差集多路评审：通配递归 P0、选路循环、计价绑定、观测归因与两轮复评收口）
   - `docs/reviews/CR-REVIEW-AND-FIX-2026-12-13.md`（第八/九轮复审修复收口与精炼经验）
+  - `docs/reviews/CR-AI-TOOLS-SEARCH-PHASE-2-3-2026-12-18.md`（内置搜索阶段 2 通道 A、阶段 3 Claude 边车、阶段 4 流式计数与 web/default 搜索设置页/引擎诊断、未覆盖项）
+  - `docs/reviews/CR-AI-TOOLS-SEARCH-PHASE-5-2026-12-18.md`（内置搜索阶段 5：付费 15 与模型内置 4 搜索后端适配器、credential_env 修复、29 个 id 全部注册、契约测试、隔离环境集成验收与未覆盖边界）
   - `docs/reviews/CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md`（升级后真实渠道真实 Agent 复验：两模型 × 四协议 × type 1/14 上游，10 个 Agent CLI）
   - `docs/reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md`（MyGo 壳层服务管理、崩溃日志、更新器与 Linux/macOS 真机验证；Windows 待验证）
   - `docs/reviews/CR-BACKLOG-CLOSURE-2026-12-16.md`（依赖更新、仓库告警面板、CodeQL 两轮收口、桌面发布与 Tauri 移除）
@@ -232,6 +234,8 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
   - `docs/reviews/CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-14-2.md`
   - `docs/reviews/CR-THINK-TAG-RELAY-CONVERSION-2026-10-09.md`
   - `docs/reviews/CR-AI-TOOLS-SEARCH-PLAN-2026-10-10.md`
+  - `docs/reviews/CR-AI-TOOLS-SEARCH-PLAN-REVIEW-2026-12-16.md`（内置搜索方案多路复核：第 1 轮 3 P0 / 5 P1 / 15 P2 / 4 P3；第 2 轮 7 项与第 3 轮 R17-R23 已修入；v2.3 全量移植后第 4 轮记录计价快照、结算部分提交与重定向安全，v2.4 第 5/6 轮记录 Magpie 选择性吸收及其收口；方案已升级 v2.4（M1-M17：dsh 全量移植、显式引擎白名单、Magpie 选择性吸收，29 个后端），执行依据 `docs/architecture/ai-tools-search-support-plan-v2.md`，作业单 `docs/architecture/ai-tools-search-support-handoff.md`）
+  - `docs/reviews/CR-DSH-UNION-SEARCH-RESEARCH-2026-12-17.md`（dsh-union-search 聚合搜索插件调研与本机实测，§8 对照 guotree/magpie-websearch；方案 v2.3/v2.4 移植依据：29 个后端 + 显式回退链 + 通道 D `/v1/search*` + 平台/视频/抓取全量）
   - 历史索引（已归档至 `docs/reviews/archive/`）：CR-DEV-ISOLATED-VERIFY-2026-05-11、CR-UPSTREAM-UI-INTAKE-PHASE-1-2026-05-11、CR-HEADER-PROFILE-STRATEGY-2026-04-21、CR-DESKTOP-OAUTH-HANDOFF-STORE-2026-04-17、CR-DEPLOY-BUILD-TRACEABILITY-2026-05-01
   - `docs/architecture/enterprise-auth-three-phase-plan.md`
 

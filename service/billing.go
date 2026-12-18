@@ -71,7 +71,12 @@ func MarkUsageStatsFailure(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, a
 	}
 	userId, channelId := 0, 0
 	if relayInfo != nil {
-		userId, channelId = relayInfo.UserId, relayInfo.ChannelId
+		userId = relayInfo.UserId
+		// ChannelId 来自内嵌的 *ChannelMeta：未经渠道选择的请求（例如内置
+		// 搜索本地执行）该指针为 nil，直接读取会空指针 panic。
+		if relayInfo.ChannelMeta != nil {
+			channelId = relayInfo.ChannelId
+		}
 	}
 	logger.LogError(ctx, fmt.Sprintf("error recording usage stats: %s (userId %d, channelId %d, actualQuota %d)",
 		statsErr.Error(), userId, channelId, actualQuota))
@@ -92,7 +97,12 @@ func MarkSettleFailure(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actua
 	}
 	userId, channelId, tokenId := 0, 0, 0
 	if relayInfo != nil {
-		userId, channelId, tokenId = relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId
+		userId, tokenId = relayInfo.UserId, relayInfo.TokenId
+		// ChannelId 来自内嵌的 *ChannelMeta：未经渠道选择的请求（例如内置
+		// 搜索本地执行）该指针为 nil，直接读取会空指针 panic。
+		if relayInfo.ChannelMeta != nil {
+			channelId = relayInfo.ChannelId
+		}
 	}
 	logger.LogError(ctx, fmt.Sprintf("error settling billing: %s (userId %d, channelId %d, tokenId %d, actualQuota %d)",
 		settleErr.Error(), userId, channelId, tokenId, actualQuota))
