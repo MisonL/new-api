@@ -144,9 +144,8 @@ func (p *openaiProvider) Search(ctx context.Context, query string, opt Options) 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, openaiProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if message, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, newProviderError(openaiProviderID, ClassUnknown, resp.Status,
-				truncateRunes(sanitizeMessage(endpoint, "openai response failed: "+message), 200))
+		if _, hasError := bodyErrorMap(resp.Body); hasError {
+			return Response{}, backendPayloadFailure(openaiProviderID, ClassUnknown, resp.Status)
 		}
 		var parsed responsesAPIResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -233,9 +232,8 @@ func (p *geminiProvider) Search(ctx context.Context, query string, opt Options) 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, geminiProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if message, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, newProviderError(geminiProviderID, ClassUnknown, resp.Status,
-				truncateRunes(sanitizeMessage(endpoint, "gemini response failed: "+message), 200))
+		if _, hasError := bodyErrorMap(resp.Body); hasError {
+			return Response{}, backendPayloadFailure(geminiProviderID, ClassUnknown, resp.Status)
 		}
 		var parsed geminiInteractionsResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -334,9 +332,8 @@ func (p *claudeBuiltinProvider) Search(ctx context.Context, query string, opt Op
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, claudeProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if message, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, newProviderError(claudeProviderID, ClassUnknown, resp.Status,
-				truncateRunes(sanitizeMessage(endpoint, "claude response failed: "+message), 200))
+		if _, hasError := bodyErrorMap(resp.Body); hasError {
+			return Response{}, backendPayloadFailure(claudeProviderID, ClassUnknown, resp.Status)
 		}
 		var parsed claudeBuiltinResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -409,9 +406,8 @@ func (p *grokProvider) Search(ctx context.Context, query string, opt Options) (R
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, grokProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if message, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, newProviderError(grokProviderID, ClassUnknown, resp.Status,
-				truncateRunes(sanitizeMessage(endpoint, "grok response failed: "+message), 200))
+		if _, hasError := bodyErrorMap(resp.Body); hasError {
+			return Response{}, backendPayloadFailure(grokProviderID, ClassUnknown, resp.Status)
 		}
 		var parsed responsesAPIResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {

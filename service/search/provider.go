@@ -144,6 +144,12 @@ func newProviderError(provider string, class FailureClass, status int, message s
 	return &ProviderError{Provider: provider, Class: class, Status: status, Message: message}
 }
 
+func backendPayloadFailure(provider string, class FailureClass, status int) *ProviderError {
+	failure := newProviderError(provider, class, status, "")
+	failure.Message = failure.Error()
+	return failure
+}
+
 // asProviderError 把任意错误归一为 ProviderError。适配器若返回普通错误，说明它
 // 没有按契约分类，一律按 unknown 处理而不是当成成功或空结果。
 func asProviderError(provider string, err error) *ProviderError {

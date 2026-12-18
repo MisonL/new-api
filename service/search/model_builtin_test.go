@@ -138,11 +138,28 @@ func TestGrokBuiltinAdapter(t *testing.T) {
 }
 
 func TestModelBuiltinBaseURLAndModelOverride(t *testing.T) {
-	// 已以 /responses 结尾时不重复追加；自定义模型生效。
+	// 已以 /responses 结尾时不重复追加。
 	require.Equal(t, "https://gateway.example/v1/responses",
 		appendAPIPath("https://gateway.example/v1", openaiDefaultBaseURL, "/responses"))
 	require.Equal(t, "https://gateway.example/v1/responses",
 		appendAPIPath("https://gateway.example/v1/responses/", openaiDefaultBaseURL, "/responses"))
+
+	// providers.<id>.base_url/model 端到端生效：Search 必须打到覆盖基址并发送覆盖模型。
+	t.Setenv("OPENAI_API_KEY", "oa-override")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/custom/v1/responses", r.URL.Path)
+		payload := decodeBody(t, r)
+		require.Equal(t, "gpt-custom-override", payload["model"])
+		_, _ = w.Write([]byte(`{"output":[{"type":"message","content":[{"type":"output_text","text":"x","annotations":[{"type":"url_citation","url":"https://example.com/o","title":"O"}]}]}]}`))
+	}))
+	t.Cleanup(server.Close)
+
+	provider, err := newOpenaiProvider(ProviderConfig{Name: "openai", BaseURL: server.URL + "/custom/v1", Model: "gpt-custom-override"})
+	require.NoError(t, err)
+	response, err := provider.Search(context.Background(), "q", Options{MaxResults: 3})
+	require.NoError(t, err)
+	require.Len(t, response.Results, 1)
+	require.Equal(t, "https://example.com/o", response.Results[0].URL)
 }
 
 func TestModelBuiltinMissingKeyReturnsAuthFailure(t *testing.T) {

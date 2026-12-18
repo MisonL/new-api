@@ -99,7 +99,7 @@ func TestPerplexityRecencyTierAndErrors(t *testing.T) {
 	_, err = provider.Search(context.Background(), "q", Options{MaxResults: 5})
 	var failure *ProviderError
 	require.ErrorAs(t, err, &failure)
-	require.Contains(t, failure.Message, "bad request shape")
+	require.NotContains(t, failure.Message, "bad request shape")
 
 	// 429 + Retry-After。
 	swapBaseURL(t, &perplexitySearchBaseURL, server.URL+"?mode=429")
@@ -292,7 +292,7 @@ func TestBaiduCodeError(t *testing.T) {
 	var failure *ProviderError
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, ClassInvalidResponse, failure.Class)
-	require.Contains(t, failure.Message, "invalid request")
+	require.NotContains(t, failure.Message, "invalid request")
 }
 
 // ---------------------------------------------------------------------------
@@ -326,11 +326,19 @@ func TestKimiAdapterBaseURLAndParsing(t *testing.T) {
 	require.Equal(t, "2026-12-01", response.Results[0].Date)
 	require.Equal(t, "后备摘要", response.Results[1].Snippet)
 
-	// 国际站 base_url：显式覆盖后只追加固定接口路径。
-	international, err := newKimiProvider(ProviderConfig{Name: "kimi", BaseURL: server.URL + "/v1"})
+	// 国际站 base_url：端到端走 Search，覆盖后的基址必须生效。
+	intlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v1/tools/search", r.URL.Path)
+		payload := decodeBody(t, r)
+		require.Equal(t, "intl", payload["text_query"])
+		_, _ = w.Write([]byte(`{"search_results":[{"url":"https://example.com/i","title":"I"}]}`))
+	}))
+	t.Cleanup(intlServer.Close)
+	international, err := newKimiProvider(ProviderConfig{Name: "kimi", BaseURL: intlServer.URL + "/v1"})
 	require.NoError(t, err)
-	require.Equal(t, server.URL+"/v1/tools/search",
-		appendAPIPath(international.(*kimiProvider).cfg.BaseURL, kimiDefaultBaseURL, "/tools/search"))
+	response, err = international.Search(context.Background(), "intl", Options{MaxResults: 3})
+	require.NoError(t, err)
+	require.Len(t, response.Results, 1)
 	// 已以 /tools/search 结尾时不重复追加。
 	require.Equal(t, "https://api.moonshot.ai/v1/tools/search",
 		appendAPIPath("https://api.moonshot.ai/v1/tools/search/", kimiDefaultBaseURL, "/tools/search"))
@@ -727,31 +735,38 @@ func TestPaidAdaptersRequireCredential(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestCustomCredentialEnvIsHonored(t *testing.T) {
-	t.Setenv("TAVILY_API_KEY", "")
-	t.Setenv("CUSTOM_TAVILY_ENV", "custom-tavily")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "Bearer custom-tavily", r.Header.Get("Authorization"))
-		_, _ = w.Write([]byte(`{"results":[{"url":"https://example.com/a","title":"A","content":"摘"}]}`))
-	}))
-	t.Cleanup(server.Close)
-	swapBaseURL(t, &tavilyBaseURL, server.URL)
-
-	provider, err := BuildProvider(ProviderConfig{Name: "tavily", CredentialEnv: "CUSTOM_TAVILY_ENV"})
-	require.NoError(t, err)
-	_, err = provider.Search(context.Background(), "q", Options{MaxResults: 5})
-	require.NoError(t, err)
-
-	// 新适配器同口径。
-	t.Setenv("MOONSHOT_API_KEY", "")
-	t.Setenv("CUSTOM_KIMI_ENV", "custom-kimi")
-	kimiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "Bearer custom-kimi", r.Header.Get("Authorization"))
-		_, _ = w.Write([]byte(`{"search_results":[]}`))
-	}))
-	t.Cleanup(kimiServer.Close)
-	swapBaseURL(t, &kimiDefaultBaseURL, kimiServer.URL)
-	kimi, err := BuildProvider(ProviderConfig{Name: "kimi", CredentialEnv: "CUSTOM_KIMI_ENV"})
-	require.NoError(t, err)
-	_, err = kimi.Search(context.Background(), "q", Options{MaxResults: 5})
-	require.NoError(t, err)
+	cases := []struct {
+		id     string
+		base   *string
+		header string
+		value  string
+		body   string
+	}{
+		{"anysearch", &anysearchBaseURL, "Authorization", "Bearer custom-key", `{"code":0,"data":{"results":[{"url":"https://example.com/a"}]}}`},
+		{"exa", &exaRESTBaseURL, "Authorization", "Bearer custom-key", `{"results":[{"url":"https://example.com/a","title":"A","highlights":["摘"]}]}`},
+		{"tavily", &tavilyBaseURL, "Authorization", "Bearer custom-key", `{"results":[{"url":"https://example.com/a"}]}`},
+		{"keenable", &keenableRESTBaseURL, "X-API-Key", "custom-key", `{"results":[{"url":"https://example.com/a"}]}`},
+		{"firecrawl", &firecrawlBaseURL, "Authorization", "Bearer custom-key", `{"success":true,"data":{"web":[{"url":"https://example.com/a"}]}}`},
+		{"parallel", &parallelRESTBaseURL, "X-API-Key", "custom-key", `{"results":[{"url":"https://example.com/a"}]}`},
+		{"kimi", &kimiDefaultBaseURL, "Authorization", "Bearer custom-key", `{"search_results":[{"url":"https://example.com/a"}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			for _, name := range canonicalCredentialEnvs[tc.id] {
+				t.Setenv(name, "")
+			}
+			t.Setenv("CUSTOM_SEARCH_ENV", "custom-key")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, tc.value, r.Header.Get(tc.header))
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(server.Close)
+			swapBaseURL(t, tc.base, server.URL)
+			provider, err := BuildProvider(ProviderConfig{Name: tc.id, CredentialEnv: "CUSTOM_SEARCH_ENV"})
+			require.NoError(t, err)
+			response, err := provider.Search(context.Background(), "q", Options{MaxResults: 5})
+			require.NoError(t, err)
+			require.Len(t, response.Results, 1)
+		})
+	}
 }

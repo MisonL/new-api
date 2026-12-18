@@ -235,7 +235,7 @@ func TestAnysearchAPIErrorCode(t *testing.T) {
 	var failure *ProviderError
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, ClassInvalidResponse, failure.Class)
-	require.Contains(t, failure.Message, "bad request shape")
+	require.NotContains(t, failure.Message, "bad request shape")
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +319,7 @@ func TestExaMCPIsErrorResult(t *testing.T) {
 	var failure *ProviderError
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, ClassInvalidResponse, failure.Class)
-	require.Contains(t, failure.Message, "rate limit exceeded")
+	require.NotContains(t, failure.Message, "rate limit exceeded")
 }
 
 // ---------------------------------------------------------------------------
@@ -555,7 +555,7 @@ func TestCallMCPToolJSONRPCError(t *testing.T) {
 	var failure *ProviderError
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, ClassInvalidResponse, failure.Class)
-	require.Contains(t, failure.Message, "tool exploded")
+	require.NotContains(t, failure.Message, "tool exploded")
 
 	serverNoResult := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1}`))

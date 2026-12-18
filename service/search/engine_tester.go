@@ -234,7 +234,8 @@ func MissingCredentialEnv(id string) string {
 	if !requiresCredential(normalized) {
 		return ""
 	}
-	cfg := ProviderConfig{Name: normalized, CredentialEnv: credentialEnvOr(normalized)}
+	settings := operation_setting.GetSearchSetting()
+	cfg := providerConfigFrom(normalized, settings.Providers[normalized], settings.MaxResults, settings.Language)
 	if lookupCredential(normalized, cfg) == "" {
 		return CredentialEnvName(normalized, cfg)
 	}

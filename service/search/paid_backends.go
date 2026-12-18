@@ -164,10 +164,8 @@ func (p *perplexityProvider) Search(ctx context.Context, query string, opt Optio
 			return Response{}, newProviderError(perplexityProviderID, ClassInvalidResponse, resp.Status,
 				sanitizeMessage(perplexitySearchBaseURL, err.Error()))
 		}
-		if errVal, ok := probe["error"]; ok && truthyJSON(probe, "error") {
-			message := fmt.Sprintf("perplexity api error: %v", errVal)
-			return Response{}, newProviderError(perplexityProviderID, ClassUnknown, resp.Status,
-				truncateRunes(sanitizeMessage(perplexitySearchBaseURL, message), 200))
+		if truthyJSON(probe, "error") {
+			return Response{}, backendPayloadFailure(perplexityProviderID, ClassUnknown, resp.Status)
 		}
 		var parsed perplexityResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -404,10 +402,7 @@ func (p *serpbaseProvider) Search(ctx context.Context, query string, opt Options
 			if parsed.Status == 1001 {
 				class = ClassAuth
 			}
-			message := fmt.Sprintf("serpbase status %d: %.200s", parsed.Status, parsed.Error)
-			failure := newProviderError(serpbaseProviderID, class, resp.Status,
-				sanitizeMessage(serpbaseBaseURL, message))
-			return Response{}, failure
+			return Response{}, backendPayloadFailure(serpbaseProviderID, class, resp.Status)
 		}
 		results := make([]Result, 0, len(parsed.Organic))
 		for _, r := range parsed.Organic {
@@ -677,9 +672,7 @@ func (p *baiduProvider) Search(ctx context.Context, query string, opt Options) (
 				sanitizeMessage(baiduSearchBaseURL, err.Error()))
 		}
 		if parsed.Code != 0 {
-			message := fmt.Sprintf("baidu code %d: %.200s", parsed.Code, parsed.Message)
-			return Response{}, newProviderError(baiduProviderID, ClassInvalidResponse, resp.Status,
-				sanitizeMessage(baiduSearchBaseURL, message))
+			return Response{}, backendPayloadFailure(baiduProviderID, ClassInvalidResponse, resp.Status)
 		}
 		results := make([]Result, 0, len(parsed.References))
 		for _, r := range parsed.References {
@@ -896,8 +889,7 @@ func (p *tinyfishProvider) searchMCP(ctx context.Context, query string, opt Opti
 		return Response{}, err
 	}
 	if result.IsError {
-		return Response{}, newProviderError(tinyfishProviderID, ClassInvalidResponse, 0,
-			truncateRunes(sanitizeMessage(tinyfishMCPBaseURL, mcpTextBlocks(result)), 200))
+		return Response{}, backendPayloadFailure(tinyfishProviderID, ClassInvalidResponse, 0)
 	}
 	// structuredContent 优先，其次 text 块（允许非 JSON 文本块穿插）。
 	if len(result.StructuredContent) > 0 {
@@ -978,8 +970,7 @@ func (p *aliyunProvider) Search(ctx context.Context, query string, opt Options) 
 		return Response{}, err
 	}
 	if result.IsError {
-		return Response{}, newProviderError(aliyunProviderID, ClassInvalidResponse, 0,
-			truncateRunes(sanitizeMessage(aliyunMCPBaseURL, mcpTextBlocks(result)), 200))
+		return Response{}, backendPayloadFailure(aliyunProviderID, ClassInvalidResponse, 0)
 	}
 	text := ""
 	for _, block := range result.Content {
@@ -1085,8 +1076,7 @@ func (p *zhihuProvider) Search(ctx context.Context, query string, opt Options) (
 		return Response{}, err
 	}
 	if result.IsError {
-		return Response{}, newProviderError(p.id, ClassInvalidResponse, 0,
-			truncateRunes(sanitizeMessage(zhihuMCPBaseURL, mcpTextBlocks(result)), 200))
+		return Response{}, backendPayloadFailure(p.id, ClassInvalidResponse, 0)
 	}
 	text := strings.TrimSpace(mcpTextBlocks(result))
 	if text == "" {
@@ -1098,9 +1088,7 @@ func (p *zhihuProvider) Search(ctx context.Context, query string, opt Options) (
 			truncateRunes(sanitizeMessage(zhihuMCPBaseURL, err.Error()), 200))
 	}
 	if parsed.Code != 0 {
-		message := fmt.Sprintf("zhihu code %d: %.200s", parsed.Code, parsed.Message)
-		return Response{}, newProviderError(p.id, ClassInvalidResponse, 0,
-			sanitizeMessage(zhihuMCPBaseURL, message))
+		return Response{}, backendPayloadFailure(p.id, ClassInvalidResponse, 0)
 	}
 	results := make([]Result, 0, len(parsed.Data.Items))
 	for _, item := range parsed.Data.Items {
@@ -1210,9 +1198,7 @@ func (p *zhipuProvider) Search(ctx context.Context, query string, opt Options) (
 				sanitizeMessage(zhipuSearchBaseURL, err.Error()))
 		}
 		if parsed.Error != nil {
-			message := fmt.Sprintf("zhipu api error %.40v: %.200s", parsed.Error.Code, parsed.Error.Message)
-			return Response{}, newProviderError(zhipuProviderID, ClassUnknown, resp.Status,
-				sanitizeMessage(zhipuSearchBaseURL, message))
+			return Response{}, backendPayloadFailure(zhipuProviderID, ClassUnknown, resp.Status)
 		}
 		results := make([]Result, 0, len(parsed.SearchResult))
 		for _, r := range parsed.SearchResult {
@@ -1306,9 +1292,7 @@ func (p *bochaProvider) Search(ctx context.Context, query string, opt Options) (
 				sanitizeMessage(bochaSearchBaseURL, err.Error()))
 		}
 		if parsed.Code != nil && *parsed.Code != 0 {
-			message := fmt.Sprintf("bocha api error %d: %.200s", *parsed.Code, parsed.Message)
-			return Response{}, newProviderError(bochaProviderID, ClassUnknown, resp.Status,
-				sanitizeMessage(bochaSearchBaseURL, message))
+			return Response{}, backendPayloadFailure(bochaProviderID, ClassUnknown, resp.Status)
 		}
 		items := parsed.Data.WebPages.Value
 		results := make([]Result, 0, len(items))
@@ -1407,13 +1391,7 @@ func (p *metasoProvider) Search(ctx context.Context, query string, opt Options) 
 				sanitizeMessage(metasoSearchBaseURL, err.Error()))
 		}
 		if parsed.Code != nil && *parsed.Code != 0 && parsed.Data == nil {
-			reason := parsed.Msg
-			if reason == "" {
-				reason = parsed.Message
-			}
-			message := fmt.Sprintf("metaso api error %d: %.200s", *parsed.Code, reason)
-			return Response{}, newProviderError(metasoProviderID, ClassUnknown, resp.Status,
-				sanitizeMessage(metasoSearchBaseURL, message))
+			return Response{}, backendPayloadFailure(metasoProviderID, ClassUnknown, resp.Status)
 		}
 		items := parsed.Items
 		if parsed.Data != nil {
@@ -1544,8 +1522,7 @@ func doubaoErrorCode(code, codeN any) string {
 func doubaoEnvelopeFailure(message string, code, codeN any) *ProviderError {
 	lower := strings.ToLower(message)
 	codeText := doubaoErrorCode(code, codeN)
-	failure := newProviderError(doubaoProviderID, ClassUnknown, http.StatusOK,
-		truncateRunes("doubao api error "+codeText+": "+sanitizeMessage(doubaoSearchBaseURL, message), 200))
+	failure := backendPayloadFailure(doubaoProviderID, ClassUnknown, http.StatusOK)
 	switch codeText {
 	case "700901", "10403":
 		failure.Class = ClassAuth
@@ -1569,6 +1546,7 @@ func doubaoEnvelopeFailure(message string, code, codeN any) *ProviderError {
 			failure.Class = ClassBotWall
 		}
 	}
+	failure.Message = failure.Error()
 	return failure
 }
 

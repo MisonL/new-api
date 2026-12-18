@@ -235,8 +235,11 @@ func parseTimeRange(raw string) (TimeFilter, bool) {
 		return TimeFilter{}, false
 	}
 	switch value {
+	case "hour":
+		return TimeFilter{Raw: raw, Kind: timeKindRelative, Fixed: "day", Days: 1, Duration: time.Hour}, true
 	case "day", "week", "month", "year":
-		return TimeFilter{Raw: raw, Kind: timeKindFixed, Fixed: value, Days: fixedDays(value)}, true
+		days := fixedDays(value)
+		return TimeFilter{Raw: raw, Kind: timeKindFixed, Fixed: value, Days: days, Duration: time.Duration(days) * 24 * time.Hour}, true
 	}
 	if match := relativeRe.FindStringSubmatch(strings.ReplaceAll(value, " ", "")); match != nil {
 		count, err := strconv.Atoi(match[1])

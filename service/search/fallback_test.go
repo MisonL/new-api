@@ -135,6 +135,7 @@ func TestParseTimeRange(t *testing.T) {
 		{"1y", true, timeKindRelative, "year", 365},
 		{"24 hours", true, timeKindRelative, "day", 1},
 		{"2026-12-01", true, timeKindAbsolute, "week", 7},
+		{"hour", true, timeKindRelative, "day", 1},
 		{"bogus", false, "", "", 0},
 		{"0d", false, "", "", 0},
 		{"", false, "", "", 0},

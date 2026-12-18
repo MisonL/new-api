@@ -93,8 +93,7 @@ func callMCPToolWithHeaders(ctx context.Context, id, endpoint, tool string, args
 			sanitizeMessage(endpoint, parseErr.Error()))
 	}
 	if envelope.Error != nil {
-		return mcpCallResult{}, newProviderError(id, ClassInvalidResponse, resp.Status,
-			fmt.Sprintf("mcp error: %.200s", sanitizeMessage(endpoint, envelope.Error.Message)))
+		return mcpCallResult{}, backendPayloadFailure(id, ClassInvalidResponse, resp.Status)
 	}
 	if envelope.Result == nil {
 		return mcpCallResult{}, newProviderError(id, ClassInvalidResponse, resp.Status, "mcp response has no result")
@@ -351,8 +350,7 @@ func (p *anysearchProvider) Search(ctx context.Context, query string, opt Option
 			sanitizeMessage(anysearchBaseURL, err.Error()))
 	}
 	if parsed.Code != 0 {
-		return Response{}, newProviderError(anysearchProviderID, ClassInvalidResponse, response.Status,
-			fmt.Sprintf("AnySearch API error: %.200s", parsed.Message))
+		return Response{}, backendPayloadFailure(anysearchProviderID, ClassInvalidResponse, response.Status)
 	}
 	results := make([]Result, 0, len(parsed.Data.Results))
 	for _, r := range parsed.Data.Results {
@@ -480,8 +478,7 @@ func (p *exaProvider) searchMCP(ctx context.Context, query string, opt Options) 
 		return Response{}, err
 	}
 	if result.IsError {
-		return Response{}, newProviderError(exaProviderID, ClassInvalidResponse, 0,
-			truncateRunes(sanitizeMessage(exaMCPBaseURL, mcpTextBlocks(result)), 200))
+		return Response{}, backendPayloadFailure(exaProviderID, ClassInvalidResponse, 0)
 	}
 	results := make([]Result, 0, len(result.Content))
 	for _, entry := range parseTitleURLBlocks(mcpTextBlocks(result), "Highlights:") {
@@ -699,8 +696,7 @@ func (p *keenableProvider) searchMCP(ctx context.Context, query string, opt Opti
 	}
 	text := mcpTextBlocks(result)
 	if result.IsError {
-		return Response{}, newProviderError(keenableProviderID, ClassInvalidResponse, 0,
-			truncateRunes(sanitizeMessage(keenableMCPBaseURL, text), 200))
+		return Response{}, backendPayloadFailure(keenableProviderID, ClassInvalidResponse, 0)
 	}
 	results := make([]Result, 0, len(result.Content))
 	for _, entry := range parseTitleURLBlocks(text, "Snippets:") {
@@ -911,10 +907,8 @@ func (p *parallelProvider) searchMCP(ctx context.Context, query string, opt Opti
 	if err != nil {
 		return Response{}, err
 	}
-	blocks := mcpTextBlocks(result)
 	if result.IsError {
-		return Response{}, newProviderError(parallelProviderID, ClassInvalidResponse, 0,
-			truncateRunes(sanitizeMessage(parallelMCPBaseURL, blocks), 200))
+		return Response{}, backendPayloadFailure(parallelProviderID, ClassInvalidResponse, 0)
 	}
 	var payload parallelResponse
 	// content 是 JSON 文本块。
@@ -970,11 +964,6 @@ func doJSONBackend(ctx context.Context, id, endpoint string, payload map[string]
 func credentialFingerprint(id, apiKey string) string {
 	sum := sha256.Sum256([]byte(id + "\x00" + apiKey))
 	return hex.EncodeToString(sum[:])[:12]
-}
-
-// credentialEnvOr 返回后端的规范环境变量名（供只带 id 的 lookupCredential 调用）。
-func credentialEnvOr(id string) string {
-	return CredentialEnvName(id, ProviderConfig{})
 }
 
 // isoDaysAgo 返回 N 天前的 ISO 日期（dsh isoDaysAgo 语义）。
