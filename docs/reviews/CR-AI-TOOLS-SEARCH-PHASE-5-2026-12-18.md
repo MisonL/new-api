@@ -64,6 +64,15 @@ go test -p 4 ./service/search ./controller ./setting/operation_setting ./service
 
 修复复核问题后重跑同一命令，8 包全 ok（search 1.0s、controller 21.7s、service 20.3s、relay 3.5s）。
 
+## 集成验收（隔离环境，2026-12-18）
+
+镜像从 clean commit `9b0c785d6` 重建（`scripts/build-docker-local.sh new-api-local:dev`，构建退出 0），容器 `new-api-dev-isolated-new-api-1` healthy，`/new-api --build-info` 的 commit 与 HEAD 一致；旧镜像保留为 `new-api-local:dev-phase4-319df54f1` 可回滚。SearXNG 容器 `new-api-search-searxng-1` healthy。
+
+- **29 后端引擎测试**（`POST /api/option/search/test`，显式列出全部 id）：8 个 ok（searxng、bing、ddg、ddg_lite、keenable、firecrawl、parallel、tinyfish）；18 个带 key 后端按预期 fail 并返回准确的缺失变量名（14 个付费 + openai/gemini/claude/grok）；免 key 真实端点失败按分类处理：anysearch `quota status=402`、exa `invalid-response`、tavily `transient status=429`。验证了注册表 29 个 id、凭据诊断、失败分类与真实免 key egress。
+- **通道 D 端到端**：临时开启 `search_setting.enabled` 与 `enable_search_api` 后，`POST /v1/search`（Bearer，SearXNG）返回 200，`provider=searxng`，3 条结果；计费四腿中用户腿实测 quota `-5000`、`used_quota +5000`、`request_count +1`（`web_search` 单价 10）。`time_range=hour` 请求 200（SearXNG 按 day 近似）；公开 `GET /v1/search/manual?topic=engines` 返回 404。测完恢复开关后 `/v1/search` 重新 404。
+- **providers 校验**：`search_setting.providers` 写入 `perplexity.credential_env` 返回 success；未知字段 `bogus_field` 被拒绝（"后端 perplexity 不支持配置字段 bogus_field"）；`kimi.base_url` 含 userinfo 被拒绝（"base_url 不能包含用户名密码"）。
+- 验收使用隔离环境临时令牌，测试后恢复 `providers`/`enabled`/`enable_search_api` 到基线，临时令牌与日志文件已删除。
+
 ## 文档
 
 - 新增 `docs/operations/search-backend.md`：29 后端清单、SearXNG 三态编排、provider/auto/multi 语义、时间映射、缓存与多租户边界、抓取/平台/视频、管理端测试与探测、合规风险、来源许可。手册文本以 `service/search/manual.go` 常量为唯一真相。
