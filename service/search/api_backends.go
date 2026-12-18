@@ -14,6 +14,7 @@ import (
 	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -30,8 +31,9 @@ import (
 
 // mcpCallResult 是 tools/call 的归一结果。
 type mcpCallResult struct {
-	Content []mcpContentBlock
-	IsError bool
+	Content           []mcpContentBlock
+	StructuredContent []byte
+	IsError           bool
 }
 
 type mcpContentBlock struct {
@@ -44,14 +46,20 @@ type mcpEnvelope struct {
 		Message string `json:"message"`
 	} `json:"error"`
 	Result *struct {
-		Content []mcpContentBlock `json:"content"`
-		IsError bool              `json:"isError"`
+		Content           []mcpContentBlock `json:"content"`
+		StructuredContent json.RawMessage   `json:"structuredContent"`
+		IsError           bool              `json:"isError"`
 	} `json:"result"`
 }
 
 // callMCPTool 发送 JSON-RPC tools/call 并解析 SSE（event: message / data: {...}）
 // 或纯 JSON 响应。endpoint 覆盖允许单测指向 httptest。
 func callMCPTool(ctx context.Context, id, endpoint, tool string, args map[string]any) (mcpCallResult, error) {
+	return callMCPToolWithHeaders(ctx, id, endpoint, tool, args, nil)
+}
+
+// callMCPToolWithHeaders 与 callMCPTool 相同但附带额外请求头（鉴权/访问模式）。
+func callMCPToolWithHeaders(ctx context.Context, id, endpoint, tool string, args map[string]any, headers map[string]string) (mcpCallResult, error) {
 	payload := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      time.Now().UnixMilli(),
@@ -71,6 +79,9 @@ func callMCPTool(ctx context.Context, id, endpoint, tool string, args map[string
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
 
 	resp, err := doBackendRequest(ctx, id, req)
 	if err != nil {
@@ -88,7 +99,11 @@ func callMCPTool(ctx context.Context, id, endpoint, tool string, args map[string
 	if envelope.Result == nil {
 		return mcpCallResult{}, newProviderError(id, ClassInvalidResponse, resp.Status, "mcp response has no result")
 	}
-	return mcpCallResult{Content: envelope.Result.Content, IsError: envelope.Result.IsError}, nil
+	return mcpCallResult{
+		Content:           envelope.Result.Content,
+		StructuredContent: envelope.Result.StructuredContent,
+		IsError:           envelope.Result.IsError,
+	}, nil
 }
 
 // parseMCPEnvelope 兼容 SSE 与纯 JSON 两种形态。
@@ -272,6 +287,7 @@ func init() {
 }
 
 type anysearchProvider struct {
+	cfg     ProviderConfig
 	timeout time.Duration
 }
 
@@ -280,7 +296,7 @@ func newAnysearchProvider(cfg ProviderConfig) (Provider, error) {
 	if timeout <= 0 || timeout > 20*time.Second {
 		timeout = 12 * time.Second
 	}
-	return &anysearchProvider{timeout: timeout}, nil
+	return &anysearchProvider{cfg: cfg, timeout: timeout}, nil
 }
 
 func (p *anysearchProvider) Name() string { return anysearchProviderID }
@@ -298,7 +314,7 @@ type anysearchResponse struct {
 }
 
 func (p *anysearchProvider) Search(ctx context.Context, query string, opt Options) (Response, error) {
-	apiKey := lookupCredential(anysearchProviderID, ProviderConfig{CredentialEnv: credentialEnvOr(anysearchProviderID)})
+	apiKey := lookupCredential(anysearchProviderID, p.cfg)
 	keyFingerprint := credentialFingerprint(anysearchProviderID, apiKey)
 	sendKey := ""
 	if apiKey != "" && !anysearchIgnoredKeyFingerprints[keyFingerprint] {
@@ -386,6 +402,7 @@ func init() {
 }
 
 type exaProvider struct {
+	cfg     ProviderConfig
 	timeout time.Duration
 }
 
@@ -394,14 +411,13 @@ func newExaProvider(cfg ProviderConfig) (Provider, error) {
 	if timeout <= 0 || timeout > 25*time.Second {
 		timeout = 20 * time.Second
 	}
-	return &exaProvider{timeout: timeout}, nil
+	return &exaProvider{cfg: cfg, timeout: timeout}, nil
 }
 
 func (p *exaProvider) Name() string { return exaProviderID }
 
 func (p *exaProvider) Search(ctx context.Context, query string, opt Options) (Response, error) {
-	cfg := ProviderConfig{CredentialEnv: credentialEnvOr(exaProviderID)}
-	apiKey := lookupCredential(exaProviderID, cfg)
+	apiKey := lookupCredential(exaProviderID, p.cfg)
 	if apiKey != "" {
 		return p.searchREST(ctx, query, opt, apiKey)
 	}
@@ -478,7 +494,7 @@ func (p *exaProvider) searchMCP(ctx context.Context, query string, opt Options) 
 
 // doREST 是 exa REST 路径的请求骨架。
 func (p *exaProvider) doREST(ctx context.Context, endpoint string, payload map[string]any, parse func(backendResponse) (Response, error)) (Response, error) {
-	apiKey := lookupCredential(exaProviderID, ProviderConfig{CredentialEnv: credentialEnvOr(exaProviderID)})
+	apiKey := lookupCredential(exaProviderID, p.cfg)
 	return doJSONBackend(ctx, exaProviderID, endpoint, payload, map[string]string{
 		"Authorization": "Bearer " + apiKey,
 		"Content-Type":  "application/json",
@@ -499,6 +515,7 @@ func init() {
 }
 
 type tavilyProvider struct {
+	cfg     ProviderConfig
 	timeout time.Duration
 }
 
@@ -507,7 +524,7 @@ func newTavilyProvider(cfg ProviderConfig) (Provider, error) {
 	if timeout <= 0 || timeout > 20*time.Second {
 		timeout = 15 * time.Second
 	}
-	return &tavilyProvider{timeout: timeout}, nil
+	return &tavilyProvider{cfg: cfg, timeout: timeout}, nil
 }
 
 func (p *tavilyProvider) Name() string { return tavilyProviderID }
@@ -521,7 +538,7 @@ type tavilyResponse struct {
 }
 
 func (p *tavilyProvider) Search(ctx context.Context, query string, opt Options) (Response, error) {
-	apiKey := lookupCredential(tavilyProviderID, ProviderConfig{CredentialEnv: credentialEnvOr(tavilyProviderID)})
+	apiKey := lookupCredential(tavilyProviderID, p.cfg)
 	maxResults := opt.MaxResults
 	if maxResults <= 0 {
 		maxResults = 5
@@ -579,6 +596,7 @@ func init() {
 }
 
 type keenableProvider struct {
+	cfg     ProviderConfig
 	timeout time.Duration
 }
 
@@ -587,7 +605,7 @@ func newKeenableProvider(cfg ProviderConfig) (Provider, error) {
 	if timeout <= 0 || timeout > 30*time.Second {
 		timeout = 20 * time.Second
 	}
-	return &keenableProvider{timeout: timeout}, nil
+	return &keenableProvider{cfg: cfg, timeout: timeout}, nil
 }
 
 func (p *keenableProvider) Name() string { return keenableProviderID }
@@ -619,7 +637,7 @@ func formatKeenableRelative(days int) string {
 }
 
 func (p *keenableProvider) Search(ctx context.Context, query string, opt Options) (Response, error) {
-	apiKey := lookupCredential(keenableProviderID, ProviderConfig{CredentialEnv: credentialEnvOr(keenableProviderID)})
+	apiKey := lookupCredential(keenableProviderID, p.cfg)
 	if apiKey != "" {
 		return p.searchREST(ctx, query, opt, apiKey)
 	}
@@ -709,6 +727,7 @@ func init() {
 }
 
 type firecrawlProvider struct {
+	cfg     ProviderConfig
 	timeout time.Duration
 }
 
@@ -717,7 +736,7 @@ func newFirecrawlProvider(cfg ProviderConfig) (Provider, error) {
 	if timeout <= 0 || timeout > 30*time.Second {
 		timeout = 20 * time.Second
 	}
-	return &firecrawlProvider{timeout: timeout}, nil
+	return &firecrawlProvider{cfg: cfg, timeout: timeout}, nil
 }
 
 func (p *firecrawlProvider) Name() string { return firecrawlProviderID }
@@ -733,7 +752,7 @@ type firecrawlResponse struct {
 }
 
 func (p *firecrawlProvider) Search(ctx context.Context, query string, opt Options) (Response, error) {
-	apiKey := lookupCredential(firecrawlProviderID, ProviderConfig{CredentialEnv: credentialEnvOr(firecrawlProviderID)})
+	apiKey := lookupCredential(firecrawlProviderID, p.cfg)
 	limit := opt.MaxResults
 	if limit < 1 {
 		limit = 1
@@ -788,6 +807,7 @@ func init() {
 }
 
 type parallelProvider struct {
+	cfg     ProviderConfig
 	timeout time.Duration
 }
 
@@ -796,7 +816,7 @@ func newParallelProvider(cfg ProviderConfig) (Provider, error) {
 	if timeout <= 0 || timeout > 30*time.Second {
 		timeout = 25 * time.Second
 	}
-	return &parallelProvider{timeout: timeout}, nil
+	return &parallelProvider{cfg: cfg, timeout: timeout}, nil
 }
 
 func (p *parallelProvider) Name() string { return parallelProviderID }
@@ -830,7 +850,7 @@ func parallelResultsFrom(payload parallelResponse, maxResults int) []Result {
 }
 
 func (p *parallelProvider) Search(ctx context.Context, query string, opt Options) (Response, error) {
-	apiKey := lookupCredential(parallelProviderID, ProviderConfig{CredentialEnv: credentialEnvOr(parallelProviderID)})
+	apiKey := lookupCredential(parallelProviderID, p.cfg)
 	if apiKey != "" {
 		return p.searchREST(ctx, query, opt, apiKey)
 	}

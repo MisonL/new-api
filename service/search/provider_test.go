@@ -11,16 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBuildProviderRejectsUnknownAndUnimplemented(t *testing.T) {
+func TestBuildProviderRejectsUnknown(t *testing.T) {
 	_, err := BuildProvider(ProviderConfig{Name: "nope"})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "未知后端")
-
-	// 已知但尚未实现的后端必须显式报错，不能静默跳过。
-	// （首批 10 个已全部实现，这里用一个仍未实现的付费后端。）
-	_, err = BuildProvider(ProviderConfig{Name: "serpbase"})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "尚未实现")
 
 	_, err = BuildProvider(ProviderConfig{Name: ""})
 	require.Error(t, err)
@@ -41,9 +35,10 @@ func TestKnownAndRegisteredProviderIDs(t *testing.T) {
 	require.Contains(t, RegisteredProviderIDs(), "searxng")
 	require.Contains(t, RegisteredProviderIDs(), "bing")
 	require.True(t, IsProviderImplemented("searxng"))
-	require.False(t, IsProviderImplemented("serpbase"))
-	// 首批 10 个后端全部已注册。
-	for _, id := range []string{"searxng", "bing", "ddg", "ddg_lite", "anysearch", "exa", "tavily", "keenable", "firecrawl", "parallel"} {
+	require.True(t, IsProviderImplemented("serpbase"))
+	require.True(t, IsProviderImplemented("openai"))
+	// 29 个已知后端在阶段 5 后全部注册。
+	for _, id := range KnownProviderIDs() {
 		require.True(t, IsProviderImplemented(id), "后端 %s 应已注册", id)
 	}
 	require.True(t, IsExplicitOnlyProvider("openai"))
