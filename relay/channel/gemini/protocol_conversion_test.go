@@ -16,8 +16,8 @@ import (
 )
 
 // convertOpenAIRequestUsingAdaptor 走生产入口（guard + service.ConvertRequest），
-// 与 Adaptor.ConvertOpenAIRequest 的 Gemini 模式一致；旧 CovertOpenAI2Gemini
-// 已无生产调用者，测试不再直接钉它。
+// 与 Adaptor.ConvertOpenAIRequest 的 Gemini 模式一致；迁移前的本地转换器已删除，
+// 测试不再直接钉它。
 func convertOpenAIRequestUsingAdaptor(c *gin.Context, request dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeminiChatRequest, error) {
 	if err := ValidateOpenAIRequestForGeminiConversion(&request); err != nil {
 		return nil, err

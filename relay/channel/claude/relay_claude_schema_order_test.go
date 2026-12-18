@@ -1,18 +1,21 @@
 package claude
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/require"
 )
 
-// TestNormalizedClaudeToolParametersPreservesPropertyOrder 验证 normalizeClaudeInputSchema
-// 序列化后的 JSON Schema 保持客户端定义的属性顺序，而非 map 的字典序。
-func TestNormalizedClaudeToolParametersPreservesPropertyOrder(t *testing.T) {
+// TestConvertOpenAIRequestToClaudePreservesToolSchemaPropertyOrder 验证经生产路径
+// 转换后 input_schema 保持客户端定义的属性顺序，而非 map 的字典序。工具定义在
+// 生产管线里由 toolconv 重新挂载（ExtractRequest/AttachRequest），所以这条用例
+// 同时钉住该路径的保序归一化。
+func TestConvertOpenAIRequestToClaudePreservesToolSchemaPropertyOrder(t *testing.T) {
 	// Given: 客户端按 reasoning → answer → thought 定义的 schema
-	rawSchema := json.RawMessage(`{
+	rawSchema := []byte(`{
 		"type": "object",
 		"properties": {
 			"reasoning": {"type": "string"},
@@ -22,15 +25,29 @@ func TestNormalizedClaudeToolParametersPreservesPropertyOrder(t *testing.T) {
 		"required": ["reasoning", "answer"]
 	}`)
 
-	// When: 经过规范化处理（入参就是 RawMessage，保持原始字节）
-	result, err := normalizeClaudeInputSchema(rawSchema, "test-tool")
-	require.NoError(t, err, "normalizeClaudeInputSchema")
+	// When: 走生产入口
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, dto.GeneralOpenAIRequest{
+		Model:     "claude-3-5-sonnet",
+		MaxTokens: common.GetPointer(uint(64)),
+		Tools: []dto.ToolCallRequest{{
+			Type: "function",
+			Function: dto.FunctionRequest{
+				Name:       "test-tool",
+				Parameters: rawSchema,
+			},
+		}},
+		Messages: []dto.Message{{Role: "user", Content: "hi"}},
+	})
+	require.NoError(t, err, "convertOpenAIRequestToClaude")
 
-	marshalled, err := json.Marshal(result)
-	require.NoError(t, err, "Marshal normalized schema")
+	tools, ok := claudeRequest.Tools.([]any)
+	require.True(t, ok)
+	require.Len(t, tools, 1)
+	tool, ok := tools[0].(*dto.Tool)
+	require.True(t, ok)
 
 	// Then: 属性顺序仍保持 reasoning → answer → thought，而不是字典序 answer → reasoning → thought
-	str := string(marshalled)
+	str := string(tool.InputSchema)
 	reasoningIdx := strings.Index(str, `"reasoning"`)
 	answerIdx := strings.Index(str, `"answer"`)
 	thoughtIdx := strings.Index(str, `"thought"`)

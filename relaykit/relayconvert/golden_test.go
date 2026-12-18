@@ -372,6 +372,69 @@ func TestGoldenStreamConversionMatrix(t *testing.T) {
 	}
 }
 
+// TestGoldenClaudeReasoningGate carries the host's local-only DeepSeek gate
+// fixtures (merged from the host golden test; the shared matrix above runs
+// with a nil gate, which this local patch defines as "always retain"). The
+// gate decides whether OpenAI reasoning content may be exposed as a Claude
+// thinking block; both sides are pinned so a flipped gate fails one of them.
+func TestGoldenClaudeReasoningGate(t *testing.T) {
+	gateInfo := func(retain bool) convmeta.Meta {
+		return &convmeta.Values{
+			OriginModelName:     "golden-model",
+			UpstreamModelName:   "golden-model",
+			ChannelMetaAttached: true,
+			ClaudeConvertInfo: &convmeta.ClaudeConvertInfo{
+				LastMessagesType: convmeta.LastMessageTypeNone,
+			},
+			Options: &convmeta.Options{
+				RetainReasoningInClaudeResponse: func(string) bool { return retain },
+			},
+		}
+	}
+	cases := []struct {
+		name   string
+		retain bool
+	}{
+		{"openai_to_claude_deepseek", true},
+		{"openai_to_claude_reasoning_suppressed", false},
+	}
+
+	openaiResponse := fixtureResponses()[types.RelayFormatOpenAI].(*dto.OpenAITextResponse)
+	for _, tc := range cases {
+		t.Run("response/"+tc.name, func(t *testing.T) {
+			out := ResponseOpenAI2Claude(
+				deepCopyFixture(t, openaiResponse).(*dto.OpenAITextResponse), gateInfo(tc.retain))
+			checkGolden(t, "response/"+tc.name, marshalGolden(t, out))
+		})
+	}
+
+	// Stream chunks: reasoning, then text, then a split tool call, then the
+	// finish+usage chunk — the shape where the gate must suppress the thinking
+	// block before any content-block index is allocated.
+	chunkRaw := []string{
+		`{"id":"chatcmpl-fixed","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Deep "},"finish_reason":null}]}`,
+		`{"id":"chatcmpl-fixed","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"reasoning_content":"thought."},"finish_reason":null}]}`,
+		`{"id":"chatcmpl-fixed","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"The answer "},"finish_reason":null}]}`,
+		`{"id":"chatcmpl-fixed","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"is 42."},"finish_reason":null}]}`,
+		`{"id":"chatcmpl-fixed","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"get_weather","arguments":"{\"city\":"}}]},"finish_reason":null}]}`,
+		`{"id":"chatcmpl-fixed","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Paris\"}"}}]},"finish_reason":null}]}`,
+		`{"id":"chatcmpl-fixed","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`,
+	}
+	for _, tc := range cases {
+		t.Run("stream/"+tc.name, func(t *testing.T) {
+			info := gateInfo(tc.retain)
+			var events []any
+			for _, raw := range chunkRaw {
+				chunk := chatStreamChunk(raw)
+				for _, item := range StreamResponseOpenAI2Claude(chunk, info) {
+					events = append(events, item)
+				}
+			}
+			checkStreamEventsGolden(t, "stream/"+tc.name, events)
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Fixture helpers
 // ---------------------------------------------------------------------------

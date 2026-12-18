@@ -280,7 +280,7 @@ func TestBuildOpenAIStyleUsageFromClaudeUsageDefaultsAggregateCacheCreationTo5m(
 	require.Equal(t, 0, openAIUsage.ClaudeCacheCreation1hTokens)
 }
 
-func TestRequestOpenAI2ClaudeMessage_RejectsUnknownFileContent(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_RejectsUnknownFileContent(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Messages: []dto.Message{
@@ -303,12 +303,12 @@ func TestRequestOpenAI2ClaudeMessage_RejectsUnknownFileContent(t *testing.T) {
 		},
 	}
 
-	_, err := RequestOpenAI2ClaudeMessage(nil, request)
+	_, err := convertOpenAIRequestToClaude(nil, request)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "cannot determine MIME type")
 }
 
-func TestRequestOpenAI2ClaudeMessageUsesExplicitFileMimeType(t *testing.T) {
+func TestConvertOpenAIRequestToClaudeUsesExplicitFileMimeType(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Messages: []dto.Message{{
@@ -324,7 +324,7 @@ func TestRequestOpenAI2ClaudeMessageUsesExplicitFileMimeType(t *testing.T) {
 		}},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	content, ok := claudeRequest.Messages[0].Content.([]dto.ClaudeMediaMessage)
 	require.True(t, ok)
@@ -332,7 +332,7 @@ func TestRequestOpenAI2ClaudeMessageUsesExplicitFileMimeType(t *testing.T) {
 	require.Equal(t, "document", content[0].Type)
 }
 
-func TestRequestOpenAI2ClaudeMessage_PreservesAssistantReasoningContentWithToolCalls(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_PreservesAssistantReasoningContentWithToolCalls(t *testing.T) {
 	reasoning := "Need to call a tool before answering."
 	message := dto.Message{
 		Role:             "assistant",
@@ -359,7 +359,7 @@ func TestRequestOpenAI2ClaudeMessage_PreservesAssistantReasoningContentWithToolC
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 2)
 
@@ -375,7 +375,7 @@ func TestRequestOpenAI2ClaudeMessage_PreservesAssistantReasoningContentWithToolC
 	require.Equal(t, map[string]any{"city": "Hangzhou"}, content[1].Input)
 }
 
-func TestRequestOpenAI2ClaudeMessage_TreatsEmptyToolCallsAsNoToolCalls(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_TreatsEmptyToolCallsAsNoToolCalls(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "deepseek-v4-flash",
 		Messages: []dto.Message{
@@ -395,14 +395,14 @@ func TestRequestOpenAI2ClaudeMessage_TreatsEmptyToolCallsAsNoToolCalls(t *testin
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 2)
 	require.Equal(t, "assistant", claudeRequest.Messages[1].Role)
 	require.Equal(t, "First. Second.", claudeRequest.Messages[1].Content)
 }
 
-func TestRequestOpenAI2ClaudeMessage_DoesNotMergeAssistantReasoningWithAdjacentText(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_DoesNotMergeAssistantReasoningWithAdjacentText(t *testing.T) {
 	reasoning := "The tool result must be passed back."
 	request := dto.GeneralOpenAIRequest{
 		Model: "deepseek-v4-flash",
@@ -423,7 +423,7 @@ func TestRequestOpenAI2ClaudeMessage_DoesNotMergeAssistantReasoningWithAdjacentT
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 3)
 
@@ -444,7 +444,7 @@ func TestRequestOpenAI2ClaudeMessage_DoesNotMergeAssistantReasoningWithAdjacentT
 // Anthropic 上游是否接受无签名块尚无实测（见 docs/reviews/
 // CR-CHANNEL-THINKING-SIGNATURE-ROUNDTRIP-2026-11-26.md）。若上游强制
 // 签名，请求会在上游被拒，不会被网关静默当成成功。
-func TestRequestOpenAI2ClaudeMessage_DoesNotFabricateThinkingSignature(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_DoesNotFabricateThinkingSignature(t *testing.T) {
 	reasoning := "the signature was dropped by the OpenAI hop"
 	request := dto.GeneralOpenAIRequest{
 		Model: "claude-sonnet-4-5-20250929",
@@ -458,7 +458,7 @@ func TestRequestOpenAI2ClaudeMessage_DoesNotFabricateThinkingSignature(t *testin
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 2)
 
@@ -550,7 +550,7 @@ func TestResponseClaude2OpenAI_ConcatenatesMultipleThinkingBlocks(t *testing.T) 
 	require.Equal(t, "first step\nsecond step", openAIResponse.Choices[0].Message.GetReasoningContent())
 }
 
-func TestRequestOpenAI2ClaudeMessage_SupportsPDFFileContent(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_SupportsPDFFileContent(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Messages: []dto.Message{
@@ -573,7 +573,7 @@ func TestRequestOpenAI2ClaudeMessage_SupportsPDFFileContent(t *testing.T) {
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 1)
 
@@ -590,7 +590,7 @@ func TestRequestOpenAI2ClaudeMessage_SupportsPDFFileContent(t *testing.T) {
 	require.Equal(t, "summarize it", *content[1].Text)
 }
 
-func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToText(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_ConvertsTextFileContentToText(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Messages: []dto.Message{
@@ -609,7 +609,7 @@ func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToText(t *testing.T)
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 1)
 
@@ -621,7 +621,7 @@ func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToText(t *testing.T)
 	require.Equal(t, "alpha\nbeta", *content[0].Text)
 }
 
-func TestRequestOpenAI2ClaudeMessagePreservesRawToolSchema(t *testing.T) {
+func TestConvertOpenAIRequestToClaudePreservesRawToolSchema(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Tools: []dto.ToolCallRequest{{
@@ -634,7 +634,7 @@ func TestRequestOpenAI2ClaudeMessagePreservesRawToolSchema(t *testing.T) {
 		Messages: []dto.Message{{Role: "user", Content: "check"}},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	tools, err := common.Any2Type[[]dto.Tool](claudeRequest.Tools)
 	require.NoError(t, err)
@@ -648,7 +648,7 @@ func TestRequestOpenAI2ClaudeMessagePreservesRawToolSchema(t *testing.T) {
 	require.False(t, schemaFields.AdditionalProperties)
 }
 
-func TestRequestOpenAI2ClaudeMessageMapsDeveloperMessagesToSystem(t *testing.T) {
+func TestConvertOpenAIRequestToClaudeMapsDeveloperMessagesToSystem(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Messages: []dto.Message{
@@ -657,7 +657,7 @@ func TestRequestOpenAI2ClaudeMessageMapsDeveloperMessagesToSystem(t *testing.T) 
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 1)
 	require.Equal(t, "Hello", claudeRequest.Messages[0].Content)
@@ -667,7 +667,7 @@ func TestRequestOpenAI2ClaudeMessageMapsDeveloperMessagesToSystem(t *testing.T) 
 	require.Equal(t, "Follow the policy.", system[0].GetText())
 }
 
-func TestRequestOpenAI2ClaudeMessageRejectsMalformedStopSequence(t *testing.T) {
+func TestConvertOpenAIRequestToClaudeRejectsMalformedStopSequence(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Stop:  []interface{}{"END", 42},
@@ -678,12 +678,12 @@ func TestRequestOpenAI2ClaudeMessageRejectsMalformedStopSequence(t *testing.T) {
 	}
 
 	require.NotPanics(t, func() {
-		_, err := RequestOpenAI2ClaudeMessage(nil, request)
+		_, err := convertOpenAIRequestToClaude(nil, request)
 		require.Error(t, err)
 	})
 }
 
-func TestRequestOpenAI2ClaudeMessageRejectsMalformedToolArguments(t *testing.T) {
+func TestConvertOpenAIRequestToClaudeRejectsMalformedToolArguments(t *testing.T) {
 	message := dto.Message{Role: "assistant", Content: "calling"}
 	message.SetToolCalls([]dto.ToolCallRequest{{
 		ID:   "call_1",
@@ -699,13 +699,13 @@ func TestRequestOpenAI2ClaudeMessageRejectsMalformedToolArguments(t *testing.T) 
 		Messages: []dto.Message{{Role: "user", Content: "check"}, message},
 	}
 
-	_, err := RequestOpenAI2ClaudeMessage(nil, request)
+	_, err := convertOpenAIRequestToClaude(nil, request)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "invalid arguments")
 }
 
-func TestRequestOpenAI2ClaudeMessageRejectsUnknownToolChoice(t *testing.T) {
-	_, err := RequestOpenAI2ClaudeMessage(nil, dto.GeneralOpenAIRequest{
+func TestConvertOpenAIRequestToClaudeRejectsUnknownToolChoice(t *testing.T) {
+	_, err := convertOpenAIRequestToClaude(nil, dto.GeneralOpenAIRequest{
 		Model:      "claude-3-5-sonnet",
 		ToolChoice: "sometimes",
 		Messages:   []dto.Message{{Role: "user", Content: "check"}},
@@ -736,8 +736,8 @@ func TestStreamResponseClaude2OpenAIRejectsUnknownEvent(t *testing.T) {
 }
 
 func TestClaudeStreamEventValidatorCoversBatch3Strictness(t *testing.T) {
-	// 9.2.1 第 2/3/5/6/7/8 条裁定=保留本地严格性：逐条对基线
-	// StreamResponseClaude2OpenAIWithState 的报错分支钉一条。
+	// 9.2.1 第 2/3/5/6/7/8 条裁定=保留本地严格性：逐条对迁移前本地流式
+	// 转换器的报错分支钉一条。
 	invalid := []struct {
 		name     string
 		response *dto.ClaudeResponse
@@ -837,7 +837,7 @@ func TestStreamResponseClaude2OpenAIHandlesMissingPartialJSON(t *testing.T) {
 // An OpenAI-protocol client (Codex and similar) sends tool_calls without any
 // reasoning field. DeepSeek's Anthropic endpoint rejects that history, so the
 // conversion has to materialize the empty thinking block the upstream expects.
-func TestRequestOpenAI2ClaudeMessage_AddsEmptyThinkingForDeepSeekToolCalls(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_AddsEmptyThinkingForDeepSeekToolCalls(t *testing.T) {
 	message := dto.Message{Role: "assistant"}
 	message.SetToolCalls([]dto.ToolCallRequest{
 		{
@@ -857,7 +857,7 @@ func TestRequestOpenAI2ClaudeMessage_AddsEmptyThinkingForDeepSeekToolCalls(t *te
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 2)
 
@@ -872,7 +872,7 @@ func TestRequestOpenAI2ClaudeMessage_AddsEmptyThinkingForDeepSeekToolCalls(t *te
 }
 
 // Non-DeepSeek Anthropic models do not impose the rule.
-func TestRequestOpenAI2ClaudeMessage_DoesNotAddThinkingForOtherModels(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_DoesNotAddThinkingForOtherModels(t *testing.T) {
 	message := dto.Message{Role: "assistant"}
 	message.SetToolCalls([]dto.ToolCallRequest{
 		{
@@ -892,7 +892,7 @@ func TestRequestOpenAI2ClaudeMessage_DoesNotAddThinkingForOtherModels(t *testing
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 2)
 
@@ -977,7 +977,7 @@ func TestHandleStreamFinalResponseKeepsExplicitZeroUsage(t *testing.T) {
 
 // Opus 4.7 拒绝 thinking.type="enabled"。带 reasoning_effort 的请求若把它覆盖回
 // enabled，上游会 400；对 4.7 必须保留 adaptive，只把 effort 映射到 output_config。
-func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningEffortStaysAdaptive(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_Opus47ReasoningEffortStaysAdaptive(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model:           "claude-opus-4-7",
 		ReasoningEffort: "high",
@@ -986,7 +986,7 @@ func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningEffortStaysAdaptive(t *testi
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.NotNil(t, claudeRequest.Thinking)
 	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
@@ -996,7 +996,7 @@ func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningEffortStaysAdaptive(t *testi
 	require.Nil(t, claudeRequest.TopK)
 }
 
-func TestRequestOpenAI2ClaudeMessage_Opus47ThinkingModelReasoningEffortStaysAdaptive(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_Opus47ThinkingModelReasoningEffortStaysAdaptive(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model:           "claude-opus-4-7-thinking",
 		ReasoningEffort: "low",
@@ -1005,34 +1005,40 @@ func TestRequestOpenAI2ClaudeMessage_Opus47ThinkingModelReasoningEffortStaysAdap
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Equal(t, "claude-opus-4-7", claudeRequest.Model)
 	require.NotNil(t, claudeRequest.Thinking)
 	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
-	require.JSONEq(t, `{"effort":"low"}`, string(claudeRequest.OutputConfig))
+	// 思考等级渲染已按设计稿 §3.1（“采用上游”）切到 relaykit 渲染器：模型名里的
+	// 后缀与请求字段冲突时后缀胜出（`-thinking` 表示 high），override 会以
+	// suffix_overrode_request 诊断落账，不再是静默改写。4.7 仍然只能是 adaptive。
+	require.JSONEq(t, `{"effort":"high"}`, string(claudeRequest.OutputConfig))
 }
 
-// 非 4.7 模型保持原有 budget_tokens 语义。
-func TestRequestOpenAI2ClaudeMessage_NonOpus47ReasoningEffortUsesBudget(t *testing.T) {
+// 非 4.7 模型保持 manual thinking（budget_tokens）语义；预算由 max_tokens 与
+// 档位百分比推导（relaykit 渲染器），不再使用旧的 1280/2048/4096 定值。
+func TestConvertOpenAIRequestToClaude_NonOpus47ReasoningEffortUsesBudget(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model:           "claude-sonnet-4-5",
 		ReasoningEffort: "medium",
+		MaxTokens:       common.GetPointer(uint(4096)),
 		Messages: []dto.Message{
 			{Role: "user", Content: "hi"},
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.NotNil(t, claudeRequest.Thinking)
 	require.Equal(t, "enabled", claudeRequest.Thinking.Type)
 	require.NotNil(t, claudeRequest.Thinking.BudgetTokens)
+	// medium = max_tokens 的 50%。
 	require.Equal(t, 2048, *claudeRequest.Thinking.BudgetTokens)
 }
 
 // OpenRouter reasoning.max_tokens 在 4.7 上同样不能落成 enabled。
-func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningMaxTokensStaysAdaptive(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_Opus47ReasoningMaxTokensStaysAdaptive(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model:     "claude-opus-4-7",
 		Reasoning: []byte(`{"max_tokens":1280}`),
@@ -1041,11 +1047,13 @@ func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningMaxTokensStaysAdaptive(t *te
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.NotNil(t, claudeRequest.Thinking)
 	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
-	require.JSONEq(t, `{"effort":"low"}`, string(claudeRequest.OutputConfig))
+	// relaykit 渲染器把预算折算成档位：<=8192 的预算换算为 medium（旧的本地
+	// 实现是 <1536 一律 low）；4.7 的硬约束（只能 adaptive、清采样参数）不变。
+	require.JSONEq(t, `{"effort":"medium"}`, string(claudeRequest.OutputConfig))
 	require.Nil(t, claudeRequest.Temperature)
 	require.Nil(t, claudeRequest.TopP)
 	require.Nil(t, claudeRequest.TopK)
@@ -1053,7 +1061,7 @@ func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningMaxTokensStaysAdaptive(t *te
 
 // cache_control 是应用接受的 OpenRouter 扩展，用于标记可缓存前缀。重建
 // Claude 内容块时丢失它会让提示缓存静默失效、输入成本上升。
-func TestRequestOpenAI2ClaudeMessage_PreservesCacheControlOnTextBlocks(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_PreservesCacheControlOnTextBlocks(t *testing.T) {
 	cacheControl := []byte(`{"type":"ephemeral"}`)
 	content, err := common.Marshal([]dto.MediaContent{
 		{Type: "text", Text: "stable prefix", CacheControl: cacheControl},
@@ -1068,7 +1076,7 @@ func TestRequestOpenAI2ClaudeMessage_PreservesCacheControlOnTextBlocks(t *testin
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	require.Len(t, claudeRequest.Messages, 1)
 	blocks, ok := claudeRequest.Messages[0].Content.([]dto.ClaudeMediaMessage)
@@ -1078,7 +1086,7 @@ func TestRequestOpenAI2ClaudeMessage_PreservesCacheControlOnTextBlocks(t *testin
 	require.Empty(t, blocks[1].CacheControl)
 }
 
-func TestRequestOpenAI2ClaudeMessage_PreservesCacheControlOnSystemBlocks(t *testing.T) {
+func TestConvertOpenAIRequestToClaude_PreservesCacheControlOnSystemBlocks(t *testing.T) {
 	content, err := common.Marshal([]dto.MediaContent{
 		{Type: "text", Text: "stable instructions", CacheControl: []byte(`{"type":"ephemeral","ttl":"1h"}`)},
 	})
@@ -1091,7 +1099,7 @@ func TestRequestOpenAI2ClaudeMessage_PreservesCacheControlOnSystemBlocks(t *test
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 	systemBlocks, ok := claudeRequest.System.([]dto.ClaudeMediaMessage)
 	require.True(t, ok)

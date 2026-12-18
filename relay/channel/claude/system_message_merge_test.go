@@ -17,7 +17,7 @@ func TestClaudeMessageMergeKeepsQuotes(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
-	request, err := RequestOpenAI2ClaudeMessage(c, dto.GeneralOpenAIRequest{
+	request, err := convertOpenAIRequestToClaude(c, dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Messages: []dto.Message{
 			{Role: "user", Content: `"quoted instruction"`},
@@ -34,7 +34,7 @@ func TestClaudeMessageMergeKeepsSingleQuotedContent(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
-	request, err := RequestOpenAI2ClaudeMessage(c, dto.GeneralOpenAIRequest{
+	request, err := convertOpenAIRequestToClaude(c, dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Messages: []dto.Message{
 			{Role: "user", Content: `"only"`},

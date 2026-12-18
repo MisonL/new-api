@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// RequestOpenAI2ClaudeMessage dropped response_format on the floor, so a client
+// The converter used to drop response_format on the floor, so a client
 // asking a Claude channel for a JSON schema got free-form prose back with no
 // error. Claude expresses the same constraint as output_config.format, whose
 // schema is the raw JSON Schema -- there is no OpenAI-style name/strict
@@ -19,7 +19,7 @@ import (
 
 func claudeRequestWithResponseFormat(t *testing.T, format *dto.ResponseFormat) *dto.ClaudeRequest {
 	t.Helper()
-	req, err := RequestOpenAI2ClaudeMessage(nil, dto.GeneralOpenAIRequest{
+	req, err := convertOpenAIRequestToClaude(nil, dto.GeneralOpenAIRequest{
 		Model:          "claude-sonnet-5",
 		MaxTokens:      common.GetPointer(uint(64)),
 		Messages:       []dto.Message{{Role: "user", Content: "hi"}},
@@ -47,9 +47,9 @@ func jsonSchemaFormat(schema string) *dto.ResponseFormat {
 	}
 }
 
-// TestRequestOpenAI2ClaudeMessageMapsJsonSchema is the regression: the schema
+// TestConvertOpenAIRequestToClaudeMapsJsonSchema is the regression: the schema
 // must reach the upstream, unwrapped from the OpenAI json_schema envelope.
-func TestRequestOpenAI2ClaudeMessageMapsJsonSchema(t *testing.T) {
+func TestConvertOpenAIRequestToClaudeMapsJsonSchema(t *testing.T) {
 	req := claudeRequestWithResponseFormat(t, jsonSchemaFormat(
 		`{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}`))
 
@@ -65,8 +65,8 @@ func TestRequestOpenAI2ClaudeMessageMapsJsonSchema(t *testing.T) {
 	require.False(t, hasName, "schema 内不得混入 OpenAI 的 name 包装层")
 }
 
-// TestRequestOpenAI2ClaudeMessageMapsJsonObject covers the schema-free variant.
-func TestRequestOpenAI2ClaudeMessageMapsJsonObject(t *testing.T) {
+// TestConvertOpenAIRequestToClaudeMapsJsonObject covers the schema-free variant.
+func TestConvertOpenAIRequestToClaudeMapsJsonObject(t *testing.T) {
 	req := claudeRequestWithResponseFormat(t, &dto.ResponseFormat{Type: "json_object"})
 
 	cfg := decodeOutputConfig(t, req)
@@ -78,17 +78,17 @@ func TestRequestOpenAI2ClaudeMessageMapsJsonObject(t *testing.T) {
 	require.Equal(t, "object", schema["type"])
 }
 
-// TestRequestOpenAI2ClaudeMessageLeavesTextFormatUnset is the reverse check:
+// TestConvertOpenAIRequestToClaudeLeavesTextFormatUnset is the reverse check:
 // a text response_format must not add an output_config at all.
-func TestRequestOpenAI2ClaudeMessageLeavesTextFormatUnset(t *testing.T) {
+func TestConvertOpenAIRequestToClaudeLeavesTextFormatUnset(t *testing.T) {
 	req := claudeRequestWithResponseFormat(t, &dto.ResponseFormat{Type: "text"})
 	require.Empty(t, req.OutputConfig, "text 格式不应产生 output_config")
 }
 
-// TestRequestOpenAI2ClaudeMessageKeepsEffortAlongsideFormat pins the merge: an
+// TestConvertOpenAIRequestToClaudeKeepsEffortAlongsideFormat pins the merge: an
 // Opus 4.6 reasoning request carries both, and one must not clobber the other.
-func TestRequestOpenAI2ClaudeMessageKeepsEffortAlongsideFormat(t *testing.T) {
-	req, err := RequestOpenAI2ClaudeMessage(nil, dto.GeneralOpenAIRequest{
+func TestConvertOpenAIRequestToClaudeKeepsEffortAlongsideFormat(t *testing.T) {
+	req, err := convertOpenAIRequestToClaude(nil, dto.GeneralOpenAIRequest{
 		Model:     "claude-opus-4-6-high",
 		MaxTokens: common.GetPointer(uint(64)),
 		Messages:  []dto.Message{{Role: "user", Content: "hi"}},
@@ -107,10 +107,10 @@ func TestRequestOpenAI2ClaudeMessageKeepsEffortAlongsideFormat(t *testing.T) {
 	require.Equal(t, "json_schema", format["type"])
 }
 
-// TestRequestOpenAI2ClaudeMessageRejectsBrokenJsonSchema covers a malformed
+// TestConvertOpenAIRequestToClaudeRejectsBrokenJsonSchema covers a malformed
 // envelope: reporting it beats silently dropping the constraint.
-func TestRequestOpenAI2ClaudeMessageRejectsBrokenJsonSchema(t *testing.T) {
-	_, err := RequestOpenAI2ClaudeMessage(nil, dto.GeneralOpenAIRequest{
+func TestConvertOpenAIRequestToClaudeRejectsBrokenJsonSchema(t *testing.T) {
+	_, err := convertOpenAIRequestToClaude(nil, dto.GeneralOpenAIRequest{
 		Model:     "claude-sonnet-5",
 		MaxTokens: common.GetPointer(uint(64)),
 		Messages:  []dto.Message{{Role: "user", Content: "hi"}},
@@ -123,10 +123,10 @@ func TestRequestOpenAI2ClaudeMessageRejectsBrokenJsonSchema(t *testing.T) {
 	require.Contains(t, err.Error(), "response_format")
 }
 
-// TestRequestOpenAI2ClaudeMessageRejectsUnknownFormatType keeps an unrecognised
+// TestConvertOpenAIRequestToClaudeRejectsUnknownFormatType keeps an unrecognised
 // type from being silently ignored.
-func TestRequestOpenAI2ClaudeMessageRejectsUnknownFormatType(t *testing.T) {
-	_, err := RequestOpenAI2ClaudeMessage(nil, dto.GeneralOpenAIRequest{
+func TestConvertOpenAIRequestToClaudeRejectsUnknownFormatType(t *testing.T) {
+	_, err := convertOpenAIRequestToClaude(nil, dto.GeneralOpenAIRequest{
 		Model:          "claude-sonnet-5",
 		MaxTokens:      common.GetPointer(uint(64)),
 		Messages:       []dto.Message{{Role: "user", Content: "hi"}},

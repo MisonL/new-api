@@ -9,7 +9,7 @@ import (
 )
 
 // ValidateOpenAIRequestForGeminiConversion 在把 OpenAI 请求交给 relaykit 的
-// Gemini 请求转换器之前，按本地 CovertOpenAI2Gemini 的严格语义做入参校验。
+// Gemini 请求转换器之前，按迁移前本地转换器的严格语义做入参校验。
 // 设计 9.2.5 的 11 条差异中，前 10 条在 relaykit 侧会静默接受、静默截断或
 // 静默重解释，本函数把这些情形恢复为显式报错（第 11 条媒体分派由 relaykit
 // 保留，不在此重复）。本函数只读不写，不得改动 request。

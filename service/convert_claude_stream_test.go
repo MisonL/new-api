@@ -277,7 +277,7 @@ func TestStreamResponseOpenAI2ClaudePreservesDoneChunkTextBeforeUsage(t *testing
 	requireClaudeStreamBlocksWellFormed(t, append(append(first, finalTextChunk...), usageChunk...))
 }
 
-func TestStreamResponseOpenAI2ClaudeWithErrorRejectsUnknownFinishReason(t *testing.T) {
+func TestConvertStreamResponseOpenAI2ClaudeRejectsUnknownFinishReason(t *testing.T) {
 	// 第 9 项（12.11）：流式严格校验在调 relaykit 之前由宿主共享助手执行。
 	reason := "provider_specific_terminal_state"
 	frame := &dto.ChatCompletionsStreamResponse{

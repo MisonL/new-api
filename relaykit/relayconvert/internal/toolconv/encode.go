@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	sharedclaude "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude"
 	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -221,16 +222,21 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 			if definition.Function == nil {
 				continue
 			}
-			inputSchemaMap, err := functionParametersMap(definition.Function.Parameters)
-			if err != nil {
-				return nil, diagnostics, fmt.Errorf("tools[%d].input_schema: %w", index, err)
+			// Local patch (P-4.31): the hosted-tool pipeline re-attaches
+			// function tools, so it must apply the same strict,
+			// order-preserving schema normalization as the direct converter
+			// (P-4.4). functionParametersMap's map round-trip silently reorders
+			// properties and accepts non-object or non-"object" schemas.
+			toolName := strings.TrimSpace(definition.Function.Name)
+			if toolName == "" {
+				return nil, diagnostics, fmt.Errorf("tool name is required")
 			}
-			inputSchema, err := kitutil.Marshal(inputSchemaMap)
+			inputSchema, err := sharedclaude.FunctionParametersToInputSchemaForTool(definition.Function.Parameters, toolName)
 			if err != nil {
-				return nil, diagnostics, fmt.Errorf("tools[%d].input_schema: %w", index, err)
+				return nil, diagnostics, err
 			}
 			tools = append(tools, &dto.Tool{
-				Name:        definition.Function.Name,
+				Name:        toolName,
 				Description: definition.Function.Description,
 				InputSchema: inputSchema,
 				Strict:      definition.Function.Strict,
@@ -300,7 +306,10 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 		target.Tools = tools
 	}
 	normalizedChoice, allowedChoiceDiagnostics := narrowAllowedFunctionChoice(set.Choice, types.RelayFormatClaude)
-	choice, choiceDiagnostics := encodeClaudeChoice(normalizedChoice, set.ParallelAllowed, set.Source)
+	choice, choiceDiagnostics, choiceErr := encodeClaudeChoice(normalizedChoice, set.ParallelAllowed, set.Source)
+	if choiceErr != nil {
+		return nil, append(diagnostics, choiceDiagnostics...), choiceErr
+	}
 	target.ToolChoice = choice
 	diagnostics = append(diagnostics, allowedChoiceDiagnostics...)
 	diagnostics = append(diagnostics, choiceDiagnostics...)
@@ -1229,16 +1238,16 @@ func encodeOpenAIResponsesChoice(choice *Choice, source types.RelayFormat) (json
 	return encoded, nil, err
 }
 
-func encodeClaudeChoice(choice *Choice, parallelAllowed *bool, source types.RelayFormat) (any, []types.ConversionDiagnostic) {
+func encodeClaudeChoice(choice *Choice, parallelAllowed *bool, source types.RelayFormat) (any, []types.ConversionDiagnostic, error) {
 	if choice == nil && parallelAllowed == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if source == types.RelayFormatClaude && choice != nil && len(choice.Raw) > 0 {
 		var value any
 		if err := kitutil.Unmarshal(choice.Raw, &value); err != nil {
-			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "invalid_native_tool_choice", "Claude tool_choice could not be restored from its native payload")}
+			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "invalid_native_tool_choice", "Claude tool_choice could not be restored from its native payload")}, nil
 		}
-		return value, nil
+		return value, nil, nil
 	}
 	value := map[string]any{}
 	if choice != nil {
@@ -1251,12 +1260,25 @@ func encodeClaudeChoice(choice *Choice, parallelAllowed *bool, source types.Rela
 			value["type"] = "any"
 		case ChoiceNamed:
 			if choice.Kind != KindFunction && choice.Kind != KindWebSearch {
-				return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "Claude has no verified hosted tool-choice mapping")}
+				return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "Claude has no verified hosted tool-choice mapping")}, nil
 			}
 			value["type"] = "tool"
 			value["name"] = choice.Name
 		case ChoiceOpaque:
-			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "Claude cannot represent the source complex tool-choice policy")}
+			// Local patch (P-4.32): a Chat Completions tool_choice the host
+			// cannot represent is a conversion error, not a silently dropped
+			// constraint. A client that asked for `required` (or named a tool)
+			// must not be answered under `auto` without notice. Other sources
+			// keep the loss-diagnostic behaviour: their opaque choices come
+			// from hosted-tool policies with no host-side precedent.
+			if source == types.RelayFormatOpenAI {
+				raw := strings.TrimSpace(string(choice.Raw))
+				if raw == "" {
+					raw = "null"
+				}
+				return nil, nil, fmt.Errorf("tool_choice %s is not supported by Claude", raw)
+			}
+			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "Claude cannot represent the source complex tool-choice policy")}, nil
 		}
 	}
 	if value["type"] == nil && parallelAllowed != nil {
@@ -1267,7 +1289,7 @@ func encodeClaudeChoice(choice *Choice, parallelAllowed *bool, source types.Rela
 	} else if choice != nil && choice.DisableParallelToolUse != nil && value["type"] != "none" {
 		value["disable_parallel_tool_use"] = *choice.DisableParallelToolUse
 	}
-	return value, nil
+	return value, nil, nil
 }
 
 func encodeGeminiChoice(choice *Choice) (*dto.ToolConfig, []types.ConversionDiagnostic) {
@@ -1324,24 +1346,4 @@ func deleteEmptyStrings(value map[string]any) {
 			delete(value, key)
 		}
 	}
-}
-
-func functionParametersMap(parameters any) (map[string]any, error) {
-	if parameters == nil {
-		return map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-		}, nil
-	}
-	converted, err := kitutil.Any2Type[map[string]any](parameters)
-	if err != nil {
-		return nil, err
-	}
-	if converted["type"] == nil {
-		converted["type"] = "object"
-	}
-	if converted["properties"] == nil {
-		converted["properties"] = map[string]any{}
-	}
-	return converted, nil
 }

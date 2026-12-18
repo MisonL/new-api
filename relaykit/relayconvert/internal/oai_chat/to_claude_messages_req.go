@@ -2,7 +2,9 @@ package oaichat
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
@@ -13,19 +15,31 @@ import (
 )
 
 func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, textRequest dto.GeneralOpenAIRequest) (*dto.ClaudeRequest, error) {
+	// The Claude Messages API returns exactly one completion. Dropping n>1
+	// silently answers a request for several choices with one and no notice.
+	// Local patch (P-4.29): the host rejects it up front.
+	if textRequest.N != nil && *textRequest.N > 1 {
+		return nil, fmt.Errorf("n>1 is not supported by the Claude Messages API")
+	}
+
 	opts := convmeta.OptionsOf(info)
 	claudeTools := make([]any, 0, len(textRequest.Tools))
 
 	for _, tool := range textRequest.Tools {
-		if _, ok := tool.Function.Parameters.(map[string]any); !ok && tool.Type != "function" {
-			continue
+		toolType := strings.TrimSpace(tool.Type)
+		if toolType != "" && toolType != "function" {
+			return nil, fmt.Errorf("tool type %q is not supported by Claude", tool.Type)
 		}
-		inputSchema, err := sharedclaude.FunctionParametersToInputSchemaForTool(tool.Function.Parameters, tool.Function.Name)
+		toolName := strings.TrimSpace(tool.Function.Name)
+		if toolName == "" {
+			return nil, errors.New("tool name is required")
+		}
+		inputSchema, err := sharedclaude.FunctionParametersToInputSchemaForTool(tool.Function.Parameters, toolName)
 		if err != nil {
 			return nil, err
 		}
 		claudeTools = append(claudeTools, &dto.Tool{
-			Name:        tool.Function.Name,
+			Name:        toolName,
 			Description: tool.Function.Description,
 			InputSchema: inputSchema,
 		})
@@ -43,24 +57,36 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 			}
 
 			var userLocationMap map[string]any
-			if err := kitutil.Unmarshal(textRequest.WebSearchOptions.UserLocation, &userLocationMap); err == nil {
-				if approximateData, ok := userLocationMap["approximate"].(map[string]any); ok {
-					if timezone, ok := approximateData["timezone"].(string); ok && timezone != "" {
-						anthropicUserLocation.Timezone = timezone
-					}
-					if country, ok := approximateData["country"].(string); ok && country != "" {
-						anthropicUserLocation.Country = country
-					}
-					if region, ok := approximateData["region"].(string); ok && region != "" {
-						anthropicUserLocation.Region = region
-					}
-					if city, ok := approximateData["city"].(string); ok && city != "" {
-						anthropicUserLocation.City = city
-					}
+			if err := kitutil.Unmarshal(textRequest.WebSearchOptions.UserLocation, &userLocationMap); err != nil {
+				return nil, fmt.Errorf("web_search_options.user_location must be a JSON object: %w", err)
+			}
+			if approximateData, ok := userLocationMap["approximate"].(map[string]any); ok {
+				if timezone, ok := approximateData["timezone"].(string); ok && timezone != "" {
+					anthropicUserLocation.Timezone = timezone
+				}
+				if country, ok := approximateData["country"].(string); ok && country != "" {
+					anthropicUserLocation.Country = country
+				}
+				if region, ok := approximateData["region"].(string); ok && region != "" {
+					anthropicUserLocation.Region = region
+				}
+				if city, ok := approximateData["city"].(string); ok && city != "" {
+					anthropicUserLocation.City = city
 				}
 			}
 
 			webSearchTool.UserLocation = anthropicUserLocation
+		}
+
+		if size := textRequest.WebSearchOptions.SearchContextSize; size != "" {
+			switch size {
+			case "low":
+				webSearchTool.MaxUses = claudeWebSearchMaxUsesLow
+			case "medium":
+				webSearchTool.MaxUses = claudeWebSearchMaxUsesMedium
+			case "high":
+				webSearchTool.MaxUses = claudeWebSearchMaxUsesHigh
+			}
 		}
 
 		claudeTools = append(claudeTools, &webSearchTool)
@@ -71,13 +97,15 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		StopSequences: nil,
 		Temperature:   textRequest.Temperature,
 	}
+	// Tools are only emitted when there is something to send: an empty list is
+	// omitted instead of serialized as `"tools": []` (semantically identical to
+	// the host's previous always-present empty list, and upstream's behaviour
+	// for this branch).
 	if len(claudeTools) > 0 {
 		claudeRequest.Tools = claudeTools
 	}
-	if textRequest.MaxCompletionTokens != nil && *textRequest.MaxCompletionTokens > 0 {
-		claudeRequest.MaxTokens = kitutil.GetPointer(*textRequest.MaxCompletionTokens)
-	} else if textRequest.MaxTokens != nil && *textRequest.MaxTokens > 0 {
-		claudeRequest.MaxTokens = kitutil.GetPointer(*textRequest.MaxTokens)
+	if maxTokens := textRequest.GetMaxTokens(); maxTokens > 0 {
+		claudeRequest.MaxTokens = kitutil.GetPointer(maxTokens)
 	}
 	if textRequest.TopP != nil {
 		claudeRequest.TopP = kitutil.GetPointer(*textRequest.TopP)
@@ -90,7 +118,10 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 	}
 
 	if textRequest.ToolChoice != nil || textRequest.ParallelTooCalls != nil {
-		claudeToolChoice := sharedclaude.MapOpenAIToolChoice(textRequest.ToolChoice, textRequest.ParallelTooCalls)
+		claudeToolChoice, choiceErr := mapOpenAIToolChoice(textRequest.ToolChoice, textRequest.ParallelTooCalls)
+		if choiceErr != nil {
+			return nil, choiceErr
+		}
 		if claudeToolChoice != nil {
 			claudeRequest.ToolChoice = claudeToolChoice
 		}
@@ -112,66 +143,71 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 	}
 
 	if textRequest.Stop != nil {
-		switch stop := textRequest.Stop.(type) {
-		case string:
-			claudeRequest.StopSequences = []string{stop}
-		case []any:
-			stopSequences := make([]string, 0)
-			for _, item := range stop {
-				stopSequences = append(stopSequences, item.(string))
-			}
-			claudeRequest.StopSequences = stopSequences
+		stopSequences, stopErr := claudeStopSequences(textRequest.Stop)
+		if stopErr != nil {
+			return nil, stopErr
 		}
+		claudeRequest.StopSequences = stopSequences
 	}
 
-	formatMessages := make([]dto.Message, 0)
+	formatMessages := make([]dto.Message, 0, len(textRequest.Messages))
 	lastMessage := dto.Message{
 		Role: "tool",
 	}
-	for _, message := range textRequest.Messages {
+	for i, message := range textRequest.Messages {
+		if _, err := message.ParseToolCallsStrict(); err != nil {
+			return nil, fmt.Errorf("messages[%d]: %w", i, err)
+		}
 		switch message.Role {
 		case "":
 			message.Role = "user"
-		case "developer":
-			message.Role = "system"
 		case "function":
-			if message.ToolCallId != "" {
-				message.Role = "tool"
-			} else {
-				message.Role = "user"
-			}
-		case "tool":
-			if message.ToolCallId == "" {
-				message.Role = "user"
-			}
-		case "system", "user", "assistant":
+			message.Role = "tool"
+		case "system", "developer":
+			// Upstream routes developer messages to system; the host's system
+			// branch treated the two roles identically.
+			message.Role = "system"
+		case "user", "assistant", "tool":
 		default:
-			message.Role = "user"
+			return nil, fmt.Errorf("message role %q is not supported by Claude", message.Role)
 		}
 		fmtMessage := dto.Message{
-			Role:    message.Role,
-			Content: message.Content,
+			Role:             message.Role,
+			Content:          message.Content,
+			ReasoningContent: message.ReasoningContent,
+			ThinkingContent:  message.ThinkingContent,
+			Reasoning:        message.Reasoning,
 		}
 		if message.Role == "tool" {
 			fmtMessage.ToolCallId = message.ToolCallId
 		}
-		if message.Role == "assistant" && message.ToolCalls != nil {
+		if message.Role == "assistant" && hasNonEmptyToolCalls(message) {
 			fmtMessage.ToolCalls = message.ToolCalls
 		}
-		if lastMessage.Role == message.Role && lastMessage.Role != "tool" {
-			if lastMessage.IsStringContent() && message.IsStringContent() {
-				fmtMessage.SetStringContent(fmt.Sprintf("%s %s", lastMessage.StringContent(), message.StringContent()))
-				formatMessages = formatMessages[:len(formatMessages)-1]
-			}
+		hasReasoningOrToolCalls := fmtMessage.Role == "assistant" &&
+			(fmtMessage.GetReasoningContent() != "" || hasNonEmptyToolCalls(fmtMessage))
+		lastHasReasoningOrToolCalls := lastMessage.Role == "assistant" &&
+			(lastMessage.GetReasoningContent() != "" || hasNonEmptyToolCalls(lastMessage))
+		if lastMessage.Role == message.Role &&
+			lastMessage.Role != "tool" &&
+			!hasReasoningOrToolCalls &&
+			!lastHasReasoningOrToolCalls &&
+			lastMessage.IsStringContent() && message.IsStringContent() {
+			// Join without trimming anything: the previous implementation
+			// trimmed quote characters around the joined string, which ate
+			// quotes that were part of the text.
+			fmtMessage.SetStringContent(fmt.Sprintf("%s %s", lastMessage.StringContent(), message.StringContent()))
+			formatMessages = formatMessages[:len(formatMessages)-1]
 		}
-		if fmtMessage.Content == nil || (fmtMessage.IsStringContent() && fmtMessage.StringContent() == "") {
+		if (fmtMessage.Content == nil || (fmtMessage.IsStringContent() && fmtMessage.StringContent() == "")) &&
+			!hasReasoningOrToolCalls {
 			fmtMessage.SetStringContent("...")
 		}
 		formatMessages = append(formatMessages, fmtMessage)
 		lastMessage = fmtMessage
 	}
 
-	claudeMessages := make([]dto.ClaudeMessage, 0)
+	claudeMessages := make([]dto.ClaudeMessage, 0, len(formatMessages))
 	isFirstMessage := true
 	var systemMessages []dto.ClaudeMediaMessage
 	placeholderUserMessage := dto.ClaudeMessage{
@@ -186,6 +222,8 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 
 	for _, message := range formatMessages {
 		if message.Role == "system" {
+			// Claude system blocks are text-only. Do not silently drop media
+			// or unknown block types.
 			if message.IsStringContent() {
 				if text := message.StringContent(); text != "" {
 					systemMessages = append(systemMessages, dto.ClaudeMediaMessage{
@@ -194,11 +232,19 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 					})
 				}
 			} else {
-				for _, ctx := range message.ParseContent() {
-					if ctx.Type == "text" && ctx.Text != "" {
+				content, err := message.ParseContentStrict()
+				if err != nil {
+					return nil, fmt.Errorf("Claude system content: %w", err)
+				}
+				for _, ctx := range content {
+					if ctx.Type != dto.ContentTypeText {
+						return nil, fmt.Errorf("Claude system content type %q is not supported", ctx.Type)
+					}
+					if ctx.Text != "" {
 						systemMessages = append(systemMessages, dto.ClaudeMediaMessage{
-							Type: "text",
-							Text: kitutil.GetPointer[string](ctx.Text),
+							Type:         "text",
+							Text:         kitutil.GetPointer[string](ctx.Text),
+							CacheControl: ctx.CacheControl,
 						})
 					}
 				}
@@ -209,6 +255,8 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		if isFirstMessage {
 			isFirstMessage = false
 			if message.Role != "user" {
+				// The Messages API requires the first message to be from the
+				// user; a leading assistant/tool turn gets a placeholder.
 				claudeMessages = append(claudeMessages, placeholderUserMessage)
 			}
 		}
@@ -216,18 +264,18 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		claudeMessage := dto.ClaudeMessage{
 			Role: message.Role,
 		}
+		hasAssistantReasoning := message.Role == "assistant" && message.GetReasoningContent() != ""
 		if message.Role == "tool" {
+			if strings.TrimSpace(message.ToolCallId) == "" {
+				return nil, errors.New("tool message requires tool_call_id")
+			}
 			if len(claudeMessages) > 0 && claudeMessages[len(claudeMessages)-1].Role == "user" {
 				lastClaudeMessage := claudeMessages[len(claudeMessages)-1]
-				if content, ok := lastClaudeMessage.Content.(string); ok {
-					lastClaudeMessage.Content = []dto.ClaudeMediaMessage{
-						{
-							Type: "text",
-							Text: kitutil.GetPointer[string](content),
-						},
-					}
+				lastContent, err := claudeUserContentBlocks(lastClaudeMessage.Content)
+				if err != nil {
+					return nil, fmt.Errorf("cannot append tool result to previous user message: %w", err)
 				}
-				lastClaudeMessage.Content = append(lastClaudeMessage.Content.([]dto.ClaudeMediaMessage), dto.ClaudeMediaMessage{
+				lastClaudeMessage.Content = append(lastContent, dto.ClaudeMediaMessage{
 					Type:      "tool_result",
 					ToolUseId: message.ToolCallId,
 					Content:   message.Content,
@@ -244,7 +292,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 					Content:   message.Content,
 				},
 			}
-		} else if message.IsStringContent() && message.ToolCalls == nil {
+		} else if message.IsStringContent() && !hasNonEmptyToolCalls(message) && !hasAssistantReasoning {
 			text := message.StringContent()
 			if text == "" {
 				text = "..."
@@ -252,7 +300,34 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 			claudeMessage.Content = text
 		} else {
 			claudeMediaMessages := make([]dto.ClaudeMediaMessage, 0)
-			for _, mediaMessage := range message.ParseContent() {
+			if message.Role == "assistant" {
+				if reasoningContent := message.GetReasoningContent(); reasoningContent != "" {
+					// The OpenAI protocol carries no thinking signature: this
+					// path has already lost the original signature, so the
+					// conversion emits an unsigned block and never fabricates
+					// one. An upstream that insists on signatures rejects the
+					// request (fail-closed) instead of the gateway pretending
+					// the history was complete.
+					claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
+						Type:     "thinking",
+						Thinking: kitutil.GetPointer[string](reasoningContent),
+					})
+				} else if hasNonEmptyToolCalls(message) && opts.IsDeepSeekModel != nil && opts.IsDeepSeekModel(textRequest.Model) {
+					// OpenAI clients that send tool calls carry no reasoning,
+					// while DeepSeek's Anthropic endpoint requires a thinking
+					// block on tool_use turns. Supply an empty block without
+					// fabricating any reasoning text.
+					claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
+						Type:     "thinking",
+						Thinking: kitutil.GetPointer[string](""),
+					})
+				}
+			}
+			content, err := message.ParseContentStrict()
+			if err != nil {
+				return nil, fmt.Errorf("Claude message content: %w", err)
+			}
+			for _, mediaMessage := range content {
 				claudeBlock, handled, err := claudeMediaMessageFromContent(c, mediaMessage)
 				if err != nil {
 					return nil, err
@@ -262,12 +337,21 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 				}
 			}
 
-			if message.ToolCalls != nil {
-				for _, toolCall := range message.ParseToolCalls() {
+			if toolCalls, err := message.ParseToolCallsStrict(); err != nil {
+				return nil, fmt.Errorf("Claude message tool_calls: %w", err)
+			} else if len(toolCalls) > 0 {
+				for _, toolCall := range toolCalls {
+					if strings.TrimSpace(toolCall.ID) == "" || strings.TrimSpace(toolCall.Function.Name) == "" {
+						return nil, errors.New("tool call requires id and function name")
+					}
+					if strings.TrimSpace(toolCall.Type) != "" && toolCall.Type != "function" {
+						return nil, fmt.Errorf("tool call type %q is not supported by Claude", toolCall.Type)
+					}
 					inputObj := make(map[string]any)
-					if args := toolCall.Function.Arguments; args != "" {
-						if err := kitutil.Unmarshal([]byte(args), &inputObj); err != nil {
-							kitutil.LogInfo("tool call function arguments is not a map[string]any: " + fmt.Sprintf("%v", toolCall.Function.Arguments))
+					arguments := strings.TrimSpace(toolCall.Function.Arguments)
+					if arguments != "" {
+						if err := kitutil.Unmarshal([]byte(arguments), &inputObj); err != nil {
+							return nil, fmt.Errorf("invalid arguments for function %s: %w", toolCall.Function.Name, err)
 						}
 					}
 					claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
@@ -288,6 +372,20 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 
 	if len(systemMessages) > 0 {
 		claudeRequest.System = systemMessages
+	}
+
+	// response_format lands in the same output_config object the reasoning
+	// effort uses, so it is merged after ApplyReasoning has written effort.
+	if textRequest.ResponseFormat != nil {
+		claudeFormat, formatErr := claudeOutputFormatFromResponseFormat(textRequest.ResponseFormat)
+		if formatErr != nil {
+			return nil, formatErr
+		}
+		mergedConfig, mergeErr := mergeClaudeOutputConfig(claudeRequest.OutputConfig, claudeFormat)
+		if mergeErr != nil {
+			return nil, mergeErr
+		}
+		claudeRequest.OutputConfig = mergedConfig
 	}
 
 	claudeRequest.Prompt = ""

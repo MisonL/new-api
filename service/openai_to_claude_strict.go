@@ -10,7 +10,7 @@ import (
 
 // 本文件承载 OpenAI→Claude 非流式响应方向的入口前置校验（设计稿 §9.1 第 2 条
 // 裁定=保留本地严格性；第 3 节的补充裁定见批 3 记录）。本地
-// ResponseOpenAI2ClaudeWithError 在切换前做了四类校验，relaykit 的
+// 迁移前的本地响应转换在切换前做了四类校验，relaykit 的
 // ResponseOpenAI2Claude 全部静默化：
 //   - nil 响应（上游直接解引用）；
 //   - 多 choice（本地报错，上游把所有 choice 的内容拼进同一条消息）；
