@@ -91,3 +91,4 @@ go test -p 4 ./service/search ./controller ./setting/operation_setting ./service
 ## 后续
 
 - 生产升级与发布需用户明确授权后按仓库发布流程执行；本 CR 记录后不直接升级生产。
+- `CHANGELOG.md` Unreleased 已记录内置搜索四通道与 29 后端（提交 `4ccc9a90c`，`make verify-versioning` 通过）；正式发布时按发布流程归档。
