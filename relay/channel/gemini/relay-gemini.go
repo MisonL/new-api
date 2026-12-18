@@ -410,47 +410,6 @@ func normalizeGeminiSchemaTypeAndNullable(schema map[string]interface{}) {
 	}
 }
 
-func removeAdditionalPropertiesWithDepth(schema interface{}, depth int) interface{} {
-	if depth >= 5 {
-		return schema
-	}
-
-	v, ok := schema.(map[string]interface{})
-	if !ok || len(v) == 0 {
-		return schema
-	}
-	// 删除所有的title字段
-	delete(v, "title")
-	delete(v, "$schema")
-	// 如果type不为object和array，则直接返回
-	if typeVal, exists := v["type"]; !exists || (typeVal != "object" && typeVal != "array") {
-		return schema
-	}
-	switch v["type"] {
-	case "object":
-		delete(v, "additionalProperties")
-		// 处理 properties
-		if properties, ok := v["properties"].(map[string]interface{}); ok {
-			for key, value := range properties {
-				properties[key] = removeAdditionalPropertiesWithDepth(value, depth+1)
-			}
-		}
-		for _, field := range []string{"allOf", "anyOf", "oneOf"} {
-			if nested, ok := v[field].([]interface{}); ok {
-				for i, item := range nested {
-					nested[i] = removeAdditionalPropertiesWithDepth(item, depth+1)
-				}
-			}
-		}
-	case "array":
-		if items, ok := v["items"].(map[string]interface{}); ok {
-			v["items"] = removeAdditionalPropertiesWithDepth(items, depth+1)
-		}
-	}
-
-	return v
-}
-
 func unescapeString(s string) (string, error) {
 	var result []rune
 	escaped := false
@@ -1273,66 +1232,6 @@ func applyFetchGeminiExtraHeaders(request *http.Request, extraHeaders ...http.He
 	for _, headers := range extraHeaders {
 		service.ApplyRuntimeRequestHeaders(request, headers)
 	}
-}
-
-// convertToolChoiceToGeminiConfig converts OpenAI tool_choice to Gemini toolConfig
-// OpenAI tool_choice values:
-//   - "auto": Let the model decide (default)
-//   - "none": Don't call any tools
-//   - "required": Must call at least one tool
-//   - {"type": "function", "function": {"name": "xxx"}}: Call specific function
-//
-// Gemini functionCallingConfig.mode values:
-//   - "AUTO": Model decides whether to call functions
-//   - "NONE": Model won't call functions
-//   - "ANY": Model must call at least one function
-func convertToolChoiceToGeminiConfig(toolChoice any) (*dto.ToolConfig, error) {
-	if toolChoice == nil {
-		return nil, nil
-	}
-
-	// Handle string values: "auto", "none", "required"
-	if toolChoiceStr, ok := toolChoice.(string); ok {
-		config := &dto.ToolConfig{
-			FunctionCallingConfig: &dto.FunctionCallingConfig{},
-		}
-		switch strings.ToLower(strings.TrimSpace(toolChoiceStr)) {
-		case "auto":
-			config.FunctionCallingConfig.Mode = "AUTO"
-		case "none":
-			config.FunctionCallingConfig.Mode = "NONE"
-		case "required":
-			config.FunctionCallingConfig.Mode = "ANY"
-		default:
-			return nil, fmt.Errorf("unsupported OpenAI tool_choice %q for Gemini", toolChoiceStr)
-		}
-		return config, nil
-	}
-
-	// Handle object value: {"type": "function", "function": {"name": "xxx"}}
-	if toolChoiceMap, ok := toolChoice.(map[string]interface{}); ok {
-		if strings.TrimSpace(common.Interface2String(toolChoiceMap["type"])) == "function" {
-			config := &dto.ToolConfig{
-				FunctionCallingConfig: &dto.FunctionCallingConfig{
-					Mode: "ANY",
-				},
-			}
-			// Extract function name if specified
-			function, ok := toolChoiceMap["function"].(map[string]interface{})
-			if !ok {
-				return nil, fmt.Errorf("OpenAI tool_choice function object is required for Gemini")
-			}
-			name := strings.TrimSpace(common.Interface2String(function["name"]))
-			if name == "" {
-				return nil, fmt.Errorf("OpenAI tool_choice function name is required for Gemini")
-			}
-			config.FunctionCallingConfig.AllowedFunctionNames = []string{name}
-			return config, nil
-		}
-		return nil, fmt.Errorf("OpenAI tool_choice type %q is not supported by Gemini", toolChoiceMap["type"])
-	}
-
-	return nil, fmt.Errorf("OpenAI tool_choice type %T is not supported by Gemini", toolChoice)
 }
 
 func captureGeminiResponseHeaders(info *relaycommon.RelayInfo, resp *http.Response) {

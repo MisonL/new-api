@@ -452,7 +452,10 @@ func attachGeminiRequest(request any, set Set) (any, []types.ConversionDiagnosti
 		}
 		target.Tools = encoded
 	}
-	config, choiceDiagnostics := encodeGeminiChoice(set.Choice)
+	config, choiceDiagnostics, err := encodeGeminiChoice(set.Choice, set.Source)
+	if err != nil {
+		return nil, diagnostics, err
+	}
 	target.ToolConfig = config
 	diagnostics = append(diagnostics, choiceDiagnostics...)
 	if set.ParallelAllowed != nil && !*set.ParallelAllowed {
@@ -1292,15 +1295,15 @@ func encodeClaudeChoice(choice *Choice, parallelAllowed *bool, source types.Rela
 	return value, nil, nil
 }
 
-func encodeGeminiChoice(choice *Choice) (*dto.ToolConfig, []types.ConversionDiagnostic) {
+func encodeGeminiChoice(choice *Choice, source types.RelayFormat) (*dto.ToolConfig, []types.ConversionDiagnostic, error) {
 	if choice == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	config := &dto.ToolConfig{FunctionCallingConfig: &dto.FunctionCallingConfig{}}
 	if len(choice.AllowedNames) > 0 {
 		config.FunctionCallingConfig.Mode = "ANY"
 		config.FunctionCallingConfig.AllowedFunctionNames = append([]string(nil), choice.AllowedNames...)
-		return config, nil
+		return config, nil, nil
 	}
 	switch choice.Mode {
 	case ChoiceAuto:
@@ -1311,14 +1314,26 @@ func encodeGeminiChoice(choice *Choice) (*dto.ToolConfig, []types.ConversionDiag
 		config.FunctionCallingConfig.Mode = "ANY"
 	case ChoiceNamed:
 		if choice.Kind != KindFunction {
-			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "Gemini generateContent does not expose an equivalent hosted-tool choice")}
+			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "Gemini generateContent does not expose an equivalent hosted-tool choice")}, nil
 		}
 		config.FunctionCallingConfig.Mode = "ANY"
 		config.FunctionCallingConfig.AllowedFunctionNames = []string{choice.Name}
 	case ChoiceOpaque:
-		return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "Gemini cannot represent the source complex tool-choice policy")}
+		// Local patch (P-4.34): mirror P-4.32 for Gemini. A Chat Completions
+		// tool_choice the host cannot represent is a conversion error, not a
+		// silently dropped constraint. Other sources keep the loss-diagnostic
+		// behaviour: their opaque choices come from hosted-tool policies with
+		// no host-side precedent.
+		if source == types.RelayFormatOpenAI {
+			raw := strings.TrimSpace(string(choice.Raw))
+			if raw == "" {
+				raw = "null"
+			}
+			return nil, nil, fmt.Errorf("tool_choice %s is not supported by Gemini", raw)
+		}
+		return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "Gemini cannot represent the source complex tool-choice policy")}, nil
 	}
-	return config, nil
+	return config, nil, nil
 }
 
 func semanticLoss(path string, code string, message string) types.ConversionDiagnostic {

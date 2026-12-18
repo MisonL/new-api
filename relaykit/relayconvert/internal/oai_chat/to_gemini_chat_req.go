@@ -42,10 +42,11 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	if textRequest.N != nil {
 		geminiRequest.GenerationConfig.CandidateCount = kitutil.GetPointer(*textRequest.N)
 	}
-	if textRequest.MaxCompletionTokens != nil {
-		geminiRequest.GenerationConfig.MaxOutputTokens = kitutil.GetPointer(*textRequest.MaxCompletionTokens)
-	} else if textRequest.MaxTokens != nil {
-		geminiRequest.GenerationConfig.MaxOutputTokens = kitutil.GetPointer(*textRequest.MaxTokens)
+	// 本地补丁（LOCAL_PATCHES P-4.36，批 3 语义）：与旧基线 GetMaxTokens()>0
+	// 一致，显式 0 不构成有效上限；上游按指针判空会把 0 原样下发为
+	// maxOutputTokens: 0，且 max_completion_tokens=0 时不回退 max_tokens。
+	if maxTokens := textRequest.GetMaxTokens(); maxTokens > 0 {
+		geminiRequest.GenerationConfig.MaxOutputTokens = kitutil.GetPointer(maxTokens)
 	}
 	if textRequest.Seed != nil {
 		geminiRequest.GenerationConfig.Seed = kitutil.GetPointer(int64(*textRequest.Seed))
@@ -95,6 +96,15 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					}
 					budgetInt := int(v)
 					tempThinkingConfig.ThinkingBudget = kitutil.GetPointer(budgetInt)
+					// 本地补丁（LOCAL_PATCHES P-4.35）：旧基线由 thinking_budget
+					// 符号派生 include_thoughts（>0 开启、<=0 关闭），显式
+					// include_thoughts 键随后覆盖；上游形态不派生，只给
+					// thinking_budget 的请求会静默失去 thinking 回传。
+					if budgetInt > 0 {
+						tempThinkingConfig.IncludeThoughts = kitutil.GetPointer(true)
+					} else {
+						tempThinkingConfig.IncludeThoughts = kitutil.GetPointer(false)
+					}
 					hasThinkingConfig = true
 				}
 
@@ -218,7 +228,14 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		// 识别并原样发给 Gemini；基线先 TrimSpace 再决定分支与写入值。
 		role := strings.TrimSpace(message.Role)
 		if role == "system" || role == "developer" {
-			systemContent = append(systemContent, message.StringContent())
+			// 本地补丁（LOCAL_PATCHES P-4.37）：旧基线把每个 text part 单独
+			// 入列、最终以 "\n" 连接，缺省 content 不入列；StringContent 会把
+			// 一条消息内的多个 part 无分隔拼接，并把缺省 content 记成空串。
+			for _, part := range message.ParseContent() {
+				if part.Type == dto.ContentTypeText {
+					systemContent = append(systemContent, part.Text)
+				}
+			}
 			continue
 		}
 		if role == "tool" || role == "function" {
@@ -250,6 +267,12 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				} else {
 					contentMap = map[string]any{"content": contentStr}
 				}
+			}
+			if contentMap == nil {
+				// 本地补丁（LOCAL_PATCHES P-4.38）：tool 结果为 JSON null 时
+				// Unmarshal 成功但 map 仍为 nil；旧基线兜底成 {"content": nil}，
+				// 上游形态会向上游发出 response: null。
+				contentMap = map[string]any{"content": nil}
 			}
 
 			functionResp := &dto.GeminiFunctionResponse{

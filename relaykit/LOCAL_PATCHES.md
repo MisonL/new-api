@@ -101,11 +101,11 @@ Only in relaykit/types: error_test.go
 Only in relaykit/types: error_type_vocabulary_test.go
 ```
 
-计数口径：新增 48 个文件（根目录 2 + `dto` 25 + `relayconvert` 18 + `types` 3）、
+计数口径：新增 50 个文件（根目录 2 + `dto` 25 + `relayconvert` 20 + `types` 3）、
 改动 34 个文件。
 `dto` 的 25 个新增文件里，10 个是宿主 `dto/` 平移过来的本地独有协议文件、
 1 个是新写的 `channel_type_codes.go`、14 个是平移过来的本地测试。
-`relayconvert` 的 18 个新增文件是阶段 4/6 的转换补丁与验收用例（见第四节）：
+`relayconvert` 的 20 个新增文件是阶段 4/6 的转换补丁与验收用例（见第四节）：
 `claude_messages/think_tags.go`、`claude_messages/thinking_blocks_test.go`、
 `claude_messages/request_strict_test.go`、`gemini_chat/to_oai_chat_req_media.go`、
 `oai_chat/think_tags_resp.go`、`oai_chat/to_claude_messages_req_media.go`、
@@ -116,7 +116,9 @@ Only in relaykit/types: error_type_vocabulary_test.go
 `oai_chat/to_claude_messages_req_strict_test.go`、
 `toolconv/claude_attach_strict_test.go`（P-4.31/P-4.32 用例）与
 `testdata/golden/{response,stream}/openai_to_claude_{deepseek,reasoning_suppressed}.golden.json`
-四个门控快照（`golden_test.go` 的 `TestGoldenClaudeReasoningGate`）。
+四个门控快照（`golden_test.go` 的 `TestGoldenClaudeReasoningGate`）；
+阶段 6 评审新增 `oai_chat/to_gemini_chat_req_test.go` 与
+`toolconv/gemini_attach_strict_test.go`（P-4.34–P-4.38 用例）。
 `kitutil/json.go`、`kitutil/mask.go`、`types/error.go` 属阶段 1 的既有分叉。
 
 ### P-1.1 `relaykit/relayconvert/kitutil/mask.go`：脱敏实现替换为本地加强版
@@ -931,6 +933,89 @@ fail-closed 行为与 thinking 历史回传会随删除一起消失。裁定与�
   `TestOpenAIChatRequestToClaudeValidatesTools`、
   `TestOpenAIChatRequestToClaudeRejectsUnknownToolChoice`；宿主
   `relay/channel/claude/claude_response_format_test.go`（9 处调用点改指生产入口）。
+
+### 批 6 评审的 Gemini 方向补丁（P-4.34–P-4.38）
+
+阶段 6 的独立评审里，Gemini 方向语义对齐由主会话亲自做：读旧
+`CovertOpenAI2Gemini` 全文、与钉点转换器逐段对照，再用生产入口
+（`Adaptor.ConvertOpenAIRequest` = guard + `service.ConvertRequest`）探针取实证。
+探针确认 5 处与旧基线不一致、且设计稿 §9.2.5 表、批 3 裁定表与本文都没有裁定的
+行为差，逐条按旧基线补回。评审过程与保留项见
+`docs/reviews/CR-RELAYKIT-STAGE6-2026-12-18.md` §七。
+
+### P-4.34 toolconv Gemini 挂载：Chat 来源的不透明 tool_choice 报错
+
+- 落点：`relaykit/relayconvert/internal/toolconv/encode.go` 的 `encodeGeminiChoice`
+  （加 `source types.RelayFormat` 参数并改三返回值）与 `attachGeminiRequest` 调用点。
+- 语义：P-4.32 的 Gemini 对偶。`source == openai` 的 `ChoiceOpaque`（未知字符串如
+  `sometimes`、`type` 非 `function` 的对象）返回错误
+  `tool_choice %s is not supported by Gemini`；上游形态只产出一条
+  `unsupported_tool_choice` 诊断并把 `toolConfig` 置空，默认 `ToolLossPolicy=allow`
+  下诊断不会变成错误，客户端要求 `required`/具名工具就被静默降级。其他来源保持
+  上游的诊断行为。旧基线在 `convertToolChoiceToGeminiConfig` 里就是报错，该函数
+  随阶段 6 旧主体一起删除。
+- 测试：`toolconv/gemini_attach_strict_test.go` 的
+  `TestAttachGeminiRequestRejectsUnknownChatToolChoice`、
+  `TestAttachGeminiRequestKeepsLossDiagnosticForOtherSources`；宿主
+  `relay/channel/gemini/stage6_parity_test.go` 的
+  `TestConvertOpenAIRequestRejectsOpaqueChatToolChoice`。
+- 保留项：converter 内直调的 `sharedgemini.OpenAIToolChoiceToConfig`（未知字符串
+  静默映到 `AUTO`、非 function 对象返回 nil）保持上游形态——生产路径上 toolconv
+  先把 tools 摘出，`if textRequest.Tools != nil` 分支取不到工具，该映射只在直调
+  converter 时可达，未打补丁。
+
+### P-4.35 oai→Gemini 请求：`extra_body` 的 thinking_budget 派生 include_thoughts
+
+- 落点：`relaykit/relayconvert/internal/oai_chat/to_gemini_chat_req.go` 的
+  `extra_body.google.thinking_config.thinking_budget` 分支。
+- 语义：旧基线由预算符号派生 `include_thoughts`（`>0` 为 true、`<=0` 为 false），
+  随后显式 `include_thoughts` 键覆盖；上游形态只写 `thinkingBudget`，探针实证
+  产物是 `{"thinkingConfig":{"thinkingBudget":2048}}`。Gemini 的
+  `includeThoughts` 默认 false，只给 `thinking_budget` 的请求因此不再回传思考摘要，
+  而 thinking 历史回传是本迁移的保留能力，故补回派生（在 `ApplyThinkingConfig`
+  之前写入，原生配置带强度时该函数只补可移植字段、不会覆盖它）。
+- 测试：`oai_chat/to_gemini_chat_req_test.go` 的
+  `TestGeminiRequestDerivesIncludeThoughtsFromThinkingBudget`（5 例：正预算、0、
+  负预算、显式 false 覆盖、0 预算 + 显式 true）；宿主
+  `TestConvertOpenAIRequestDerivesIncludeThoughtsFromThinkingBudget`。
+- 未补回：旧基线用 `if !strings.HasSuffix(upstreamModelName, "-nothinking")` 把
+  整个 `extra_body` 思考块与 `adaptorWithExtraBody`（抑制 `ThinkingAdaptor`）绑在
+  一起。新架构由宿主填充器 `ApplyReasoningModelSuffix` 与 `reasoning` 渲染器接管
+  后缀（设计稿 12.19 定案 A、§3.1「思考等级渲染采用上游」），该门与抑制标志都失去
+  对应物，属采用上游行为，记在 CR §七，不作补丁。
+
+### P-4.36 oai→Gemini 请求：非正数 max tokens 不下发
+
+- 落点：同文件的 `MaxCompletionTokens`/`MaxTokens` 映射。
+- 语义：旧基线是 `if maxTokens := textRequest.GetMaxTokens(); maxTokens > 0`，
+  即 `max_completion_tokens` 非零优先、否则回退 `max_tokens`，且 0 视为未指定；
+  上游按指针判空，探针实证 `max_completion_tokens=0` + `max_tokens=100` 下发
+  `maxOutputTokens: 0`（丢掉 100），`max_tokens=0` 下发 `maxOutputTokens: 0`
+  （旧基线省略该字段）。改回 `GetMaxTokens()` 形式（`relaykit/dto` 已有该方法，
+  `to_claude_messages_req.go` 同样写法）。
+- 测试：`TestGeminiRequestSkipsNonPositiveMaxTokens`（3 例）；宿主
+  `TestConvertOpenAIRequestSkipsZeroMaxTokens`。
+
+### P-4.37 oai→Gemini 请求：system/developer 多段 text 以换行连接
+
+- 落点：同文件的 `role == "system" || role == "developer"` 分支。
+- 语义：旧基线对每个 text part 单独入列、最后 `strings.Join(systemContent, "\n")`，
+  缺省 content 不入列；上游用 `message.StringContent()`，一条消息内的多个 part 被
+  无分隔拼接（探针实证 `"rule1rule2"`），且缺省 content 记成空串导致
+  `systemInstruction` 出现空 part。改为按 `ParseContent()` 逐 part 入列并只取
+  `ContentTypeText`（非 text 的拒绝仍由宿主 guard 承担，见 §9.2.5 #6）。
+- 测试：`TestGeminiRequestJoinsSystemTextPartsWithNewline`、
+  `TestGeminiRequestSkipsSystemMessageWithoutContent`；宿主
+  `TestConvertOpenAIRequestJoinsSystemTextPartsWithNewline`。
+
+### P-4.38 oai→Gemini 请求：tool 结果为 JSON null 时保留 content 键
+
+- 落点：同文件的 tool/function 分支。
+- 语义：内容是 `"null"` 时 `Unmarshal` 成功但 map 仍为 nil，旧基线有
+  `if contentMap == nil { contentMap = map[string]any{"content": nil} }` 兜底；
+  上游形态没有，探针实证发出 `"response": null`。补回兜底守卫。
+- 测试：`TestGeminiRequestKeepsContentKeyForNullToolResponse`；宿主
+  `TestConvertOpenAIRequestKeepsContentKeyForNullToolResponse`。
 
 ### 批 6 的宿主入口与 golden 合并
 

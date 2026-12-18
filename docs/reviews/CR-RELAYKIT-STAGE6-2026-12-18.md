@@ -104,6 +104,10 @@
 
 ## 六、边界与未覆盖
 
+- 阶段 6 依赖的独立评审分三路：Gemini 方向语义对齐见 §七（主会话逐段对照 +
+  生产入口实证）；Claude 方向语义对齐与测试有效性（test integrity）两路为独立
+  评审者，结论到达后补记。三路未收口前不得称阶段 6 评审通过。
+
 - 未连真实渠道端到端：以上全部为两个 module 的离线测试、golden 快照与门禁；
   真实 Anthropic/DeepSeek 上游对无签名 thinking 块与空 thinking 块的表现仍属
   渠道验收范围。
@@ -114,3 +118,89 @@
 - `gofmt -l` 对改动目录仍列出 4 个既有未格式化文件（`gemini/tool_call_id_test.go`、
   `service/channel_auto_disable_test.go`、`service/upstream_rate_limit_retry.go`、
   `service/violation_fee.go`），均非本次改动文件，未顺手格式化。
+
+## 七、Gemini 方向语义对齐复审（P-4.34–P-4.38）
+
+### 方法与范围
+
+- 旧基线：`git show e66f3a348~1:relay/channel/gemini/relay-gemini.go` 全文
+  （`CovertOpenAI2Gemini` 567 行与 `ThinkingAdaptor`）；上游钉点：
+  `git show 789c97019:relaykit/relayconvert/internal/oai_chat/to_gemini_chat_req.go`
+  逐段对照；生产路径读过 guard、toolconv 编解码、`sharedgemini.ApplyThinkingConfig`、
+  `reasoning` 渲染器与宿主 `ConvOptions` 接线。
+- 实证：临时探针测试走生产入口（`convertOpenAIRequestUsingAdaptor` =
+  `ValidateOpenAIRequestForGeminiConversion` + `service.ConvertRequest`），打印
+  `generationConfig`/`toolConfig`/`systemInstructions`/`contents`；确认后落成断言
+  测试 `relay/channel/gemini/stage6_parity_test.go`，探针文件删除。
+- 裁定依据：设计稿 §9.2.5 的 11 行严格性表、`CR-RELAYKIT-STAGE4-BATCH3` 的逐条
+  裁定表与 `LOCAL_PATCHES.md` 均未覆盖以下 5 处行为差（按
+  `MaxOutputTokens`/`max_tokens`/`IncludeThoughts`/`SystemInstructions`/
+  `contentMap` 等关键字检索无命中）。按「与旧基线不一致必须逐条裁定」补回本地
+  语义，落点见 `LOCAL_PATCHES.md` P-4.34–P-4.38。
+
+### 发现与处置
+
+| 编号 | 级别 | 旧基线 | 上游转换器实证（补丁前） | 处置 |
+| --- | --- | --- | --- | --- |
+| F-S6-1 | P1 | `convertToolChoiceToGeminiConfig` 对未知字符串与非 function 对象报错 | `tool_choice: "sometimes"` 只打一条 `unsupported_tool_choice` 诊断、`toolConfig: null`、转换成功（默认 `ToolLossPolicy=allow` 不拒绝） | P-4.34：`encodeGeminiChoice` 加 `source` 参数，Chat 来源 `ChoiceOpaque` 报错，镜像 P-4.32 |
+| F-S6-2 | P1 | `thinking_budget > 0` 派生 `include_thoughts=true`（`<= 0` 为 false，显式 `include_thoughts` 键后写覆盖） | `{"thinkingConfig":{"thinkingBudget":2048}}`，无 `includeThoughts`；Gemini 默认不回传 thought 摘要 | P-4.35：预算分支补回派生，显式键仍可覆盖 |
+| F-S6-3 | P2 | `GetMaxTokens() > 0` 才设上限：`max_completion_tokens` 非零优先、否则回退 `max_tokens`，0 视为未指定 | `max_completion_tokens=0` + `max_tokens=100` 下发 `maxOutputTokens: 0`（丢掉 100）；`max_tokens=0` 下发 `maxOutputTokens: 0` | P-4.36：改回 `GetMaxTokens() > 0` |
+| F-S6-4 | P2 | system/developer 逐 text part 入列、最终 `"\n"` 连接；缺省 content 不入列 | 多段 `[rule1, rule2]` 得到 `"rule1rule2"`（无分隔）；缺省 content 产出空 part | P-4.37：按 `ParseContent()` 逐 text part 入列 |
+| F-S6-5 | P3 | tool 结果 `"null"` 兜底成 `{"content": nil}` | `"response": null` | P-4.38：补回 nil 守卫 |
+
+### 采用上游行为（未打补丁，记录在案）
+
+| 项 | 旧本地 | 现在 | 依据 |
+| --- | --- | --- | --- |
+| `-nothinking` 名称门与 `adaptorWithExtraBody` 抑制 | 模型名以 `-nothinking` 结尾时跳过 `extra_body` 思考块并抑制 `ThinkingAdaptor` | 由宿主填充器 `ApplyReasoningModelSuffix` 与 reasoning 渲染器接管后缀，无对应门 | 设计稿 12.19 定案 A、§3.1「思考等级渲染采用上游」；该后缀只有开启 `ThinkingAdapterEnabled` 才解析、才被裁剪，未开启时原样发给上游本就不可用 |
+| safety 空 threshold | 每条类别一律发射，空串也发 | 跳过空串，全空则省略 `safetySettings` | 默认配置 `{"default":"OFF"}` 下两边都发 4 条 OFF；仅管理员显式置空时有差异，省略优于发空串 |
+| `thinking_budget` 数值校验 | `int(v)` 截断（小数/NaN 静默） | 拒绝非整数/NaN/Inf/越界 | 严格化，与 9.2.5 族一致；合法整数输入行为不变 |
+| 直调 converter 的 `OpenAIToolChoiceToConfig` | 旧函数报错 | 未知字符串静默 `AUTO`、非 function 对象返回 nil | 上游形态；生产路径上 toolconv 先摘出 tools，`if textRequest.Tools != nil` 分支取不到工具，此映射不可达（见 P-4.34 保留项） |
+| `extra_body` 思考块与模型后缀冲突 | `extra_body` 胜（后写） | 模型名后缀胜并落 `suffix_overrode_request` 诊断 | `ApplyThinkingConfig` 优先级，采用上游 |
+| `response_format.json_schema` 解析失败 | 静默忽略（`err == nil` 才设） | 相同 | 行为一致，无需处置 |
+
+### 死代码与陈旧注释
+
+- 删除 `relay/channel/gemini/relay-gemini.go` 的 `convertToolChoiceToGeminiConfig`
+  （注释 11 行 + 实现 48 行；阶段 6 删除旧主体后唯一调用点消失）与
+  `removeAdditionalPropertiesWithDepth`（40 行，只自递归）。删除前用
+  `git ls-files '*.go'` 全量宿主清单核对，除自身递归外 0 命中（含测试）。
+  两处合计 101 行（含分隔空行），`relay-gemini.go` 本轮只有删除无新增。
+- `service/convert_claude_tool_choice_test.go` 的注释（
+  `TestClaudeToOpenAIRequestMapsAnyToolChoiceToRequired` 上方）改指 relaykit
+  `oai_chat` 的 `mapOpenAIToolChoice`（转调 `shared/claude` 的
+  `MapOpenAIToolChoice`），不再引用已删除的 `relay/channel/claude` `mapToolChoice`。
+
+### 反向验证（补丁前先跑测试取红）
+
+新增用例在补丁落地前先运行，失败原因与五处分歧逐条对应，补丁后全部转绿：
+
+| 用例 | 补丁前失败输出（摘要） |
+| --- | --- |
+| relaykit `TestAttachGeminiRequestRejectsUnknownChatToolChoice`、宿主 `TestConvertOpenAIRequestRejectsOpaqueChatToolChoice` | `An error is expected but got nil`；宿主日志打出 `unsupported_tool_choice severity="error"` 诊断后转换成功 |
+| relaykit `TestGeminiRequestDerivesIncludeThoughtsFromThinkingBudget`（正预算/0/负预算）、宿主 `TestConvertOpenAIRequestDerivesIncludeThoughtsFromThinkingBudget` | `Expected value not to be nil`（`IncludeThoughts` 为 nil） |
+| relaykit `TestGeminiRequestSkipsNonPositiveMaxTokens`（mct=0/mt=0）、宿主 `TestConvertOpenAIRequestSkipsZeroMaxTokens` | `expected: 0x64 actual: 0x0`；`Expected nil, but got (*uint)(0x...)` |
+| relaykit `TestGeminiRequestJoinsSystemTextPartsWithNewline`、宿主 `TestConvertOpenAIRequestJoinsSystemTextPartsWithNewline` | `expected: "rule1\nrule2\nrule3" actual: "rule1rule2\nrule3"`；`expected: "rule1\nrule2" actual: "rule1rule2"` |
+| relaykit `TestGeminiRequestKeepsContentKeyForNullToolResponse`、宿主 `TestConvertOpenAIRequestKeepsContentKeyForNullToolResponse` | `expected: map[string]interface {}{"content":nil} actual: map[string]interface {}(nil)` |
+
+其中 relaykit `TestGeminiRequestSkipsSystemMessageWithoutContent` 同样在补丁前
+取红（`Expected nil, but got: &dto.GeminiChatContent{Parts:[{Text:""}]}`）。
+
+### 补入 P-4.34–P-4.38 后的验证（2026-12-18 复核运行）
+
+| 命令 | 退出码 | 结果 |
+| --- | --- | --- |
+| `GOWORK=off go build ./...` | 0 | 宿主全仓构建通过（含删除两处死代码后） |
+| `GOWORK=off go test -p 2 ./... -count=1` | 0 | 宿主 70 个包 ok |
+| `GOWORK=off go test -C relaykit ./... -count=1` | 0 | relaykit 11 个包 ok |
+| `GOWORK=off go vet ./relay/channel/gemini ./relay/channel/vertex ./service` | 0 | 无输出 |
+| `GOWORK=off go test ./relay/channel/gemini -count=1`（gofmt 后复测） | 0 | ok |
+| `python3 -I scripts/relaykit-citation-check.py --ref 789c97019` | 0 | sha 47/47、bare 67/67（3 个门禁自述 unresolved） |
+| `python3 -I scripts/relaykit-gate-selfcheck.py` | 0 | 自述计数 22 处一致 |
+| `KIT_REF=789c97019 scripts/relaykit-dto-compat.sh --strict` | 0 | `fieldSet=33 tag=5 type=7 embed=0 order=4 sig=12 equiv=20` |
+| `python3 -I scripts/relaykit-doc-structure-check.py` | 0 | 0 个结构问题 |
+| `python3 -I scripts/relaykit-c-symbols-check.py` | 0 | C 行 8/8、符号 10/10、锚点 17/17 |
+
+`relaykit/LOCAL_PATCHES.md` 的文件计数随之重算（口径：
+`git diff --diff-filter=A|M --name-only 789c97019 HEAD -- relaykit` 按目录归并）：
+新增 50（根目录 2 + `dto` 25 + `relayconvert` 20 + `types` 3）、改动 34、删除 0。
