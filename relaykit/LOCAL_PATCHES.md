@@ -69,6 +69,7 @@ Files relaykit/relayconvert/internal/media/media.go and relaykit/relayconvert/in
 Only in relaykit/relayconvert/internal/oai_chat: gemini_stream_strict_test.go
 Only in relaykit/relayconvert/internal/oai_chat: think_tags_resp.go
 Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go and relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go differ
+Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_req_branches_test.go
 Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_req_media.go
 Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_req_strict.go
 Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_req_strict_test.go
@@ -77,6 +78,7 @@ Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go and rel
 Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_resp_gate_test.go
 Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp_test.go and relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp_test.go differ
 Files relaykit/relayconvert/internal/oai_chat/to_gemini_chat_req.go and relaykit/relayconvert/internal/oai_chat/to_gemini_chat_req.go differ
+Only in relaykit/relayconvert/internal/oai_chat: to_gemini_chat_req_test.go
 Files relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go and relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go differ
 Only in relaykit/relayconvert/internal/oai_chat: to_gemini_chat_resp_media.go
 Files relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go and relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go differ
@@ -84,8 +86,10 @@ Only in relaykit/relayconvert/internal/shared/claude: media.go
 Files relaykit/relayconvert/internal/shared/claude/schema.go and relaykit/relayconvert/internal/shared/claude/schema.go differ
 Only in relaykit/relayconvert/internal/shared/claude: usage_test.go
 Only in relaykit/relayconvert/internal/toolconv: claude_attach_strict_test.go
+Only in relaykit/relayconvert/internal/toolconv: claude_attach_websearch_test.go
 Files relaykit/relayconvert/internal/toolconv/decode.go and relaykit/relayconvert/internal/toolconv/decode.go differ
 Files relaykit/relayconvert/internal/toolconv/encode.go and relaykit/relayconvert/internal/toolconv/encode.go differ
+Only in relaykit/relayconvert/internal/toolconv: gemini_attach_strict_test.go
 Files relaykit/relayconvert/kitutil/json.go and relaykit/relayconvert/kitutil/json.go differ
 Files relaykit/relayconvert/kitutil/mask.go and relaykit/relayconvert/kitutil/mask.go differ
 Files relaykit/relayconvert/request_registry_test.go and relaykit/relayconvert/request_registry_test.go differ
@@ -101,11 +105,11 @@ Only in relaykit/types: error_test.go
 Only in relaykit/types: error_type_vocabulary_test.go
 ```
 
-计数口径：新增 50 个文件（根目录 2 + `dto` 25 + `relayconvert` 20 + `types` 3）、
+计数口径：新增 52 个文件（根目录 2 + `dto` 25 + `relayconvert` 22 + `types` 3）、
 改动 34 个文件。
 `dto` 的 25 个新增文件里，10 个是宿主 `dto/` 平移过来的本地独有协议文件、
 1 个是新写的 `channel_type_codes.go`、14 个是平移过来的本地测试。
-`relayconvert` 的 20 个新增文件是阶段 4/6 的转换补丁与验收用例（见第四节）：
+`relayconvert` 的 22 个新增文件是阶段 4/6 的转换补丁与验收用例（见第四节）：
 `claude_messages/think_tags.go`、`claude_messages/thinking_blocks_test.go`、
 `claude_messages/request_strict_test.go`、`gemini_chat/to_oai_chat_req_media.go`、
 `oai_chat/think_tags_resp.go`、`oai_chat/to_claude_messages_req_media.go`、
@@ -118,7 +122,9 @@ Only in relaykit/types: error_type_vocabulary_test.go
 `testdata/golden/{response,stream}/openai_to_claude_{deepseek,reasoning_suppressed}.golden.json`
 四个门控快照（`golden_test.go` 的 `TestGoldenClaudeReasoningGate`）；
 阶段 6 评审新增 `oai_chat/to_gemini_chat_req_test.go` 与
-`toolconv/gemini_attach_strict_test.go`（P-4.34–P-4.38 用例）。
+`toolconv/gemini_attach_strict_test.go`（P-4.34–P-4.38 用例）；
+Claude 方向与测试有效性复评新增 `oai_chat/to_claude_messages_req_branches_test.go`
+（P-4.29 严格分支表）与 `toolconv/claude_attach_websearch_test.go`（P-4.39 用例）。
 `kitutil/json.go`、`kitutil/mask.go`、`types/error.go` 属阶段 1 的既有分叉。
 
 ### P-1.1 `relaykit/relayconvert/kitutil/mask.go`：脱敏实现替换为本地加强版
@@ -877,7 +883,7 @@ fail-closed 行为与 thinking 历史回传会随删除一起消失。裁定与�
   `TestOpenAIChatRequestToClaudeAssistantReasoningAndEmptyToolCalls` 变红；
   把 DeepSeek 条件改假 → `..._DeepSeekEmptyThinking` 变红。
 
-### P-4.31 toolconv Claude 挂载：函数工具 schema 严格保序与工具名必填
+### P-4.31 toolconv Claude 挂载：函数工具 schema 严格校验与工具名必填
 
 - 落点：`relaykit/relayconvert/internal/toolconv/encode.go` 的 `attachClaudeRequest`
   `KindFunction` 分支；删除已无调用者的 `functionParametersMap`（P-2.10 记录的
@@ -885,16 +891,28 @@ fail-closed 行为与 thinking 历史回传会随删除一起消失。裁定与�
 - 原因：oai→Claude 的生产管线由 `ExtractRequest` 把 `tools`/`tool_choice`/
   `web_search_options` 摘出、转换后再由 `AttachRequest` 挂回，converter 内的
   工具循环在生产路径上取不到工具。上游 `functionParametersMap` 走 map 往返，
-  会（1）按字典序重排 `properties`（structured output 按声明顺序填字段）、
-  （2）`type` 缺失时补 `"object"` 但对 `null`/`array`/`string`/数字一律放行、
-  （3）`parameters` 为 nil 时补空 `properties`、（4）空工具名照发。改为调用
-  P-4.4 的 `sharedclaude.FunctionParametersToInputSchemaForTool`，并在名字
-  TrimSpace 后为空时报 `tool name is required`。
-- 测试：新增 `relaykit/relayconvert/internal/toolconv/claude_attach_strict_test.go`
-  （`TestAttachClaudeRequestPreservesToolSchemaOrderAndType`、
-  `TestAttachClaudeRequestRejectsInvalidToolSchemaAndName`）；宿主
-  `relay/channel/claude/relay_claude_schema_order_test.go`、
-  `relay_claude_schema_type_test.go` 由直接钉旧助手改为走生产入口。
+  会（1）`type` 缺失时补 `"object"` 但对 `null`/`array`/`string`/数字一律放行、
+  （2）`parameters` 为 nil 时补空 `properties`、（3）空工具名照发、对 raw 输入
+  按字典序重排 `properties`。改为调用 P-4.4 的
+  `sharedclaude.FunctionParametersToInputSchemaForTool`，并在名字 TrimSpace
+  后为空时报 `tool name is required`。
+- 保序边界（复评更正）：宿主 HTTP 路径用 `common.Unmarshal` 把
+  `tools[].function.parameters` 解成 `map[string]any`，属性顺序在解码层已经丢失
+  （探针实证：输入 reasoning→answer→thought，解出按字典序排列；迁移前的宿主
+  `FunctionRequest.Parameters` 同样是 `any`，不是本次引入的回归）。因此
+  `FunctionParametersToInputSchema` 的 raw 字节保序分支（`json.RawMessage`/
+  `[]byte`）只对直传 raw 的调用方可达，`map[string]any` 形态下顺序由 Marshal
+  决定；两条形态都覆盖的是严格 type 校验与缺 type 注入。
+- 测试：`relaykit/relayconvert/internal/toolconv/claude_attach_strict_test.go`
+  （`TestAttachClaudeRequestPreservesToolSchemaOrderAndType` 走 raw 形态并注明
+  仅 raw 可达；`TestAttachClaudeRequestRejectsInvalidToolSchemaAndName`）；宿主
+  `relay/channel/claude/relay_claude_schema_type_test.go` 按生产形态（整份 JSON
+  经 `common.Unmarshal` 解码，断言 `Parameters` 为 `map[string]any`）钉住非法
+  type 拒绝与缺 type 注入后顶层 `type` 键恰出现一次。原宿主顺序用例
+  `relay_claude_schema_order_test.go` 使用 HTTP 不可达的 `[]byte` 形态，已删除；
+  反向验证：在 `FunctionParametersToInputSchemaForTool` 注入旧 map 往返语义
+  （`type == nil` 补 `object`、其余放行）→ 宿主 5 个非法 type 子例全红，恢复后
+  全绿。
 
 ### P-4.32 toolconv Claude 挂载：Chat 来源的不透明 tool_choice 报错
 
@@ -921,18 +939,30 @@ fail-closed 行为与 thinking 历史回传会随删除一起消失。裁定与�
     不产出 `output_config`，schema 损坏或类型未知一律报错（不产出约束）；
     写入时机在 `ApplyReasoning` 之后并与已有 `effort` 合并，二者不互相覆盖；
   - `web_search_options.search_context_size` → Claude 工具的 `max_uses`
-    （low/medium/high = 1/5/10），`user_location` 非 JSON 对象报错
-    （上游两处都忽略）；
+    （low/medium/high = 1/5/10），`user_location` 非 JSON 对象报错：converter 内的
+    这条只在直调 converter 时可达，生产管线里 `ExtractRequest` 已把该选项摘出，
+    映射与校验分别落在 `toolconv.attachClaudeRequest`（P-4.39）与
+    `toolconv.decodeOpenAIChatLocation`（`invalid web_search_options.user_location`）；
   - converter 内的 `tool_choice` 严格映射（`auto`/`required`/`none`/具名 function，
-    其他报错），与 P-4.32 一起覆盖「走管线」与「直调 converter」两条入口；
+    其他报错）为直调入口；走管线时的等价规则由 P-4.32 承担（`stage6_parity_test.go`
+    与 `claude_attach_strict_test.go` 各钉一层）；
   - 工具声明：`type` 非空且非 `function` 报错、`function.name` TrimSpace 后必填
     （上游按 `!ok && type != "function"` 静默 `continue`，非法声明被丢弃且无错误）。
+    走管线时同名规则的落点不同：`toolconv` 解码对「`type` 非 function 且无
+    `custom` 载荷」报 `tools[%d] has unsupported type %q without a native payload`，
+    带 `custom` 载荷的按上游解析成 hosted 定义（P-4.39 之外无本地改动，见下节记录）。
 - 测试：`to_claude_messages_req_strict_test.go` 的
   `TestOpenAIChatRequestToClaudeResponseFormat`（6 例）、
   `TestOpenAIChatRequestToClaudeMapsWebSearchOptions`、
   `TestOpenAIChatRequestToClaudeValidatesTools`、
-  `TestOpenAIChatRequestToClaudeRejectsUnknownToolChoice`；宿主
-  `relay/channel/claude/claude_response_format_test.go`（9 处调用点改指生产入口）。
+  `TestOpenAIChatRequestToClaudeRejectsUnknownToolChoice`；
+  `to_claude_messages_req_branches_test.go` 补齐其中没有覆盖的严格分支
+  （`messages[%d]` 下标包装、stop 的 default 分支与两条正例、role 归一
+  `function`→`tool`/`""`→`user`、system 非 text 块、tool_result 并入 user 的
+  四种内容形态与不支持类型、tool_call 缺 id/name 与非 function type、
+  `response_format.json_schema is required`）；宿主
+  `relay/channel/claude/claude_response_format_test.go`（9 处调用点改指生产入口）、
+  `relay/channel/claude/stage6_parity_test.go`（管线形态）。
 
 ### 批 6 评审的 Gemini 方向补丁（P-4.34–P-4.38）
 
@@ -1016,6 +1046,67 @@ fail-closed 行为与 thinking 历史回传会随删除一起消失。裁定与�
   上游形态没有，探针实证发出 `"response": null`。补回兜底守卫。
 - 测试：`TestGeminiRequestKeepsContentKeyForNullToolResponse`；宿主
   `TestConvertOpenAIRequestKeepsContentKeyForNullToolResponse`。
+
+### 批 6 复评的 Claude 方向与测试有效性补丁（P-4.39–P-4.40）
+
+阶段 6 复评的两路（Claude 方向语义对齐、测试有效性）都在生产形态上发现了
+阶段 6 首轮遗漏的行为缺口或测试空洞；裁定与采用上游清单见
+`docs/reviews/CR-RELAYKIT-STAGE6-2026-12-18.md` §八。
+
+### P-4.39 toolconv Claude 挂载：Chat 的 search_context_size 派生 max_uses
+
+- 落点：`relaykit/relayconvert/internal/toolconv/encode.go` 的
+  `attachClaudeRequest` `KindWebSearch` 分支、新增
+  `claudeMaxUsesFromSearchContextSize`，`claudeWebSearchDiagnostics` 增加
+  `searchContextSizeMapped` 参数。
+- 语义：旧基线把 Chat 的 `web_search_options.search_context_size` 映射为 Claude
+  `web_search` 工具的 `max_uses`（low/medium/high = 1/5/10）。P-4.33 的
+  converter 级映射在生产不可达：`ExtractRequest` 先把 `web_search_options` 摘出并
+  置空，converter 拿不到它；复评探针实证 `search_context_size: "high"` 的请求在
+  修复前到达上游时工具无 `max_uses`，且带一条 `unsupported_search_context_size`
+  诊断（"max_uses is deliberately not inferred"）。修复后：`set.Source` 为 Chat
+  且条目没有显式 `MaxUses` 时按词表派生（显式 `max_uses` 优先，Claude 原生来源
+  不受影响）；派生成功后不再发该诊断，未识别的值（如 `huge`）保留诊断且不写
+  `max_uses`。宿主 `relay/helper/valid_request.go` 的 size 词表校验与默认
+  `medium` 未动。
+- 测试：`relaykit/relayconvert/internal/toolconv/claude_attach_websearch_test.go`
+  的 `TestAttachClaudeRequestMapsChatWebSearchOptions`（1/5/10、user_location
+  透传为 `{"type":"approximate",...}`、无诊断）与
+  `TestAttachClaudeRequestKeepsLossDiagnosticForUnmappedContextSize`；宿主
+  `relay/channel/claude/web_search_options_test.go` 的
+  `TestConvertOpenAIRequestToClaudeMapsSearchContextSizeToMaxUses`（low/medium/high
+  三例）与 `...MapsSearchUserLocation`。
+- 反向验证：把派生条件加 `false` 后先跑测试 →
+  `TestAttachClaudeRequestMapsChatWebSearchOptions` 4 个子例红在诊断断言
+  （仍出现 `unsupported_search_context_size`），宿主
+  `TestConvertOpenAIRequestToClaudeMapsSearchContextSizeToMaxUses` 3 个子例红在
+  `max_uses` 不等；`...KeepsLossDiagnosticForUnmappedContextSize` 与
+  `...KeepsLossDiagnosticForOtherSources` 不受影响。还原后全绿。
+
+### P-4.40 宿主接线：service/request_converter 经 context 包装恢复 *gin.Context
+
+- 落点：`service/request_converter.go`（宿主文件，非 relaykit 源码）：
+  新增 `ginContextKey`/`withGinContext`/`ginContextFrom`；`init` 里
+  `realymedia.ResolveBase64Data` 钩子改用 `ginContextFrom(ctx)`；
+  `ConvertRequest`/`ConvertRequestByID`/`ConvertRequestVia` 把 `withGinContext(c)`
+  传给 `relayconvert.ConvertRequest*`。
+- 原因：relaykit 的媒体解析经 `realymedia.ResolveBase64Data(c context.Context, ...)`
+  调回宿主钩子，而上游链路会把传入的 context 再包一层（如
+  `convdiag.WithCollector(c)` 的 `context.WithValue`）。钩子原来直接做
+  `ctx.(*gin.Context)` 断言，包装后恒为 false → `c=nil` → `service.GetBase64Data`
+  跳过请求内 context 去重与 `registerSourceForCleanup`，请求结束的
+  `CleanupFileSources` 收不到登记（磁盘缓存降级为 10 分钟兜底扫描、请求内重复
+  base64 反复解码）。阶段 4 接线起即存在，不是阶段 6 引入。
+- 语义：`withGinContext(nil)` 返回 `context.Background()`；非 nil 时以
+  `context.WithValue(c, ginContextKey{}, c)` 保留原 context 行为并把断言目标放进
+  value；`ginContextFrom` 先走 `ctx.(*gin.Context)` 快速路径（未包装时零开销），
+  再查 value。
+- 测试：`service/request_converter_gin_context_test.go` 的
+  `TestConvertRequestRecoversGinContextForMediaResolver`：gin 测试上下文 +
+  `data:image/png;base64,...` 的 `image_url` 请求走 `ConvertRequest`，断言
+  `constant.ContextKeyFileSourcesToCleanup` 在 gin 上下文里出现。
+- 反向验证：修复前跑同一用例 → `Should be true` 失败（文件源未登记）；修复后
+  通过。
 
 ### 批 6 的宿主入口与 golden 合并
 

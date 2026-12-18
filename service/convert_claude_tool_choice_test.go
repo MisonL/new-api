@@ -73,9 +73,9 @@ func TestClaudeToOpenAIRequestForwardsToolChoice(t *testing.T) {
 // Claude 的 {"type":"any"} 表示"必须调用某个工具"，OpenAI 的等价物是
 // "required"。"any" 不在 OpenAI tool_choice 的封闭枚举里，原样透传要么被
 // 上游拒绝（400），要么被当作未知值退化成 auto——两种结果都让"强制工具"
-// 的语义丢失。本仓库的反向映射（relaykit 的 oai_chat mapOpenAIToolChoice，
-// 转调 shared/claude MapOpenAIToolChoice）已经把 OpenAI 的 "required"
-// 映射成 Claude 的 "any"，这一对是既定契约。
+// 的语义丢失。反向方向（OpenAI 的 "required" → Claude 的 "any"）由 relaykit
+// oai_chat 的独立实现 mapOpenAIToolChoice 承担（失败即报错）；shared/claude 的
+// MapOpenAIToolChoice 只被 oai_responses 转换器调用，两者互不转调。
 func TestClaudeToOpenAIRequestMapsAnyToolChoiceToRequired(t *testing.T) {
 	base := dto.ClaudeRequest{
 		Model:     "claude-test",

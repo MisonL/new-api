@@ -23,6 +23,12 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 	}
 
 	opts := convmeta.OptionsOf(info)
+	// Tools, tool_choice and web_search_options are handled here for a direct
+	// converter call. The Chat → Claude production pipeline extracts them first
+	// (toolconv.ExtractRequest) and re-attaches them on the Claude request
+	// (toolconv.AttachRequest), so the branches below are only reachable when a
+	// chain hands the fields to this step; the toolconv tests pin the production
+	// shape.
 	claudeTools := make([]any, 0, len(textRequest.Tools))
 
 	for _, tool := range textRequest.Tools {

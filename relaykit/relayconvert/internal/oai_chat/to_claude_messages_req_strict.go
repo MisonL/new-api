@@ -18,7 +18,10 @@ import (
 
 // Claude's hosted web-search tool caps the number of searches; the OpenAI
 // `web_search_options.search_context_size` vocabulary is the only signal the
-// client gives, so it is mapped onto max_uses instead of being dropped.
+// client gives, so it is mapped onto max_uses instead of being dropped. The
+// production Chat → Claude pipeline extracts web_search_options before this
+// step, so the same derivation also lives on the attach side
+// (toolconv.claudeMaxUsesFromSearchContextSize, P-4.39).
 const (
 	claudeWebSearchMaxUsesLow    = 1
 	claudeWebSearchMaxUsesMedium = 5
@@ -60,7 +63,9 @@ func claudeStopSequences(stop any) ([]string, error) {
 
 // mapOpenAIToolChoice is the fail-closed variant of sharedclaude's mapper: an
 // unrecognised `tool_choice` is reported instead of being dropped, because a
-// client that asked for `required` must not silently get `auto`.
+// client that asked for `required` must not silently get `auto`. It is an
+// independent implementation — sharedclaude.MapOpenAIToolChoice serves the
+// oai_responses converter and does not call this one, nor vice versa.
 func mapOpenAIToolChoice(toolChoice any, parallelToolCalls *bool) (*dto.ClaudeToolChoice, error) {
 	var claudeToolChoice *dto.ClaudeToolChoice
 

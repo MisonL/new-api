@@ -255,6 +255,22 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				toolType = options.Claude.WebSearchToolVersion
 			}
 			webSearch := definition.WebSearch
+			// Local patch (P-4.39): the host's Chat→Claude baseline derived
+			// Claude's max_uses from web_search_options.search_context_size.
+			// ExtractRequest moves that option out of the request body, so the
+			// derivation must happen here; the converter-level copy is only
+			// reachable when a chain hands the option to a later step.
+			var maxUses *int
+			searchContextSizeMapped := false
+			if webSearch != nil {
+				maxUses = webSearch.MaxUses
+				if maxUses == nil && set.Source == types.RelayFormatOpenAI {
+					if derived, ok := claudeMaxUsesFromSearchContextSize(webSearch.SearchContextSize); ok {
+						maxUses = &derived
+						searchContextSizeMapped = true
+					}
+				}
+			}
 			if webSearch != nil && len(webSearch.AllowedDomains) > 0 && len(webSearch.BlockedDomains) > 0 {
 				return nil, diagnostics, fmt.Errorf("tools[%d]: allowed_domains and blocked_domains are mutually exclusive", index)
 			}
@@ -274,8 +290,8 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				if len(webSearch.BlockedDomains) > 0 {
 					tool["blocked_domains"] = webSearch.BlockedDomains
 				}
-				if webSearch.MaxUses != nil {
-					tool["max_uses"] = *webSearch.MaxUses
+				if maxUses != nil {
+					tool["max_uses"] = *maxUses
 				}
 				if len(webSearch.AllowedCallers) > 0 {
 					tool["allowed_callers"] = webSearch.AllowedCallers
@@ -283,7 +299,7 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 				if webSearch.ResponseInclusion != "" {
 					tool["response_inclusion"] = webSearch.ResponseInclusion
 				}
-				diagnostics = append(diagnostics, claudeWebSearchDiagnostics(index, webSearch)...)
+				diagnostics = append(diagnostics, claudeWebSearchDiagnostics(index, webSearch, searchContextSizeMapped)...)
 			}
 			tools = append(tools, tool)
 		default:
@@ -1082,13 +1098,29 @@ func openAIResponsesWebSearchDiagnostics(index int, search *WebSearch) []types.C
 	return diagnostics
 }
 
-func claudeWebSearchDiagnostics(index int, search *WebSearch) []types.ConversionDiagnostic {
+// claudeMaxUsesFromSearchContextSize is the host baseline's mapping from the
+// OpenAI Chat `web_search_options.search_context_size` vocabulary onto Claude's
+// search-call budget. Values outside the vocabulary are left unmapped.
+func claudeMaxUsesFromSearchContextSize(size string) (int, bool) {
+	switch size {
+	case "low":
+		return 1, true
+	case "medium":
+		return 5, true
+	case "high":
+		return 10, true
+	default:
+		return 0, false
+	}
+}
+
+func claudeWebSearchDiagnostics(index int, search *WebSearch, searchContextSizeMapped bool) []types.ConversionDiagnostic {
 	if search == nil {
 		return nil
 	}
 	path := fmt.Sprintf("tools[%d]", index)
 	var diagnostics []types.ConversionDiagnostic
-	if search.SearchContextSize != "" {
+	if search.SearchContextSize != "" && !searchContextSizeMapped {
 		diagnostics = append(diagnostics, presentationLoss(path+".search_context_size", "unsupported_search_context_size", "Claude has no equivalent for OpenAI search_context_size; max_uses is deliberately not inferred"))
 	}
 	if search.ExternalWebAccess != nil {

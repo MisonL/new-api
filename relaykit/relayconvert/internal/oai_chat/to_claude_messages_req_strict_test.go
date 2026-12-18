@@ -66,6 +66,11 @@ func TestOpenAIChatRequestToClaudeRejectsUnsupportedRoles(t *testing.T) {
 	}
 }
 
+// Converter-direct coverage: the Chat → Claude production pipeline extracts
+// tools/tool_choice/web_search_options first, so these branches only run when a
+// chain hands the fields to the converter itself. The production shape is
+// pinned by the toolconv tests (claude_attach_strict_test.go,
+// claude_attach_websearch_test.go) and relay/channel/claude/stage6_parity_test.go.
 func TestOpenAIChatRequestToClaudeValidatesTools(t *testing.T) {
 	base := hostSemanticsRequest([]dto.Message{{Role: "user", Content: "hi"}})
 
@@ -281,6 +286,8 @@ func TestOpenAIChatRequestToClaudeResponseFormat(t *testing.T) {
 	}
 }
 
+// Converter-direct coverage; the production attach-side mapping is P-4.39
+// (toolconv attachClaudeRequest) and is covered in claude_attach_websearch_test.go.
 func TestOpenAIChatRequestToClaudeMapsWebSearchOptions(t *testing.T) {
 	request := hostSemanticsRequest([]dto.Message{{Role: "user", Content: "hi"}})
 	request.WebSearchOptions = &dto.WebSearchOptions{

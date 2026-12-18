@@ -1,12 +1,34 @@
 package claude
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/require"
 )
+
+// decodeChatRequestFromJSON 按生产路径解码请求体：HTTP 层的 common.Unmarshal
+// 把 tools[].function.parameters 落成 map[string]any，而不是 RawMessage/[]byte。
+// 测试必须用这个形态，才能证明补丁覆盖的是生产输入。
+func decodeChatRequestFromJSON(t *testing.T, parameters string) dto.GeneralOpenAIRequest {
+	t.Helper()
+	body := fmt.Sprintf(`{
+		"model": "claude-3-5-sonnet",
+		"max_tokens": 64,
+		"messages": [{"role": "user", "content": "hi"}],
+		"tools": [{"type": "function", "function": {"name": "probe", "parameters": %s}}]
+	}`, parameters)
+	var request dto.GeneralOpenAIRequest
+	require.NoError(t, common.Unmarshal([]byte(body), &request))
+	require.Len(t, request.Tools, 1)
+	_, isMap := request.Tools[0].Function.Parameters.(map[string]any)
+	require.True(t, isMap, "production decode must yield map[string]any, got %T", request.Tools[0].Function.Parameters)
+	return request
+}
 
 // TestConvertOpenAIRequestToClaudeRejectsInvalidToolSchemaType 验证经生产路径
 // 转换的 schema "type" 字段只接受字符串 "object"。
@@ -29,18 +51,8 @@ func TestConvertOpenAIRequestToClaudeRejectsInvalidToolSchemaType(t *testing.T) 
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := convertOpenAIRequestToClaude(nil, dto.GeneralOpenAIRequest{
-				Model:     "claude-3-5-sonnet",
-				MaxTokens: common.GetPointer(uint(64)),
-				Tools: []dto.ToolCallRequest{{
-					Type: "function",
-					Function: dto.FunctionRequest{
-						Name:       "probe",
-						Parameters: []byte(tc.in),
-					},
-				}},
-				Messages: []dto.Message{{Role: "user", Content: "hi"}},
-			})
+			request := decodeChatRequestFromJSON(t, tc.in)
+			out, err := convertOpenAIRequestToClaude(nil, request)
 			require.Error(t, err, "must reject %s", tc.in)
 			require.Nil(t, out)
 		})
@@ -50,18 +62,8 @@ func TestConvertOpenAIRequestToClaudeRejectsInvalidToolSchemaType(t *testing.T) 
 // TestConvertOpenAIRequestToClaudeInjectsMissingSchemaType 覆盖补 type 的路径：
 // 补出来的文档必须只有一个 type 键，且解码后的 type 值为 "object"。
 func TestConvertOpenAIRequestToClaudeInjectsMissingSchemaType(t *testing.T) {
-	claudeRequest, err := convertOpenAIRequestToClaude(nil, dto.GeneralOpenAIRequest{
-		Model:     "claude-3-5-sonnet",
-		MaxTokens: common.GetPointer(uint(64)),
-		Tools: []dto.ToolCallRequest{{
-			Type: "function",
-			Function: dto.FunctionRequest{
-				Name:       "probe",
-				Parameters: []byte(`{"properties":{"a":{"type":"string"}}}`),
-			},
-		}},
-		Messages: []dto.Message{{Role: "user", Content: "hi"}},
-	})
+	request := decodeChatRequestFromJSON(t, `{"properties":{"a":{"type":"string"}}}`)
+	claudeRequest, err := convertOpenAIRequestToClaude(nil, request)
 	require.NoError(t, err)
 
 	tools, ok := claudeRequest.Tools.([]any)
@@ -74,11 +76,38 @@ func TestConvertOpenAIRequestToClaudeInjectsMissingSchemaType(t *testing.T) {
 	var decoded map[string]any
 	require.NoError(t, common.Unmarshal(out, &decoded))
 	require.Equal(t, "object", decoded["type"])
+	require.Equal(t, 1, countTopLevelJSONKey(t, out, "type"), "injected schema must have exactly one top-level type key")
+}
 
-	// 统计原始字节里 "type" 出现在顶层键位置的次数。
-	var counter struct {
-		Type any `json:"type"`
+// countTopLevelJSONKey 在原始 JSON 字节上统计顶层键出现的次数，能发现
+// map 解码看不到的重复键。
+func countTopLevelJSONKey(t *testing.T, raw []byte, key string) int {
+	t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	token, err := decoder.Token()
+	require.NoError(t, err)
+	delim, ok := token.(json.Delim)
+	require.True(t, ok)
+	require.Equal(t, json.Delim('{'), delim)
+	count := 0
+	depth := 0
+	for decoder.More() || depth > 0 {
+		token, err := decoder.Token()
+		require.NoError(t, err)
+		switch value := token.(type) {
+		case json.Delim:
+			if value == '{' || value == '[' {
+				depth++
+			} else {
+				depth--
+			}
+		case string:
+			if depth == 0 && value == key {
+				count++
+				var skip json.RawMessage
+				require.NoError(t, decoder.Decode(&skip))
+			}
+		}
 	}
-	require.NoError(t, common.Unmarshal(out, &counter))
-	require.NotNil(t, counter.Type)
+	return count
 }

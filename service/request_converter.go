@@ -11,13 +11,37 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// ginContextKey 把入口处的 *gin.Context 随 context 链带进 relaykit。
+// relaykit 的请求管线会用 context.WithValue 包装上下文（convdiag.WithCollector），
+// 包装后 ctx.(*gin.Context) 断言必然失败；媒体解析钩子必须拿回 gin 上下文，
+// 否则请求内去重与请求结束清理（registerSourceForCleanup / CleanupFileSources）
+// 都会失效（LOCAL_PATCHES P-4.40）。
+type ginContextKey struct{}
+
+func withGinContext(c *gin.Context) context.Context {
+	if c == nil {
+		return context.Background()
+	}
+	return context.WithValue(c, ginContextKey{}, c)
+}
+
+func ginContextFrom(ctx context.Context) *gin.Context {
+	if ctx == nil {
+		return nil
+	}
+	if ginCtx, ok := ctx.(*gin.Context); ok {
+		return ginCtx
+	}
+	ginCtx, _ := ctx.Value(ginContextKey{}).(*gin.Context)
+	return ginCtx
+}
+
 func init() {
 	relayconvert.SetMediaResolver(relayconvert.MediaResolver{
 		// relayconvert is gin-free; recover the gin context when the caller
 		// passed one so file caching/cleanup keeps working.
 		GetBase64Data: func(ctx context.Context, source types.FileSource, reason ...string) (string, string, error) {
-			ginCtx, _ := ctx.(*gin.Context)
-			return GetBase64Data(ginCtx, source, reason...)
+			return GetBase64Data(ginContextFrom(ctx), source, reason...)
 		},
 		DecodeBase64FileData: DecodeBase64FileData,
 		// 宿主自带扩展名 → MIME 表；渲染文件块时用于三级探测的第二级。
@@ -26,7 +50,7 @@ func init() {
 }
 
 func ConvertRequest(c *gin.Context, info *relaycommon.RelayInfo, target types.RelayFormat, request any) (*relayconvert.RequestResult, error) {
-	result, err := relayconvert.ConvertRequest(c, info, target, request)
+	result, err := relayconvert.ConvertRequest(withGinContext(c), info, target, request)
 	if result != nil {
 		info.RecordConversionDiagnostics(c, result.Diagnostics)
 	}
@@ -34,7 +58,7 @@ func ConvertRequest(c *gin.Context, info *relaycommon.RelayInfo, target types.Re
 }
 
 func ConvertRequestByID(c *gin.Context, info *relaycommon.RelayInfo, converter string, request any) (*relayconvert.RequestResult, error) {
-	result, err := relayconvert.ConvertRequestByID(c, info, converter, request)
+	result, err := relayconvert.ConvertRequestByID(withGinContext(c), info, converter, request)
 	if result != nil {
 		info.RecordConversionDiagnostics(c, result.Diagnostics)
 	}
@@ -42,7 +66,7 @@ func ConvertRequestByID(c *gin.Context, info *relaycommon.RelayInfo, converter s
 }
 
 func ConvertRequestVia(c *gin.Context, info *relaycommon.RelayInfo, request any, path ...types.RelayFormat) (*relayconvert.RequestResult, error) {
-	result, err := relayconvert.ConvertRequestVia(c, info, request, path...)
+	result, err := relayconvert.ConvertRequestVia(withGinContext(c), info, request, path...)
 	if result != nil {
 		info.RecordConversionDiagnostics(c, result.Diagnostics)
 	}
