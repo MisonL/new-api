@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"testing"
 
@@ -8,9 +9,32 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+// convertOpenAIRequestUsingAdaptor 走生产入口（guard + service.ConvertRequest），
+// 与 Adaptor.ConvertOpenAIRequest 的 Gemini 模式一致；旧 CovertOpenAI2Gemini
+// 已无生产调用者，测试不再直接钉它。
+func convertOpenAIRequestUsingAdaptor(c *gin.Context, request dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) (*dto.GeminiChatRequest, error) {
+	if err := ValidateOpenAIRequestForGeminiConversion(&request); err != nil {
+		return nil, err
+	}
+	if info == nil {
+		info = &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: request.Model}}
+	}
+	result, err := service.ConvertRequest(c, info, types.RelayFormatGemini, &request)
+	if err != nil {
+		return nil, err
+	}
+	converted, ok := result.Value.(*dto.GeminiChatRequest)
+	if !ok {
+		return nil, fmt.Errorf("unexpected conversion result %T", result.Value)
+	}
+	return converted, nil
+}
 
 func TestResponseGeminiChat2OpenAIPreservesThoughtTextAndToolCalls(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -79,7 +103,7 @@ func TestConvertOpenAI2GeminiPreservesReasoningAndToolCallID(t *testing.T) {
 		},
 	}})
 
-	converted, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	converted, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model:    "gemini-2.5-flash",
 		Messages: []dto.Message{{Role: "user", Content: "check"}, message},
 	}, &relaycommon.RelayInfo{
@@ -99,7 +123,7 @@ func TestConvertOpenAI2GeminiPreservesReasoningAndToolCallID(t *testing.T) {
 
 func TestConvertOpenAI2GeminiPreservesThinkingContentAlias(t *testing.T) {
 	thinking := "alias reasoning"
-	converted, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	converted, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model: "gemini-2.5-flash",
 		Messages: []dto.Message{
 			{Role: "user", Content: "check"},
@@ -125,7 +149,7 @@ func TestConvertOpenAI2GeminiMapsSamplingAndPenaltyParameters(t *testing.T) {
 	frequencyPenalty := 0.75
 	candidateCount := 1
 
-	converted, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	converted, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model:            "gemini-2.5-flash",
 		TopP:             &topP,
 		TopK:             &topK,
@@ -154,7 +178,7 @@ func TestConvertOpenAI2GeminiMapsSamplingAndPenaltyParameters(t *testing.T) {
 }
 
 func TestConvertOpenAI2GeminiCleansRawJSONToolParameters(t *testing.T) {
-	converted, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	converted, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model: "gemini-2.5-flash",
 		Tools: []dto.ToolCallRequest{{
 			Type: "function",
@@ -184,7 +208,7 @@ func TestConvertOpenAI2GeminiCleansRawJSONToolParameters(t *testing.T) {
 }
 
 func TestConvertOpenAI2GeminiPreservesTextAfterMarkdownImage(t *testing.T) {
-	converted, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	converted, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model:    "gemini-2.5-flash",
 		Messages: []dto.Message{{Role: "user", Content: "before ![image](data:image/png;base64,AA==) after"}},
 	}, &relaycommon.RelayInfo{
@@ -203,7 +227,7 @@ func TestConvertOpenAI2GeminiPreservesTextAfterMarkdownImage(t *testing.T) {
 }
 
 func TestConvertOpenAI2GeminiRejectsUnresolvableToolResponseName(t *testing.T) {
-	_, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	_, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model: "gemini-2.5-flash",
 		Messages: []dto.Message{{
 			Role:       "tool",
@@ -222,7 +246,7 @@ func TestConvertOpenAI2GeminiRejectsUnresolvableToolResponseName(t *testing.T) {
 }
 
 func TestConvertOpenAI2GeminiRejectsUnknownMessageRole(t *testing.T) {
-	_, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	_, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model:    "gemini-2.5-flash",
 		Messages: []dto.Message{{Role: "developer_tool", Content: "hello"}},
 	}, &relaycommon.RelayInfo{
@@ -237,7 +261,7 @@ func TestConvertOpenAI2GeminiRejectsUnknownMessageRole(t *testing.T) {
 }
 
 func TestConvertOpenAI2GeminiRejectsMalformedContentArray(t *testing.T) {
-	_, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	_, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model: "gemini-2.5-flash",
 		Messages: []dto.Message{{
 			Role:    "user",
@@ -255,7 +279,7 @@ func TestConvertOpenAI2GeminiRejectsMalformedContentArray(t *testing.T) {
 }
 
 func TestConvertOpenAI2GeminiRejectsNonTextSystemContent(t *testing.T) {
-	_, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	_, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model: "gemini-2.5-flash",
 		Messages: []dto.Message{{
 			Role: "system",
@@ -276,7 +300,7 @@ func TestConvertOpenAI2GeminiRejectsNonTextSystemContent(t *testing.T) {
 }
 
 func TestConvertOpenAI2GeminiRejectsUnsupportedToolType(t *testing.T) {
-	_, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	_, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model: "gemini-2.5-flash",
 		Tools: []dto.ToolCallRequest{{
 			Type:     "custom",
@@ -295,7 +319,7 @@ func TestConvertOpenAI2GeminiRejectsUnsupportedToolType(t *testing.T) {
 }
 
 func TestConvertOpenAI2GeminiRejectsNonTextToolResponseContent(t *testing.T) {
-	_, err := CovertOpenAI2Gemini(nil, dto.GeneralOpenAIRequest{
+	_, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
 		Model: "gemini-2.5-flash",
 		Messages: []dto.Message{
 			{Role: "assistant", Content: "call", ToolCalls: common.RawMessage(`[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]`)},
@@ -352,4 +376,32 @@ func TestGeminiAdaptorUpdatesYouTubeFileDataMimeType(t *testing.T) {
 	_, err := (&Adaptor{}).ConvertGeminiRequest(nil, nil, request)
 	require.NoError(t, err)
 	require.Equal(t, "video/webm", request.Contents[0].Parts[0].FileData.MimeType)
+}
+
+func TestConvertOpenAI2GeminiTrimsWhitespaceRoleNameAndToolID(t *testing.T) {
+	name := " lookup "
+	converted, err := convertOpenAIRequestUsingAdaptor(nil, dto.GeneralOpenAIRequest{
+		Model: "gemini-2.5-flash",
+		Tools: []dto.ToolCallRequest{{
+			Type:     "function",
+			Function: dto.FunctionRequest{Name: " lookup ", Parameters: map[string]any{"type": "object"}},
+		}},
+		Messages: []dto.Message{
+			{Role: " user ", Content: "hello"},
+			{Role: " assistant ", ToolCalls: common.RawMessage(`[{"id":" call_1 ","type":"function","function":{"name":" lookup ","arguments":"{}"}}]`)},
+			{Role: " tool ", ToolCallId: " call_1 ", Name: &name, Content: "ok"},
+		},
+	}, nil)
+	require.NoError(t, err)
+	require.Len(t, converted.Contents, 3)
+	require.Equal(t, "user", converted.Contents[0].Role)
+	require.Equal(t, "model", converted.Contents[1].Role)
+	call := converted.Contents[1].Parts[0].FunctionCall
+	require.NotNil(t, call)
+	require.Equal(t, "call_1", call.ID)
+	require.Equal(t, "lookup", call.FunctionName)
+	require.Equal(t, "user", converted.Contents[2].Role)
+	response := converted.Contents[2].Parts[0].FunctionResponse
+	require.NotNil(t, response)
+	require.Equal(t, "lookup", response.Name)
 }

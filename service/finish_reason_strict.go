@@ -98,18 +98,20 @@ func NormalizeOpenAIFinishReasonsForClaudeStream(openAIResponse *dto.ChatComplet
 }
 
 // NormalizeOpenAIFinishReasonsForGemini 校验非流式响应的 finish_reason。
-// 本方向只有「未知值报错」一条与 relaykit 不同（其余值 relaykit 的
-// geminiFinishReason 与本地严格函数逐值相同），因此这里只校验、不改写取值：
-// 把 STOP/MAX_TOKENS 之类的 Gemini 词汇写回 Choices[].FinishReason，
-// relaykit 会再映射一次并把 MAX_TOKENS 落进 default -> STOP，反而是回归。
+// 本方向与 relaykit 的差异有两条：未知值报错（本地严格函数）与首尾空白
+// （relaykit 的非流式开关按原串匹配，" length " 会落 default -> STOP）。
+// 这里只做 TrimSpace 归一，不写 Gemini 词汇：把 STOP/MAX_TOKENS 写回
+// Choices[].FinishReason 会被 relaykit 再映射一次，MAX_TOKENS 反而落 default。
 func NormalizeOpenAIFinishReasonsForGemini(openAIResponse *dto.OpenAITextResponse) error {
 	if openAIResponse == nil {
 		return nil
 	}
 	for choiceIndex := range openAIResponse.Choices {
-		if _, err := openAIFinishReasonToGemini(openAIResponse.Choices[choiceIndex].FinishReason); err != nil {
+		choice := &openAIResponse.Choices[choiceIndex]
+		if _, err := openAIFinishReasonToGemini(choice.FinishReason); err != nil {
 			return fmt.Errorf("choice[%d]: %w", choiceIndex, err)
 		}
+		choice.FinishReason = strings.TrimSpace(choice.FinishReason)
 	}
 	return nil
 }
@@ -148,11 +150,13 @@ func openAIFinishReasonForClaudeMapping(reason string) string {
 
 // ---- Claude→OpenAI 方向（处置清单第 17 项，批 2 落地形态：反方向共享助手） ----
 //
-// 9.2.2 的 a–e 六条裁定随批 3；批 2 先把 stopReasonClaude2OpenAIStrict 从
+// 9.2.2 的 a–e 裁定（批 3）= 全部保留本地语义：a 未知值报错、b 空串 -> stop、
+// c TrimSpace+ToLower、d model_context_window_exceeded -> length、e pause_turn
+// -> stop（e 的分歧按设计稿「不能默认采用 relaykit 的 length」保留本地 stop）。
+// 批 2 先把 stopReasonClaude2OpenAIStrict 从
 // relay/channel/claude/relay-claude.go 迁到本文件，并在调 relaykit 之前校验
 // 与归一，使 relaykit 的 ClaudeStopReasonToOpenAIFinishReason 输出与本地严格
-// 函数逐字一致。e 的分歧（pause_turn：本地 stop、relaykit length）按设计稿
-// 「不能默认采用 relaykit 的 length」保留本地 stop。
+// 函数逐字一致。
 
 // StopReasonClaude2OpenAIStrict 从 relay/channel/claude/relay-claude.go 原样
 // 迁入。覆盖：a) 未知值报错，b) 空串 -> stop，c) TrimSpace+ToLower 归一，

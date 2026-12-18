@@ -1077,7 +1077,11 @@ func convertOAIChatResponseToGeminiChat(_ context.Context, info convmeta.Meta, r
 	if err != nil {
 		return nil, nil, err
 	}
-	return ResponseOpenAI2Gemini(chatResponse, info), UsageFromChatUsage(&chatResponse.Usage), nil
+	converted, conversionErr := oaichat.ConvertOpenAIChatResponseToGemini(chatResponse, info)
+	if conversionErr != nil {
+		return nil, nil, conversionErr
+	}
+	return converted, UsageFromChatUsage(&chatResponse.Usage), nil
 }
 
 func convertOAIChatStreamResponseToGeminiChat(_ context.Context, info convmeta.Meta, response any) (any, *dto.Usage, error) {

@@ -67,7 +67,7 @@ func ClaudeToOpenAIRequest(claudeRequest dto.ClaudeRequest, info *relaycommon.Re
 // GeminiToOpenAIRequest 是 Gemini→OpenAI Chat 请求转换的同名 shim。relaykit
 // 的转换器丢弃了本地严格校验（9.2.4 的 10 条），切换同批的前置校验先跑
 // validateGeminiRequestForOpenAIConversion 保持本地 fail-closed 行为；
-// 逐条的保留/放弃裁定随批 3。
+// 批 3 裁定 9.2.4 全部保留本地语义，本 shim 即最终形态。
 func GeminiToOpenAIRequest(geminiRequest *dto.GeminiChatRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, error) {
 	if info == nil {
 		return nil, fmt.Errorf("relay info is required for Gemini conversion")
@@ -75,7 +75,14 @@ func GeminiToOpenAIRequest(geminiRequest *dto.GeminiChatRequest, info *relaycomm
 	if err := validateGeminiRequestForOpenAIConversion(geminiRequest); err != nil {
 		return nil, err
 	}
-	result, err := ConvertRequest(nil, info, types.RelayFormatOpenAI, geminiRequest)
+	// 批 3（9.2.4 裁定=保留本地语义）：校验后归一化历史（role/name/id 去空白、
+	// 空 functionCall id 生成 call_N、functionResponse 与 functionCall 配对并
+	// 回填名字/ID），再交给 relaykit 转换。原对象不被改动。
+	preparedRequest, prepareErr := prepareGeminiRequestForOpenAI(geminiRequest)
+	if prepareErr != nil {
+		return nil, prepareErr
+	}
+	result, err := ConvertRequest(nil, info, types.RelayFormatOpenAI, preparedRequest)
 	if err != nil {
 		return nil, err
 	}

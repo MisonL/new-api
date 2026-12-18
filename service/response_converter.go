@@ -1,13 +1,26 @@
 package service
 
 import (
+	"fmt"
+
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
 
 func ConvertResponse(c *gin.Context, info *relaycommon.RelayInfo, target types.RelayFormat, response any) (*relayconvert.ResponseResult, error) {
+	// §9.1 第 2 条裁定=保留本地严格性：OpenAI→Claude 非流式响应在此统一前置
+	// 校验（多 choice / content 数组白名单 / tool_calls 严格解析），所有生产
+	// 调用点都经本包装层进入 relaykit。
+	if target == types.RelayFormatClaude {
+		if openAIResponse, ok := response.(*dto.OpenAITextResponse); ok {
+			if validateErr := ValidateOpenAITextResponseForClaude(openAIResponse); validateErr != nil {
+				return nil, fmt.Errorf("claude response validation: %w", validateErr)
+			}
+		}
+	}
 	result, err := relayconvert.ConvertResponse(c, info, target, response)
 	if result != nil {
 		info.RecordConversionDiagnostics(c, result.Diagnostics)

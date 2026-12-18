@@ -758,6 +758,9 @@ func converseHandler(c *gin.Context, info *relaycommon.RelayInfo, adaptor *Adapt
 		clone.StopReason = normalizedStopReason
 		conversionResponse = &clone
 	}
+	if validateErr := claude.ValidateClaudeResponseForOpenAI(conversionResponse); validateErr != nil {
+		return apitypes.NewError(validateErr, apitypes.ErrorCodeBadResponseBody), nil
+	}
 	openAIResponse := claude.ResponseClaude2OpenAI(conversionResponse)
 	openAIResponse.Usage = *usage
 	data, marshalErr := common.Marshal(openAIResponse)

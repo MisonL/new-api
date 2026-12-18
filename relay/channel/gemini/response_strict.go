@@ -13,7 +13,7 @@ import (
 // content_filter、静默忽略不可表示的 part、给无 ID 的 functionCall 生成随机
 // UUID。调用 relaykit 之前先复检本地仍裁定为「保留」的严格性，并预填确定性 ID
 // （9.2.3 #8 的裁定：保留本地确定性，随机 UUID 会让重放/重试的调用 ID 漂移）。
-// 逐条保留/放弃裁定随批 3。
+// 批 3 裁定 9.2.3 全部保留本地严格性，本文件即最终形态。
 
 // validateGeminiChatResponseForOpenAI 复检本地严格语义：
 //   - 9.2.3 #1：nil 响应报错（relaykit 会 nil 解引用）；

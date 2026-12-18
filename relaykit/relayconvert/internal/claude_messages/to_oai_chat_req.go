@@ -371,10 +371,46 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				previousText = text
 				previousTextWasThinkStripped = textWasThinkStripped
 			case "image":
-				imageData := fmt.Sprintf("data:%s;base64,%s", mediaMsg.Source.MediaType, mediaMsg.Source.Data)
-				mediaMessage := dto.MediaContent{
-					Type:     "image_url",
-					ImageUrl: &dto.MessageImageUrl{Url: imageData},
+				// 本地补丁（LOCAL_PATCHES P-4.20，9.2 #2/#4 裁定=保留本地严格性）：
+				// 上游形态不判 source、不按 source.type 分派——缺 source 时
+				// nil 解引用 panic，url 型 source 会被拼成
+				// data:<mime>;base64,%!s(<nil>)。恢复基线的显式报错与分派。
+				if mediaMsg.Source == nil {
+					return nil, fmt.Errorf("Claude image block at messages[%d].content[%d] is missing source", messageIndex, contentIndex)
+				}
+				var mediaMessage dto.MediaContent
+				switch strings.ToLower(strings.TrimSpace(mediaMsg.Source.Type)) {
+				case "base64":
+					data, ok := mediaMsg.Source.Data.(string)
+					if !ok {
+						return nil, fmt.Errorf("Claude image block at messages[%d].content[%d] data must be a string", messageIndex, contentIndex)
+					}
+					if strings.TrimSpace(mediaMsg.Source.MediaType) == "" || strings.TrimSpace(data) == "" {
+						return nil, fmt.Errorf("Claude image block at messages[%d].content[%d] requires media_type and data", messageIndex, contentIndex)
+					}
+					if !strings.HasPrefix(strings.ToLower(mediaMsg.Source.MediaType), "image/") {
+						return nil, fmt.Errorf("Claude image block at messages[%d].content[%d] has unsupported media_type %q", messageIndex, contentIndex, mediaMsg.Source.MediaType)
+					}
+					mediaMessage = dto.MediaContent{
+						Type: dto.ContentTypeImageURL,
+						ImageUrl: &dto.MessageImageUrl{
+							Url:      fmt.Sprintf("data:%s;base64,%s", mediaMsg.Source.MediaType, data),
+							MimeType: mediaMsg.Source.MediaType,
+						},
+					}
+				case "url":
+					if strings.TrimSpace(mediaMsg.Source.Url) == "" {
+						return nil, fmt.Errorf("Claude image block at messages[%d].content[%d] requires url", messageIndex, contentIndex)
+					}
+					mediaMessage = dto.MediaContent{
+						Type: dto.ContentTypeImageURL,
+						ImageUrl: &dto.MessageImageUrl{
+							Url:      mediaMsg.Source.Url,
+							MimeType: mediaMsg.Source.MediaType,
+						},
+					}
+				default:
+					return nil, fmt.Errorf("Claude image block at messages[%d].content[%d] source type %q is not supported", messageIndex, contentIndex, mediaMsg.Source.Type)
 				}
 				mediaMessages = append(mediaMessages, mediaMessage)
 			case "thinking":
@@ -400,6 +436,11 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				}
 				return nil, opaqueThinkingConversionError(messageIndex, contentIndex, "redacted_thinking")
 			case "tool_use":
+				// 本地补丁（LOCAL_PATCHES P-4.21，9.2 #6 裁定=保留本地严格性）：
+				// 上游形态不校验 id/name，缺值产出空 id/name 的 tool_call。
+				if strings.TrimSpace(mediaMsg.Id) == "" || strings.TrimSpace(mediaMsg.Name) == "" {
+					return nil, fmt.Errorf("Claude tool_use at messages[%d].content[%d] requires id and name", messageIndex, contentIndex)
+				}
 				// 本地补丁（LOCAL_PATCHES P-4.16，裁定=保留本地语义）：nil input
 				// 归一为 "{}"，与基线一致；不把 JSON null 交给上游。
 				arguments := requestToJSONString(mediaMsg.Input)
@@ -416,6 +457,14 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				}
 				toolCalls = append(toolCalls, toolCall)
 			case "tool_result":
+				// 本地补丁（LOCAL_PATCHES P-4.22，9.2 #6 同族裁定=保留本地严格性）：
+				// 上游形态不校验角色与 tool_use_id，名字解析失败时把 Name 置空。
+				if claudeMessage.Role != "user" {
+					return nil, fmt.Errorf("Claude tool_result at messages[%d].content[%d] must be in a user message", messageIndex, contentIndex)
+				}
+				if strings.TrimSpace(mediaMsg.ToolUseId) == "" {
+					return nil, fmt.Errorf("Claude tool_result at messages[%d].content[%d] requires tool_use_id", messageIndex, contentIndex)
+				}
 				if err := flushMessage(false); err != nil {
 					return nil, err
 				}
@@ -451,7 +500,11 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 		}
 	}
 	for _, result := range unnamedToolResults {
-		*openAIMessages[result.index].Name = toolNames[result.id]
+		toolName, known := toolNames[result.id]
+		if !known || strings.TrimSpace(toolName) == "" {
+			return nil, fmt.Errorf("Claude tool_result cannot resolve tool name for tool_use_id %q", result.id)
+		}
+		*openAIMessages[result.index].Name = toolName
 	}
 
 	openAIRequest.Messages = openAIMessages

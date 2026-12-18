@@ -735,6 +735,79 @@ func TestStreamResponseClaude2OpenAIRejectsUnknownEvent(t *testing.T) {
 	require.Contains(t, err.Error(), "future_event")
 }
 
+func TestClaudeStreamEventValidatorCoversBatch3Strictness(t *testing.T) {
+	// 9.2.1 第 2/3/5/6/7/8 条裁定=保留本地严格性：逐条对基线
+	// StreamResponseClaude2OpenAIWithState 的报错分支钉一条。
+	invalid := []struct {
+		name     string
+		response *dto.ClaudeResponse
+		want     string
+	}{
+		{
+			"unknown content block type",
+			&dto.ClaudeResponse{Type: "content_block_start", ContentBlock: &dto.ClaudeMediaMessage{Type: "future_block"}},
+			"future_block",
+		},
+		{
+			"missing content_block",
+			&dto.ClaudeResponse{Type: "content_block_start"},
+			"missing content_block",
+		},
+		{
+			"redacted_thinking block",
+			&dto.ClaudeResponse{Type: "content_block_start", ContentBlock: &dto.ClaudeMediaMessage{Type: "redacted_thinking"}},
+			"redacted_thinking",
+		},
+		{
+			"missing delta",
+			&dto.ClaudeResponse{Type: "content_block_delta"},
+			"missing delta",
+		},
+		{
+			"unknown delta type",
+			&dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "future_delta"}},
+			"future_delta",
+		},
+		{
+			"text_delta missing text",
+			&dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "text_delta"}},
+			"missing text",
+		},
+		{
+			"input_json_delta missing partial_json",
+			&dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "input_json_delta"}},
+			"missing partial_json",
+		},
+	}
+	for _, c := range invalid {
+		t.Run(c.name, func(t *testing.T) {
+			err := validateClaudeStreamEventForOpenAI(c.response)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), c.want)
+		})
+	}
+
+	text := "hello"
+	valid := []struct {
+		name     string
+		response *dto.ClaudeResponse
+	}{
+		{"text block", &dto.ClaudeResponse{Type: "content_block_start", ContentBlock: &dto.ClaudeMediaMessage{Type: "text"}}},
+		{"thinking block", &dto.ClaudeResponse{Type: "content_block_start", ContentBlock: &dto.ClaudeMediaMessage{Type: "thinking"}}},
+		{"hosted mcp_tool_use block", &dto.ClaudeResponse{Type: "content_block_start", ContentBlock: &dto.ClaudeMediaMessage{Type: "mcp_tool_use"}}},
+		{"text delta", &dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "text_delta", Text: &text}}},
+		{"thinking delta", &dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "thinking_delta"}}},
+		{"signature delta", &dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "signature_delta"}}},
+		{"citations delta", &dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "citations_delta"}}},
+		{"input_json delta", &dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{Type: "input_json_delta", PartialJson: &text}}},
+	}
+	for _, c := range valid {
+		t.Run(c.name, func(t *testing.T) {
+			require.NoError(t, validateClaudeStreamEventForOpenAI(c.response))
+		})
+	}
+}
+
 func TestStreamResponseClaude2OpenAIRejectsIncompleteToolBlock(t *testing.T) {
 	// 9.2.1 第 4 条裁定=保留本地严格性：tool_use 块缺 id/name 由宿主前置
 	// 校验报错，relaykit 会产出空 id/name 的 tool_call。
@@ -1024,4 +1097,27 @@ func TestRequestOpenAI2ClaudeMessage_PreservesCacheControlOnSystemBlocks(t *test
 	require.True(t, ok)
 	require.Len(t, systemBlocks, 1)
 	require.JSONEq(t, `{"type":"ephemeral","ttl":"1h"}`, string(systemBlocks[0].CacheControl))
+}
+
+func TestValidateClaudeResponseForOpenAIRejectsMalformedBlocks(t *testing.T) {
+	for _, block := range []dto.ClaudeMediaMessage{
+		{Type: "tool_use", Name: "lookup"},
+		{Type: "redacted_thinking"},
+		{Type: "future_block"},
+		{Type: ""},
+	} {
+		err := ValidateClaudeResponseForOpenAI(&dto.ClaudeResponse{Content: []dto.ClaudeMediaMessage{block}})
+		require.Error(t, err)
+	}
+	require.NoError(t, ValidateClaudeResponseForOpenAI(&dto.ClaudeResponse{Content: []dto.ClaudeMediaMessage{
+		{Type: "text"}, {Type: "thinking"}, {Type: "server_tool_use"},
+	}}))
+}
+
+func TestNonStreamClaudeStopReasonNormalizesEmptyToStop(t *testing.T) {
+	normalized, err := withNormalizedClaudeStopReason(&dto.ClaudeResponse{Type: "message"})
+	require.NoError(t, err)
+	converted := ResponseClaude2OpenAI(normalized)
+	require.Len(t, converted.Choices, 1)
+	require.Equal(t, "stop", converted.Choices[0].FinishReason)
 }

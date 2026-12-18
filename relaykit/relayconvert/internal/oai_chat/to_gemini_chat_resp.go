@@ -50,6 +50,14 @@ func NewChatToGeminiStreamState() *ChatToGeminiStreamState {
 
 // ResponseOpenAI2Gemini 将 OpenAI 响应转换为 Gemini 格式
 func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta.Meta) *dto.GeminiChatResponse {
+	response, _ := ConvertOpenAIChatResponseToGemini(openAIResponse, info)
+	return response
+}
+
+func ConvertOpenAIChatResponseToGemini(openAIResponse *dto.OpenAITextResponse, info convmeta.Meta) (*dto.GeminiChatResponse, error) {
+	if openAIResponse == nil {
+		return nil, fmt.Errorf("OpenAI response is nil")
+	}
 	totalTokens := openAIResponse.TotalTokens
 	if totalTokens == 0 {
 		totalTokens = openAIResponse.PromptTokens + openAIResponse.CompletionTokens
@@ -98,29 +106,43 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 
 		// 本地补丁（LOCAL_PATCHES P-4.11，裁定=保留本地语义）：reasoning 转
 		// thought part；文本与工具调用并存（上游形态会让 ToolCalls 抑制文本）。
-		// 已知差异（批 3 裁定行）：非流式 media part（图片等）上游形态不转换，
-		// 本地基线 openAIMediaContentToGemini 支持，随批 3 处置。
 		if choice.Message.ReasoningContent != nil || choice.Message.ThinkingContent != nil || choice.Message.Reasoning != nil {
 			content.Parts = append(content.Parts, dto.GeminiPart{
 				Thought: true,
 				Text:    choice.Message.GetReasoningContent(),
 			})
 		}
-		textContent := choice.Message.StringContent()
-		// 本地补丁（LOCAL_PATCHES P-4.9 响应半边）：上游把推理以 think 标签内嵌
-		// 在可见文本里时转为 thought part 并从可见文本中移除，与流式路径一致；
-		// 无标签时原样透传。
-		if visible, tagReasoning, found := splitThinkTaggedContent(textContent); found {
-			if tagReasoning != "" {
-				content.Parts = append(content.Parts, dto.GeminiPart{Thought: true, Text: tagReasoning})
+		// 本地补丁（LOCAL_PATCHES P-4.23，批 3 裁定=保留本地语义）：非流式
+		// assistant 的 multipart content 按基线 openAIMediaContentToGemini 转换
+		// （text / image_url / input_audio / file / video_url）；上游形态只取
+		// StringContent，会静默丢弃全部媒体 part。
+		if choice.Message.Content != nil && !choice.Message.IsStringContent() {
+			parts, parseErr := choice.Message.ParseContentStrict()
+			if parseErr != nil {
+				return nil, fmt.Errorf("choice[%d] content: %w", choice.Index, parseErr)
 			}
-			textContent = visible
-		}
-		if textContent != "" {
-			part := dto.GeminiPart{
-				Text: textContent,
+			mediaParts, mediaErr := openAIMediaContentToGeminiParts(parts)
+			if mediaErr != nil {
+				return nil, fmt.Errorf("choice[%d] content: %w", choice.Index, mediaErr)
 			}
-			content.Parts = append(content.Parts, part)
+			content.Parts = append(content.Parts, mediaParts...)
+		} else {
+			textContent := choice.Message.StringContent()
+			// 本地补丁（LOCAL_PATCHES P-4.9 响应半边）：上游把推理以 think 标签内嵌
+			// 在可见文本里时转为 thought part 并从可见文本中移除，与流式路径一致；
+			// 无标签时原样透传。
+			if visible, tagReasoning, found := splitThinkTaggedContent(textContent); found {
+				if tagReasoning != "" {
+					content.Parts = append(content.Parts, dto.GeminiPart{Thought: true, Text: tagReasoning})
+				}
+				textContent = visible
+			}
+			if textContent != "" {
+				part := dto.GeminiPart{
+					Text: textContent,
+				}
+				content.Parts = append(content.Parts, part)
+			}
 		}
 
 		toolCalls := choice.Message.ParseToolCalls()
@@ -139,7 +161,7 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 		geminiResponse.Candidates = append(geminiResponse.Candidates, candidate)
 	}
 
-	return geminiResponse
+	return geminiResponse, nil
 }
 
 // StreamResponseOpenAI2Gemini 将 OpenAI 流式响应转换为 Gemini 格式
@@ -281,6 +303,14 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 	}
 	if openAIResponse.Usage != nil {
 		s.usage = UsageFromChatUsage(openAIResponse.Usage)
+	}
+	// 本地补丁（LOCAL_PATCHES P-4.24，批 3 裁定=保留本地语义）：流中的
+	// usage-only 帧（choices 为空、带 usage）立即下发 candidates 为空的 usage
+	// 帧，不等 Finalize（生产为 HandleFinalResponseWithError）——上游形态在
+	// 流提前终止时客户端拿不到 usage，宿主只能以 flush 伪帧规避。
+	if len(openAIResponse.Choices) == 0 && openAIResponse.Usage != nil && !s.usageEmitted {
+		s.usageEmitted = true
+		return []*dto.GeminiChatResponse{newGeminiStreamResponse(nil, openAIResponse.Usage, info)}, nil
 	}
 
 	candidates := make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices))
@@ -495,10 +525,17 @@ func (s *ChatToGeminiStreamState) finishChoice(choiceIndex int) ([]dto.GeminiPar
 		if tool.Name == "" {
 			return nil, fmt.Errorf("OpenAI chat choice %d has a tool call without a function name", choiceIndex)
 		}
+		arguments := strings.TrimSpace(tool.Arguments.String())
+		args := map[string]any{}
+		if arguments != "" && arguments != "null" {
+			if err := kitutil.Unmarshal([]byte(arguments), &args); err != nil || args == nil {
+				return nil, fmt.Errorf("OpenAI chat choice %d tool %q arguments must be a complete JSON object", choiceIndex, tool.Name)
+			}
+		}
 		parts = append(parts, dto.GeminiPart{FunctionCall: &dto.FunctionCall{
 			ID:           tool.ID,
 			FunctionName: tool.Name,
-			Arguments:    geminiFunctionArguments(tool.Arguments.String()),
+			Arguments:    args,
 		}})
 	}
 	for _, tool := range pending {

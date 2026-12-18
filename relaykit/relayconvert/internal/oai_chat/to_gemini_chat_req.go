@@ -28,6 +28,20 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	if textRequest.TopP != nil {
 		geminiRequest.GenerationConfig.TopP = kitutil.GetPointer(*textRequest.TopP)
 	}
+	// 本地补丁（LOCAL_PATCHES P-4.27，批 3 裁定=保留本地语义）：采样与惩罚
+	// 参数、candidateCount 在基线里映射，上游形态漏掉。
+	if textRequest.TopK != nil {
+		geminiRequest.GenerationConfig.TopK = kitutil.GetPointer(float64(*textRequest.TopK))
+	}
+	if textRequest.PresencePenalty != nil {
+		geminiRequest.GenerationConfig.PresencePenalty = kitutil.GetPointer(float32(*textRequest.PresencePenalty))
+	}
+	if textRequest.FrequencyPenalty != nil {
+		geminiRequest.GenerationConfig.FrequencyPenalty = kitutil.GetPointer(float32(*textRequest.FrequencyPenalty))
+	}
+	if textRequest.N != nil {
+		geminiRequest.GenerationConfig.CandidateCount = kitutil.GetPointer(*textRequest.N)
+	}
 	if textRequest.MaxCompletionTokens != nil {
 		geminiRequest.GenerationConfig.MaxOutputTokens = kitutil.GetPointer(*textRequest.MaxCompletionTokens)
 	} else if textRequest.MaxTokens != nil {
@@ -166,6 +180,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					}
 				}
 			}
+			tool.Function.Name = strings.TrimSpace(tool.Function.Name)
 			tool.Function.Parameters = sharedgemini.CleanFunctionParameters(tool.Function.Parameters)
 			functions = append(functions, tool.Function)
 		}
@@ -196,12 +211,17 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 
 	toolCallIDs := make(map[string]string)
 	var systemContent []string
+	toolCallCounter := 0
 	for _, message := range textRequest.Messages {
-		if message.Role == "system" || message.Role == "developer" {
+		// 本地补丁（LOCAL_PATCHES P-4.25，9.2.5 #6/#9 裁定=保留本地语义）：
+		// 上游形态直接用原串 role 分支，带空白的 role 会绕过 system/tool
+		// 识别并原样发给 Gemini；基线先 TrimSpace 再决定分支与写入值。
+		role := strings.TrimSpace(message.Role)
+		if role == "system" || role == "developer" {
 			systemContent = append(systemContent, message.StringContent())
 			continue
 		}
-		if message.Role == "tool" || message.Role == "function" {
+		if role == "tool" || role == "function" {
 			if len(geminiRequest.Contents) == 0 || geminiRequest.Contents[len(geminiRequest.Contents)-1].Role == "model" {
 				geminiRequest.Contents = append(geminiRequest.Contents, dto.GeminiChatContent{
 					Role: "user",
@@ -210,8 +230,8 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			parts := &geminiRequest.Contents[len(geminiRequest.Contents)-1].Parts
 			name := ""
 			if message.Name != nil {
-				name = *message.Name
-			} else if val, exists := toolCallIDs[message.ToolCallId]; exists {
+				name = strings.TrimSpace(*message.Name)
+			} else if val, exists := toolCallIDs[strings.TrimSpace(message.ToolCallId)]; exists {
 				name = val
 			}
 			var contentMap map[string]any
@@ -246,22 +266,45 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 
 		var parts []dto.GeminiPart
 		content := dto.GeminiChatContent{
-			Role: message.Role,
+			Role: role,
 		}
-		shouldAttachThoughtSignature := (message.Role == "assistant" || message.Role == "model") && sharedgemini.ShouldAttachThoughtSignature(opts)
+		shouldAttachThoughtSignature := (role == "assistant" || role == "model") && sharedgemini.ShouldAttachThoughtSignature(opts)
 		signatureAttached := false
+		// 本地补丁（LOCAL_PATCHES P-4.27）：assistant 历史的 reasoning 回传为
+		// thought part（基线语义；thinking 历史回传是本迁移的保留能力）。
+		if (role == "assistant" || role == "model") &&
+			(message.ReasoningContent != nil || message.ThinkingContent != nil || message.Reasoning != nil) {
+			thoughtPart := dto.GeminiPart{
+				Text:    message.GetReasoningContent(),
+				Thought: true,
+			}
+			if shouldAttachThoughtSignature {
+				sharedgemini.AttachThoughtSignatureBypass(opts, &thoughtPart)
+			}
+			parts = append(parts, thoughtPart)
+		}
+
 		if message.ToolCalls != nil {
 			for _, call := range message.ParseToolCalls() {
+				// 本地补丁（LOCAL_PATCHES P-4.25，9.2.5 #3/#7/#10 裁定=保留本地
+				// 语义）：基线与 guard 都以 TrimSpace 后的名字/ID 判定，空 ID
+				// 生成 call_N 并写回调用，保证后续 functionResponse 能配对。
+				callName := strings.TrimSpace(call.Function.Name)
 				args := map[string]any{}
 				if call.Function.Arguments != "" {
 					if kitutil.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
 						return nil, fmt.Errorf("invalid arguments for function %s, args: %s", call.Function.Name, call.Function.Arguments)
 					}
 				}
+				toolCallCounter++
+				callID := strings.TrimSpace(call.ID)
+				if callID == "" {
+					callID = fmt.Sprintf("call_%d", toolCallCounter)
+				}
 				toolCall := dto.GeminiPart{
 					FunctionCall: &dto.FunctionCall{
-						ID:           call.ID,
-						FunctionName: call.Function.Name,
+						ID:           callID,
+						FunctionName: callName,
 						Arguments:    args,
 					},
 				}
@@ -269,7 +312,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					signatureAttached = true
 				}
 				parts = append(parts, toolCall)
-				toolCallIDs[call.ID] = call.Function.Name
+				toolCallIDs[callID] = callName
 			}
 		}
 
@@ -328,11 +371,13 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					parts = append(parts, dto.GeminiPart{
 						Text: part.Text,
 					})
+				} else if text != "" {
+					parts = append(parts, dto.GeminiPart{Text: text})
 				}
 			} else {
 				source := part.ToFileSource()
 				if source == nil {
-					continue
+					return nil, fmt.Errorf("OpenAI content part %q has no usable file source", part.Type)
 				}
 				base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting image for Gemini")
 				if err != nil {

@@ -40,7 +40,7 @@ func stopReasonClaude2OpenAI(reason string) string {
 }
 
 // stopReasonClaude2OpenAIStrict 的实现已迁到 service/finish_reason_strict.go
-// （处置清单第 17 项：反方向共享助手，9.2.2 的 a–e 裁定随批 3）。
+// （处置清单第 17 项：反方向共享助手；批 3 裁定 9.2.2 a–e 全部保留本地语义）。
 // 本文件内部需要它的两个调用点（下面的 HandleStreamResponseData 与
 // HandleClaudeResponseData）改调 service.StopReasonClaude2OpenAIStrict。
 
@@ -1253,31 +1253,100 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	return nil
 }
 
-// validateClaudeStreamEventForOpenAI 是 9.2.1 第 1/4 条裁定的宿主前置校验，
-// 覆盖面与基线 StreamResponseClaude2OpenAIWithState 的严格分支一致：事件
-// type 白名单（未知值报错）与 tool_use 块的 id/name 必填。其余严格分支
-// （未知块类型、未知 delta 类型等，9.2.1 第 2/3/5–8 条）的裁定随批 3，
-// 此处不重复覆盖。
+// validateClaudeStreamEventForOpenAI 是 9.2.1 全部裁定的宿主前置校验
+// （裁定=保留本地严格性）：relaykit 的 ConvertChunk 对未知事件/未知块/未知
+// delta 静默丢弃、对缺 id/name 的 tool_use 块产出空 tool_call、对缺
+// partial_json 的 input_json_delta 返回 error 但状态机外无统一报错。这里在
+// 交给 ConvertChunk 之前恢复本地严格分支（覆盖条件 1–9）：
+//   - 事件 type 白名单（#1）；
+//   - content_block_start：缺 content_block（#6）、未知块类型（#2）、
+//     redacted_thinking（#8）、tool_use 缺 id/name（#4）；
+//   - content_block_delta：缺 delta、未知 delta 类型（#3）、text_delta 缺
+//     text（#7）、input_json_delta 缺 partial_json（#5）。
+//
+// hosted 工具块（server_tool_use 等 6 类）合法放行，由状态机按索引跳过。
 func validateClaudeStreamEventForOpenAI(claudeResponse *dto.ClaudeResponse) error {
 	if claudeResponse == nil {
 		return errors.New("Claude stream response is nil")
 	}
 	switch claudeResponse.Type {
-	case "message_start", "content_block_delta", "message_delta", "message_stop", "content_block_stop", "ping":
+	case "message_start", "message_delta", "message_stop", "content_block_stop", "ping":
 		return nil
 	case "content_block_start":
 		if claudeResponse.ContentBlock == nil {
-			// 缺 content_block 是 9.2.1 第 6 条，裁定随批 3。
+			return errors.New("Claude content_block_start is missing content_block")
+		}
+		switch claudeResponse.ContentBlock.Type {
+		case "text", "thinking":
 			return nil
+		case "tool_use":
+			if strings.TrimSpace(claudeResponse.ContentBlock.Id) == "" ||
+				strings.TrimSpace(claudeResponse.ContentBlock.Name) == "" {
+				return errors.New("Claude tool_use content block requires id and name")
+			}
+			return nil
+		case "redacted_thinking":
+			return errors.New("Claude redacted_thinking cannot be represented as OpenAI reasoning_content")
+		case "server_tool_use", "mcp_tool_use", "web_search_tool_result", "mcp_tool_result",
+			"code_execution_tool_result", "web_fetch_tool_result":
+			return nil
+		default:
+			return fmt.Errorf("Claude content block type %q is not supported by OpenAI Chat Completions", claudeResponse.ContentBlock.Type)
 		}
-		if claudeResponse.ContentBlock.Type == "tool_use" &&
-			(strings.TrimSpace(claudeResponse.ContentBlock.Id) == "" || strings.TrimSpace(claudeResponse.ContentBlock.Name) == "") {
-			return errors.New("Claude tool_use content block requires id and name")
+	case "content_block_delta":
+		if claudeResponse.Delta == nil {
+			return errors.New("Claude content_block_delta is missing delta")
 		}
-		return nil
+		switch claudeResponse.Delta.Type {
+		case "thinking_delta", "signature_delta", "citations_delta":
+			return nil
+		case "text_delta":
+			if claudeResponse.Delta.Text == nil {
+				return errors.New("Claude text_delta is missing text")
+			}
+			return nil
+		case "input_json_delta":
+			if claudeResponse.Delta.PartialJson == nil {
+				return errors.New("Claude input_json_delta is missing partial_json")
+			}
+			return nil
+		default:
+			return fmt.Errorf("Claude delta type %q is not supported by OpenAI Chat Completions", claudeResponse.Delta.Type)
+		}
 	default:
 		return fmt.Errorf("Claude stream event type %q is not supported by OpenAI Chat Completions", claudeResponse.Type)
 	}
+}
+
+// validateClaudeResponseForOpenAI 是 9.2.1 非流式同族的宿主前置校验
+// （裁定=保留本地严格性）：relaykit 的 ResponseClaude2OpenAI 对 tool_use 缺
+// id/name、redacted_thinking 与未知块类型全部静默跳过或降级。
+func ValidateClaudeResponseForOpenAI(claudeResponse *dto.ClaudeResponse) error {
+	if claudeResponse == nil {
+		return errors.New("Claude response is nil")
+	}
+	hosted := map[string]bool{
+		"server_tool_use": true, "mcp_tool_use": true, "web_search_tool_result": true,
+		"mcp_tool_result": true, "code_execution_tool_result": true, "web_fetch_tool_result": true,
+	}
+	for index, block := range claudeResponse.Content {
+		switch block.Type {
+		case "text", "thinking":
+			continue
+		case "tool_use":
+			if strings.TrimSpace(block.Id) == "" || strings.TrimSpace(block.Name) == "" {
+				return fmt.Errorf("Claude content[%d] tool_use requires id and name", index)
+			}
+		case "redacted_thinking":
+			return fmt.Errorf("Claude content[%d] redacted_thinking cannot be represented as OpenAI reasoning_content", index)
+		default:
+			if hosted[block.Type] {
+				continue
+			}
+			return fmt.Errorf("Claude content[%d] type %q is not supported by OpenAI Chat Completions", index, block.Type)
+		}
+	}
+	return nil
 }
 
 // claudeToChatStreamState 取或创建 per-attempt 的 Claude→Chat 流式状态机
@@ -1321,9 +1390,12 @@ func withNormalizedClaudeStreamStopReason(claudeResponse *dto.ClaudeResponse) (*
 // StopReason 经 service.NormalizeClaudeStopReasonForOpenAI 校验并归一，
 // 返回浅拷贝，原响应保持不动。
 func withNormalizedClaudeStopReason(claudeResponse *dto.ClaudeResponse) (*dto.ClaudeResponse, error) {
-	if claudeResponse == nil || claudeResponse.StopReason == "" {
+	if claudeResponse == nil {
 		return claudeResponse, nil
 	}
+	// 空 stop_reason 也走归一：本地严格语义是 "" -> stop，relaykit 的
+	// reasonmap 对空串原样透传（omitempty 后整字段消失）。
+
 	normalized, err := service.NormalizeClaudeStopReasonForOpenAI(claudeResponse.StopReason)
 	if err != nil {
 		return nil, err
@@ -1450,6 +1522,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		conversionResponse, normalizeErr := withNormalizedClaudeStopReason(&claudeResponse)
 		if normalizeErr != nil {
 			return types.NewOpenAIError(normalizeErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		if validateErr := ValidateClaudeResponseForOpenAI(conversionResponse); validateErr != nil {
+			return types.NewOpenAIError(validateErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
 		openaiResponse := relayconvert.ResponseClaude2OpenAI(conversionResponse)
 		openaiResponse.Usage = buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)

@@ -54,7 +54,11 @@ func extractOpenAIChatRequest(request any) (any, Set, error) {
 		}
 	}
 	for index, tool := range source.Tools {
-		if tool.Type == "function" || tool.Type == "" {
+		// 本地补丁（LOCAL_PATCHES P-4.28，9.2.5 #2 裁定=保留本地语义）：类型与
+		// 函数名按基线 TrimSpace 后再判/再写，带空白的合法值不再被误拒或原样下发。
+		toolType := strings.TrimSpace(tool.Type)
+		tool.Function.Name = strings.TrimSpace(tool.Function.Name)
+		if toolType == "function" || toolType == "" {
 			if definition, ok := decodeOpenAIChatPseudoHostedTool(tool.Function.Name); ok {
 				set.Definitions = append(set.Definitions, definition)
 				continue

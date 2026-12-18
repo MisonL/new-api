@@ -171,7 +171,6 @@ func TestConvertRequestClaudeToChatResolvesToolResultNames(t *testing.T) {
 			}},
 			{Role: "user", Content: []dto.ClaudeMediaMessage{
 				{Type: "tool_result", ToolUseId: "call_1", Content: "after call"},
-				{Type: "tool_result", ToolUseId: "missing", Content: "unknown"},
 				{Type: "tool_result", ToolUseId: "call_1", Name: "explicit", Content: "named"},
 			}},
 			{Role: "assistant", Content: []dto.ClaudeMediaMessage{
@@ -184,7 +183,7 @@ func TestConvertRequestClaudeToChatResolvesToolResultNames(t *testing.T) {
 	require.NoError(t, err)
 	chatReq, ok := result.Value.(*dto.GeneralOpenAIRequest)
 	require.True(t, ok)
-	require.Len(t, chatReq.Messages, 6)
+	require.Len(t, chatReq.Messages, 5)
 	for _, tt := range []struct {
 		index int
 		id    string
@@ -192,8 +191,7 @@ func TestConvertRequestClaudeToChatResolvesToolResultNames(t *testing.T) {
 	}{
 		{0, "call_1", "first"},
 		{2, "call_1", "first"},
-		{3, "missing", ""},
-		{4, "call_1", "explicit"},
+		{3, "call_1", "explicit"},
 	} {
 		message := chatReq.Messages[tt.index]
 		assert.Equal(t, "tool", message.Role)
@@ -202,7 +200,24 @@ func TestConvertRequestClaudeToChatResolvesToolResultNames(t *testing.T) {
 		assert.Equal(t, tt.name, *message.Name)
 	}
 	assert.Equal(t, "assistant", chatReq.Messages[1].Role)
-	assert.Equal(t, "assistant", chatReq.Messages[5].Role)
+	assert.Equal(t, "assistant", chatReq.Messages[4].Role)
+}
+
+// 本地补丁（LOCAL_PATCHES P-4.22）：上游形态把无法解析名字的 tool_result 的
+// Name 置空照常下发，OpenAI 上游会以空函数名拒绝；本地基线改为报错。
+func TestConvertRequestClaudeToChatRejectsUnresolvedToolResultName(t *testing.T) {
+	req := &dto.ClaudeRequest{
+		Model: "claude-test",
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: []dto.ClaudeMediaMessage{
+				{Type: "tool_result", ToolUseId: "missing", Content: "unknown"},
+			}},
+		},
+	}
+
+	_, err := ConvertRequestByID(nil, nil, ConverterClaudeMessagesToOpenAIChat, req)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cannot resolve tool name")
 }
 
 func TestConvertRequestClaudeToResponsesPreservesMixedBlockOrder(t *testing.T) {

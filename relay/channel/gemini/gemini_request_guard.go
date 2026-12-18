@@ -83,7 +83,7 @@ func ValidateOpenAIRequestForGeminiConversion(request *dto.GeneralOpenAIRequest)
 				name = strings.TrimSpace(*message.Name)
 			}
 			if name == "" {
-				if val, exists := toolCallIDs[message.ToolCallId]; exists {
+				if val, exists := toolCallIDs[strings.TrimSpace(message.ToolCallId)]; exists {
 					name = val
 				}
 			}

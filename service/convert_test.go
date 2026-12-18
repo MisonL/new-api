@@ -348,10 +348,9 @@ func convertGeminiStreamChunkForTest(t *testing.T, info *relaycommon.RelayInfo, 
 }
 
 func TestStreamResponseOpenAI2GeminiRejectsIncompleteToolArgumentsAtFinish(t *testing.T) {
-	// 9.1 流式严格性（裁定=保留，批 2 落同帧形态）：finish 帧自带的 tool
-	// call 若 arguments 不是完整 JSON object，宿主前置校验报错。跨 chunk
-	// 累积参数的完整性检测需要状态机侧支持，随批 3 裁定（relaykit 会把
-	// 不完整参数包成 {"arguments": <raw>} 静默降级）。
+	// 9.1 流式严格性（裁定=保留，批 3 落状态机侧）：跨 chunk 累积的参数在
+	// finish 时不是完整 JSON object，由状态机 finishChoice 报错，不再包成
+	// {"arguments": <raw>} 静默降级。
 	info := &relaycommon.RelayInfo{}
 	state := newGeminiStreamStateForTest(t)
 	convertGeminiStreamChunkForTest(t, info, &state, &dto.ChatCompletionsStreamResponse{
@@ -370,49 +369,29 @@ func TestStreamResponseOpenAI2GeminiRejectsIncompleteToolArgumentsAtFinish(t *te
 			},
 		}},
 	})
-
 	finishReason := "tool_calls"
-	arguments := `{"q"`
-	err := ValidateOpenAIStreamToolCallsForGemini(&relaycommon.RelayInfo{}, &dto.ChatCompletionsStreamResponse{
-		Choices: []dto.ChatCompletionsStreamResponseChoice{{
-			Index:        0,
-			FinishReason: &finishReason,
-			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
-				ToolCalls: []dto.ToolCallResponse{{
-					Index:    common.GetPointer(0),
-					ID:       "call_1",
-					Type:     "function",
-					Function: dto.FunctionResponse{Name: "lookup", Arguments: arguments},
-				}},
-			},
-		}},
+	_, err := relayconvert.ConvertStreamResponseChunk(nil, info, state, &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{Index: 0, FinishReason: &finishReason}},
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "complete JSON object")
 }
 
 func TestStreamResponseOpenAI2GeminiPreservesUsageOnlyChunk(t *testing.T) {
-	// relaykit 把 usage-only 帧的 usage 记入状态机，由 Finalize 补发
-	// candidates 为空的 usage 帧（生产 HandleFinalResponseWithError 的形态）。
 	info := &relaycommon.RelayInfo{}
 	state := newGeminiStreamStateForTest(t)
-	convertGeminiStreamChunkForTest(t, info, &state, &dto.ChatCompletionsStreamResponse{
+	converted := convertGeminiStreamChunkForTest(t, info, &state, &dto.ChatCompletionsStreamResponse{
 		Usage: &dto.Usage{PromptTokens: 11, CompletionTokens: 7, TotalTokens: 18},
 	})
-	results, err := relayconvert.FinalizeStreamResponse(nil, info, state)
-	require.NoError(t, err)
-
-	var converted *dto.GeminiChatResponse
-	for _, result := range results {
-		if value, ok := result.Value.(*dto.GeminiChatResponse); ok && value != nil {
-			converted = value
-		}
-	}
-	require.NotNil(t, converted, "usage-only 帧的 usage 必须经 Finalize 补发")
+	require.NotNil(t, converted)
 	require.Empty(t, converted.Candidates)
 	require.Equal(t, 11, converted.UsageMetadata.PromptTokenCount)
 	require.Equal(t, 7, converted.UsageMetadata.CandidatesTokenCount)
 	require.Equal(t, 18, converted.UsageMetadata.TotalTokenCount)
+
+	results, err := relayconvert.FinalizeStreamResponse(nil, info, state)
+	require.NoError(t, err)
+	require.Empty(t, results)
 }
 
 func TestClaudeToOpenAIRequestRejectsMalformedToolList(t *testing.T) {

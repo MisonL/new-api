@@ -12,12 +12,11 @@ import (
 // 本文件承载 Gemini→OpenAI 请求方向的入口前置校验（设计稿 9.2.4、处置清单
 // 第 18 项的 shim 前置半边）。relaykit 的
 // GeminiGenerateContentRequestToOpenAIChat 丢弃了本地 GeminiToOpenAIRequest
-// 的 35 个错误点中的绝大多数；切换同批先把本地仍裁定为「保留」的校验放在
-// shim 调 relaykit 之前执行，使 fail-closed 行为在批 3 逐条裁定前不回退。
-// 每条校验都注明对应的 9.2.4 条目号，批 3 裁定「放弃」时删除对应分支。
+// 的 35 个错误点中的绝大多数；切换同批先把本地校验放在 shim 调 relaykit
+// 之前执行。批 3 裁定 9.2.4 全部保留本地严格性，本文件即最终形态。
 
 // validateGeminiRequestForOpenAIConversion 在调用 relaykit 转换前复检本地
-// 严格语义。当前保留的条目（随批 3 裁定调整）：
+// 严格语义。保留的条目（批 3 裁定全部保留）：
 //   - 9.2.4 #1：nil 请求/nil info 报错（info 在 shim 已判）；
 //   - 9.2.4 #2：未知 role 报错（本地注释明写不得静默重解释为 user）；
 //   - 9.2.4 #3：part 多内容字段 / thought 混排 / 不可表示字段 / functionResponse
@@ -93,6 +92,13 @@ func validateGeminiRequestForOpenAIConversion(geminiRequest *dto.GeminiChatReque
 	// 关联完整性。ID 关联与兜底 ID 生成本身交给 relaykit 的
 	// geminiFunctionCallHistory，这里只保留「报错不兜底」的部分。
 	callNamesByID := make(map[string]string)
+	type pendingCall struct {
+		id   string
+		name string
+	}
+	var pendingCalls []pendingCall
+	consumedIDs := make(map[string]bool)
+	consumedByIndex := make(map[int]bool)
 	for contentIndex, content := range geminiRequest.Contents {
 		if _, err := validateGeminiRoleForOpenAI(content.Role); err != nil {
 			return fmt.Errorf("Gemini contents[%d]: %w", contentIndex, err)
@@ -108,30 +114,47 @@ func validateGeminiRequestForOpenAIConversion(geminiRequest *dto.GeminiChatReque
 					return fmt.Errorf("gemini functionCall name is required")
 				}
 				// 9.2.4 #4
-				if callID := strings.TrimSpace(call.ID); callID != "" {
+				callID := strings.TrimSpace(call.ID)
+				if callID != "" {
 					if _, exists := callNamesByID[callID]; exists {
 						return fmt.Errorf("gemini functionCall id %q is duplicated", callID)
 					}
 					callNamesByID[callID] = functionName
 				}
+				pendingCalls = append(pendingCalls, pendingCall{id: callID, name: functionName})
 			}
 			if response := part.FunctionResponse; response != nil {
 				functionName := strings.TrimSpace(response.Name)
-				// 9.2.4 #5
-				if functionName == "" {
-					return fmt.Errorf("gemini functionResponse name is required")
-				}
-				// 9.2.4 #6：显式 ID 必须能对上已见 functionCall。Gemini SDK
-				// 回传的 id 常是 JSON 编码字符串（原始字节带引号），按
-				// 字符串反解后再比对。
+				// 9.2.4 #6：显式 ID 必须能对上已见 functionCall 且只消费一次；
+				// 无 ID 时按名字配对一个尚未消费的 pending 调用（基线语义）。
+				// Gemini SDK 回传的 id 常是 JSON 编码字符串（原始字节带引号）。
 				if callID := normalizeGeminiFunctionResponseID(response.ID); callID != "" {
 					callName, known := callNamesByID[callID]
 					if !known {
 						return fmt.Errorf("gemini functionResponse references unknown functionCall id %q", callID)
 					}
-					if callName != functionName {
+					if functionName != "" && callName != functionName {
 						return fmt.Errorf("gemini functionResponse %q does not match functionCall %q", functionName, callName)
 					}
+					if consumedIDs[callID] {
+						return fmt.Errorf("gemini functionResponse for %q has no pending functionCall", callID)
+					}
+					consumedIDs[callID] = true
+				} else {
+					if functionName == "" {
+						return fmt.Errorf("gemini functionResponse name is required")
+					}
+					match := -1
+					for i, call := range pendingCalls {
+						if !consumedByIndex[i] && call.name == functionName {
+							match = i
+							break
+						}
+					}
+					if match < 0 {
+						return fmt.Errorf("gemini functionResponse %q cannot match a functionCall", functionName)
+					}
+					consumedByIndex[match] = true
 				}
 			}
 		}
@@ -317,6 +340,18 @@ func validateGeminiRequestPartForOpenAI(part dto.GeminiPart, contentIndex int, p
 	}
 	if part.CodeExecutionResult != nil {
 		coreFields++
+	}
+	if part.ExecutableCode != nil || part.CodeExecutionResult != nil {
+		return fmt.Errorf("Gemini contents[%d].parts[%d] contains a field that cannot be represented by OpenAI Chat Completions", contentIndex, partIndex)
+	}
+	if part.InlineData != nil && (strings.TrimSpace(part.InlineData.MimeType) == "" || strings.TrimSpace(part.InlineData.Data) == "") {
+		return fmt.Errorf("Gemini contents[%d].parts[%d] inlineData requires mimeType and data", contentIndex, partIndex)
+	}
+	if part.FileData != nil && strings.TrimSpace(part.FileData.FileUri) == "" {
+		return fmt.Errorf("Gemini contents[%d].parts[%d] fileData requires fileUri", contentIndex, partIndex)
+	}
+	if coreFields == 0 && !part.Thought && len(part.ThoughtSignature) == 0 {
+		return fmt.Errorf("Gemini contents[%d].parts[%d] has no supported content", contentIndex, partIndex)
 	}
 	if coreFields > 1 {
 		return fmt.Errorf("Gemini contents[%d].parts[%d] contains multiple content fields", contentIndex, partIndex)

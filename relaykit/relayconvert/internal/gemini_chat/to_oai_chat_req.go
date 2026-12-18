@@ -14,6 +14,9 @@ import (
 )
 
 func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest *dto.GeminiChatRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
+	if geminiRequest == nil {
+		return nil, fmt.Errorf("Gemini request is nil")
+	}
 	modelName := ""
 	isStream := false
 	if info != nil {
@@ -116,33 +119,30 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 					Text: part.Text,
 				}
 				mediaContents = append(mediaContents, mediaContent)
+			} else if part.Thought {
+				// 只带 thought 标记、无可见文本的 part 不承载可转换内容。
+				continue
 			} else if part.InlineData != nil {
-				mediaContent := dto.MediaContent{
-					Type: "image_url",
-					ImageUrl: &dto.MessageImageUrl{
-						Url:      fmt.Sprintf("data:%s;base64,%s", part.InlineData.MimeType, part.InlineData.Data),
-						Detail:   "auto",
-						MimeType: part.InlineData.MimeType,
-					},
+				if strings.TrimSpace(part.InlineData.MimeType) == "" || strings.TrimSpace(part.InlineData.Data) == "" {
+					return nil, fmt.Errorf("Gemini contents.parts inlineData requires mimeType and data")
 				}
-				mediaContents = append(mediaContents, mediaContent)
+				mediaContents = append(mediaContents, geminiInlineDataToChatMedia(part.InlineData))
 			} else if part.FileData != nil {
-				mediaContent := dto.MediaContent{
-					Type: "image_url",
-					ImageUrl: &dto.MessageImageUrl{
-						Url:      part.FileData.FileUri,
-						Detail:   "auto",
-						MimeType: part.FileData.MimeType,
-					},
+				if strings.TrimSpace(part.FileData.FileUri) == "" {
+					return nil, fmt.Errorf("Gemini contents.parts fileData requires fileUri")
 				}
-				mediaContents = append(mediaContents, mediaContent)
+				mediaContents = append(mediaContents, geminiFileDataToChatMedia(part.FileData))
 			} else if part.FunctionCall != nil {
+				arguments, argsErr := geminiFunctionArgumentsJSON(part.FunctionCall.Arguments)
+				if argsErr != nil {
+					return nil, argsErr
+				}
 				toolCall := dto.ToolCallRequest{
 					ID:   callHistory.add(part.FunctionCall),
 					Type: "function",
 					Function: dto.FunctionRequest{
-						Name:      part.FunctionCall.FunctionName,
-						Arguments: jsonutil.ToJSONString(part.FunctionCall.Arguments),
+						Name:      strings.TrimSpace(part.FunctionCall.FunctionName),
+						Arguments: arguments,
 					},
 				}
 				toolCalls = append(toolCalls, toolCall)
@@ -154,6 +154,11 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 				}
 				toolMessage.SetStringContent(jsonutil.ToJSONString(part.FunctionResponse.Response))
 				messages = append(messages, toolMessage)
+			} else if part.ExecutableCode != nil || part.CodeExecutionResult != nil {
+				return nil, fmt.Errorf("Gemini contents.parts contains a field that cannot be represented by OpenAI Chat Completions")
+			} else if len(part.ThoughtSignature) == 0 {
+				// 空 part：既无内容也无可丢弃的签名，基线与本地均视为 malformed。
+				return nil, fmt.Errorf("Gemini contents.parts has no supported content")
 			}
 		}
 		flushMessage()
@@ -170,7 +175,7 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 	if geminiRequest.GenerationConfig.TopK != nil {
 		openaiRequest.TopK = kitutil.GetPointer(int(*geminiRequest.GenerationConfig.TopK))
 	}
-	if geminiRequest.GenerationConfig.MaxOutputTokens != nil {
+	if geminiRequest.GenerationConfig.MaxOutputTokens != nil && *geminiRequest.GenerationConfig.MaxOutputTokens > 0 {
 		openaiRequest.MaxTokens = kitutil.GetPointer(*geminiRequest.GenerationConfig.MaxOutputTokens)
 	}
 	if len(geminiRequest.GenerationConfig.StopSequences) > 0 {
@@ -216,6 +221,26 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 		}
 	}
 
+	// 本地补丁（LOCAL_PATCHES P-4.26，批 3 裁定=保留本地语义）：Gemini 的
+	// responseMimeType/responseSchema 必须映射为 OpenAI ResponseFormat，否则
+	// 结构化输出请求在上游失去 JSON 约束。
+	if geminiRequest.GenerationConfig.ResponseMimeType != "" && geminiRequest.GenerationConfig.ResponseMimeType == "application/json" {
+		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
+	}
+	if geminiRequest.GenerationConfig.ResponseSchema != nil || len(geminiRequest.GenerationConfig.ResponseJsonSchema) > 0 {
+		var schema any = geminiRequest.GenerationConfig.ResponseSchema
+		if schema == nil {
+			if err := kitutil.Unmarshal(geminiRequest.GenerationConfig.ResponseJsonSchema, &schema); err != nil {
+				return nil, fmt.Errorf("failed to parse Gemini responseJsonSchema: %w", err)
+			}
+		}
+		schemaRaw, err := kitutil.Marshal(map[string]any{"name": "response", "schema": schema})
+		if err != nil {
+			return nil, fmt.Errorf("failed to encode Gemini response schema: %w", err)
+		}
+		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_schema", JsonSchema: schemaRaw}
+	}
+
 	if geminiRequest.SystemInstructions != nil {
 		systemMessage := dto.Message{
 			Role:    "system",
@@ -249,8 +274,10 @@ func newGeminiFunctionCallHistory(contents []dto.GeminiChatContent) *geminiFunct
 	}
 	for _, content := range contents {
 		for _, part := range content.Parts {
-			if part.FunctionCall != nil && part.FunctionCall.ID != "" {
-				history.reservedIDs[part.FunctionCall.ID] = struct{}{}
+			if part.FunctionCall != nil {
+				if id := strings.TrimSpace(part.FunctionCall.ID); id != "" {
+					history.reservedIDs[id] = struct{}{}
+				}
 			}
 			if part.FunctionResponse != nil {
 				if id := kitutil.JsonRawMessageToString(part.FunctionResponse.ID); id != "" {
@@ -263,11 +290,11 @@ func newGeminiFunctionCallHistory(contents []dto.GeminiChatContent) *geminiFunct
 }
 
 func (h *geminiFunctionCallHistory) add(call *dto.FunctionCall) string {
-	id := call.ID
+	id := strings.TrimSpace(call.ID)
 	if id == "" {
 		id = h.newFallbackID()
 	}
-	h.pending = append(h.pending, geminiPendingFunctionCall{id: id, name: call.FunctionName})
+	h.pending = append(h.pending, geminiPendingFunctionCall{id: id, name: strings.TrimSpace(call.FunctionName)})
 	return id
 }
 
@@ -278,7 +305,8 @@ func (h *geminiFunctionCallHistory) match(response *dto.GeminiFunctionResponse) 
 	}
 
 	for i, call := range h.pending {
-		if response.Name != "" && call.name != response.Name {
+		responseName := strings.TrimSpace(response.Name)
+		if responseName != "" && call.name != responseName {
 			continue
 		}
 		h.pending = append(h.pending[:i], h.pending[i+1:]...)
@@ -310,7 +338,7 @@ func (h *geminiFunctionCallHistory) newFallbackID() string {
 }
 
 func convertGeminiRoleToOpenAI(geminiRole string) string {
-	switch geminiRole {
+	switch strings.TrimSpace(geminiRole) {
 	case "user":
 		return "user"
 	case "model":
