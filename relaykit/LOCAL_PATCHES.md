@@ -17,80 +17,92 @@
 `Only in` 行按目录分组）：
 
 ```
-Files relaykit/dto/channel_settings.go differ
-Files relaykit/dto/claude.go differ
-Files relaykit/dto/gemini.go differ
-Files relaykit/dto/notify.go differ
-Files relaykit/dto/openai_image.go differ
-Files relaykit/dto/openai_request.go differ
-Files relaykit/dto/openai_response.go differ
-Files relaykit/dto/openai_responses_compaction_request.go differ
-Files relaykit/dto/realtime.go differ
-Files relaykit/dto/user_settings.go differ
-Files relaykit/relayconvert/convmeta/options.go differ
-Files relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go differ
-Files relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go differ
-Files relaykit/relayconvert/internal/claude_messages/to_oai_responses_req.go differ
-Files relaykit/relayconvert/internal/gemini_chat/to_oai_chat_req.go differ
-Files relaykit/relayconvert/internal/gemini_chat/to_oai_chat_resp.go differ
-Files relaykit/relayconvert/internal/media/media.go differ
-Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_test.go differ
-Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go differ
-Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp_test.go differ
-Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go differ
-Files relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go differ
-Files relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go differ
-Files relaykit/relayconvert/internal/shared/claude/schema.go differ
-Files relaykit/relayconvert/internal/toolconv/encode.go differ
-Files relaykit/relayconvert/kitutil/json.go differ
-Files relaykit/relayconvert/kitutil/mask.go differ
-Files relaykit/relayconvert/request_registry_test.go differ
-Files relaykit/types/error.go differ
 Only in relaykit: LOCAL_PATCHES.md
 Only in relaykit: VERSION
 Only in relaykit/dto: channel_health.go
 Only in relaykit/dto: channel_routing.go
+Files relaykit/dto/channel_settings.go and relaykit/dto/channel_settings.go differ
 Only in relaykit/dto: channel_settings_encrypted_replay_observation_test.go
 Only in relaykit/dto: channel_settings_max_prompt_tokens_test.go
 Only in relaykit/dto: channel_settings_opaque_replay_test.go
 Only in relaykit/dto: channel_type_codes.go
+Files relaykit/dto/claude.go and relaykit/dto/claude.go differ
 Only in relaykit/dto: claude_test.go
 Only in relaykit/dto: clear_tool_calls_test.go
+Files relaykit/dto/gemini.go and relaykit/dto/gemini.go differ
 Only in relaykit/dto: gemini_tools_malformed_test.go
 Only in relaykit/dto: header_policy.go
+Only in relaykit/dto: header_profile.go
 Only in relaykit/dto: header_profile_test.go
 Only in relaykit/dto: header_profile_version.go
-Only in relaykit/dto: header_profile.go
 Only in relaykit/dto: json_extra_fields.go
+Files relaykit/dto/notify.go and relaykit/dto/notify.go differ
+Files relaykit/dto/openai_image.go and relaykit/dto/openai_image.go differ
 Only in relaykit/dto: openai_message_test.go
+Files relaykit/dto/openai_request.go and relaykit/dto/openai_request.go differ
 Only in relaykit/dto: openai_request_compaction_test.go
 Only in relaykit/dto: openai_request_strict_test.go
+Files relaykit/dto/openai_response.go and relaykit/dto/openai_response.go differ
 Only in relaykit/dto: openai_response_test.go
+Files relaykit/dto/openai_responses_compaction_request.go and relaykit/dto/openai_responses_compaction_request.go differ
 Only in relaykit/dto: openai_responses_token_count_test.go
+Files relaykit/dto/realtime.go and relaykit/dto/realtime.go differ
 Only in relaykit/dto: responses_input_token_meta.go
 Only in relaykit/dto: responses_routing.go
-Only in relaykit/dto: responses_tools_test.go
 Only in relaykit/dto: responses_tools.go
-Only in relaykit/dto: tool_name_test.go
+Only in relaykit/dto: responses_tools_test.go
 Only in relaykit/dto: tool_name.go
+Only in relaykit/dto: tool_name_test.go
+Files relaykit/dto/user_settings.go and relaykit/dto/user_settings.go differ
+Files relaykit/relayconvert/convmeta/options.go and relaykit/relayconvert/convmeta/options.go differ
+Only in relaykit/relayconvert/internal/claude_messages: request_strict_test.go
 Only in relaykit/relayconvert/internal/claude_messages: think_tags.go
 Only in relaykit/relayconvert/internal/claude_messages: thinking_blocks_test.go
+Files relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go and relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go differ
+Files relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go and relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go differ
+Files relaykit/relayconvert/internal/claude_messages/to_oai_responses_req.go and relaykit/relayconvert/internal/claude_messages/to_oai_responses_req.go differ
+Files relaykit/relayconvert/internal/gemini_chat/to_oai_chat_req.go and relaykit/relayconvert/internal/gemini_chat/to_oai_chat_req.go differ
+Only in relaykit/relayconvert/internal/gemini_chat: to_oai_chat_req_media.go
+Files relaykit/relayconvert/internal/gemini_chat/to_oai_chat_resp.go and relaykit/relayconvert/internal/gemini_chat/to_oai_chat_resp.go differ
+Files relaykit/relayconvert/internal/media/media.go and relaykit/relayconvert/internal/media/media.go differ
+Only in relaykit/relayconvert/internal/oai_chat: gemini_stream_strict_test.go
 Only in relaykit/relayconvert/internal/oai_chat: think_tags_resp.go
+Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go and relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go differ
 Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_req_media.go
+Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_test.go and relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_test.go differ
+Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go and relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go differ
 Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_resp_gate_test.go
+Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp_test.go and relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp_test.go differ
+Files relaykit/relayconvert/internal/oai_chat/to_gemini_chat_req.go and relaykit/relayconvert/internal/oai_chat/to_gemini_chat_req.go differ
+Files relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go and relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go differ
+Only in relaykit/relayconvert/internal/oai_chat: to_gemini_chat_resp_media.go
+Files relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go and relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go differ
 Only in relaykit/relayconvert/internal/shared/claude: media.go
+Files relaykit/relayconvert/internal/shared/claude/schema.go and relaykit/relayconvert/internal/shared/claude/schema.go differ
+Only in relaykit/relayconvert/internal/shared/claude: usage_test.go
+Files relaykit/relayconvert/internal/toolconv/decode.go and relaykit/relayconvert/internal/toolconv/decode.go differ
+Files relaykit/relayconvert/internal/toolconv/encode.go and relaykit/relayconvert/internal/toolconv/encode.go differ
+Files relaykit/relayconvert/kitutil/json.go and relaykit/relayconvert/kitutil/json.go differ
+Files relaykit/relayconvert/kitutil/mask.go and relaykit/relayconvert/kitutil/mask.go differ
+Files relaykit/relayconvert/request_registry_test.go and relaykit/relayconvert/request_registry_test.go differ
+Files relaykit/relayconvert/response_registry.go and relaykit/relayconvert/response_registry.go differ
 Only in relaykit/types: claude_error_code_test.go
+Files relaykit/types/error.go and relaykit/types/error.go differ
 Only in relaykit/types: error_test.go
 Only in relaykit/types: error_type_vocabulary_test.go
 ```
 
-计数口径：新增 36 个文件（根目录 2 + `dto` 25 + `relayconvert` 6 + `types` 3）、
-改动 29 个文件。
+计数口径：新增 41 个文件（根目录 2 + `dto` 25 + `relayconvert` 11 + `types` 3）、
+改动 32 个文件。
 `dto` 的 25 个新增文件里，10 个是宿主 `dto/` 平移过来的本地独有协议文件、
 1 个是新写的 `channel_type_codes.go`、14 个是平移过来的本地测试。
-`relayconvert` 的 6 个新增文件是阶段 4 的转换补丁（见第四节）：
-`think_tags.go`、`thinking_blocks_test.go`、`to_claude_messages_req_media.go`、
-`to_claude_messages_resp_gate_test.go`、`shared/claude/media.go`。
+`relayconvert` 的 11 个新增文件是阶段 4 的转换补丁与验收用例（见第四节）：
+`claude_messages/think_tags.go`、`claude_messages/thinking_blocks_test.go`、
+`claude_messages/request_strict_test.go`、`gemini_chat/to_oai_chat_req_media.go`、
+`oai_chat/think_tags_resp.go`、`oai_chat/to_claude_messages_req_media.go`、
+`oai_chat/to_claude_messages_resp_gate_test.go`、`oai_chat/gemini_stream_strict_test.go`、
+`oai_chat/to_gemini_chat_resp_media.go`、`shared/claude/media.go`、
+`shared/claude/usage_test.go`（§7.1 的 `UsageSemantic=anthropic` 不减法验收）。
 `kitutil/json.go`、`kitutil/mask.go`、`types/error.go` 属阶段 1 的既有分叉。
 
 ### P-1.1 `relaykit/relayconvert/kitutil/mask.go`：脱敏实现替换为本地加强版
@@ -440,7 +452,8 @@ P-2.2–P-2.11 逐条把本地块往新版上贴，不需要反向找丢失的�
 宿主切换（facade 改指、钩子接线）之前，先把四个宿主语义差异以补丁形式
 落进 relaykit 内部。这些补丁全部通过 `convmeta.Options` 钩子取宿主开关，
 钩子为 nil 时保持上游钉点的默认行为——上游默认暴露测试保持绿就是
-nil 语义的验证条件（改动清单第 9 行）。
+nil 语义的验证条件（改动清单第 9 行）。批 3 的 P-4.20–P-4.28 不经钩子，
+直接改转换器与状态机的校验/映射语义（见第四节末「批 3 的转换补丁」）。
 
 ### P-4.1 `convmeta.Options` 新增思考暴露钩子（改动清单第 4 行）
 
@@ -584,7 +597,7 @@ nil 语义的验证条件（改动清单第 9 行）。
 - 落点：`relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go`。
 - 非流式、无状态流式、状态机三处：reasoning 字段转 `{thought:true,text:...}`
   part；文本与工具调用并存（上游形态让 ToolCalls 抑制文本）。非流式 media part
-  的转换仍是已知差异（批 3 裁定行）。
+  的转换由批 3 的 P-4.23 补齐（原「已知差异」已收口）。
 
 ### P-4.12 DeepSeek 空 reasoning 保留（请求与响应两个半边）
 
@@ -658,6 +671,128 @@ nil 语义的验证条件（改动清单第 9 行）。
   首帧若已带真实 usage 仍照常使用。上游对应测试
   `TestStreamResponseOpenAI2ClaudeMessageDeltaCorrectsEstimatedFirstFrame`
   已按本地语义改写断言。
+
+### 批 3 的转换补丁（P-4.20–P-4.28）
+
+批 3 对 §9.1、§9.2、§9.2.1、§9.2.3 的 34 个裁定点、§9.2.2 a–e 的 5 个
+裁定点及 §9.2.4/§9.2.5 的 20 个裁定点保留本地严格性或本地语义；
+§9.2.2 f 与 §9.2.5 #11 另作一致性确认。D3 的三项例外单独记录。
+宿主侧的前置校验与归一写进宿主文件（见 CR
+`docs/reviews/CR-RELAYKIT-STAGE4-BATCH3-2026-12-18.md`），下列补丁是落在
+relaykit 内部的转换与校验语义。
+
+### P-4.20 Claude→Chat 请求：image 块 source 必填并按 source.type 分派（9.2 #2/#4）
+
+- 落点：`relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go`
+  `case "image"`。
+- 上游形态：不判 `Source`（nil 解引用 panic），不按 `source.type` 分派，
+  url 型 source 被拼成 `data:<mime>;base64,%!s(<nil>)`。
+- 本地改动：`Source == nil` 报错；`type` 去空白小写后分派——`base64` 要求
+  `Data` 为 string、`media_type`/`data` 非空且 `media_type` 前缀 `image/`，
+  产出 `data:<mime>;base64,<data>`；`url` 要求 `url` 非空，原样透传；
+  其他 type 报错。
+- 测试：`internal/claude_messages/request_strict_test.go`（7 种拒绝 + url 透传）。
+
+### P-4.21 Claude→Chat 请求：tool_use 块 id/name 必填（9.2 #6）
+
+- 落点：同文件 `case "tool_use"`。
+- 本地改动：`Id`/`Name` TrimSpace 后为空报错（上游不校验，产出空 id/name 的
+  tool_call）。测试同上。
+
+### P-4.22 Claude→Chat 请求：tool_result 角色与名字解析失败报错（9.2 #6 同族）
+
+- 落点：同文件 `case "tool_result"` 与 `unnamedToolResults` 收尾循环。
+- 本地改动：`claudeMessage.Role != "user"` 报错；`tool_use_id` 必填；名字解析
+  失败（tool_use_id 不在 `toolNames` 或名字为空白）报错
+  `Claude tool_result cannot resolve tool name for tool_use_id %q`（上游把
+  Name 置空照常下发）。
+- 测试：`request_registry_test.go` 的
+  `TestConvertRequestClaudeToChatRejectsUnresolvedToolResultName`（新增）、
+  `TestConvertRequestClaudeToChatResolvesToolResultNames`（移除上游的
+  "missing" 期望空名用例）。
+
+### P-4.23 oai→Gemini 非流式响应：multipart content 媒体转换（9.1 响应侧）
+
+- 落点：`relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go`、
+  新文件 `to_gemini_chat_resp_media.go`、`relayconvert/response_registry.go`。
+- 本地改动：`ResponseOpenAI2Gemini` 改为调新增的
+  `ConvertOpenAIChatResponseToGemini(openAIResponse, info) (*dto.GeminiChatResponse, error)`
+  （nil 响应报错）；assistant content 非 string 时走 `ParseContentStrict` +
+  `openAIMediaContentToGeminiParts`（text/image_url/input_audio/file/video_url，
+  报错文案同基线），其余仍走原 StringContent + think 标签路径。registry 的
+  `convertOAIChatResponseToGeminiChat` 改为透传错误。
+- 测试：宿主 `service/gemini_response_media_test.go`（经 `ConvertResponse`）。
+
+### P-4.24 oai→Gemini 流式状态机：usage-only 即时下发与累积参数完整性（9.1 流式族）
+
+- 落点：同文件 `ConvertChunk` 与 `finishChoice`；新测试
+  `internal/oai_chat/gemini_stream_strict_test.go`。
+- 本地改动：
+  - `ConvertChunk` 顶部：`len(Choices)==0 && Usage != nil && !usageEmitted`
+    时立即返回一帧 `newGeminiStreamResponse(nil, usage, info)` 并置
+    `usageEmitted`（上游把 usage 留到 Finalize，流提前结束时客户端拿不到
+    usage；此前宿主以 flush 伪帧规避）。
+  - `finishChoice`：累积参数 TrimSpace 后为空或 `"null"` 之外，必须
+    `kitutil.Unmarshal` 成非 nil map，否则报
+    `OpenAI chat choice %d tool %q arguments must be a complete JSON object`
+    （上游 `geminiFunctionArguments` 把不完整参数包成 `{"arguments": <raw>}`
+    静默降级——这段在 `finishChoice` 已改为本地严格；状态机外的
+    `streamResponseChoiceToGemini` 无生产调用）。
+
+### P-4.25 oai→Gemini 请求：role/name/ID 空白归一与空 ID 生成 call_N（9.2.5 #3/#6/#7/#9/#10）
+
+- 落点：`relaykit/relayconvert/internal/oai_chat/to_gemini_chat_req.go`。
+- 本地改动：`message.Role` 先 TrimSpace 再分支（system/developer/tool/function）
+  与写入 `GeminiChatContent.Role`；tool 消息 `Name`、`ToolCallId` 查找、
+  tool call 的 `ID`/`FunctionName` 全部 TrimSpace；空 call ID 按出现序生成
+  `call_N`（并登记到 `toolCallIDs` 供后续 tool 消息配对）。
+- 测试：宿主 `relay/channel/gemini/request_guard_test.go` 与
+  `service/gemini_request_parity_test.go`。
+
+### P-4.26 Gemini→Chat 请求：nil 守卫、part 严格校验与 ResponseFormat 映射（9.2.4）
+
+- 落点：`relaykit/relayconvert/internal/gemini_chat/to_oai_chat_req.go`、
+  新文件 `to_oai_chat_req_media.go`。
+- 本地改动：
+  - `geminiRequest == nil` 报错；`convertGeminiRoleToOpenAI` 入参 TrimSpace。
+  - part 循环：thought-only 跳过；`InlineData` 要求 mimeType/data 非空并经
+    `geminiInlineDataToChatMedia` 分派 image/audio/video/default；`FileData`
+    要求 fileUri 非空并经 `geminiFileDataToChatMedia`；`FunctionCall` 的
+    arguments 经 `geminiFunctionArgumentsJSON`（nil → `"{}"`；string 必须
+    解析为 map；其他须编码为 object，否则报错），Name TrimSpace；
+    `ExecutableCode`/`CodeExecutionResult` 报错；空 part（无
+    ThoughtSignature）报 `has no supported content`。
+  - `MaxOutputTokens` 只在 >0 时设置；`ResponseMimeType == "application/json"`
+    → `ResponseFormat{Type: "json_object"}`；`ResponseSchema` /
+    `ResponseJsonSchema` 编码为
+    `ResponseFormat{Type: "json_schema", JsonSchema: {"name":"response","schema":…}}`。
+  - history：reservedIDs / add / match 的 ID 与 name 均 TrimSpace。
+- 测试：宿主 `service/gemini_request_parity_test.go`。
+
+### P-4.27 oai→Gemini 请求：采样参数补齐、reasoning 回传 thought、markdown 图片后文本
+
+- 落点：同 P-4.25 文件。
+- 本地改动：`TopK`/`PresencePenalty`/`FrequencyPenalty` 映射与 `N` →
+  `CandidateCount`（上游漏掉）；assistant/model 消息带 reasoning 字段时先
+  产出 `{Thought: true, Text: GetReasoningContent()}` part（
+  `AttachThoughtSignatureBypass` 作用于该 part，thinking 历史回传能力）；
+  markdown 图片解析后的剩余文本 `else if text != ""` 补回文本 part。
+- 测试：宿主 `relay/channel/gemini/protocol_conversion_test.go`（
+  `TestConvertOpenAI2GeminiMapsSamplingAndPenaltyParameters`、
+  `TestConvertOpenAI2GeminiPreservesReasoningAndToolCallID`、
+  `TestConvertOpenAI2GeminiPreservesTextAfterMarkdownImage` 等，均改指生产
+  入口 helper `convertOpenAIRequestUsingAdaptor`）。
+
+### P-4.28 tool 类型/名称空白归一在 toolconv 解码与声明侧（9.2.5 #2）
+
+- 落点：`relaykit/relayconvert/internal/toolconv/decode.go`、
+  `oai_chat/to_gemini_chat_req.go` 工具声明循环。
+- 本地改动：`tool.Type` 与 `tool.Function.Name` TrimSpace 后再判
+  `function`/空并解码 pseudo-hosted 工具；声明写入前 `tool.Function.Name`
+  TrimSpace。宿主 guard 接受带空白的 `" function "`/`" lookup "` 后，toolconv
+  不再以原串判错。
+- 测试：宿主 `relay/channel/gemini/request_guard_test.go` 的
+  `TestGeminiAdaptorNormalizesToolDefinitionsWithoutMutatingRequest`。
 
 ## 五、改动清单中尚未落地的行
 
