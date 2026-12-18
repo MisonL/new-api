@@ -69,6 +69,9 @@ ENV GOEXPERIMENT=greenteagc
 WORKDIR /build
 
 COPY go.mod go.sum ./
+# 根 go.mod 以本地 replace 引用 ./relaykit，go mod download 需要先看到该模块的
+# go.mod/go.sum。
+COPY relaykit/go.mod relaykit/go.sum ./relaykit/
 RUN --mount=type=cache,id=new-api-go-mod,target=/go/pkg/mod,sharing=locked \
     go mod download
 
@@ -84,6 +87,7 @@ COPY model ./model
 COPY oauth ./oauth
 COPY pkg ./pkg
 COPY relay ./relay
+COPY relaykit ./relaykit
 COPY router ./router
 COPY service ./service
 COPY setting ./setting

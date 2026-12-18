@@ -12,6 +12,9 @@ ENV GOEXPERIMENT=greenteagc
 WORKDIR /build
 
 ADD go.mod go.sum ./
+# 根 go.mod 以本地 replace 引用 ./relaykit，go mod download 需要先看到该模块的
+# go.mod/go.sum。
+ADD relaykit/go.mod relaykit/go.sum ./relaykit/
 RUN go mod download
 
 COPY . .
