@@ -55,6 +55,7 @@ Only in relaykit/dto: tool_name.go
 Only in relaykit/dto: tool_name_test.go
 Files relaykit/dto/user_settings.go and relaykit/dto/user_settings.go differ
 Files relaykit/relayconvert/convmeta/options.go and relaykit/relayconvert/convmeta/options.go differ
+Files relaykit/relayconvert/golden_test.go and relaykit/relayconvert/golden_test.go differ
 Only in relaykit/relayconvert/internal/claude_messages: request_strict_test.go
 Only in relaykit/relayconvert/internal/claude_messages: think_tags.go
 Only in relaykit/relayconvert/internal/claude_messages: thinking_blocks_test.go
@@ -69,6 +70,8 @@ Only in relaykit/relayconvert/internal/oai_chat: gemini_stream_strict_test.go
 Only in relaykit/relayconvert/internal/oai_chat: think_tags_resp.go
 Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go and relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go differ
 Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_req_media.go
+Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_req_strict.go
+Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_req_strict_test.go
 Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_test.go and relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_test.go differ
 Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go and relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go differ
 Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_resp_gate_test.go
@@ -80,29 +83,40 @@ Files relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go and
 Only in relaykit/relayconvert/internal/shared/claude: media.go
 Files relaykit/relayconvert/internal/shared/claude/schema.go and relaykit/relayconvert/internal/shared/claude/schema.go differ
 Only in relaykit/relayconvert/internal/shared/claude: usage_test.go
+Only in relaykit/relayconvert/internal/toolconv: claude_attach_strict_test.go
 Files relaykit/relayconvert/internal/toolconv/decode.go and relaykit/relayconvert/internal/toolconv/decode.go differ
 Files relaykit/relayconvert/internal/toolconv/encode.go and relaykit/relayconvert/internal/toolconv/encode.go differ
 Files relaykit/relayconvert/kitutil/json.go and relaykit/relayconvert/kitutil/json.go differ
 Files relaykit/relayconvert/kitutil/mask.go and relaykit/relayconvert/kitutil/mask.go differ
 Files relaykit/relayconvert/request_registry_test.go and relaykit/relayconvert/request_registry_test.go differ
 Files relaykit/relayconvert/response_registry.go and relaykit/relayconvert/response_registry.go differ
+Files relaykit/relayconvert/testdata/golden/request/openai_to_claude.golden.json and relaykit/relayconvert/testdata/golden/request/openai_to_claude.golden.json differ
+Only in relaykit/relayconvert/testdata/golden/response: openai_to_claude_deepseek.golden.json
+Only in relaykit/relayconvert/testdata/golden/response: openai_to_claude_reasoning_suppressed.golden.json
+Only in relaykit/relayconvert/testdata/golden/stream: openai_to_claude_deepseek.golden.json
+Only in relaykit/relayconvert/testdata/golden/stream: openai_to_claude_reasoning_suppressed.golden.json
 Only in relaykit/types: claude_error_code_test.go
 Files relaykit/types/error.go and relaykit/types/error.go differ
 Only in relaykit/types: error_test.go
 Only in relaykit/types: error_type_vocabulary_test.go
 ```
 
-计数口径：新增 41 个文件（根目录 2 + `dto` 25 + `relayconvert` 11 + `types` 3）、
-改动 32 个文件。
+计数口径：新增 48 个文件（根目录 2 + `dto` 25 + `relayconvert` 18 + `types` 3）、
+改动 34 个文件。
 `dto` 的 25 个新增文件里，10 个是宿主 `dto/` 平移过来的本地独有协议文件、
 1 个是新写的 `channel_type_codes.go`、14 个是平移过来的本地测试。
-`relayconvert` 的 11 个新增文件是阶段 4 的转换补丁与验收用例（见第四节）：
+`relayconvert` 的 18 个新增文件是阶段 4/6 的转换补丁与验收用例（见第四节）：
 `claude_messages/think_tags.go`、`claude_messages/thinking_blocks_test.go`、
 `claude_messages/request_strict_test.go`、`gemini_chat/to_oai_chat_req_media.go`、
 `oai_chat/think_tags_resp.go`、`oai_chat/to_claude_messages_req_media.go`、
 `oai_chat/to_claude_messages_resp_gate_test.go`、`oai_chat/gemini_stream_strict_test.go`、
 `oai_chat/to_gemini_chat_resp_media.go`、`shared/claude/media.go`、
-`shared/claude/usage_test.go`（§7.1 的 `UsageSemantic=anthropic` 不减法验收）。
+`shared/claude/usage_test.go`（§7.1 的 `UsageSemantic=anthropic` 不减法验收）；
+阶段 6 新增 `oai_chat/to_claude_messages_req_strict.go`（P-4.29 助手）、
+`oai_chat/to_claude_messages_req_strict_test.go`、
+`toolconv/claude_attach_strict_test.go`（P-4.31/P-4.32 用例）与
+`testdata/golden/{response,stream}/openai_to_claude_{deepseek,reasoning_suppressed}.golden.json`
+四个门控快照（`golden_test.go` 的 `TestGoldenClaudeReasoningGate`）。
 `kitutil/json.go`、`kitutil/mask.go`、`types/error.go` 属阶段 1 的既有分叉。
 
 ### P-1.1 `relaykit/relayconvert/kitutil/mask.go`：脱敏实现替换为本地加强版
@@ -374,6 +388,8 @@ P-2.2–P-2.11 逐条把本地块往新版上贴，不需要反向找丢失的�
   `json.RawMessage`（末尾 `kitutil.Marshal(schema)`）。原因见 P-2.3。
 - `relayconvert/internal/toolconv/encode.go`：`functionParametersMap` 的结果先
   `kitutil.Marshal` 再赋给 `input_schema`，错误分支保持 `tools[%d].input_schema: %w` 包装。
+  阶段 6 起该函数被 P-4.31 取代并删除：`attachClaudeRequest` 改为直接调用
+  `sharedclaude.FunctionParametersToInputSchemaForTool`。
 - 两个测试随之适配：`relayconvert/request_registry_test.go`、
   `relayconvert/internal/oai_chat/to_claude_messages_req_test.go`（后者新增
   `normalizeJSONNumbers` 助手，把 `json.Number` 归一到数值再比较，
@@ -798,6 +814,140 @@ relaykit 内部的转换与校验语义。
   不再以原串判错。
 - 测试：宿主 `relay/channel/gemini/request_guard_test.go` 的
   `TestGeminiAdaptorNormalizesToolDefinitionsWithoutMutatingRequest`。
+
+### 批 6 的收敛补丁（P-4.29–P-4.33）
+
+阶段 6 删除 `relay/channel/claude/relay-claude.go` 的旧请求转换主体
+（`RequestOpenAI2ClaudeMessage` 530 行 + 11 个只服务它的助手）与
+`relay/channel/gemini/relay-gemini.go` 的 `CovertOpenAI2Gemini`（567 行）后，
+原先只由这两个函数承载的本地语义必须回迁到 relaykit，否则宿主测试里钉住的
+fail-closed 行为与 thinking 历史回传会随删除一起消失。裁定与验证记录见
+`docs/reviews/CR-RELAYKIT-STAGE6-2026-12-18.md`。
+
+### P-4.29 oai→Claude 请求：n/stop/role/tool_calls 与内容块严格语义
+
+- 落点：`relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go`；
+  新文件 `to_claude_messages_req_strict.go`（`claudeStopSequences`、
+  `claudeUserContentBlocks`、`hasNonEmptyToolCalls`）。
+- 语义（全部保留本地严格性）：
+  - `n>1` 报 `n>1 is not supported by the Claude Messages API`（上游静默只回 1 个 choice）；
+  - `stop` 支持 string/`[]string`/`[]any`，非字符串元素报 `stop[%d] must be a string`，
+    其他类型报 `stop must be a string or an array of strings`。上游的 `[]any` 分支用
+    裸断言，`stop: [42]` 会 panic，未知类型则静默丢弃停止条件；
+  - role 白名单：只接受 `""`/`user`/`assistant`/`system`/`developer`/`function`/`tool`，
+    `function`→`tool`、`developer`→`system`，其余报
+    `message role %q is not supported by Claude`（上游把未知 role 静默改成 user）；
+  - `tool` 消息缺 `tool_call_id` 报错（上游静默改成 user，工具结果变成一句普通用户话）；
+  - 每条消息先 `ParseToolCallsStrict`，错误带下标 `messages[%d]: %w`；
+  - `tool_use` 块的 id/name 必填、type 为空或 `function`、arguments 必须是 JSON object，
+    否则报 `invalid arguments for function %s: %w`（上游解析失败只记日志并把 Input 降级为空）；
+  - 空数组 `tool_calls: []` 按「无工具调用」处理，不阻断同角色相邻消息合并，也不强制走块形态；
+  - 合并与 `"..."` 占位只在没有 reasoning 且没有非空 tool_calls 时进行（上游无条件补占位，
+    会让带推理/工具调用的轮次多出一个 `"..."` 文本块）；
+  - 工具结果并入前一条 user 消息时按 nil/string/`[]ClaudeMediaMessage`/`[]any` 归一，
+    其他类型报错（上游裸断言 `[]ClaudeMediaMessage`，`[]any` 内容会 panic）；
+  - system 内容只允许 text 块（非 text 报 `Claude system content type %q is not supported`），
+    且保留 `cache_control`（上游重建块时丢掉它，提示缓存静默失效）。
+- 测试：`relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_strict_test.go`
+  的 `TestOpenAIChatRequestToClaudeRejectsMultipleChoices`、
+  `...RejectsUnsupportedRoles`、`...RejectsMalformedStopSequence`、
+  `...RejectsMalformedToolArguments`、`...PreservesCacheControl`；宿主
+  `relay/channel/claude/{relay_claude_test.go,n_choice_validation_test.go,system_message_merge_test.go}`
+  的 29 处旧调用点全部改指生产入口 helper `convertOpenAIRequestToClaude`
+  （`Adaptor.ConvertOpenAIRequest` + 宿主填充器，见下）。
+
+### P-4.30 oai→Claude 请求：assistant reasoning 历史回传与 DeepSeek 空 thinking
+
+- 落点：同 P-4.29 文件；`relaykit/relayconvert/testdata/golden/request/openai_to_claude.golden.json`
+  随之更新（assistant 工具调用轮不再多发 `"..."` 文本块）。
+- 语义：assistant 历史里的 `ReasoningContent`/`ThinkingContent`/`Reasoning`
+  在非流式与块路径前置成 `thinking` 块，且**不伪造 signature**（OpenAI 协议不承载签名，
+  真实上游若强制签名会拒绝请求，不静默当成功）；无 reasoning 但带 tool_calls 的
+  assistant 轮，在 `convmeta.Options.IsDeepSeekModel` 为真时补一个空 thinking 块
+  （DeepSeek 的 Anthropic 端点要求 tool_use 轮回传 thinking）。上游两条都没有——
+  前者是用户明确要求保留的「thinking 历史回传」，后者是已知渠道契约。
+- 测试：`TestOpenAIChatRequestToClaudeAssistantReasoningAndEmptyToolCalls`、
+  `TestOpenAIChatRequestToClaudeDeepSeekEmptyThinking`；宿主
+  `TestConvertOpenAIRequestToClaude_PreservesAssistantReasoningContentWithToolCalls`、
+  `..._DoesNotMergeAssistantReasoningWithAdjacentText`、`..._DoesNotFabricateThinkingSignature`、
+  `..._AddsEmptyThinkingForDeepSeekToolCalls`、`..._DoesNotAddThinkingForOtherModels`。
+- 反向验证：把 `reasoningContent != ""` 分支改假 → 前两个宿主用例与
+  `TestOpenAIChatRequestToClaudeAssistantReasoningAndEmptyToolCalls` 变红；
+  把 DeepSeek 条件改假 → `..._DeepSeekEmptyThinking` 变红。
+
+### P-4.31 toolconv Claude 挂载：函数工具 schema 严格保序与工具名必填
+
+- 落点：`relaykit/relayconvert/internal/toolconv/encode.go` 的 `attachClaudeRequest`
+  `KindFunction` 分支；删除已无调用者的 `functionParametersMap`（P-2.10 记录的
+  Marshal 包装随之作废）。
+- 原因：oai→Claude 的生产管线由 `ExtractRequest` 把 `tools`/`tool_choice`/
+  `web_search_options` 摘出、转换后再由 `AttachRequest` 挂回，converter 内的
+  工具循环在生产路径上取不到工具。上游 `functionParametersMap` 走 map 往返，
+  会（1）按字典序重排 `properties`（structured output 按声明顺序填字段）、
+  （2）`type` 缺失时补 `"object"` 但对 `null`/`array`/`string`/数字一律放行、
+  （3）`parameters` 为 nil 时补空 `properties`、（4）空工具名照发。改为调用
+  P-4.4 的 `sharedclaude.FunctionParametersToInputSchemaForTool`，并在名字
+  TrimSpace 后为空时报 `tool name is required`。
+- 测试：新增 `relaykit/relayconvert/internal/toolconv/claude_attach_strict_test.go`
+  （`TestAttachClaudeRequestPreservesToolSchemaOrderAndType`、
+  `TestAttachClaudeRequestRejectsInvalidToolSchemaAndName`）；宿主
+  `relay/channel/claude/relay_claude_schema_order_test.go`、
+  `relay_claude_schema_type_test.go` 由直接钉旧助手改为走生产入口。
+
+### P-4.32 toolconv Claude 挂载：Chat 来源的不透明 tool_choice 报错
+
+- 落点：`relaykit/relayconvert/internal/toolconv/encode.go` 的 `encodeClaudeChoice`
+  （签名改为三返回值）与 `attachClaudeRequest` 调用点。
+- 语义：`source == openai` 的 `ChoiceOpaque`（未知字符串如 `sometimes`、
+  `type` 非 `function` 的对象）返回错误 `tool_choice %s is not supported by Claude`，
+  不再只产出一条 `unsupported_tool_choice` 诊断后把约束丢掉——默认的
+  `ToolLossPolicy` 是 allow，诊断不会变成错误，客户端要求 `required` 就会被静默降级为
+  模型默认策略。其他来源（Gemini/Claude 原生）保持上游的诊断行为：它们的不透明值
+  描述的是宿主没有先例的 hosted-tool 策略。
+- 测试：`TestAttachClaudeRequestRejectsUnknownChatToolChoice`、
+  `TestAttachClaudeRequestKeepsLossDiagnosticForOtherSources`、宿主
+  `TestConvertOpenAIRequestToClaudeRejectsUnknownToolChoice`。
+
+### P-4.33 oai→Claude 请求：response_format、web_search_options 与 tool 声明映射
+
+- 落点：`to_claude_messages_req.go`、`to_claude_messages_req_strict.go`
+  （`claudeOutputFormatFromResponseFormat`、`mergeClaudeOutputConfig`、
+  `mapOpenAIToolChoice`、`claudeWebSearchMaxUses*` 常量）。
+- 语义：
+  - `response_format` → `output_config.format`：`json_schema` 解包 OpenAI 的
+    name/strict 外壳只保留 JSON Schema，`json_object` 映射为开放对象，`text`
+    不产出 `output_config`，schema 损坏或类型未知一律报错（不产出约束）；
+    写入时机在 `ApplyReasoning` 之后并与已有 `effort` 合并，二者不互相覆盖；
+  - `web_search_options.search_context_size` → Claude 工具的 `max_uses`
+    （low/medium/high = 1/5/10），`user_location` 非 JSON 对象报错
+    （上游两处都忽略）；
+  - converter 内的 `tool_choice` 严格映射（`auto`/`required`/`none`/具名 function，
+    其他报错），与 P-4.32 一起覆盖「走管线」与「直调 converter」两条入口；
+  - 工具声明：`type` 非空且非 `function` 报错、`function.name` TrimSpace 后必填
+    （上游按 `!ok && type != "function"` 静默 `continue`，非法声明被丢弃且无错误）。
+- 测试：`to_claude_messages_req_strict_test.go` 的
+  `TestOpenAIChatRequestToClaudeResponseFormat`（6 例）、
+  `TestOpenAIChatRequestToClaudeMapsWebSearchOptions`、
+  `TestOpenAIChatRequestToClaudeValidatesTools`、
+  `TestOpenAIChatRequestToClaudeRejectsUnknownToolChoice`；宿主
+  `relay/channel/claude/claude_response_format_test.go`（9 处调用点改指生产入口）。
+
+### 批 6 的宿主入口与 golden 合并
+
+- 宿主测试入口：新增 `relay/channel/claude/request_conversion_helper_test.go` 的
+  `convertOpenAIRequestToClaude`，按生产顺序先跑
+  `relay/helper.ApplyReasoningModelSuffix`（思考等级后缀解析，12.19 填充器）
+  再调 `Adaptor.ConvertOpenAIRequest`，因此旧实现里由 converter 自己做的
+  `-thinking` 裁剪现在由填充器承担。
+- golden 合并：本地独有的 DeepSeek 门控用例并入
+  `relaykit/relayconvert/golden_test.go` 的 `TestGoldenClaudeReasoningGate`
+  （复用该文件的 `marshalGolden`/`checkGolden`/`checkStreamEventsGolden`/
+  `deepCopyFixture` 助手，不复制同名符号），新增
+  `testdata/golden/{response,stream}/openai_to_claude_deepseek.golden.json` 与
+  `..._reasoning_suppressed.golden.json`。两个 `_deepseek` 快照与宿主
+  `service/testdata/golden` 下阶段 4 记录的快照逐字节一致（response 文件全等、
+  stream 的 events 数组全等）。宿主 `service/convert_golden_test.go` 保留，
+  继续钉宿主 `RelayInfo` + 真实 `model_setting` 的入口形态。
 
 ## 五、改动清单中尚未落地的行
 
