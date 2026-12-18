@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-18
+
 ### Added
 
 - 内置搜索后端：网关自建搜索，支持 29 个后端（SearXNG 三态、Bing/DDG 免费抓取、免 key 与付费 API、4 个模型内置显式专用引擎），显式回退链、失败分类与冷却、auto/multi 路由、按用户隔离的进程内缓存（默认关闭）、snippet 清洗、时间过滤映射与工具定价计费
@@ -210,7 +212,8 @@
 - 解耦 `Responses` 首包恢复逻辑与共享渠道 DTO，降低通道适配耦合风险
 - 收敛若干已在本仓库持续维护的稳定性修复，包括分发缓存反同步、负延迟保护等
 
-[Unreleased]: https://github.com/MisonL/new-api/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/MisonL/new-api/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/MisonL/new-api/tree/v1.3.0
 [1.2.1]: https://github.com/MisonL/new-api/tree/v1.2.1
 [1.2.0]: https://github.com/MisonL/new-api/tree/v1.2.0
 [1.1.0]: https://github.com/MisonL/new-api/tree/v1.1.0
