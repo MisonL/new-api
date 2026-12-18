@@ -1,5 +1,5 @@
-import type { Resolver } from 'react-hook-form'
 import * as z from 'zod'
+import type { Resolver } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
@@ -70,23 +70,21 @@ const searchSchema = z.object({
   cache_ttl_minutes: z.coerce.number().int().min(0).max(5),
   fetch_timeout_ms: z.coerce.number().int().min(1000).max(60000),
   max_fetch_chars: z.coerce.number().int().min(1).max(60000),
-  providers: z
-    .string()
-    .refine(
-      (value) => {
-        try {
-          const parsed: unknown = JSON.parse(value)
-          return (
-            parsed !== null &&
-            typeof parsed === 'object' &&
-            !Array.isArray(parsed)
-          )
-        } catch {
-          return false
-        }
-      },
-      { message: 'Providers must be a JSON object keyed by backend id' }
-    ),
+  providers: z.string().refine(
+    (value) => {
+      try {
+        const parsed: unknown = JSON.parse(value)
+        return (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed)
+        )
+      } catch {
+        return false
+      }
+    },
+    { message: 'Providers must be a JSON object keyed by backend id' }
+  ),
 })
 
 export type SearchFormValues = z.output<typeof searchSchema>
@@ -121,7 +119,8 @@ const BOOLEAN_FIELDS = [
   {
     name: 'enable_search_api',
     label: 'Native search API',
-    description: 'Expose /v1/search, /v1/search/platform and /v1/search/manual.',
+    description:
+      'Expose /v1/search, /v1/search/platform and /v1/search/manual.',
   },
   {
     name: 'enable_video_search',
@@ -355,7 +354,9 @@ export function SearchSettings({ defaultValues }: SearchSettingsProps) {
                   </FormControl>
                   <SelectContent>
                     <SelectItem value='reject'>
-                      {t('Reject with 400 when the sidecar shape is incomplete')}
+                      {t(
+                        'Reject with 400 when the sidecar shape is incomplete'
+                      )}
                     </SelectItem>
                     <SelectItem value='strip'>
                       {t('Strip the tool and forward to non-native channels')}

@@ -223,12 +223,13 @@ export function SearchEngineTools({
                 </TableCell>
                 <TableCell className='font-mono text-xs'>
                   {result.engine}
-                  {result.engine_used && result.engine_used !== result.engine && (
-                    <span className='text-muted-foreground'>
-                      {' -> '}
-                      {result.engine_used}
-                    </span>
-                  )}
+                  {result.engine_used &&
+                    result.engine_used !== result.engine && (
+                      <span className='text-muted-foreground'>
+                        {' -> '}
+                        {result.engine_used}
+                      </span>
+                    )}
                 </TableCell>
                 <TableCell>
                   <Badge
@@ -269,7 +270,9 @@ export function SearchEngineTools({
                     onClick={() => runTest([result.engine])}
                     disabled={testingEngine === result.engine}
                   >
-                    {testingEngine === result.engine ? t('Testing...') : t('Test')}
+                    {testingEngine === result.engine
+                      ? t('Testing...')
+                      : t('Test')}
                   </Button>
                 </TableCell>
               </TableRow>

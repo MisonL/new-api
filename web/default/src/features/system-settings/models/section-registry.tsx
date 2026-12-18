@@ -5,8 +5,8 @@ import { GeminiSettingsCard } from './gemini-settings-card'
 import { GlobalSettingsCard } from './global-settings-card'
 import { GrokSettingsCard } from './grok-settings-card'
 import { RatioSettingsCard } from './ratio-settings-card'
-import { SearchEngineTools } from './search-engine-tools'
 import { buildSearchDefaultValues } from './search-defaults'
+import { SearchEngineTools } from './search-engine-tools'
 import { SearchSettings } from './search-settings'
 
 function formatJsonForEditor(value: string, fallback: string) {
