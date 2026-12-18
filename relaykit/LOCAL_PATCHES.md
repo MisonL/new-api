@@ -17,36 +17,6 @@
 `Only in` 行按目录分组）：
 
 ```
-Only in relaykit: LOCAL_PATCHES.md
-Only in relaykit: VERSION
-Only in relaykit/dto: channel_health.go
-Only in relaykit/dto: channel_routing.go
-Only in relaykit/dto: channel_settings_encrypted_replay_observation_test.go
-Only in relaykit/dto: channel_settings_max_prompt_tokens_test.go
-Only in relaykit/dto: channel_settings_opaque_replay_test.go
-Only in relaykit/dto: channel_type_codes.go
-Only in relaykit/dto: claude_test.go
-Only in relaykit/dto: clear_tool_calls_test.go
-Only in relaykit/dto: gemini_tools_malformed_test.go
-Only in relaykit/dto: header_policy.go
-Only in relaykit/dto: header_profile.go
-Only in relaykit/dto: header_profile_test.go
-Only in relaykit/dto: header_profile_version.go
-Only in relaykit/dto: json_extra_fields.go
-Only in relaykit/dto: openai_message_test.go
-Only in relaykit/dto: openai_request_compaction_test.go
-Only in relaykit/dto: openai_request_strict_test.go
-Only in relaykit/dto: openai_response_test.go
-Only in relaykit/dto: openai_responses_token_count_test.go
-Only in relaykit/dto: responses_input_token_meta.go
-Only in relaykit/dto: responses_routing.go
-Only in relaykit/dto: responses_tools.go
-Only in relaykit/dto: responses_tools_test.go
-Only in relaykit/dto: tool_name.go
-Only in relaykit/dto: tool_name_test.go
-Only in relaykit/types: claude_error_code_test.go
-Only in relaykit/types: error_test.go
-Only in relaykit/types: error_type_vocabulary_test.go
 Files relaykit/dto/channel_settings.go differ
 Files relaykit/dto/claude.go differ
 Files relaykit/dto/gemini.go differ
@@ -59,11 +29,16 @@ Files relaykit/dto/realtime.go differ
 Files relaykit/dto/user_settings.go differ
 Files relaykit/relayconvert/convmeta/options.go differ
 Files relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go differ
+Files relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go differ
 Files relaykit/relayconvert/internal/claude_messages/to_oai_responses_req.go differ
+Files relaykit/relayconvert/internal/gemini_chat/to_oai_chat_req.go differ
+Files relaykit/relayconvert/internal/gemini_chat/to_oai_chat_resp.go differ
 Files relaykit/relayconvert/internal/media/media.go differ
 Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req_test.go differ
 Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_req.go differ
+Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp_test.go differ
 Files relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go differ
+Files relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go differ
 Files relaykit/relayconvert/internal/oai_responses/to_claude_messages_req.go differ
 Files relaykit/relayconvert/internal/shared/claude/schema.go differ
 Files relaykit/relayconvert/internal/toolconv/encode.go differ
@@ -71,13 +46,49 @@ Files relaykit/relayconvert/kitutil/json.go differ
 Files relaykit/relayconvert/kitutil/mask.go differ
 Files relaykit/relayconvert/request_registry_test.go differ
 Files relaykit/types/error.go differ
+Only in relaykit: LOCAL_PATCHES.md
+Only in relaykit: VERSION
+Only in relaykit/dto: channel_health.go
+Only in relaykit/dto: channel_routing.go
+Only in relaykit/dto: channel_settings_encrypted_replay_observation_test.go
+Only in relaykit/dto: channel_settings_max_prompt_tokens_test.go
+Only in relaykit/dto: channel_settings_opaque_replay_test.go
+Only in relaykit/dto: channel_type_codes.go
+Only in relaykit/dto: claude_test.go
+Only in relaykit/dto: clear_tool_calls_test.go
+Only in relaykit/dto: gemini_tools_malformed_test.go
+Only in relaykit/dto: header_policy.go
+Only in relaykit/dto: header_profile_test.go
+Only in relaykit/dto: header_profile_version.go
+Only in relaykit/dto: header_profile.go
+Only in relaykit/dto: json_extra_fields.go
+Only in relaykit/dto: openai_message_test.go
+Only in relaykit/dto: openai_request_compaction_test.go
+Only in relaykit/dto: openai_request_strict_test.go
+Only in relaykit/dto: openai_response_test.go
+Only in relaykit/dto: openai_responses_token_count_test.go
+Only in relaykit/dto: responses_input_token_meta.go
+Only in relaykit/dto: responses_routing.go
+Only in relaykit/dto: responses_tools_test.go
+Only in relaykit/dto: responses_tools.go
+Only in relaykit/dto: tool_name_test.go
+Only in relaykit/dto: tool_name.go
+Only in relaykit/relayconvert/internal/claude_messages: think_tags.go
+Only in relaykit/relayconvert/internal/claude_messages: thinking_blocks_test.go
+Only in relaykit/relayconvert/internal/oai_chat: think_tags_resp.go
+Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_req_media.go
+Only in relaykit/relayconvert/internal/oai_chat: to_claude_messages_resp_gate_test.go
+Only in relaykit/relayconvert/internal/shared/claude: media.go
+Only in relaykit/types: claude_error_code_test.go
+Only in relaykit/types: error_test.go
+Only in relaykit/types: error_type_vocabulary_test.go
 ```
 
-计数口径：新增 35 个文件（根目录 2 + `dto` 25 + `relayconvert` 5 + `types` 3）、
-改动 24 个文件。
+计数口径：新增 36 个文件（根目录 2 + `dto` 25 + `relayconvert` 6 + `types` 3）、
+改动 29 个文件。
 `dto` 的 25 个新增文件里，10 个是宿主 `dto/` 平移过来的本地独有协议文件、
 1 个是新写的 `channel_type_codes.go`、14 个是平移过来的本地测试。
-`relayconvert` 的 5 个新增文件是阶段 4 的四个转换补丁（见第四节）：
+`relayconvert` 的 6 个新增文件是阶段 4 的转换补丁（见第四节）：
 `think_tags.go`、`thinking_blocks_test.go`、`to_claude_messages_req_media.go`、
 `to_claude_messages_resp_gate_test.go`、`shared/claude/media.go`。
 `kitutil/json.go`、`kitutil/mask.go`、`types/error.go` 属阶段 1 的既有分叉。
@@ -439,7 +450,11 @@ nil 语义的验证条件（改动清单第 9 行）。
     （空 thinking 且带 signature 时按 opaque 错误处理）；
   - `RetainReasoningInClaudeResponse func(modelName string) bool`：
     nil = 始终保留（上游默认，响应方向）；
-  - `IsDeepSeekModel func(modelName string) bool`：nil = 从不按 DeepSeek 处理。
+  - `IsDeepSeekModel func(modelName string) bool`：nil = 从不按 DeepSeek 处理；
+  - `ExtractThinkTaggedHistory func(modelName string) bool`：nil = 从不拆 think 标签历史。
+    判定面比 `IsDeepSeekModel` 宽（宿主实际接线为请求名/origin 名/上游名任一命中），
+    与 opaque signature 豁免的单名判定面不同，故独立成钩子（设计稿原写「共 2 个钩子」，
+    实际为 3 个；原因与宿主接线见 P-4.13）。
 - 新增 nil 安全方法：`ShouldRetainEmptyReasoning`、`ShouldRetainReasoningInClaudeResponse`、
   `IsDeepSeekModelName`，指针接收者带 nil 接收者检查，供内部包直接调用。
 - 宿主接线：`IsDeepSeekModel` 传宿主映射后的上游模型名判定（relaykit 只有
@@ -518,6 +533,132 @@ nil 语义的验证条件（改动清单第 9 行）。
 - 宿主接线（阶段 4 后续）：`SetMediaResolver` 注册宿主的 GetBase64Data/
   DecodeBase64FileData/MimeTypeByExtension。
 
+### P-4.6 Claude→Chat 响应转换的 nil 守卫（panic 防御）
+
+- 落点：`relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go`。
+- 两个 facade 顶部对 nil response 判空返回；`input_json_delta` 的
+  `PartialJson` 为 nil 时返回空响应而不是解引用。
+- 动机（9.2.1 第 1/8 条裁定=保留的守卫半边）：上游在截断流或空参数帧上会直接
+  panic；宿主原实现在同输入上返回错误对象，panic 会击穿整个 relay goroutine。
+
+### P-4.7 Claude→Chat 响应：signature_delta 丢弃与 thinking 拼接
+
+- 落点：同 P-4.6 文件。
+- `signature_delta` 在 Chat 协议无对应字段，丢弃而不是伪造成文本（上游会把它
+  当普通 delta 输出）；多段 thinking 用 "\n" 拼接为一条 reasoning（基线
+  `appendReasoningText` 语义），不覆盖前段。
+
+### P-4.8 Gemini→Chat 响应：nil 守卫与 thought part 组装
+
+- 落点：`relaykit/relayconvert/internal/gemini_chat/to_oai_chat_resp.go`。
+- 两个 facade 顶部 nil 守卫（同 P-4.6）；非流式把多个 thought part 用 "\n"
+  拼接为一条 `reasoning_content`；流式同一 chunk 的 thought/text/tools 三者都
+  产出：thought 进 reasoning 字段、text 不被 tools 抑制（基线行为，上游形态是
+  互斥丢弃）。
+
+### P-4.9 oai→Claude / oai→Gemini 响应：同 chunk 多 delta 与 think 标签提取
+
+- 落点：`relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go`
+  （流式与非流式）、`to_gemini_chat_resp.go`（非流式）、新文件
+  `internal/oai_chat/think_tags_resp.go`。
+- 流式（Claude 方向）：同一 chunk 同时携带 reasoning 与 text 时两个 delta 都
+  产出（thinking 块收尾、text 块另起下标）；同一 chunk 的 reasoning/text 与
+  tool_calls 也并存（文本分支先执行、工具分支不再是 if/else 互斥，tool_use 块
+  随后另起下标）。上游每 chunk 只产出一个 delta，think 标签提取与推理+工具同帧
+  都会真实触发这条路径（9.1 第 7 条裁定=保留）。
+- 非流式（Claude 与 Gemini 两个方向）：字符串正文里的 think 标签提取
+  （`splitThinkTaggedContent`，宿主原样迁入 `think_tags_resp.go`：完整标签对才拆、
+  两种关闭标签变体、可见文本逐字节保留）；提取到标签对即解锁 Claude thinking
+  块（tagUnlock，不再依赖模型名门控）；已有 reasoning 与标签内容按包含关系
+  判重后追加；Gemini 方向标签推理解析为 thought part 并从可见文本移除。
+
+### P-4.10 Claude→Chat 请求：assistant text 与 tool_use 并存
+
+- 落点：`relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go`。
+- 上游形态在带 tool_use 的消息上把 text 静默丢弃（content 为 null）；本地语义：
+  全 text 块并入字符串 content 与 tool_calls 并存，出现非 text 块显式报错；
+  无 media 但有 tool_calls/reasoning 时 content 显式置空串（不用 null）。
+
+### P-4.11 oai→Gemini 响应：reasoning 转 thought part 且 text/tools 并存
+
+- 落点：`relaykit/relayconvert/internal/oai_chat/to_gemini_chat_resp.go`。
+- 非流式、无状态流式、状态机三处：reasoning 字段转 `{thought:true,text:...}`
+  part；文本与工具调用并存（上游形态让 ToolCalls 抑制文本）。非流式 media part
+  的转换仍是已知差异（批 3 裁定行）。
+
+### P-4.12 DeepSeek 空 reasoning 保留（请求与响应两个半边）
+
+- 请求半边：`claude_messages/to_oai_chat_req.go` 消费
+  `Options.ShouldRetainEmptyReasoning`——assistant 历史在 reasoningBuilder 为空
+  且（带 tool_calls，或空 thinking 块且请求带 tools）时下发显式空
+  `reasoning_content`（DeepSeek thinking 模式对缺键的 400 拒绝；空串不虚构推理
+  内容）。`emptyThinkingBlock` 由 `case "thinking"` 计算（设计稿 §4.2 的口径）。
+- 响应半边：`oai_chat/to_claude_messages_resp.go` 非流式——显式空 reasoning
+  指针（`ReasoningContent`/`ThinkingContent`/`Reasoning` 任一非 nil）且带
+  tool_calls 时保留空 thinking 块（基线 preserveEmptyReasoning 语义）。
+
+### P-4.13 think 标签历史拆分（请求方向，含边界空格）
+
+- 落点：`relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go`、
+  `think_tags.go`（边界助手族：`needsVisibleTextBoundarySpace`/`firstRune`/
+  `lastRune`/`isOpeningPunctuation`/`isLeadingPunctuation` 逐字迁自宿主）。
+- 字符串正文与 text 块都拆标签；块间边界在 think 块被剥离、空白被吞时补一个
+  空格（标点接缝不补）；整块只有标签时记 `previousTextWasThinkStripped` 参与
+  后续边界判定（基线 `TestClaudeToOpenAIRequestPreservesThinkTagBoundaryAcrossEmptyTextBlock` 等语义）。
+- 门控：`Options.ShouldExtractThinkTaggedHistory`（新钩子）或
+  `Options.IsDeepSeekModelName` 任一为真；宿主接线
+  `ExtractThinkTaggedHistory: HasDeepSeekModelName(modelName, info)`
+  （请求名/origin 名/上游名任一命中）。`IsDeepSeekModel` 保持单名语义，供
+  opaque signature 豁免使用（别名指向真实 Anthropic 上游时维持 fail-closed）。
+
+### P-4.14 Gemini→Chat 请求：text/toolCalls 并存、functionResponse 前 flush、penalty 映射
+
+- 落点：`relaykit/relayconvert/internal/gemini_chat/to_oai_chat_req.go`。
+- flushMessage 语义（基线）：文本/媒体、tool_calls 与 reasoning 同时落到一条
+  消息（上游形态让 toolCalls 抑制文本）；`functionResponse` 之前先收口已累积
+  内容，tool 消息留在原本的位置（不把所有 tool 消息排到末尾）。
+- 补 presence/frequency penalty 映射（上游漏掉这两项；基线有）。
+
+### P-4.15 Claude→Chat 请求：tool_result 前 flush 与 tool-result 媒体延后
+
+- 落点：`relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go`。
+- 文本先收口再落 tool 消息（基线 `:397-400`；OpenAI 要求 tool 消息紧跟
+  assistant 轮）。
+- tool_result 拆出的图片媒体不在每条 tool_result 处 flush（否则插进 tool 消息
+  序列破坏连续性），攒到本条 Claude 消息收尾时拼在后续文本之前（上游
+  `KeepsParallelToolResultsContiguous` 语义）。
+
+### P-4.16 Claude→Chat 请求：tool_use nil input 归一为 "{}"
+
+- 落点：同 P-4.15 文件。`Marshal(nil)` 产出的 `null` 归一为 `{}`（基线
+  `NormalizesNilToolInputToObject`）。
+
+### P-4.17 Claude→Chat 请求：role 白名单与 system 块校验
+
+- 落点：同 P-4.15 文件。
+- messages 角色白名单 user/assistant/system，未知 role 显式报错（不静默当
+  user）；`role=system` 的消息按基线保留为 system 消息，非 text 块报错。
+- 顶层 system 的两个分支（OpenRouter 与普通 Chat）都校验块类型与 text 必填
+  （基线 `RejectsNonTextSystemBlock`）。
+
+### P-4.18 Claude→Chat 请求：工具列表解析失败显式报错
+
+- 落点：同 P-4.15 文件。上游 `tools, _ := Any2Type[...]` 吞错；本地改为返回
+  `failed to parse Claude tools`。生产链路上宿主 shim 的 hosted-tool 解码器
+  （`toolconv`）会先报 `invalid Claude tools`，两条报错均为 fail-closed；其余
+  tool 校验（built-in 工具拒绝、缺名、默认 input_schema）随批 3 裁定。
+
+### P-4.19 oai→Claude 流式首帧 usage 不预填估算输入
+
+- 落点：`relaykit/relayconvert/internal/oai_chat/to_claude_messages_resp.go`
+  的 message_start 分支。
+- 上游把 `EstimatePromptTokens` 作为首帧 input_tokens；本地基线留 0——首帧
+  估算含缓存命中 token，Anthropic 客户端只在 message_delta 的 input_tokens > 0
+  时覆盖首帧值，全缓存命中时会把总量当净输入（`MessageStartDoesNotPreCountInput`）。
+  首帧若已带真实 usage 仍照常使用。上游对应测试
+  `TestStreamResponseOpenAI2ClaudeMessageDeltaCorrectsEstimatedFirstFrame`
+  已按本地语义改写断言。
+
 ## 五、改动清单中尚未落地的行
 
 以下行来自设计稿的改动清单，落地时移入第一节或第二节并补真实落点。
@@ -536,21 +677,21 @@ nil 语义的验证条件（改动清单第 9 行）。
 | 10 | schema 归一化改回本地严格语义（补 error 返回与 `type` 非 string 校验） | `relayconvert/internal/shared/claude/schema.go` | 4 | 已落地（见 P-4.4） |
 | 11 | 媒体分派补齐（`ContentTypeFile` 独立 case、`text/*`、不支持 MIME 报错、`ToFileSource()==nil` 报错、MIME 归一化） | `relayconvert/internal/oai_chat/to_claude_messages_req.go` | 4 | 已落地（见 P-4.5） |
 | 12 | finish_reason 严格语义注入 | 定案 B：`relaykit/reasonmap` 零改动 | 4 | 不适用 |
-| 13 | 共享助手 `stopReasonOpenAI2ClaudeStrict` + `openAIFinishReasonToGemini` 迁出 | 宿主新文件（不进 relaykit） | 4 | 计划中 |
-| 14 | 填充器 A1–A5 移植 + A6 保持本地实现 | 宿主侧文件（见下 A1–A6 逐项） | 4 | 计划中 |
+| 13 | 共享助手 `stopReasonOpenAI2ClaudeStrict` + `openAIFinishReasonToGemini` 迁出 | `service/finish_reason_strict.go`（含 4 个 Normalize* 包装） | 4 | 已落地（批 2） |
+| 14 | 填充器 A1–A5 移植 + A6 保持本地实现 | 宿主侧文件（见下 A1–A6 逐项） | 4 | 已落地（批 2） |
 | 15 | `HasChannelMeta` | `convmeta.Meta` 接口方法，已在阶段 3 的 13 个方法之内 | 3 | 已核查，无需动作 |
 
 ### A1–A6 与 DeepSeek 例外（宿主侧差异，登记以便识别与上游的分叉）
 
 | 项 | 内容 | 落点 | 状态 |
 |---|---|---|---|
-| A1 | 思考等级后缀解析 `ParseLegacyModelSuffix`（加性补齐，含私有助手 `splitModelNamespace`） | `setting/reasoning` | 计划中（阶段 4） |
-| A2 | 宿主填充器 `relay/helper/reasoning_suffix.go` 保留 | `relay/helper/reasoning_suffix.go` | 计划中（阶段 4） |
-| A3 | `ParseClaudeModelSuffix`/`ParseGeminiModelSuffix`/`ParseEffort` 经 `kitreasoning` 调用 | `setting/reasoning/suffix.go` | 计划中（阶段 4） |
-| A4 | `model_setting.ShouldPreserveEffortTail` 与 `convmeta.Options.PreserveEffortTail` 接线 | 宿主 `setting/model_setting` + relaykit 字段（第 4 行） | 计划中（阶段 4） |
-| A5 | 请求改写入口 `relay/helper/model_modifier.go` 保留 | `relay/helper/model_modifier.go` | 计划中（阶段 4） |
-| A6 | DeepSeek 空 thinking 的 UUID 形态 signature 豁免 | 宿主 `service/convert.go` 的 thinking 分支 | 计划中（阶段 4） |
-| 例外 | `IsDeepSeekModelName` 保留在宿主，不进 relaykit | 宿主 | 计划中（阶段 4） |
+| A1 | 思考等级后缀解析 `ParseLegacyModelSuffix`（加性补齐，含私有助手 `splitModelNamespace`） | `setting/reasoning/suffix.go`（`ParseLegacyModelSuffix`、`ParseRawThinkingSuffix`、`splitModelNamespace`） | 已落地（批 2） |
+| A2 | 宿主填充器 `relay/helper/reasoning_suffix.go` 保留 | `relay/helper/reasoning_suffix.go`（`ApplyReasoningModelSuffix`，含 `ShouldPreserveThinkingSuffix`/`ShouldPreserveEffortTail` 判定） | 已落地（批 2） |
+| A3 | `ParseClaudeModelSuffix`/`ParseGeminiModelSuffix`/`ParseEffort` 经 `kitreasoning` 调用 | `setting/reasoning/suffix.go` | 已落地（批 2） |
+| A4 | `model_setting.ShouldPreserveEffortTail` 与 `convmeta.Options.PreserveEffortTail` 接线 | `setting/model_setting/global.go:ShouldPreserveEffortTail` + `relay_info.go` 的 `ConvOptions()` 快照接线 | 已落地（批 2） |
+| A5 | 请求改写入口 `relay/helper/model_modifier.go` 保留 | `relay/helper/model_modifier.go` | 已落地（批 2） |
+| A6 | DeepSeek 空 thinking 的 UUID 形态 signature 豁免 | relaykit `claude_messages/to_oai_chat_req.go` 的 thinking 分支（经 `Options.IsDeepSeekModelName`，见 P-4.2） | 已落地（批 2，随补丁 1 收口） |
+| 例外 | `IsDeepSeekModelName` 保留在宿主，不进 relaykit | `relay/common/deepseek_model.go`；`service/convert.go` 同名函数一行转发 | 已落地（批 2） |
 
 ## 六、dto-compat 的两个比较口径（阶段 2 有意重录）
 
