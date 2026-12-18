@@ -125,8 +125,7 @@ func TestThinkTaggedResponseOpenAI2ClaudeKeepsReasoning(t *testing.T) {
 		}},
 	}
 
-	claudeResponse, err := ResponseOpenAI2ClaudeWithError(response, info)
-	require.NoError(t, err)
+	claudeResponse := ResponseOpenAI2Claude(response, info)
 	require.Len(t, claudeResponse.Content, 2)
 	require.Equal(t, "thinking", claudeResponse.Content[0].Type)
 	require.Equal(t, "\ninternal reasoning\n", *claudeResponse.Content[0].Thinking)

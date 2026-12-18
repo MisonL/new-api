@@ -485,21 +485,32 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 			break
 		}
 	case types.RelayFormatClaude:
-		claudeResp, conversionErr := service.ResponseOpenAI2ClaudeWithError(&simpleResponse, info)
+		if conversionErr := service.NormalizeOpenAIFinishReasonsForClaude(&simpleResponse); conversionErr != nil {
+			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		convertResult, conversionErr := service.ConvertResponse(c, info, types.RelayFormatClaude, &simpleResponse)
 		if conversionErr != nil {
 			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		claudeRespStr, err := common.Marshal(claudeResp)
+		claudeRespStr, err := common.Marshal(convertResult.Value)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 		responseBody = claudeRespStr
 	case types.RelayFormatGemini:
-		geminiResp, conversionErr := service.ResponseOpenAI2GeminiWithError(&simpleResponse, info)
+		if conversionErr := service.NormalizeOpenAIFinishReasonsForGemini(&simpleResponse); conversionErr != nil {
+			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		// 9.1 非流式严格性（裁定=保留）：tool call 的 id/name/type/args 校验
+		// 在调 relaykit 之前执行。
+		if conversionErr := service.ValidateOpenAITextToolCallsForGemini(&simpleResponse); conversionErr != nil {
+			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		convertResult, conversionErr := service.ConvertResponse(c, info, types.RelayFormatGemini, &simpleResponse)
 		if conversionErr != nil {
 			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		geminiRespStr, err := common.Marshal(geminiResp)
+		geminiRespStr, err := common.Marshal(convertResult.Value)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}

@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	relayconvert "github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/require"
 )
@@ -221,8 +222,7 @@ func TestGoldenResponseConversion(t *testing.T) {
 		var resp dto.OpenAITextResponse
 		mustUnmarshalFixture(t, fixtureOpenAITextResponse, &resp)
 		info := goldenRelayInfo("gpt-test", constant.ChannelTypeOpenAI, "gpt-test")
-		out, err := ResponseOpenAI2ClaudeWithError(&resp, info)
-		require.NoError(t, err)
+		out := relayconvert.ResponseOpenAI2Claude(&resp, info)
 		checkGolden(t, "response/openai_to_claude", marshalGolden(t, out))
 	})
 
@@ -235,8 +235,7 @@ func TestGoldenResponseConversion(t *testing.T) {
 		var resp dto.OpenAITextResponse
 		mustUnmarshalFixture(t, fixtureOpenAITextResponse, &resp)
 		info := goldenRelayInfo("deepseek-v4", constant.ChannelTypeDeepSeek, "deepseek-v4")
-		out, err := ResponseOpenAI2ClaudeWithError(&resp, info)
-		require.NoError(t, err)
+		out := relayconvert.ResponseOpenAI2Claude(&resp, info)
 		checkGolden(t, "response/openai_to_claude_deepseek", marshalGolden(t, out))
 	})
 
@@ -244,8 +243,7 @@ func TestGoldenResponseConversion(t *testing.T) {
 		var resp dto.OpenAITextResponse
 		mustUnmarshalFixture(t, fixtureOpenAITextResponse, &resp)
 		info := goldenRelayInfo("gpt-test", constant.ChannelTypeOpenAI, "gpt-test")
-		out, err := ResponseOpenAI2GeminiWithError(&resp, info)
-		require.NoError(t, err)
+		out := relayconvert.ResponseOpenAI2Gemini(&resp, info)
 		checkGolden(t, "response/openai_to_gemini", marshalGolden(t, out))
 	})
 }
@@ -268,8 +266,7 @@ func TestGoldenStreamConversion(t *testing.T) {
 		for _, raw := range chunks {
 			var chunk dto.ChatCompletionsStreamResponse
 			mustUnmarshalFixture(t, raw, &chunk)
-			out, err := StreamResponseOpenAI2ClaudeWithError(&chunk, info)
-			require.NoError(t, err)
+			out := relayconvert.StreamResponseOpenAI2Claude(&chunk, info)
 			for _, item := range out {
 				events = append(events, item)
 			}
@@ -288,8 +285,7 @@ func TestGoldenStreamConversion(t *testing.T) {
 		for _, raw := range chunks {
 			var chunk dto.ChatCompletionsStreamResponse
 			mustUnmarshalFixture(t, raw, &chunk)
-			out, err := StreamResponseOpenAI2ClaudeWithError(&chunk, info)
-			require.NoError(t, err)
+			out := relayconvert.StreamResponseOpenAI2Claude(&chunk, info)
 			for _, item := range out {
 				events = append(events, item)
 			}
@@ -300,14 +296,22 @@ func TestGoldenStreamConversion(t *testing.T) {
 	t.Run("openai_to_gemini", func(t *testing.T) {
 		info := goldenRelayInfo("gpt-test", constant.ChannelTypeOpenAI, "gpt-test")
 		info.IsStream = true
+		// 生产路径（relay/channel/openai/helper.go handleGeminiFormat）走
+		// per-attempt 状态机；裸的 relayconvert.StreamResponseOpenAI2Gemini
+		// 会把每个 chunk 的参数分片直接包成 {"arguments": <raw>} 发出，不对应
+		// 任何生产调用点。快照钉生产路径输出。
+		state, err := relayconvert.NewResponseStreamState(types.RelayFormatOpenAI, types.RelayFormatGemini, relayconvert.ResponseStreamOptions{})
+		require.NoError(t, err)
 		var events []any
 		for _, raw := range chunks {
 			var chunk dto.ChatCompletionsStreamResponse
 			mustUnmarshalFixture(t, raw, &chunk)
-			out, err := StreamResponseOpenAI2GeminiWithError(&chunk, info)
+			results, err := relayconvert.ConvertStreamResponseChunk(nil, info, state, &chunk)
 			require.NoError(t, err)
-			if out != nil {
-				events = append(events, out)
+			for _, result := range results {
+				if value, ok := result.Value.(*dto.GeminiChatResponse); ok && value != nil {
+					events = append(events, value)
+				}
 			}
 		}
 		checkEventsGolden(t, "stream/openai_to_gemini", events)

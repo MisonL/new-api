@@ -746,10 +746,19 @@ func converseHandler(c *gin.Context, info *relaycommon.RelayInfo, adaptor *Adapt
 		}
 		return nil, usage
 	}
-	openAIResponse, err := claude.ResponseClaude2OpenAIWithError(claudeResponse)
-	if err != nil {
-		return apitypes.NewError(err, apitypes.ErrorCodeBadResponseBody), nil
+	// 处置清单第 17 项：stop_reason 先按本地严格语义校验并归一，再交给
+	// relaykit；归一作用于副本，原响应保持不动。
+	conversionResponse := claudeResponse
+	if claudeResponse.StopReason != "" {
+		normalizedStopReason, normalizeErr := service.NormalizeClaudeStopReasonForOpenAI(claudeResponse.StopReason)
+		if normalizeErr != nil {
+			return apitypes.NewError(normalizeErr, apitypes.ErrorCodeBadResponseBody), nil
+		}
+		clone := *claudeResponse
+		clone.StopReason = normalizedStopReason
+		conversionResponse = &clone
 	}
+	openAIResponse := claude.ResponseClaude2OpenAI(conversionResponse)
 	openAIResponse.Usage = *usage
 	data, marshalErr := common.Marshal(openAIResponse)
 	if marshalErr != nil {

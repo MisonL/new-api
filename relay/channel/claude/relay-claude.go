@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/reasonmap"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	relayconvert "github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -38,24 +39,10 @@ func stopReasonClaude2OpenAI(reason string) string {
 	return reasonmap.ClaudeStopReasonToOpenAIFinishReason(reason)
 }
 
-func stopReasonClaude2OpenAIStrict(reason string) (string, error) {
-	normalized := strings.ToLower(strings.TrimSpace(reason))
-	switch normalized {
-	case "":
-		return "stop", nil
-	case "end_turn", "stop_sequence", "max_tokens", "tool_use", "refusal":
-		return reasonmap.ClaudeStopReasonToOpenAIFinishReason(normalized), nil
-	case "pause_turn":
-		// Anthropic uses pause_turn for a resumable agent turn. Chat Completions
-		// has no equivalent lifecycle state; stop is the least lossy terminal
-		// representation and lets the client decide whether to continue.
-		return constant.FinishReasonStop, nil
-	case "model_context_window_exceeded":
-		return constant.FinishReasonLength, nil
-	default:
-		return "", fmt.Errorf("Claude stop_reason %q is not supported by OpenAI Chat Completions", reason)
-	}
-}
+// stopReasonClaude2OpenAIStrict 的实现已迁到 service/finish_reason_strict.go
+// （处置清单第 17 项：反方向共享助手，9.2.2 的 a–e 裁定随批 3）。
+// 本文件内部需要它的两个调用点（下面的 HandleStreamResponseData 与
+// HandleClaudeResponseData）改调 service.StopReasonClaude2OpenAIStrict。
 
 func maybeMarkClaudeRefusal(c *gin.Context, stopReason string) {
 	if c == nil {
@@ -932,244 +919,11 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 }
 
 func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCompletionsStreamResponse {
-	response, _ := StreamResponseClaude2OpenAIWithError(claudeResponse)
-	return response
-}
-
-func StreamResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*dto.ChatCompletionsStreamResponse, error) {
-	return StreamResponseClaude2OpenAIWithState(claudeResponse, nil)
-}
-
-// StreamResponseClaude2OpenAIWithState 携带跨帧状态（服务端工具块下标）。
-// state 为 nil 时退化为单帧转换：需要按内容块下标识别服务端工具块的帧会
-// 直接报错，而不是产出错误的工具调用。
-func StreamResponseClaude2OpenAIWithState(claudeResponse *dto.ClaudeResponse, state *ClaudeResponseInfo) (*dto.ChatCompletionsStreamResponse, error) {
-	if claudeResponse == nil {
-		return nil, errors.New("Claude stream response is nil")
-	}
-	var response dto.ChatCompletionsStreamResponse
-	response.Object = "chat.completion.chunk"
-	response.Model = claudeResponse.Model
-	response.Choices = make([]dto.ChatCompletionsStreamResponseChoice, 0)
-	tools := make([]dto.ToolCallResponse, 0)
-	fcIdx := 0
-	if claudeResponse.Index != nil {
-		fcIdx = *claudeResponse.Index
-	}
-	var choice dto.ChatCompletionsStreamResponseChoice
-	if claudeResponse.Type == "message_start" {
-		if claudeResponse.Message != nil {
-			response.Id = claudeResponse.Message.Id
-			response.Model = claudeResponse.Message.Model
-		}
-		//claudeUsage = &claudeResponse.Message.Usage
-		choice.Delta.SetContentString("")
-		choice.Delta.Role = "assistant"
-	} else if claudeResponse.Type == "content_block_start" {
-		if claudeResponse.ContentBlock != nil {
-			// 如果是文本块，尽可能发送首段文本（若存在）
-			switch claudeResponse.ContentBlock.Type {
-			case "text":
-				if claudeResponse.ContentBlock.Text != nil {
-					choice.Delta.SetContentString(*claudeResponse.ContentBlock.Text)
-				}
-			case "tool_use":
-				if strings.TrimSpace(claudeResponse.ContentBlock.Id) == "" || strings.TrimSpace(claudeResponse.ContentBlock.Name) == "" {
-					return nil, errors.New("Claude tool_use content block requires id and name")
-				}
-				tools = append(tools, dto.ToolCallResponse{
-					Index: common.GetPointer(fcIdx),
-					ID:    claudeResponse.ContentBlock.Id,
-					Type:  "function",
-					Function: dto.FunctionResponse{
-						Name:      claudeResponse.ContentBlock.Name,
-						Arguments: "",
-					},
-				})
-			case "thinking":
-				// The OpenAI Chat Completions stream has no block-start event for
-				// reasoning. The following thinking_delta carries the content.
-			case "redacted_thinking":
-				return nil, errors.New("Claude redacted_thinking cannot be represented as OpenAI reasoning_content")
-			case "server_tool_use", "web_search_tool_result":
-				// 网关在 web_search_options 存在时会自行注入 web_search 工具，这些块
-				// 由上游服务端执行，属于网关自己的配置，不是客户端声明的工具；丢弃
-				// 它们不能让已生成的正文一起失败。对应的 delta（input_json_delta /
-				// 结果 json）按内容块的 index 识别后同样跳过。
-				if state == nil {
-					return nil, fmt.Errorf("Claude content block type %q requires stream state to skip its deltas", claudeResponse.ContentBlock.Type)
-				}
-				state.markServerToolBlock(fcIdx)
-				return nil, nil
-			default:
-				return nil, fmt.Errorf("Claude content block type %q is not supported by OpenAI Chat Completions", claudeResponse.ContentBlock.Type)
-			}
-		} else {
-			return nil, errors.New("Claude content_block_start is missing content_block")
-		}
-	} else if claudeResponse.Type == "content_block_delta" {
-		if claudeResponse.Delta != nil {
-			if state.isServerToolBlock(fcIdx) {
-				return nil, nil
-			}
-			choice.Delta.Content = claudeResponse.Delta.Text
-			switch claudeResponse.Delta.Type {
-			case "input_json_delta":
-				if claudeResponse.Delta.PartialJson == nil {
-					return nil, errors.New("Claude input_json_delta is missing partial_json")
-				}
-				tools = append(tools, dto.ToolCallResponse{
-					Type:  "function",
-					Index: common.GetPointer(fcIdx),
-					Function: dto.FunctionResponse{
-						Arguments: *claudeResponse.Delta.PartialJson,
-					},
-				})
-			case "signature_delta":
-				// Claude signatures are opaque integrity metadata, not visible reasoning.
-				// OpenAI-compatible chat chunks have no field that can carry them safely.
-				return nil, nil
-			case "thinking_delta":
-				choice.Delta.ReasoningContent = claudeResponse.Delta.Thinking
-			case "text_delta":
-				if claudeResponse.Delta.Text == nil {
-					return nil, errors.New("Claude text_delta is missing text")
-				}
-			default:
-				return nil, fmt.Errorf("Claude delta type %q is not supported by OpenAI Chat Completions", claudeResponse.Delta.Type)
-			}
-		} else {
-			return nil, errors.New("Claude content_block_delta is missing delta")
-		}
-	} else if claudeResponse.Type == "message_delta" {
-		if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-			finishReason, err := stopReasonClaude2OpenAIStrict(*claudeResponse.Delta.StopReason)
-			if err != nil {
-				return nil, err
-			}
-			if finishReason != "null" {
-				choice.FinishReason = &finishReason
-			}
-		}
-		//claudeUsage = &claudeResponse.Usage
-	} else if claudeResponse.Type == "message_stop" {
-		return nil, nil
-	} else if claudeResponse.Type == "content_block_stop" || claudeResponse.Type == "ping" {
-		return nil, nil
-	} else {
-		return nil, fmt.Errorf("Claude stream event type %q is not supported by OpenAI Chat Completions", claudeResponse.Type)
-	}
-	if len(tools) > 0 {
-		choice.Delta.Content = nil // compatible with other OpenAI derivative applications, like LobeOpenAICompatibleFactory ...
-		choice.Delta.ToolCalls = tools
-	}
-	response.Choices = append(response.Choices, choice)
-
-	return &response, nil
+	return relayconvert.StreamResponseClaude2OpenAI(claudeResponse)
 }
 
 func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextResponse {
-	response, _ := ResponseClaude2OpenAIWithError(claudeResponse)
-	return response
-}
-
-func ResponseClaude2OpenAIWithError(claudeResponse *dto.ClaudeResponse) (*dto.OpenAITextResponse, error) {
-	if claudeResponse == nil {
-		return nil, errors.New("Claude response is nil")
-	}
-	choices := make([]dto.OpenAITextResponseChoice, 0)
-	fullTextResponse := dto.OpenAITextResponse{
-		Id:      fmt.Sprintf("chatcmpl-%s", common.GetUUID()),
-		Object:  "chat.completion",
-		Created: common.GetTimestamp(),
-	}
-	var responseText strings.Builder
-	var responseThinking strings.Builder
-	tools := make([]dto.ToolCallResponse, 0)
-
-	fullTextResponse.Id = claudeResponse.Id
-	for _, message := range claudeResponse.Content {
-		switch message.Type {
-		case "tool_use":
-			if strings.TrimSpace(message.Id) == "" || strings.TrimSpace(message.Name) == "" {
-				return nil, errors.New("Claude tool_use response requires id and name")
-			}
-			args, err := claudeToolInputToJSONString(message.Input)
-			if err != nil {
-				return nil, fmt.Errorf("failed to encode Claude tool_use arguments: %w", err)
-			}
-			tools = append(tools, dto.ToolCallResponse{
-				ID:   message.Id,
-				Type: "function", // compatible with other OpenAI derivative applications
-				Function: dto.FunctionResponse{
-					Name:      message.Name,
-					Arguments: args,
-				},
-			})
-		case "thinking":
-			if message.Thinking != nil && *message.Thinking != "" {
-				appendClaudeThinkingText(&responseThinking, *message.Thinking)
-			}
-		case "redacted_thinking":
-			return nil, errors.New("Claude redacted_thinking cannot be represented as OpenAI reasoning_content")
-		case "text":
-			responseText.WriteString(message.GetText())
-		case "server_tool_use", "web_search_tool_result":
-			// 见流式分支：这是网关自身注入的 web_search 工具产生的服务端块，
-			// 不是客户端工具调用，跳过而不影响正文。
-		case "", "message_delta":
-			return nil, fmt.Errorf("Claude response content block type %q is not supported", message.Type)
-		default:
-			return nil, fmt.Errorf("Claude response content block type %q is not supported", message.Type)
-		}
-	}
-	choice := dto.OpenAITextResponseChoice{
-		Index: 0,
-		Message: dto.Message{
-			Role: "assistant",
-		},
-	}
-	finishReason, err := stopReasonClaude2OpenAIStrict(claudeResponse.StopReason)
-	if err != nil {
-		return nil, err
-	}
-	choice.FinishReason = finishReason
-	choice.Message.SetStringContent(responseText.String())
-	if responseThinking.Len() > 0 {
-		thinkingContent := responseThinking.String()
-		choice.Message.ReasoningContent = &thinkingContent
-	}
-	if len(tools) > 0 {
-		choice.Message.SetToolCalls(tools)
-	}
-	fullTextResponse.Model = claudeResponse.Model
-	choices = append(choices, choice)
-	fullTextResponse.Choices = choices
-	return &fullTextResponse, nil
-}
-
-func claudeToolInputToJSONString(input any) (string, error) {
-	if input == nil {
-		return "{}", nil
-	}
-	raw, err := common.Marshal(input)
-	if err != nil {
-		return "", err
-	}
-	if common.GetJsonType(raw) != "object" {
-		return "", fmt.Errorf("tool input must be a JSON object")
-	}
-	return string(raw), nil
-}
-
-func appendClaudeThinkingText(builder *strings.Builder, text string) {
-	if text == "" {
-		return
-	}
-	if builder.Len() > 0 {
-		builder.WriteString("\n")
-	}
-	builder.WriteString(text)
+	return relayconvert.ResponseClaude2OpenAI(claudeResponse)
 }
 
 type ClaudeResponseInfo struct {
@@ -1183,26 +937,6 @@ type ClaudeResponseInfo struct {
 	// OpenAI 风格的 `data: [DONE]`，扫描器在干净 EOF 时若未见 [DONE] 会把流判成
 	// 上游中断；处理器见到 message_stop 时据此标记正常结束。
 	SawMessageStop bool
-	// serverToolBlockIndexes 记录本次流里属于网关注入服务端工具的
-	// server_tool_use / web_search_tool_result 内容块下标。块下标只在同一条
-	// 流内唯一，逐帧新建的空表会让后续 input_json_delta 走客户端工具分支，
-	// 产出没有 id/name 的伪 tool_calls。
-	serverToolBlockIndexes map[int]struct{}
-}
-
-func (info *ClaudeResponseInfo) markServerToolBlock(index int) {
-	if info.serverToolBlockIndexes == nil {
-		info.serverToolBlockIndexes = make(map[int]struct{})
-	}
-	info.serverToolBlockIndexes[index] = struct{}{}
-}
-
-func (info *ClaudeResponseInfo) isServerToolBlock(index int) bool {
-	if info == nil || info.serverToolBlockIndexes == nil {
-		return false
-	}
-	_, ok := info.serverToolBlockIndexes[index]
-	return ok
 }
 
 func cacheCreationTokensForOpenAIUsage(usage *dto.Usage) int {
@@ -1466,7 +1200,27 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		helper.ClaudeChunkData(c, claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
-		response, conversionErr := StreamResponseClaude2OpenAIWithState(&claudeResponse, claudeInfo)
+		// D3（§7.1）：去掉本地 WithState 状态机，改走上游形态的 per-attempt
+		// ClaudeToChatStreamState + ConvertChunk（宿主自带 server_tool_use /
+		// web_search_tool_result / mcp / code_execution / web_fetch 六类块，
+		// 覆盖本地原两类的全部语义）。
+		state, stateErr := claudeToChatStreamState(info)
+		if stateErr != nil {
+			return types.NewOpenAIError(stateErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+		// 9.2.1 第 1/4 条（裁定=保留本地严格性）：relaykit 的 ConvertChunk 对
+		// 未知事件 type 静默丢弃、对缺 id/name 的 tool_use 块产出空 tool_call，
+		// 这里在交给它之前恢复为显式报错（fail-closed）。
+		if validateErr := validateClaudeStreamEventForOpenAI(&claudeResponse); validateErr != nil {
+			return types.NewOpenAIError(validateErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+		// 处置清单第 17 项：stop_reason 在交给 relaykit 之前按本地严格语义
+		// 校验并归一（9.2.2 的 a–e），归一作用于转换副本、不改动原响应。
+		conversionResponse, normalizeErr := withNormalizedClaudeStreamStopReason(&claudeResponse)
+		if normalizeErr != nil {
+			return types.NewOpenAIError(normalizeErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+		response, conversionErr := state.ConvertChunk(conversionResponse)
 		if conversionErr != nil {
 			return types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 		}
@@ -1497,6 +1251,86 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	}
 	return nil
+}
+
+// validateClaudeStreamEventForOpenAI 是 9.2.1 第 1/4 条裁定的宿主前置校验，
+// 覆盖面与基线 StreamResponseClaude2OpenAIWithState 的严格分支一致：事件
+// type 白名单（未知值报错）与 tool_use 块的 id/name 必填。其余严格分支
+// （未知块类型、未知 delta 类型等，9.2.1 第 2/3/5–8 条）的裁定随批 3，
+// 此处不重复覆盖。
+func validateClaudeStreamEventForOpenAI(claudeResponse *dto.ClaudeResponse) error {
+	if claudeResponse == nil {
+		return errors.New("Claude stream response is nil")
+	}
+	switch claudeResponse.Type {
+	case "message_start", "content_block_delta", "message_delta", "message_stop", "content_block_stop", "ping":
+		return nil
+	case "content_block_start":
+		if claudeResponse.ContentBlock == nil {
+			// 缺 content_block 是 9.2.1 第 6 条，裁定随批 3。
+			return nil
+		}
+		if claudeResponse.ContentBlock.Type == "tool_use" &&
+			(strings.TrimSpace(claudeResponse.ContentBlock.Id) == "" || strings.TrimSpace(claudeResponse.ContentBlock.Name) == "") {
+			return errors.New("Claude tool_use content block requires id and name")
+		}
+		return nil
+	default:
+		return fmt.Errorf("Claude stream event type %q is not supported by OpenAI Chat Completions", claudeResponse.Type)
+	}
+}
+
+// claudeToChatStreamState 取或创建 per-attempt 的 Claude→Chat 流式状态机
+// （照抄上游 relay/channel/claude/relay-claude.go）。InitChannelMeta 会把
+// info.ClaudeToChatStreamState 置 nil，换渠道重试不会续用脏状态。
+func claudeToChatStreamState(info *relaycommon.RelayInfo) (*relayconvert.ClaudeToChatStreamState, error) {
+	if info != nil && info.ClaudeToChatStreamState != nil {
+		state, ok := info.ClaudeToChatStreamState.(*relayconvert.ClaudeToChatStreamState)
+		if !ok || state == nil {
+			return nil, fmt.Errorf("invalid Claude-to-Chat stream state %T", info.ClaudeToChatStreamState)
+		}
+		return state, nil
+	}
+
+	state := relayconvert.NewClaudeToChatStreamState()
+	if info != nil {
+		info.ClaudeToChatStreamState = state
+	}
+	return state, nil
+}
+
+// withNormalizedClaudeStreamStopReason 返回一份浅拷贝：message_delta 的
+// Delta.StopReason 经 service.NormalizeClaudeStopReasonForOpenAI 校验并归一，
+// 原响应保持不动（maybeMarkClaudeRefusal 等宿主逻辑看到的仍是上游原值）。
+func withNormalizedClaudeStreamStopReason(claudeResponse *dto.ClaudeResponse) (*dto.ClaudeResponse, error) {
+	if claudeResponse == nil || claudeResponse.Delta == nil || claudeResponse.Delta.StopReason == nil {
+		return claudeResponse, nil
+	}
+	normalized, err := service.NormalizeClaudeStopReasonForOpenAI(*claudeResponse.Delta.StopReason)
+	if err != nil {
+		return nil, err
+	}
+	clone := *claudeResponse
+	delta := *claudeResponse.Delta
+	delta.StopReason = &normalized
+	clone.Delta = &delta
+	return &clone, nil
+}
+
+// withNormalizedClaudeStopReason 是流式版本的兄弟助手，用于非流式响应：
+// StopReason 经 service.NormalizeClaudeStopReasonForOpenAI 校验并归一，
+// 返回浅拷贝，原响应保持不动。
+func withNormalizedClaudeStopReason(claudeResponse *dto.ClaudeResponse) (*dto.ClaudeResponse, error) {
+	if claudeResponse == nil || claudeResponse.StopReason == "" {
+		return claudeResponse, nil
+	}
+	normalized, err := service.NormalizeClaudeStopReasonForOpenAI(claudeResponse.StopReason)
+	if err != nil {
+		return nil, err
+	}
+	clone := *claudeResponse
+	clone.StopReason = normalized
+	return &clone, nil
 }
 
 func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
@@ -1611,10 +1445,13 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	var responseData []byte
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
-		openaiResponse, conversionErr := ResponseClaude2OpenAIWithError(&claudeResponse)
-		if conversionErr != nil {
-			return types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		// 处置清单第 17 项：非流式 stop_reason 同样先按本地严格语义校验并
+		// 归一，再交给 relaykit；归一作用于副本，原响应保持不动。
+		conversionResponse, normalizeErr := withNormalizedClaudeStopReason(&claudeResponse)
+		if normalizeErr != nil {
+			return types.NewOpenAIError(normalizeErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
+		openaiResponse := relayconvert.ResponseClaude2OpenAI(conversionResponse)
 		openaiResponse.Usage = buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 		responseData, err = common.Marshal(openaiResponse)
 		if err != nil {

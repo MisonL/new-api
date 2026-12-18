@@ -145,3 +145,56 @@ func openAIFinishReasonForClaudeMapping(reason string) string {
 		return normalized
 	}
 }
+
+// ---- Claude→OpenAI 方向（处置清单第 17 项，批 2 落地形态：反方向共享助手） ----
+//
+// 9.2.2 的 a–e 六条裁定随批 3；批 2 先把 stopReasonClaude2OpenAIStrict 从
+// relay/channel/claude/relay-claude.go 迁到本文件，并在调 relaykit 之前校验
+// 与归一，使 relaykit 的 ClaudeStopReasonToOpenAIFinishReason 输出与本地严格
+// 函数逐字一致。e 的分歧（pause_turn：本地 stop、relaykit length）按设计稿
+// 「不能默认采用 relaykit 的 length」保留本地 stop。
+
+// StopReasonClaude2OpenAIStrict 从 relay/channel/claude/relay-claude.go 原样
+// 迁入。覆盖：a) 未知值报错，b) 空串 -> stop，c) TrimSpace+ToLower 归一，
+// d) model_context_window_exceeded -> length，e) pause_turn -> stop（本地保留）。
+func StopReasonClaude2OpenAIStrict(reason string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(reason))
+	switch normalized {
+	case "":
+		return "stop", nil
+	case "end_turn", "stop_sequence", "max_tokens", "tool_use", "refusal":
+		return reasonmap.ClaudeStopReasonToOpenAIFinishReason(normalized), nil
+	case "pause_turn":
+		// Anthropic uses pause_turn for a resumable agent turn. Chat Completions
+		// has no equivalent lifecycle state; stop is the least lossy terminal
+		// representation and lets the client decide whether to continue.
+		return "stop", nil
+	case "model_context_window_exceeded":
+		return "length", nil
+	default:
+		return "", fmt.Errorf("Claude stop_reason %q is not supported by OpenAI Chat Completions", reason)
+	}
+}
+
+// NormalizeClaudeStopReasonForOpenAI 在把 Claude 响应交给 relaykit 之前校验并
+// 归一 stop_reason：返回一个 Claude 词汇值，使 relaykit 的
+// ClaudeStopReasonToOpenAIFinishReason 对它映射出的结果与
+// StopReasonClaude2OpenAIStrict 的本地输出逐字一致：
+//   - 未知值报错（a）；
+//   - "" 与 pause_turn 喂 "end_turn"（relaykit 映射为 stop，对应 b 与 e 的本地语义）；
+//   - model_context_window_exceeded 喂 "max_tokens"（relaykit 映射为 length，对应 d）；
+//   - 其余已知值 TrimSpace+ToLower 后原样喂入（对应 c）。
+func NormalizeClaudeStopReasonForOpenAI(reason string) (string, error) {
+	if _, err := StopReasonClaude2OpenAIStrict(reason); err != nil {
+		return "", err
+	}
+	normalized := strings.ToLower(strings.TrimSpace(reason))
+	switch normalized {
+	case "", "pause_turn":
+		return "end_turn", nil
+	case "model_context_window_exceeded":
+		return "max_tokens", nil
+	default:
+		return normalized, nil
+	}
+}

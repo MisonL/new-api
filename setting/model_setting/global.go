@@ -136,6 +136,9 @@ func (p ChatCompletionsToResponsesPolicy) LegacyRule() ProtocolConversionRule {
 type GlobalSettings struct {
 	PassThroughRequestEnabled        bool                             `json:"pass_through_request_enabled"`
 	ThinkingModelBlacklist           []string                         `json:"thinking_model_blacklist"`
+	// EffortTailModelIDs lists real model IDs that sit inside the GPT/o-series
+	// family whitelist but whose names already end in an effort word.
+	EffortTailModelIDs               []string                         `json:"effort_tail_model_ids"`
 	ChatCompletionsToResponsesPolicy ChatCompletionsToResponsesPolicy `json:"chat_completions_to_responses_policy"`
 	RequestBodyLimitPolicy           RequestBodyLimitPolicy           `json:"request_body_limit_policy"`
 }
@@ -146,6 +149,13 @@ var defaultOpenaiSettings = GlobalSettings{
 	ThinkingModelBlacklist: []string{
 		"moonshotai/kimi-k2-thinking",
 		"kimi-k2-thinking",
+	},
+	EffortTailModelIDs: []string{
+		"gpt-5.1-codex-max",
+		"qwen-image-edit-max",
+		"qwen-max",
+		"stable-diffusion-3-medium",
+		"yi-medium",
 	},
 	ChatCompletionsToResponsesPolicy: ChatCompletionsToResponsesPolicy{
 		Enabled:     false,
@@ -235,7 +245,8 @@ func NormalizeRequestBodyLimitPolicyJSON(raw string) (string, error) {
 	return string(bytes), nil
 }
 
-// ShouldPreserveThinkingSuffix 判断模型是否配置为保留 thinking/-nothinking/-low/-high/-medium 后缀
+// ShouldPreserveThinkingSuffix 判断模型是否配置为保留 thinking/-nothinking/-low/-high/-medium 后缀。
+// 黑名单条目精确匹配完整模型名；以 re: 开头的条目按 Go 正则对完整模型名匹配。
 func ShouldPreserveThinkingSuffix(modelName string) bool {
 	target := strings.TrimSpace(modelName)
 	if target == "" {
@@ -245,7 +256,54 @@ func ShouldPreserveThinkingSuffix(modelName string) bool {
 	found := false
 	readGlobalSettings(func(settings *GlobalSettings) {
 		for _, entry := range settings.ThinkingModelBlacklist {
-			if strings.TrimSpace(entry) == target {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			if after, ok := strings.CutPrefix(entry, "re:"); ok {
+				if after == "" {
+					continue
+				}
+				re, err := regexp.Compile(after)
+				if err != nil {
+					continue
+				}
+				if re.MatchString(target) {
+					found = true
+					return
+				}
+				continue
+			}
+			if entry == target {
+				found = true
+				return
+			}
+		}
+	})
+	return found
+}
+
+// ShouldPreserveEffortTail reports whether modelName is a real model ID whose
+// name already ends in an effort word. Entries match the complete name and the
+// de-namespaced bare name.
+func ShouldPreserveEffortTail(modelName string) bool {
+	target := strings.TrimSpace(modelName)
+	if target == "" {
+		return false
+	}
+	bare := target
+	if slash := strings.LastIndex(target, "/"); slash >= 0 {
+		bare = target[slash+1:]
+	}
+
+	found := false
+	readGlobalSettings(func(settings *GlobalSettings) {
+		for _, entry := range settings.EffortTailModelIDs {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			if entry == target || entry == bare {
 				found = true
 				return
 			}

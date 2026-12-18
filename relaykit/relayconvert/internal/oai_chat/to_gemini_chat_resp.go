@@ -96,7 +96,26 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 			Parts: make([]dto.GeminiPart, 0),
 		}
 
+		// 本地补丁（LOCAL_PATCHES P-4.11，裁定=保留本地语义）：reasoning 转
+		// thought part；文本与工具调用并存（上游形态会让 ToolCalls 抑制文本）。
+		// 已知差异（批 3 裁定行）：非流式 media part（图片等）上游形态不转换，
+		// 本地基线 openAIMediaContentToGemini 支持，随批 3 处置。
+		if choice.Message.ReasoningContent != nil || choice.Message.ThinkingContent != nil || choice.Message.Reasoning != nil {
+			content.Parts = append(content.Parts, dto.GeminiPart{
+				Thought: true,
+				Text:    choice.Message.GetReasoningContent(),
+			})
+		}
 		textContent := choice.Message.StringContent()
+		// 本地补丁（LOCAL_PATCHES P-4.9 响应半边）：上游把推理以 think 标签内嵌
+		// 在可见文本里时转为 thought part 并从可见文本中移除，与流式路径一致；
+		// 无标签时原样透传。
+		if visible, tagReasoning, found := splitThinkTaggedContent(textContent); found {
+			if tagReasoning != "" {
+				content.Parts = append(content.Parts, dto.GeminiPart{Thought: true, Text: tagReasoning})
+			}
+			textContent = visible
+		}
 		if textContent != "" {
 			part := dto.GeminiPart{
 				Text: textContent,
@@ -129,7 +148,9 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 	hasContent := false
 	hasFinishReason := false
 	for _, choice := range openAIResponse.Choices {
-		if len(choice.Delta.GetContentString()) > 0 || (choice.Delta.ToolCalls != nil && len(choice.Delta.ToolCalls) > 0) {
+		if len(choice.Delta.GetContentString()) > 0 || len(choice.Delta.GetReasoningContent()) > 0 ||
+			choice.Delta.ReasoningContent != nil || choice.Delta.ThinkingContent != nil || choice.Delta.Reasoning != nil ||
+			(choice.Delta.ToolCalls != nil && len(choice.Delta.ToolCalls) > 0) {
 			hasContent = true
 		}
 		if choice.FinishReason != nil {
@@ -196,27 +217,31 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 			Parts: make([]dto.GeminiPart, 0),
 		}
 
-		// 处理工具调用
-		if choice.Delta.ToolCalls != nil {
-			for _, toolCall := range choice.Delta.ToolCalls {
-				part := dto.GeminiPart{
-					FunctionCall: &dto.FunctionCall{
-						ID:           toolCall.ID,
-						FunctionName: toolCall.Function.Name,
-						Arguments:    geminiFunctionArguments(toolCall.Function.Arguments),
-					},
-				}
-				content.Parts = append(content.Parts, part)
+		// 本地补丁（LOCAL_PATCHES P-4.11，裁定=保留本地语义）：thought/文本与
+		// 工具调用并存，基线顺序 thought -> text -> tool_calls；上游形态会让
+		// ToolCalls 抑制文本、完全丢弃 reasoning。
+		if choice.Delta.ReasoningContent != nil || choice.Delta.ThinkingContent != nil || choice.Delta.Reasoning != nil {
+			content.Parts = append(content.Parts, dto.GeminiPart{
+				Thought: true,
+				Text:    choice.Delta.GetReasoningContent(),
+			})
+		}
+		textContent := choice.Delta.GetContentString()
+		if textContent != "" {
+			part := dto.GeminiPart{
+				Text: textContent,
 			}
-		} else {
-			// 处理文本内容
-			textContent := choice.Delta.GetContentString()
-			if textContent != "" {
-				part := dto.GeminiPart{
-					Text: textContent,
-				}
-				content.Parts = append(content.Parts, part)
+			content.Parts = append(content.Parts, part)
+		}
+		for _, toolCall := range choice.Delta.ToolCalls {
+			part := dto.GeminiPart{
+				FunctionCall: &dto.FunctionCall{
+					ID:           toolCall.ID,
+					FunctionName: toolCall.Function.Name,
+					Arguments:    geminiFunctionArguments(toolCall.Function.Arguments),
+				},
 			}
+			content.Parts = append(content.Parts, part)
 		}
 
 		candidate.Content = content
@@ -290,6 +315,15 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 		}
 		if hasText {
 			candidate.Content.Parts = append(candidate.Content.Parts, dto.GeminiPart{Text: choice.Delta.GetContentString()})
+		}
+		// 本地补丁（LOCAL_PATCHES P-4.11）：reasoning 转 thought part，顺序
+		// thought -> text -> tool_calls 与基线一致。
+		if choice.Delta.ReasoningContent != nil || choice.Delta.ThinkingContent != nil || choice.Delta.Reasoning != nil {
+			thought := dto.GeminiPart{
+				Thought: true,
+				Text:    choice.Delta.GetReasoningContent(),
+			}
+			candidate.Content.Parts = append([]dto.GeminiPart{thought}, candidate.Content.Parts...)
 		}
 		if hasFinish {
 			parts, err := s.finishChoice(choice.Index)

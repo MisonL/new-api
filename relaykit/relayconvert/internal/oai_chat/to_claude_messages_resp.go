@@ -188,8 +188,14 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		// zero/missing field never erases a first-frame positive. Anthropic
 		// clients treat message_delta as authoritative for the fields it
 		// carries, including a corrected input_tokens.
+		// 本地补丁（LOCAL_PATCHES P-4.19，裁定=保留本地语义）：首帧只有请求侧
+		// 估算，且包含缓存命中 token。Anthropic 客户端（如 Claude Code）只在
+		// message_delta 的 input_tokens > 0 时覆盖首帧值，全缓存命中时就会把
+		// 这份含缓存的总量当成 input_tokens。缓存命中率要到终帧 usage 才知道，
+		// 这里先留 0，由终帧下发 Anthropic 语义的净输入；首帧若已带真实 usage
+		// 仍照常使用。
 		startUsage := &dto.ClaudeUsage{
-			InputTokens:  info.GetEstimatePromptTokens(),
+			InputTokens:  0,
 			OutputTokens: 0,
 		}
 		if openAIResponse.Usage != nil && dto.HasOpenAIUsageTokens(openAIResponse.Usage) {
@@ -240,10 +246,77 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		if doneChunk {
 			state.FinishReason = *chosenChoice.FinishReason
 		}
+		// 本地补丁（LOCAL_PATCHES P-4.9，9.1 第 7 条裁定=保留）：同一 chunk
+		// 同时携带 reasoning/text 与 tool_calls 时，本地语义是推理/文本 delta
+		// 先产出、tool_use 块随后另起下标；上游形态是 if/else 二选一，同
+		// chunk 的 reasoning/text 会被静默丢弃。文本分支先执行，工具分支
+		// 不再与它互斥。
+		{
+			reasoning := chosenChoice.Delta.GetReasoningContent()
+			// Gate before the reasoning/text dichotomy, not inside the
+			// thinking branch: zeroing here makes a suppressed reasoning
+			// behave exactly like "no reasoning present", so the text in the
+			// same chunk still reaches the client and no content-block index
+			// is allocated for a block that will never start.
+			if reasoning != "" && !retainReasoningInClaudeResponse(info, openAIResponse.Model) {
+				reasoning = ""
+			}
+			textContent := chosenChoice.Delta.GetContentString()
 
-		var claudeResponse dto.ClaudeResponse
-		var isEmpty bool
-		claudeResponse.Type = "content_block_delta"
+			// 本地补丁（LOCAL_PATCHES P-4.9，9.1 第 7 条裁定=保留）：同一 chunk
+			// 同时携带 reasoning 与 text 时，本地语义是两个 delta 都产出
+			// （thinking 块先收尾，text 块另起下标）；上游形态每个 chunk 只产
+			// 出一个 delta，同 chunk 的 text 会被静默丢弃——think 标签提取会
+			// 真实触发这条路径（提取把标记内容挪进同帧 reasoning）。
+			if reasoning != "" {
+				if state.LastMessagesType != convmeta.LastMessageTypeThinking {
+					stopOpenBlocksAndAdvance()
+					idx := state.Index
+					claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+						Index: &idx,
+						Type:  "content_block_start",
+						ContentBlock: &dto.ClaudeMediaMessage{
+							Type:     "thinking",
+							Thinking: kitutil.GetPointer[string](""),
+						},
+					})
+				}
+				state.LastMessagesType = convmeta.LastMessageTypeThinking
+				idx := state.Index
+				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+					Index: &idx,
+					Type:  "content_block_delta",
+					Delta: &dto.ClaudeMediaMessage{
+						Type:     "thinking_delta",
+						Thinking: &reasoning,
+					},
+				})
+			}
+			if textContent != "" {
+				if state.LastMessagesType != convmeta.LastMessageTypeText {
+					stopOpenBlocksAndAdvance()
+					idx := state.Index
+					claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+						Index: &idx,
+						Type:  "content_block_start",
+						ContentBlock: &dto.ClaudeMediaMessage{
+							Type: "text",
+							Text: kitutil.GetPointer[string](""),
+						},
+					})
+				}
+				state.LastMessagesType = convmeta.LastMessageTypeText
+				idx := state.Index
+				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+					Index: &idx,
+					Type:  "content_block_delta",
+					Delta: &dto.ClaudeMediaMessage{
+						Type: "text_delta",
+						Text: kitutil.GetPointer[string](textContent),
+					},
+				})
+			}
+		}
 		if len(chosenChoice.Delta.ToolCalls) > 0 {
 			toolCalls := chosenChoice.Delta.ToolCalls
 			if state.LastMessagesType != convmeta.LastMessageTypeTools {
@@ -338,64 +411,8 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 			if len(state.ToolCalls) > 0 {
 				state.Index = state.ToolCallBaseIndex + len(state.ToolCalls) - 1
 			}
-		} else {
-			reasoning := chosenChoice.Delta.GetReasoningContent()
-			// Gate before the reasoning/text dichotomy, not inside the
-			// thinking branch: zeroing here makes a suppressed reasoning
-			// behave exactly like "no reasoning present", so the text in the
-			// same chunk still reaches the client and no content-block index
-			// is allocated for a block that will never start.
-			if reasoning != "" && !retainReasoningInClaudeResponse(info, openAIResponse.Model) {
-				reasoning = ""
-			}
-			textContent := chosenChoice.Delta.GetContentString()
-			if reasoning != "" || textContent != "" {
-				if reasoning != "" {
-					if state.LastMessagesType != convmeta.LastMessageTypeThinking {
-						stopOpenBlocksAndAdvance()
-						idx := state.Index
-						claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-							Index: &idx,
-							Type:  "content_block_start",
-							ContentBlock: &dto.ClaudeMediaMessage{
-								Type:     "thinking",
-								Thinking: kitutil.GetPointer[string](""),
-							},
-						})
-					}
-					state.LastMessagesType = convmeta.LastMessageTypeThinking
-					claudeResponse.Delta = &dto.ClaudeMediaMessage{
-						Type:     "thinking_delta",
-						Thinking: &reasoning,
-					}
-				} else {
-					if state.LastMessagesType != convmeta.LastMessageTypeText {
-						stopOpenBlocksAndAdvance()
-						idx := state.Index
-						claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-							Index: &idx,
-							Type:  "content_block_start",
-							ContentBlock: &dto.ClaudeMediaMessage{
-								Type: "text",
-								Text: kitutil.GetPointer[string](""),
-							},
-						})
-					}
-					state.LastMessagesType = convmeta.LastMessageTypeText
-					claudeResponse.Delta = &dto.ClaudeMediaMessage{
-						Type: "text_delta",
-						Text: kitutil.GetPointer[string](textContent),
-					}
-				}
-			} else {
-				isEmpty = true
-			}
 		}
 
-		claudeResponse.Index = kitutil.GetPointer[int](state.Index)
-		if !isEmpty && claudeResponse.Delta != nil {
-			claudeResponses = append(claudeResponses, &claudeResponse)
-		}
 		appendCitationDeltas(chosenChoice.Delta.Annotations)
 
 		if doneChunk || state.Done {
@@ -465,16 +482,37 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta
 	}
 	for _, choice := range openAIResponse.Choices {
 		stopReason = stopReasonOpenAI2Claude(choice.FinishReason)
-		reasoningContent := choice.Message.GetReasoningContent()
-		// Same gate as the stream path: suppress reasoning before deciding
-		// whether a thinking block exists, so its absence never disturbs the
-		// content-block order.
-		if reasoningContent != "" && !retainReasoningInClaudeResponse(info, openAIResponse.Model) {
-			reasoningContent = ""
-		}
+		rawReasoning := choice.Message.GetReasoningContent()
 		textContent := choice.Message.StringContent()
+		// 本地补丁（LOCAL_PATCHES P-4.9 响应半边）：上游把推理以 think 标签
+		// 内嵌在可见文本里时，非流式也走一次提取（宿主流式经 splitter、非流式
+		// 经 ExtractThinkTagsFromTextResponse，这里是转换器自身兜底）；提取到
+		// 完整标签对本身即证明这块内容是推理，直接解锁 thinking 块，不再依赖
+		// 模型名门控。已有推理时按包含关系判重后追加，双写时不输出两份。
+		tagUnlock := false
+		if visible, tagReasoning, found := splitThinkTaggedContent(textContent); found {
+			textContent = visible
+			if rawReasoning != "" {
+				if tagReasoning != "" && !strings.Contains(rawReasoning, tagReasoning) {
+					rawReasoning = rawReasoning + "\n" + tagReasoning
+				}
+			} else {
+				rawReasoning = tagReasoning
+			}
+			tagUnlock = true
+		}
+		allowThinking := tagUnlock || retainReasoningInClaudeResponse(info, openAIResponse.Model)
+		reasoningContent := ""
+		if allowThinking {
+			reasoningContent = rawReasoning
+		}
 		toolCalls := choice.Message.ParseToolCalls()
-		if reasoningContent != "" {
+		// 本地补丁（LOCAL_PATCHES P-4.12 响应半边）：显式空 reasoning 字段与
+		// tool_calls 并存时保留空 thinking 块（DeepSeek 回传语义）。
+		preserveEmptyReasoning := allowThinking && reasoningContent == "" &&
+			(choice.Message.ReasoningContent != nil || choice.Message.ThinkingContent != nil || choice.Message.Reasoning != nil) &&
+			len(toolCalls) > 0
+		if reasoningContent != "" || preserveEmptyReasoning {
 			claudeContent := dto.ClaudeMediaMessage{Type: "thinking"}
 			claudeContent.Thinking = kitutil.GetPointer(reasoningContent)
 			contents = append(contents, claudeContent)

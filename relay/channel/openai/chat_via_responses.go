@@ -314,17 +314,27 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	var responseBody []byte
 	switch info.RelayFormat {
 	case types.RelayFormatClaude:
-		claudeResp, conversionErr := service.ResponseOpenAI2ClaudeWithError(chatResp, info)
+		if conversionErr := service.NormalizeOpenAIFinishReasonsForClaude(chatResp); conversionErr != nil {
+			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		convertResult, conversionErr := service.ConvertResponse(c, info, types.RelayFormatClaude, chatResp)
 		if conversionErr != nil {
 			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		responseBody, err = common.Marshal(claudeResp)
+		responseBody, err = common.Marshal(convertResult.Value)
 	case types.RelayFormatGemini:
-		geminiResp, conversionErr := service.ResponseOpenAI2GeminiWithError(chatResp, info)
+		if conversionErr := service.NormalizeOpenAIFinishReasonsForGemini(chatResp); conversionErr != nil {
+			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		// 9.1 非流式严格性（裁定=保留）：同 relay-openai.go 的 Gemini 分支。
+		if conversionErr := service.ValidateOpenAITextToolCallsForGemini(chatResp); conversionErr != nil {
+			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		convertResult, conversionErr := service.ConvertResponse(c, info, types.RelayFormatGemini, chatResp)
 		if conversionErr != nil {
 			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		responseBody, err = common.Marshal(geminiResp)
+		responseBody, err = common.Marshal(convertResult.Value)
 	default:
 		responseBody, err = common.Marshal(chatResp)
 	}

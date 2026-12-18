@@ -41,6 +41,14 @@ type Options struct {
 	// instead of rejected. Nil means "never a DeepSeek model".
 	IsDeepSeekModel func(modelName string) bool
 
+	// ExtractThinkTaggedHistory reports whether assistant history text may
+	// carry think tags that must be split into reasoning content before
+	// conversion. In the host this is a wider gate than IsDeepSeekModel: the
+	// requested, origin and resolved upstream names are all consulted (the
+	// opaque-signature exemption only checks the single routed name). Nil
+	// means "never extract" (upstream behavior: tags stay in the text).
+	ExtractThinkTaggedHistory func(modelName string) bool
+
 	// RetainEmptyReasoning reports whether a prior assistant turn that
 	// carries tool_calls (or an empty thinking block while the request has
 	// tools) must still receive an explicit empty reasoning_content field.
@@ -130,6 +138,12 @@ func (o *Options) ShouldPreserveEffortTail(modelName string) bool {
 // to the host-provided hook. Nil hook means "never".
 func (o *Options) IsDeepSeekModelName(modelName string) bool {
 	return o != nil && o.IsDeepSeekModel != nil && o.IsDeepSeekModel(modelName)
+}
+
+// ShouldExtractThinkTaggedHistory reports whether tagged assistant history text
+// must be split into reasoning content. Nil hook means "never".
+func (o *Options) ShouldExtractThinkTaggedHistory(modelName string) bool {
+	return o != nil && o.ExtractThinkTaggedHistory != nil && o.ExtractThinkTaggedHistory(modelName)
 }
 
 // ShouldRetainEmptyReasoning reports whether an empty reasoning_content field

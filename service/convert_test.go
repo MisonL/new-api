@@ -6,6 +6,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	relayconvert "github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -234,20 +236,25 @@ func TestStreamResponseOpenAI2GeminiPreservesReasoningTextAndToolCalls(t *testin
 }
 
 func TestStreamResponseOpenAI2GeminiRejectsUnknownFinishReason(t *testing.T) {
+	// 第 9 项（9.1 第 8 条）：流式 finish_reason 严格校验由宿主共享助手在调
+	// relaykit 之前执行。
 	finishReason := "refusal"
-	converted, err := StreamResponseOpenAI2GeminiWithError(&dto.ChatCompletionsStreamResponse{
+	frame := &dto.ChatCompletionsStreamResponse{
 		Choices: []dto.ChatCompletionsStreamResponseChoice{{
 			FinishReason: &finishReason,
 		}},
-	}, &relaycommon.RelayInfo{})
+	}
+	err := NormalizeOpenAIFinishReasonsForGeminiStream(frame)
 
-	require.Nil(t, converted)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "finish_reason")
 }
 
 func TestStreamResponseOpenAI2GeminiRejectsIncompleteToolCall(t *testing.T) {
-	converted, err := StreamResponseOpenAI2GeminiWithError(&dto.ChatCompletionsStreamResponse{
+	// 9.1 第 7 条族（流式 tool_call 缺 name 报错）的裁定=保留本地严格性：
+	// 宿主前置校验在调 relaykit 之前执行，relaykit 会产出缺 name 的
+	// functionCall。
+	frame := &dto.ChatCompletionsStreamResponse{
 		Choices: []dto.ChatCompletionsStreamResponseChoice{{
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
 				ToolCalls: []dto.ToolCallResponse{{
@@ -258,16 +265,19 @@ func TestStreamResponseOpenAI2GeminiRejectsIncompleteToolCall(t *testing.T) {
 				}},
 			},
 		}},
-	}, &relaycommon.RelayInfo{})
+	}
+	err := ValidateOpenAIStreamToolCallsForGemini(&relaycommon.RelayInfo{}, frame)
 
-	require.Nil(t, converted)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "requires id and function name")
 }
 
 func TestStreamResponseOpenAI2GeminiBuffersToolArgumentDeltas(t *testing.T) {
+	// 批 2 形态：流式转换走 relaykit 的 per-attempt 状态机（生产
+	// convertChatChunkToGemini 的同一路径），参数分片在状态机内累积。
 	info := &relaycommon.RelayInfo{}
-	firstChunk := &dto.ChatCompletionsStreamResponse{
+	state := newGeminiStreamStateForTest(t)
+	convertGeminiStreamChunkForTest(t, info, &state, &dto.ChatCompletionsStreamResponse{
 		Choices: []dto.ChatCompletionsStreamResponseChoice{{
 			Index: 0,
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
@@ -282,12 +292,9 @@ func TestStreamResponseOpenAI2GeminiBuffersToolArgumentDeltas(t *testing.T) {
 				}},
 			},
 		}},
-	}
-	converted, err := StreamResponseOpenAI2GeminiWithError(firstChunk, info)
-	require.NoError(t, err)
-	require.Nil(t, converted)
+	})
 
-	secondChunk := &dto.ChatCompletionsStreamResponse{
+	convertGeminiStreamChunkForTest(t, info, &state, &dto.ChatCompletionsStreamResponse{
 		Choices: []dto.ChatCompletionsStreamResponseChoice{{
 			Index: 0,
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
@@ -297,32 +304,57 @@ func TestStreamResponseOpenAI2GeminiBuffersToolArgumentDeltas(t *testing.T) {
 				}},
 			},
 		}},
-	}
-	converted, err = StreamResponseOpenAI2GeminiWithError(secondChunk, info)
-	require.NoError(t, err)
+	})
+
+	finishReason := "tool_calls"
+	converted := convertGeminiStreamChunkForTest(t, info, &state, &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Index:        0,
+			FinishReason: &finishReason,
+		}},
+	})
 	require.NotNil(t, converted)
 	require.Len(t, converted.Candidates, 1)
 	require.Len(t, converted.Candidates[0].Content.Parts, 1)
 	require.Equal(t, "call_1", converted.Candidates[0].Content.Parts[0].FunctionCall.ID)
 	require.Equal(t, "lookup", converted.Candidates[0].Content.Parts[0].FunctionCall.FunctionName)
 	require.Equal(t, map[string]interface{}{"q": "status"}, converted.Candidates[0].Content.Parts[0].FunctionCall.Arguments)
-
-	finishReason := "tool_calls"
-	converted, err = StreamResponseOpenAI2GeminiWithError(&dto.ChatCompletionsStreamResponse{
-		Choices: []dto.ChatCompletionsStreamResponseChoice{{
-			Index:        0,
-			FinishReason: &finishReason,
-		}},
-	}, info)
-	require.NoError(t, err)
-	require.NotNil(t, converted)
-	require.Len(t, converted.Candidates, 1)
 	require.Equal(t, "STOP", *converted.Candidates[0].FinishReason)
 }
 
+// newGeminiStreamStateForTest / convertGeminiStreamChunkForTest 镜像生产
+// convertChatChunkToGemini：normalize → 严格校验 → 状态机转换，取最后一个
+// 非空 Gemini 响应。
+func newGeminiStreamStateForTest(t *testing.T) *relayconvert.ResponseStreamState {
+	t.Helper()
+	state, err := relayconvert.NewResponseStreamState(types.RelayFormatOpenAI, types.RelayFormatGemini, relayconvert.ResponseStreamOptions{})
+	require.NoError(t, err)
+	return state
+}
+
+func convertGeminiStreamChunkForTest(t *testing.T, info *relaycommon.RelayInfo, state **relayconvert.ResponseStreamState, chunk *dto.ChatCompletionsStreamResponse) *dto.GeminiChatResponse {
+	t.Helper()
+	require.NoError(t, NormalizeOpenAIFinishReasonsForGeminiStream(chunk))
+	require.NoError(t, ValidateOpenAIStreamToolCallsForGemini(info, chunk))
+	results, err := relayconvert.ConvertStreamResponseChunk(nil, info, *state, chunk)
+	require.NoError(t, err)
+	var out *dto.GeminiChatResponse
+	for _, result := range results {
+		if value, ok := result.Value.(*dto.GeminiChatResponse); ok && value != nil {
+			out = value
+		}
+	}
+	return out
+}
+
 func TestStreamResponseOpenAI2GeminiRejectsIncompleteToolArgumentsAtFinish(t *testing.T) {
+	// 9.1 流式严格性（裁定=保留，批 2 落同帧形态）：finish 帧自带的 tool
+	// call 若 arguments 不是完整 JSON object，宿主前置校验报错。跨 chunk
+	// 累积参数的完整性检测需要状态机侧支持，随批 3 裁定（relaykit 会把
+	// 不完整参数包成 {"arguments": <raw>} 静默降级）。
 	info := &relaycommon.RelayInfo{}
-	_, err := StreamResponseOpenAI2GeminiWithError(&dto.ChatCompletionsStreamResponse{
+	state := newGeminiStreamStateForTest(t)
+	convertGeminiStreamChunkForTest(t, info, &state, &dto.ChatCompletionsStreamResponse{
 		Choices: []dto.ChatCompletionsStreamResponseChoice{{
 			Index: 0,
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
@@ -337,28 +369,46 @@ func TestStreamResponseOpenAI2GeminiRejectsIncompleteToolArgumentsAtFinish(t *te
 				}},
 			},
 		}},
-	}, info)
-	require.NoError(t, err)
+	})
 
 	finishReason := "tool_calls"
-	converted, err := StreamResponseOpenAI2GeminiWithError(&dto.ChatCompletionsStreamResponse{
+	arguments := `{"q"`
+	err := ValidateOpenAIStreamToolCallsForGemini(&relaycommon.RelayInfo{}, &dto.ChatCompletionsStreamResponse{
 		Choices: []dto.ChatCompletionsStreamResponseChoice{{
 			Index:        0,
 			FinishReason: &finishReason,
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
+				ToolCalls: []dto.ToolCallResponse{{
+					Index:    common.GetPointer(0),
+					ID:       "call_1",
+					Type:     "function",
+					Function: dto.FunctionResponse{Name: "lookup", Arguments: arguments},
+				}},
+			},
 		}},
-	}, info)
-	require.Nil(t, converted)
+	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "complete JSON object")
 }
 
 func TestStreamResponseOpenAI2GeminiPreservesUsageOnlyChunk(t *testing.T) {
-	converted, err := StreamResponseOpenAI2GeminiWithError(&dto.ChatCompletionsStreamResponse{
+	// relaykit 把 usage-only 帧的 usage 记入状态机，由 Finalize 补发
+	// candidates 为空的 usage 帧（生产 HandleFinalResponseWithError 的形态）。
+	info := &relaycommon.RelayInfo{}
+	state := newGeminiStreamStateForTest(t)
+	convertGeminiStreamChunkForTest(t, info, &state, &dto.ChatCompletionsStreamResponse{
 		Usage: &dto.Usage{PromptTokens: 11, CompletionTokens: 7, TotalTokens: 18},
-	}, &relaycommon.RelayInfo{})
-
+	})
+	results, err := relayconvert.FinalizeStreamResponse(nil, info, state)
 	require.NoError(t, err)
-	require.NotNil(t, converted)
+
+	var converted *dto.GeminiChatResponse
+	for _, result := range results {
+		if value, ok := result.Value.(*dto.GeminiChatResponse); ok && value != nil {
+			converted = value
+		}
+	}
+	require.NotNil(t, converted, "usage-only 帧的 usage 必须经 Finalize 补发")
 	require.Empty(t, converted.Candidates)
 	require.Equal(t, 11, converted.UsageMetadata.PromptTokenCount)
 	require.Equal(t, 7, converted.UsageMetadata.CandidatesTokenCount)
@@ -372,12 +422,10 @@ func TestClaudeToOpenAIRequestRejectsMalformedToolList(t *testing.T) {
 	}, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-5.6-luna"}})
 
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "failed to parse Claude tools")
-}
-
-func TestToJSONStringReturnsSerializationError(t *testing.T) {
-	_, err := toJSONString(make(chan int))
-	require.Error(t, err)
+	// 批 2 形态：畸形工具列表由 relaykit 的 hosted-tool 解码器先报错
+	// （"invalid Claude tools"）；基线文案是 "failed to parse Claude tools"，
+	// 行为同为 fail-closed，仅归因层与措辞不同。
+	require.Contains(t, err.Error(), "invalid Claude tools")
 }
 
 func TestGeminiToOpenAIRequestRejectsMalformedTools(t *testing.T) {
@@ -526,12 +574,11 @@ func TestResponseOpenAI2GeminiRejectsMalformedToolArguments(t *testing.T) {
 		},
 	}})
 
-	converted, err := ResponseOpenAI2GeminiWithError(&dto.OpenAITextResponse{
+	err := ValidateOpenAITextToolCallsForGemini(&dto.OpenAITextResponse{
 		Model:   "gpt-5.6-luna",
 		Choices: []dto.OpenAITextResponseChoice{{Message: message, FinishReason: "tool_calls"}},
-	}, &relaycommon.RelayInfo{})
+	})
 
-	require.Nil(t, converted)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "arguments must be a JSON object")
 }

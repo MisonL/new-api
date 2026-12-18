@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	relayconvert "github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/require"
 )
@@ -24,8 +25,7 @@ func TestClaudeWebSearchBlocksAreToleratedInNonStreamConversion(t *testing.T) {
 			{Type: "text", Text: &text},
 		},
 	}
-	converted, err := ResponseClaude2OpenAIWithError(response)
-	require.NoError(t, err)
+	converted := relayconvert.ResponseClaude2OpenAI(response)
 	require.NotNil(t, converted)
 	require.Len(t, converted.Choices, 1)
 	require.Equal(t, text, converted.Choices[0].Message.Content)
@@ -33,9 +33,11 @@ func TestClaudeWebSearchBlocksAreToleratedInNonStreamConversion(t *testing.T) {
 }
 
 func TestClaudeWebSearchBlocksAreToleratedInStreamConversion(t *testing.T) {
-	state := &ClaudeResponseInfo{}
+	// D3（§7.1）：本地 WithState 状态机已删除，server_tool_use 块的容忍语义
+	// 由 relaykit 的 ClaudeToChatStreamState 承接。
+	state := relayconvert.NewClaudeToChatStreamState()
 	// server_tool_use 块开始：不应报错，也不应产生客户端 tool call。
-	_, err := StreamResponseClaude2OpenAIWithState(&dto.ClaudeResponse{
+	chunk, err := state.ConvertChunk(&dto.ClaudeResponse{
 		Type:  "content_block_start",
 		Index: common.GetPointer(0),
 		ContentBlock: &dto.ClaudeMediaMessage{
@@ -43,15 +45,16 @@ func TestClaudeWebSearchBlocksAreToleratedInStreamConversion(t *testing.T) {
 			Id:   "srvtoolu_1",
 			Name: "web_search",
 		},
-	}, state)
+	})
 	require.NoError(t, err)
+	require.Nil(t, chunk, "hosted tool block start must be dropped")
 
 	text := "partial"
-	chunk, err := StreamResponseClaude2OpenAIWithState(&dto.ClaudeResponse{
+	chunk, err = state.ConvertChunk(&dto.ClaudeResponse{
 		Type:  "content_block_delta",
 		Index: common.GetPointer(2),
 		Delta: &dto.ClaudeMediaMessage{Type: "text_delta", Text: &text},
-	}, state)
+	})
 	require.NoError(t, err)
 	require.NotNil(t, chunk)
 	require.Len(t, chunk.Choices, 1)
@@ -59,41 +62,44 @@ func TestClaudeWebSearchBlocksAreToleratedInStreamConversion(t *testing.T) {
 	require.Equal(t, text, *chunk.Choices[0].Delta.Content)
 }
 
-// 内容块下标只在同一条流内唯一：state 为 nil 时无法识别服务端工具块，
-// 会产出没有 id/name 的伪 tool_calls（上游这类帧本身不携带 id/name，
-// 调用方先更新信息结构；这里断言带状态时整帧被丢弃）。
+// 内容块下标只在同一条流内唯一：服务端工具块的 input_json_delta 不得变成
+// 客户端 tool call；客户端自己的工具块照常转换。
 func TestClaudeServerToolInputJsonDeltaIsSkippedWithStreamState(t *testing.T) {
-	state := &ClaudeResponseInfo{}
-	_, err := StreamResponseClaude2OpenAIWithState(&dto.ClaudeResponse{
+	state := relayconvert.NewClaudeToChatStreamState()
+	chunk, err := state.ConvertChunk(&dto.ClaudeResponse{
 		Type:         "content_block_start",
 		Index:        common.GetPointer(0),
 		ContentBlock: &dto.ClaudeMediaMessage{Type: "server_tool_use", Id: "srvtoolu_1", Name: "web_search"},
-	}, state)
+	})
 	require.NoError(t, err)
+	require.Nil(t, chunk)
 
 	partial := `{"query":"tokyo"}`
-	chunk, err := StreamResponseClaude2OpenAIWithState(&dto.ClaudeResponse{
+	chunk, err = state.ConvertChunk(&dto.ClaudeResponse{
 		Type:  "content_block_delta",
 		Index: common.GetPointer(0),
 		Delta: &dto.ClaudeMediaMessage{Type: "input_json_delta", PartialJson: &partial},
-	}, state)
+	})
 	require.NoError(t, err)
 	require.Nil(t, chunk, "deltas of a server tool block must not become client tool calls")
 
 	// 客户端自己的工具块（另一个下标）照常转换。
-	_, err = StreamResponseClaude2OpenAIWithState(&dto.ClaudeResponse{
+	chunk, err = state.ConvertChunk(&dto.ClaudeResponse{
 		Type:         "content_block_start",
 		Index:        common.GetPointer(1),
 		ContentBlock: &dto.ClaudeMediaMessage{Type: "tool_use", Id: "toolu_2", Name: "get_weather"},
-	}, state)
+	})
 	require.NoError(t, err)
-	chunk, err = StreamResponseClaude2OpenAIWithState(&dto.ClaudeResponse{
+	require.NotNil(t, chunk)
+	chunk, err = state.ConvertChunk(&dto.ClaudeResponse{
 		Type:  "content_block_delta",
 		Index: common.GetPointer(1),
 		Delta: &dto.ClaudeMediaMessage{Type: "input_json_delta", PartialJson: &partial},
-	}, state)
+	})
 	require.NoError(t, err)
 	require.NotNil(t, chunk)
 	require.Len(t, chunk.Choices[0].Delta.ToolCalls, 1)
-	require.Equal(t, 1, *chunk.Choices[0].Delta.ToolCalls[0].Index)
+	// D3-1：relaykit 的 tool index 是 per-stream 稠密空间，服务端工具块不占
+	// 位，第一个客户端工具的 index 是 0，不再等于内容块下标 1。
+	require.Equal(t, 0, *chunk.Choices[0].Delta.ToolCalls[0].Index)
 }

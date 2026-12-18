@@ -111,6 +111,15 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 		adminInfo["local_count_tokens"] = isLocalCountTokens
 	}
 
+	if relayInfo != nil {
+		if diagnostics := relayInfo.ConversionDiagnostics(); len(diagnostics) > 0 {
+			adminInfo["conversion_diagnostics"] = diagnostics
+		}
+		if relayInfo.ConversionDiagnosticsTruncated() {
+			adminInfo["conversion_diagnostics_truncated"] = true
+		}
+	}
+
 	AppendChannelAffinityAdminInfo(ctx, adminInfo)
 	AppendUpstreamRateLimitRetryAdminInfo(ctx, adminInfo)
 	AppendChannelHealthRoutingAdminInfo(ctx, adminInfo)

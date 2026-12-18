@@ -100,6 +100,10 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	// 处置清单第 15 项（12.19）：思考等级后缀填充器。
+	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
+		return newConvertRequestFailedError(c, info, err)
+	}
 
 	if model_setting.GeminiSettingsSnapshot().ThinkingAdapterEnabled {
 		if isNoThinkingRequest(request) {
@@ -254,6 +258,10 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 	err = helper.ModelMappedHelper(c, info, req)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
+	}
+	// 处置清单第 15 项（12.19）：思考等级后缀填充器。
+	if err := helper.ApplyReasoningModelSuffix(c, info, req); err != nil {
+		return newConvertRequestFailedError(c, info, err)
 	}
 
 	req.SetModelName("models/" + info.UpstreamModelName)

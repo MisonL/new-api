@@ -278,12 +278,14 @@ func TestStreamResponseOpenAI2ClaudePreservesDoneChunkTextBeforeUsage(t *testing
 }
 
 func TestStreamResponseOpenAI2ClaudeWithErrorRejectsUnknownFinishReason(t *testing.T) {
+	// 第 9 项（12.11）：流式严格校验在调 relaykit 之前由宿主共享助手执行。
 	reason := "provider_specific_terminal_state"
-	responses, err := StreamResponseOpenAI2ClaudeWithError(&dto.ChatCompletionsStreamResponse{
+	frame := &dto.ChatCompletionsStreamResponse{
 		Choices: []dto.ChatCompletionsStreamResponseChoice{{FinishReason: &reason}},
-	}, newClaudeStreamInfo(1))
+	}
+	err := NormalizeOpenAIFinishReasonsForClaudeStream(frame)
+
 	require.Error(t, err)
-	require.Nil(t, responses)
 	require.Contains(t, err.Error(), "finish_reason")
 }
 
@@ -354,14 +356,19 @@ func TestStreamResponseOpenAI2ClaudeFunctionCallFinishReasonMapsToToolUse(t *tes
 	require.NotEmpty(t, toolStart)
 
 	info.SendResponseCount = 2
-	final := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+	finalChunk := &dto.ChatCompletionsStreamResponse{
 		Id:    "chatcmpl-test",
 		Model: "claude-test",
 		Choices: []dto.ChatCompletionsStreamResponseChoice{{
 			FinishReason: testPtr("function_call"),
 		}},
 		Usage: &dto.Usage{PromptTokens: 1, CompletionTokens: 2, TotalTokens: 3},
-	}, info)
+	}
+	// 批 2 形态：finish_reason 的归一由宿主入口层执行（生产
+	// convertChatChunkToClaude 先跑 NormalizeOpenAIFinishReasonsForClaudeStream），
+	// 这里镜像生产链路；转换器内部不再做非严格映射。
+	require.NoError(t, NormalizeOpenAIFinishReasonsForClaudeStream(finalChunk))
+	final := StreamResponseOpenAI2Claude(finalChunk, info)
 
 	var stopReason string
 	for _, response := range final {
@@ -374,12 +381,24 @@ func TestStreamResponseOpenAI2ClaudeFunctionCallFinishReasonMapsToToolUse(t *tes
 	requireClaudeStreamBlocksWellFormed(t, append(toolStart, final...))
 }
 
-// usage-only 终端帧（choices 为空）同样携带 info.FinishReason，走的是同一
-// 非严格映射，也要被钉住。
+// usage-only 终端帧（choices 为空）复用状态机里已记录的 finish_reason，走同一
+// 映射路径，也要被钉住。批 2 形态：归一由宿主入口层（生产
+// convertChatChunkToClaude）完成，这里镜像生产链路。
 func TestStreamResponseOpenAI2ClaudeUsageOnlyFunctionCallFinishReasonMapsToToolUse(t *testing.T) {
-	info := newClaudeStreamInfo(2)
-	info.FinishReason = "function_call"
+	info := newClaudeStreamInfo(1)
 
+	finishChunk := &dto.ChatCompletionsStreamResponse{
+		Id:    "chatcmpl-test",
+		Model: "claude-test",
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			FinishReason: testPtr("function_call"),
+		}},
+	}
+	require.NoError(t, NormalizeOpenAIFinishReasonsForClaudeStream(finishChunk))
+	// 无 usage 时内容块保持打开，终端帧补 message_delta。
+	StreamResponseOpenAI2Claude(finishChunk, info)
+
+	info.SendResponseCount = 2
 	final := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
 		Id:    "chatcmpl-test",
 		Model: "claude-test",

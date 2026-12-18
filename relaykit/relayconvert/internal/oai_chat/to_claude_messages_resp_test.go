@@ -262,7 +262,10 @@ func TestStreamResponseOpenAI2ClaudeMessageDeltaCorrectsEstimatedFirstFrame(t *t
 	require.NotEmpty(t, first)
 	require.Equal(t, "message_start", first[0].Type)
 	require.NotNil(t, first[0].Message.Usage)
-	assert.Equal(t, 32, first[0].Message.Usage.InputTokens)
+	// 本地补丁 P-4.19（裁定=保留本地语义）：首帧不再下发含缓存命中的估算
+	// 输入量——Anthropic 客户端只在 message_delta 的 input_tokens > 0 时覆盖
+	// 首帧值，估算值会把缓存命中量当成净输入；净输入由终帧的 message_delta 下发。
+	assert.Equal(t, 0, first[0].Message.Usage.InputTokens)
 
 	info.SendResponseCount = 2
 	finish := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{

@@ -319,6 +319,17 @@ type RelayInfo struct {
 	// the retry counter while still issuing another upstream request.
 	ResponsesStreamAttemptStarted bool
 
+	// ClaudeToChatStreamState / ChatToGeminiStreamState hold per-attempt
+	// stream converters. InitChannelMeta nils them so a retry cannot resume a
+	// dirty converter (advanced tool index / finalized).
+	ClaudeToChatStreamState any
+	ChatToGeminiStreamState any
+	// ChatToGeminiToolCallSeen tracks which (choice index, tool index) pairs
+	// already had their first stream delta validated: id/name is required only
+	// on the first chunk of a tool call, later chunks are argument deltas.
+	// Per attempt; InitChannelMeta nils it together with the stream state.
+	ChatToGeminiToolCallSeen map[int]map[int]struct{}
+
 	// convOptions 缓存转换器设置快照（见 ConvOptions）。同一 relay 会话内复用
 	// 同一份快照；换渠道时由 InitChannelMeta 置 nil 重建。
 	convOptions *convmeta.Options
@@ -512,6 +523,13 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	// 渠道身份参与转换器设置快照（例如 OpenRouterDialect）；换渠道重试时必须
 	// 丢弃缓存，否则会读到上一个渠道的设置。
 	info.convOptions = nil
+	// 后缀派生的推理意图同样按 attempt 生效：入口填充器在每次尝试重新解析，
+	// 新渠道无后缀时必须清空上一渠道写入的状态。ReasoningEffort 不在此重置，
+	// 由各 relay handler 自行赋值（见 LOCAL_PATCHES P-3.1）。
+	info.ReasoningConversion = nil
+	info.ClaudeToChatStreamState = nil
+	info.ChatToGeminiStreamState = nil
+	info.ChatToGeminiToolCallSeen = nil
 
 	// reset some fields based on channel meta
 	// 重置某些字段，例如模型名称等
@@ -1072,8 +1090,26 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 		},
 		OpenRouterDialect:      info != nil && info.GetChannelType() == constant.ChannelTypeOpenRouter,
 		PreserveThinkingSuffix: model_setting.ShouldPreserveThinkingSuffix,
-		// PreserveEffortTail 留待阶段 4 接线（本地还没有对应的设置项）；
-		// nil 表示「从不保留」，与 convmeta.Options 的零值语义一致。
+		PreserveEffortTail:     model_setting.ShouldPreserveEffortTail,
+		// 请求方向：DeepSeek 空 thinking 块的保留策略（宿主 service/convert.go 原
+		// 逻辑：请求名、origin 名与上游名任一为 DeepSeek 即保留）。
+		RetainEmptyReasoning: func(modelName string) bool {
+			return HasDeepSeekModelName(modelName, info)
+		},
+		// 请求方向：think 标签历史回传的模型门控（宿主原
+		// shouldExtractThinkTaggedClaudeHistory：请求名、origin 名与上游名任一
+		// 为 DeepSeek 即拆标签）。判定面比 opaque signature 豁免宽，独立钩子。
+		ExtractThinkTaggedHistory: func(modelName string) bool {
+			return HasDeepSeekModelName(modelName, info)
+		},
+		// 响应方向：reasoning 暴露策略（宿主 shouldExposeReasoningAsClaudeThinking
+		// 原逻辑：think 标签已被提取，或任一模型名为 DeepSeek）。
+		RetainReasoningInClaudeResponse: func(modelName string) bool {
+			return ThinkTagsExtracted(info) || HasDeepSeekModelName(modelName, info)
+		},
+		// opaque thinking signature 的 DeepSeek 豁免只看传入的单个模型名，
+		// 与宿主原 IsDeepSeekModelName(claudeRequest.Model) 的判定面一致。
+		IsDeepSeekModel: IsDeepSeekModelName,
 	}
 	if info != nil {
 		if info.ChannelMeta != nil {

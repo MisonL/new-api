@@ -898,13 +898,16 @@ func TestClaudeToOpenAIRequestPreservesTextBeforeToolResult(t *testing.T) {
 }
 
 func TestResponseOpenAI2ClaudeRejectsUnknownFinishReason(t *testing.T) {
-	_, err := ResponseOpenAI2ClaudeWithError(&dto.OpenAITextResponse{
+	// 第 9 项（12.11）：严格校验在调 relaykit 之前由宿主共享助手执行。
+	response := &dto.OpenAITextResponse{
 		Model: "gpt-5.6-luna",
 		Choices: []dto.OpenAITextResponseChoice{{
 			Message:      dto.Message{Role: "assistant", Content: "answer"},
 			FinishReason: "unknown_reason",
 		}},
-	}, &relaycommon.RelayInfo{})
+	}
+
+	err := NormalizeOpenAIFinishReasonsForClaude(response)
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "finish_reason")

@@ -20,6 +20,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -1318,113 +1319,11 @@ func buildUsageFromGeminiMetadata(metadata dto.GeminiUsageMetadata, fallbackProm
 }
 
 func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse) *dto.OpenAITextResponse {
-	converted, _ := responseGeminiChat2OpenAIWithError(c, response)
-	return converted
-}
-
-func responseGeminiChat2OpenAIWithError(c *gin.Context, response *dto.GeminiChatResponse) (*dto.OpenAITextResponse, error) {
-	if response == nil {
-		return nil, errors.New("Gemini response is nil")
-	}
-	fullTextResponse := dto.OpenAITextResponse{
-		Id:      helper.GetResponseID(c),
-		Object:  "chat.completion",
-		Created: common.GetTimestamp(),
-		Choices: make([]dto.OpenAITextResponseChoice, 0, len(response.Candidates)),
-	}
-	for _, candidate := range response.Candidates {
-		choice := dto.OpenAITextResponseChoice{
-			Index: int(candidate.Index),
-			Message: dto.Message{
-				Role:    "assistant",
-				Content: "",
-			},
-			FinishReason: constant.FinishReasonStop,
-		}
-		hasToolCalls := false
-		if len(candidate.Content.Parts) > 0 {
-			var texts []string
-			var reasoningBuilder strings.Builder
-			reasoningSeen := false
-			var toolCalls []dto.ToolCallResponse
-			toolCallOrdinal := 0
-			for partIndex, part := range candidate.Content.Parts {
-				if err := validateGeminiResponsePartForOpenAI(part, candidate.Index, partIndex); err != nil {
-					return nil, err
-				}
-				if part.InlineData != nil {
-					if strings.TrimSpace(part.InlineData.MimeType) == "" || strings.TrimSpace(part.InlineData.Data) == "" {
-						return nil, fmt.Errorf("candidate[%d] inlineData requires mimeType and data", candidate.Index)
-					}
-					// OpenAI Chat Completions has no generic output media part. Images
-					// remain observable as a data URL; other modalities must fail
-					// instead of being mislabeled as plain text.
-					if strings.HasPrefix(strings.ToLower(part.InlineData.MimeType), "image/") {
-						imgText := "![image](data:" + part.InlineData.MimeType + ";base64," + part.InlineData.Data + ")"
-						texts = append(texts, imgText)
-					} else {
-						return nil, fmt.Errorf("candidate[%d] inlineData MIME type %q cannot be represented by OpenAI Chat Completions", candidate.Index, part.InlineData.MimeType)
-					}
-				} else if part.FunctionCall != nil {
-					choice.FinishReason = constant.FinishReasonToolCalls
-					fallbackID := fmt.Sprintf("call_gemini_%d_%d", candidate.Index, toolCallOrdinal)
-					toolCallOrdinal++
-					call, err := getResponseToolCallWithError(&part, fallbackID)
-					if err != nil {
-						return nil, fmt.Errorf("candidate[%d] functionCall: %w", candidate.Index, err)
-					}
-					toolCalls = append(toolCalls, *call)
-				} else if part.Thought {
-					reasoningSeen = true
-					if part.Text != "" {
-						if reasoningBuilder.Len() > 0 {
-							reasoningBuilder.WriteString("\n")
-						}
-						reasoningBuilder.WriteString(part.Text)
-					}
-				} else {
-					if part.ExecutableCode != nil {
-						texts = append(texts, "```"+part.ExecutableCode.Language+"\n"+part.ExecutableCode.Code+"\n```")
-					} else if part.CodeExecutionResult != nil {
-						texts = append(texts, "```output\n"+part.CodeExecutionResult.Output+"\n```")
-					} else {
-						// 过滤掉空行
-						if part.Text != "\n" {
-							texts = append(texts, part.Text)
-						}
-					}
-				}
-			}
-			if len(toolCalls) > 0 {
-				choice.Message.SetToolCalls(toolCalls)
-				hasToolCalls = true
-			}
-			if reasoningSeen {
-				reasoning := reasoningBuilder.String()
-				choice.Message.ReasoningContent = &reasoning
-			}
-			choice.Message.SetStringContent(strings.Join(texts, "\n"))
-
-		}
-		if candidate.FinishReason != nil {
-			mappedFinishReason, err := geminiFinishReasonToOpenAI(*candidate.FinishReason)
-			if err != nil {
-				return nil, fmt.Errorf("candidate[%d]: %w", candidate.Index, err)
-			}
-			choice.FinishReason = *mappedFinishReason
-		}
-		if hasToolCalls {
-			choice.FinishReason = constant.FinishReasonToolCalls
-		}
-
-		fullTextResponse.Choices = append(fullTextResponse.Choices, choice)
-	}
-	return &fullTextResponse, nil
+	return relayconvert.ResponseGeminiChat2OpenAI(helper.GetResponseID(c), common.GetTimestamp(), response)
 }
 
 func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*dto.ChatCompletionsStreamResponse, bool) {
-	response, isStop, _ := streamResponseGeminiChat2OpenAIWithError(geminiResponse)
-	return response, isStop
+	return relayconvert.StreamResponseGeminiChat2OpenAI(geminiResponse)
 }
 
 func validateGeminiResponsePartForOpenAI(part dto.GeminiPart, candidateIndex int64, partIndex int) error {
@@ -1469,106 +1368,6 @@ func validateGeminiResponsePartForOpenAI(part dto.GeminiPart, candidateIndex int
 		return fmt.Errorf("candidate[%d] functionResponse cannot be represented by OpenAI Chat Completions", candidateIndex)
 	}
 	return nil
-}
-
-func streamResponseGeminiChat2OpenAIWithError(geminiResponse *dto.GeminiChatResponse) (*dto.ChatCompletionsStreamResponse, bool, error) {
-	if geminiResponse == nil {
-		return nil, false, errors.New("Gemini stream response is nil")
-	}
-	choices := make([]dto.ChatCompletionsStreamResponseChoice, 0, len(geminiResponse.Candidates))
-	isStop := false
-	for _, candidate := range geminiResponse.Candidates {
-		if candidate.FinishReason != nil && *candidate.FinishReason == "STOP" {
-			isStop = true
-			candidate.FinishReason = nil
-		}
-		choice := dto.ChatCompletionsStreamResponseChoice{
-			Index: int(candidate.Index),
-			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
-				//Role: "assistant",
-			},
-		}
-		var texts []string
-		var reasoningBuilder strings.Builder
-		isTools := false
-		reasoningSeen := false
-		toolCallOrdinal := 0
-		if candidate.FinishReason != nil {
-			mappedFinishReason, err := geminiFinishReasonToOpenAI(*candidate.FinishReason)
-			if err != nil {
-				return nil, false, fmt.Errorf("candidate[%d]: %w", candidate.Index, err)
-			}
-			choice.FinishReason = mappedFinishReason
-		}
-		for partIndex, part := range candidate.Content.Parts {
-			if err := validateGeminiResponsePartForOpenAI(part, candidate.Index, partIndex); err != nil {
-				return nil, false, err
-			}
-			if part.InlineData != nil {
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(part.InlineData.MimeType)), "image/") {
-					imgText := "![image](data:" + part.InlineData.MimeType + ";base64," + part.InlineData.Data + ")"
-					texts = append(texts, imgText)
-				} else {
-					return nil, false, fmt.Errorf("candidate[%d] inlineData MIME type %q cannot be represented by OpenAI Chat Completions", candidate.Index, part.InlineData.MimeType)
-				}
-			} else if part.FunctionCall != nil {
-				isTools = true
-				// 合成 ID 必须同时满足两件事：
-				//  1) 同一个 functionCall 若在多个 chunk 里重复出现，ID 要一致——下游
-				//     GeminiChatStreamHandler 按 ID 归并 tool call index，ID 变了客户端
-				//     会看到重复的调用；
-				//  2) 不同调用即使落在相同位置，ID 也必须不同——candidate.Index 通常恒为
-				//     0 且 toolCallOrdinal 每个 chunk 都从 0 开始，仅用位置会让两个不同
-				//     调用都得到 call_gemini_0_0，下游就会把第二个当成第一个的续传。
-				// 因此身份取自「内容」（函数名 + 参数），而不是位置。Gemini 的
-				// functionCall 必须带完整 JSON 对象参数（见 getResponseToolCallWithError
-				// 的校验），不会被拆到多个 chunk，所以内容相同即可视为同一次调用。
-				fallbackID := fmt.Sprintf("call_gemini_%d_%d_%s",
-					candidate.Index, toolCallOrdinal, geminiToolCallContentFingerprint(part.FunctionCall))
-				toolCallOrdinal++
-				call, err := getResponseToolCallWithError(&part, fallbackID)
-				if err != nil {
-					return nil, false, fmt.Errorf("candidate[%d] functionCall: %w", candidate.Index, err)
-				}
-				call.SetIndex(len(choice.Delta.ToolCalls))
-				choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
-
-			} else if part.Thought {
-				reasoningSeen = true
-				if part.Text != "" {
-					if reasoningBuilder.Len() > 0 {
-						reasoningBuilder.WriteString("\n")
-					}
-					reasoningBuilder.WriteString(part.Text)
-				}
-			} else {
-				if part.ExecutableCode != nil {
-					texts = append(texts, "```"+part.ExecutableCode.Language+"\n"+part.ExecutableCode.Code+"\n```\n")
-				} else if part.CodeExecutionResult != nil {
-					texts = append(texts, "```output\n"+part.CodeExecutionResult.Output+"\n```\n")
-				} else {
-					if part.Text != "\n" {
-						texts = append(texts, part.Text)
-					}
-				}
-			}
-		}
-		if reasoningSeen {
-			choice.Delta.SetReasoningContent(reasoningBuilder.String())
-		}
-		if len(texts) > 0 {
-			choice.Delta.SetContentString(strings.Join(texts, "\n"))
-		}
-		if isTools {
-			choice.FinishReason = &constant.FinishReasonToolCalls
-		}
-		choices = append(choices, choice)
-	}
-
-	var response dto.ChatCompletionsStreamResponse
-	response.Object = "chat.completion.chunk"
-	response.Choices = choices
-	return &response, isStop, nil
 }
 
 func handleStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.ChatCompletionsStreamResponse) error {
@@ -1741,10 +1540,11 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	}
 
 	usage, err := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
-		response, isStop, convertErr := streamResponseGeminiChat2OpenAIWithError(geminiResponse)
-		if convertErr != nil {
+		if convertErr := validateGeminiChatResponseForOpenAI(geminiResponse); convertErr != nil {
 			return stopWithConversionError(convertErr)
 		}
+		assignGeminiResponseToolCallIDs(geminiResponse, true)
+		response, isStop := streamResponseGeminiChat2OpenAI(geminiResponse)
 
 		response.Id = id
 		response.Created = createAt
@@ -1891,10 +1691,11 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		}
 		return nil, newAPIError
 	}
-	fullTextResponse, conversionErr := responseGeminiChat2OpenAIWithError(c, &geminiResponse)
-	if conversionErr != nil {
+	if conversionErr := validateGeminiChatResponseForOpenAI(&geminiResponse); conversionErr != nil {
 		return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
+	assignGeminiResponseToolCallIDs(&geminiResponse, false)
+	fullTextResponse := responseGeminiChat2OpenAI(c, &geminiResponse)
 	fullTextResponse.Model = info.UpstreamModelName
 	usage := buildUsageFromGeminiMetadata(geminiResponse.UsageMetadata, info.GetEstimatePromptTokens())
 
@@ -1907,11 +1708,14 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 	case types.RelayFormatClaude:
-		claudeResp, conversionErr := service.ResponseOpenAI2ClaudeWithError(fullTextResponse, info)
+		if conversionErr := service.NormalizeOpenAIFinishReasonsForClaude(fullTextResponse); conversionErr != nil {
+			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		convertResult, conversionErr := service.ConvertResponse(c, info, types.RelayFormatClaude, fullTextResponse)
 		if conversionErr != nil {
 			return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		claudeRespStr, err := common.Marshal(claudeResp)
+		claudeRespStr, err := common.Marshal(convertResult.Value)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}

@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -10,6 +11,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -137,8 +139,7 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 					// usage-only 终端帧不消费 delta，字节以无 finish_reason 的
 					// 伪帧在终端帧之前发出。能走到这里说明前面已有内容帧
 					// （否则无缓冲可排空），SRC>=2，伪帧不会触发 message_start。
-					flushResponses, flushErr := service.StreamResponseOpenAI2ClaudeWithError(
-						flushThinkTagFrame(visible, reasoning), info)
+					flushResponses, flushErr := convertChatChunkToClaude(c, info, flushThinkTagFrame(visible, reasoning))
 					if flushErr != nil {
 						return flushErr
 					}
@@ -153,7 +154,7 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 	if streamResponse.Usage != nil {
 		info.ClaudeConvertInfo.Usage = streamResponse.Usage
 	}
-	claudeResponses, err := service.StreamResponseOpenAI2ClaudeWithError(&streamResponse, info)
+	claudeResponses, err := convertChatChunkToClaude(c, info, &streamResponse)
 	if err != nil {
 		return err
 	}
@@ -163,9 +164,29 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 	return nil
 }
 
+// convertChatChunkToClaude 是 OpenAI→Claude 流式帧的唯一转换入口：
+// 先按宿主严格语义校验并归一 finish_reason（未知值报错），再交给 relaykit
+// 的转换包装（上游形态，包装内含诊断落账）。
+func convertChatChunkToClaude(c *gin.Context, info *relaycommon.RelayInfo, streamResponse *dto.ChatCompletionsStreamResponse) ([]*dto.ClaudeResponse, error) {
+	if err := service.NormalizeOpenAIFinishReasonsForClaudeStream(streamResponse); err != nil {
+		return nil, err
+	}
+	result, err := service.ConvertStreamResponse(c, info, types.RelayFormatClaude, streamResponse)
+	if err != nil {
+		return nil, err
+	}
+	claudeResponses, ok := result.Value.([]*dto.ClaudeResponse)
+	if !ok {
+		return nil, fmt.Errorf("expected Claude stream responses, got %T", result.Value)
+	}
+	return claudeResponses, nil
+}
+
 func handleGeminiFormat(c *gin.Context, data string, info *relaycommon.RelayInfo) error {
-	// 与 Claude 路径对称：逐帧提取；flush 只在流结束处的
-	// HandleFinalResponseWithError 做一次（理由见 handleClaudeFormat 注释）。
+	// 与 Claude 路径对称：逐帧提取；常规路径的缓冲字节在本帧转换前送出，
+	// HandleFinalResponseWithError 只兜截断流（最后内容帧不带 finish_reason）
+	// 的剩余缓冲。relaykit 的 Gemini 状态机在 choice 完成后拒绝再收内容，
+	// 且 flushed 字节必须先于终端帧（严格客户端在终态帧处结束迭代）。
 	data = relaycommon.ExtractThinkTagsFromChatChunk(info, data)
 	var streamResponse dto.ChatCompletionsStreamResponse
 	if err := common.Unmarshal(common.StringToByteSlice(data), &streamResponse); err != nil {
@@ -173,25 +194,100 @@ func handleGeminiFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 		return err
 	}
 
-	geminiResponse, err := service.StreamResponseOpenAI2GeminiWithError(&streamResponse, info)
+	doneChunk := len(streamResponse.Choices) > 0 &&
+		streamResponse.Choices[0].FinishReason != nil &&
+		*streamResponse.Choices[0].FinishReason != ""
+	usageOnlyTerminal := len(streamResponse.Choices) == 0 && streamResponse.Usage != nil
+	if doneChunk || usageOnlyTerminal {
+		if visible, reasoning := relaycommon.FlushThinkTagStream(info); visible != "" || reasoning != "" {
+			// 伪帧不带 finish_reason：转换器只消费 delta，不终止；生命周期
+			// 由随后的终端帧闭合一次。
+			flushFrame := flushThinkTagFrame(visible, reasoning)
+			flushState, stateErr := chatToGeminiStreamState(info, flushFrame)
+			if stateErr != nil {
+				return stateErr
+			}
+			results, convertErr := convertChatChunkToGemini(c, info, flushState, flushFrame)
+			if convertErr != nil {
+				return convertErr
+			}
+			if sendErr := sendGeminiStreamResults(c, results); sendErr != nil {
+				return sendErr
+			}
+		}
+	}
+
+	// 上游形态（设计稿 §7.1 D2 的 C5 落点之一）：状态机挂在 info 上，
+	// 转换走 relaykit 的 per-attempt ResponseStreamState，chunk 计数与
+	// 多跳语义与直连路径一致。
+	state, err := chatToGeminiStreamState(info, &streamResponse)
 	if err != nil {
 		return err
 	}
-
-	// 如果返回 nil，表示没有实际内容，跳过发送
-	if geminiResponse == nil {
-		return nil
-	}
-
-	geminiResponseStr, err := common.Marshal(geminiResponse)
+	results, err := convertChatChunkToGemini(c, info, state, &streamResponse)
 	if err != nil {
-		logger.LogError(c, "failed to marshal gemini response: "+err.Error())
 		return err
 	}
+	return sendGeminiStreamResults(c, results)
+}
 
-	// send gemini format response
-	c.Render(-1, &common.CustomEvent{Data: "data: " + string(geminiResponseStr)})
-	_ = helper.FlushWriter(c)
+// chatToGeminiStreamState 取或创建 per-attempt 的 OpenAI→Gemini 流式状态机
+// （照抄上游 relay/channel/openai/helper.go）。InitChannelMeta 会把
+// info.ChatToGeminiStreamState 置 nil，换渠道重试不会续用脏状态。
+func chatToGeminiStreamState(info *relaycommon.RelayInfo, streamResponse *dto.ChatCompletionsStreamResponse) (*relayconvert.ResponseStreamState, error) {
+	if info != nil && info.ChatToGeminiStreamState != nil {
+		state, ok := info.ChatToGeminiStreamState.(*relayconvert.ResponseStreamState)
+		if !ok || state == nil {
+			return nil, fmt.Errorf("invalid Chat-to-Gemini stream state %T", info.ChatToGeminiStreamState)
+		}
+		return state, nil
+	}
+
+	state, err := relayconvert.NewResponseStreamState(types.RelayFormatOpenAI, types.RelayFormatGemini, relayconvert.ResponseStreamOptions{
+		ID:      streamResponse.Id,
+		Model:   streamResponse.Model,
+		Created: streamResponse.Created,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if info != nil {
+		info.ChatToGeminiStreamState = state
+	}
+	return state, nil
+}
+
+// convertChatChunkToGemini 校验 finish_reason（未知值报错，Gemini 方向只校验
+// 不改写）后经状态机转换一帧。
+func convertChatChunkToGemini(c *gin.Context, info *relaycommon.RelayInfo, state *relayconvert.ResponseStreamState, streamResponse *dto.ChatCompletionsStreamResponse) ([]relayconvert.ResponseResult, error) {
+	if err := service.NormalizeOpenAIFinishReasonsForGeminiStream(streamResponse); err != nil {
+		return nil, err
+	}
+	// 9.1 流式严格性（裁定=保留）：relaykit 对 tool call 更宽容，按帧可判
+	// 定的缺 id/name 与 finish 帧不完整参数由宿主前置校验报错。
+	if err := service.ValidateOpenAIStreamToolCallsForGemini(info, streamResponse); err != nil {
+		return nil, err
+	}
+	return service.ConvertStreamResponseChunk(c, info, state, streamResponse)
+}
+
+func sendGeminiStreamResults(c *gin.Context, results []relayconvert.ResponseResult) error {
+	for _, result := range results {
+		geminiResponse, ok := result.Value.(*dto.GeminiChatResponse)
+		if !ok {
+			return fmt.Errorf("expected Gemini stream response, got %T", result.Value)
+		}
+		if geminiResponse == nil {
+			continue
+		}
+		data, err := common.Marshal(geminiResponse)
+		if err != nil {
+			logger.LogError(c, "failed to marshal gemini response: "+err.Error())
+			return err
+		}
+		c.Render(-1, &common.CustomEvent{Data: "data: " + string(data)})
+		_ = helper.FlushWriter(c)
+	}
 	return nil
 }
 
@@ -423,8 +519,7 @@ func HandleFinalResponseWithError(c *gin.Context, info *relaycommon.RelayInfo, l
 		if !info.ClaudeConvertInfo.Done {
 			if visible, reasoning := relaycommon.FlushThinkTagStream(info); visible != "" || reasoning != "" {
 				if terminalIsUsageOnly {
-					flushResponses, flushErr := service.StreamResponseOpenAI2ClaudeWithError(
-						flushThinkTagFrame(visible, reasoning), info)
+					flushResponses, flushErr := convertChatChunkToClaude(c, info, flushThinkTagFrame(visible, reasoning))
 					if flushErr != nil {
 						return flushErr
 					}
@@ -462,7 +557,7 @@ func HandleFinalResponseWithError(c *gin.Context, info *relaycommon.RelayInfo, l
 
 		info.ClaudeConvertInfo.Usage = usage
 
-		claudeResponses, err := service.StreamResponseOpenAI2ClaudeWithError(&streamResponse, info)
+		claudeResponses, err := convertChatChunkToClaude(c, info, &streamResponse)
 		if err != nil {
 			return err
 		}
@@ -478,18 +573,17 @@ func HandleFinalResponseWithError(c *gin.Context, info *relaycommon.RelayInfo, l
 		// 闭合一次。终端帧自身 content 同样先过提取（见 Claude 分支说明）。
 		lastStreamData = relaycommon.ExtractThinkTagsFromChatChunk(info, lastStreamData)
 		if visible, reasoning := relaycommon.FlushThinkTagStream(info); visible != "" || reasoning != "" {
-			geminiFlush, geminiErr := service.StreamResponseOpenAI2GeminiWithError(
-				flushThinkTagFrame(visible, reasoning), info)
-			if geminiErr != nil {
-				return geminiErr
+			flushFrame := flushThinkTagFrame(visible, reasoning)
+			state, stateErr := chatToGeminiStreamState(info, flushFrame)
+			if stateErr != nil {
+				return stateErr
 			}
-			if geminiFlush != nil {
-				geminiStr, marshalErr := common.Marshal(geminiFlush)
-				if marshalErr != nil {
-					return marshalErr
-				}
-				c.Render(-1, &common.CustomEvent{Data: "data: " + string(geminiStr)})
-				_ = helper.FlushWriter(c)
+			results, convertErr := convertChatChunkToGemini(c, info, state, flushFrame)
+			if convertErr != nil {
+				return convertErr
+			}
+			if sendErr := sendGeminiStreamResults(c, results); sendErr != nil {
+				return sendErr
 			}
 		}
 		var streamResponse dto.ChatCompletionsStreamResponse
@@ -511,25 +605,23 @@ func HandleFinalResponseWithError(c *gin.Context, info *relaycommon.RelayInfo, l
 			streamResponse.Choices[0].FinishReason = &stopReason
 		}
 
-		geminiResponse, err := service.StreamResponseOpenAI2GeminiWithError(&streamResponse, info)
+		state, stateErr := chatToGeminiStreamState(info, &streamResponse)
+		if stateErr != nil {
+			return stateErr
+		}
+		state.SetUsage(usage)
+		results, err := convertChatChunkToGemini(c, info, state, &streamResponse)
 		if err != nil {
 			return err
 		}
-
-		// openai 流响应开头的空数据
-		if geminiResponse == nil {
-			return nil
+		if err := sendGeminiStreamResults(c, results); err != nil {
+			return err
 		}
-
-		geminiResponseStr, err := common.Marshal(geminiResponse)
+		results, err = service.FinalizeStreamResponse(c, info, state)
 		if err != nil {
 			return err
 		}
-
-		// 发送最终的 Gemini 响应
-		c.Render(-1, &common.CustomEvent{Data: "data: " + string(geminiResponseStr)})
-		_ = helper.FlushWriter(c)
-		return nil
+		return sendGeminiStreamResults(c, results)
 	}
 	return nil
 }

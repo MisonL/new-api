@@ -216,9 +216,16 @@ func TestGeminiTruncatedTerminalFrameGetsFinishReason(t *testing.T) {
 	}
 	require.NotEmpty(t, geminiFrames, "截断流必须仍有输出：%s", recorder.Body.String())
 
-	lastFrame := geminiFrames[len(geminiFrames)-1]
-	require.NotEmpty(t, lastFrame.Candidates)
-	finishReason := lastFrame.Candidates[0].FinishReason
+	// relaykit 在终止后把累计 usage 以 candidates 为空的独立帧补发；终端
+	// 内容帧是最后一个带 candidates 的帧，finishReason 断言落在它上面。
+	var lastContentFrame *dto.GeminiChatResponse
+	for i := range geminiFrames {
+		if len(geminiFrames[i].Candidates) > 0 {
+			lastContentFrame = &geminiFrames[i]
+		}
+	}
+	require.NotNil(t, lastContentFrame, "截断流必须仍有带 candidates 的内容帧：%s", recorder.Body.String())
+	finishReason := lastContentFrame.Candidates[0].FinishReason
 	require.NotNil(t, finishReason, "截断流的终端帧必须补 finishReason，与 Claude 分支对称")
 	require.NotEmpty(t, *finishReason)
 }

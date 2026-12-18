@@ -100,7 +100,7 @@ func schemaWrap(toolName string, message string, err error) error {
 		return fmt.Errorf("tool parameters %s: %w", message, err)
 	}
 	return fmt.Errorf("tool %s parameters %s: %w", toolName, message, err)
-}// countTopLevelKey counts occurrences of key at the top level of a JSON object.
+} // countTopLevelKey counts occurrences of key at the top level of a JSON object.
 // A duplicated key makes the document ambiguous (parsers disagree on first or
 // last wins), so the injection path below must be able to detect it.
 func countTopLevelKey(raw json.RawMessage, key string) (int, error) {

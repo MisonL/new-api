@@ -80,6 +80,31 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 		var mediaContents []dto.MediaContent
 		var toolCalls []dto.ToolCallRequest
 		var reasoningTexts []string
+		// 本地补丁（LOCAL_PATCHES P-4.14/P-4.15，裁定=保留本地语义）：基线
+		// flushMessage——文本/媒体、tool_calls 与 reasoning 同时落到一条消息
+		// （上游形态让 toolCalls 抑制文本）；functionResponse 之前先收口已
+		// 累积的内容，tool 消息落在它原本的位置，不把所有 tool 消息排到末尾。
+		flushMessage := func() {
+			if len(toolCalls) > 0 {
+				message.SetToolCalls(toolCalls)
+			}
+			if len(mediaContents) == 1 && mediaContents[0].Type == "text" {
+				message.Content = mediaContents[0].Text
+			} else if len(mediaContents) > 0 {
+				message.SetMediaContent(mediaContents)
+			}
+			if len(reasoningTexts) > 0 {
+				reasoningContent := strings.Join(reasoningTexts, "\n")
+				message.ReasoningContent = &reasoningContent
+			}
+			if len(message.ParseContent()) > 0 || len(message.ToolCalls) > 0 || message.ReasoningContent != nil {
+				messages = append(messages, message)
+			}
+			message = dto.Message{Role: convertGeminiRoleToOpenAI(content.Role)}
+			mediaContents = nil
+			toolCalls = nil
+			reasoningTexts = nil
+		}
 		for _, part := range content.Parts {
 			if part.Text != "" {
 				if part.Thought {
@@ -122,6 +147,7 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 				}
 				toolCalls = append(toolCalls, toolCall)
 			} else if part.FunctionResponse != nil {
+				flushMessage()
 				toolMessage := dto.Message{
 					Role:       "tool",
 					ToolCallId: callHistory.match(part.FunctionResponse),
@@ -130,22 +156,7 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 				messages = append(messages, toolMessage)
 			}
 		}
-
-		if len(toolCalls) > 0 {
-			message.SetToolCalls(toolCalls)
-		} else if len(mediaContents) == 1 && mediaContents[0].Type == "text" {
-			message.Content = mediaContents[0].Text
-		} else if len(mediaContents) > 0 {
-			message.SetMediaContent(mediaContents)
-		}
-		if len(reasoningTexts) > 0 {
-			reasoningContent := strings.Join(reasoningTexts, "\n")
-			message.ReasoningContent = &reasoningContent
-		}
-
-		if len(message.ParseContent()) > 0 || len(message.ToolCalls) > 0 || message.ReasoningContent != nil {
-			messages = append(messages, message)
-		}
+		flushMessage()
 	}
 
 	openaiRequest.Messages = messages
@@ -167,6 +178,14 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 	}
 	if geminiRequest.GenerationConfig.CandidateCount != nil {
 		openaiRequest.N = kitutil.GetPointer(*geminiRequest.GenerationConfig.CandidateCount)
+	}
+	// 本地补丁（LOCAL_PATCHES P-4.14）：基线映射了 presence/frequency penalty，
+	// 上游形态漏掉这两项。
+	if geminiRequest.GenerationConfig.PresencePenalty != nil {
+		openaiRequest.PresencePenalty = kitutil.GetPointer(float64(*geminiRequest.GenerationConfig.PresencePenalty))
+	}
+	if geminiRequest.GenerationConfig.FrequencyPenalty != nil {
+		openaiRequest.FrequencyPenalty = kitutil.GetPointer(float64(*geminiRequest.GenerationConfig.FrequencyPenalty))
 	}
 
 	if len(geminiRequest.GetTools()) > 0 {

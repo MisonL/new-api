@@ -363,6 +363,15 @@ func testChannelWithOptionsForUser(channel *model.Channel, testUserID int, testM
 			newAPIError: types.NewError(err, types.ErrorCodeChannelModelMappedError),
 		}
 	}
+	// 处置清单第 15 项（12.19）：思考等级后缀填充器（上游
+	// controller/channel-test.go:262 的对应落点）。
+	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry()),
+		}
+	}
 
 	testModel = info.UpstreamModelName
 	// 更新请求中的模型名称

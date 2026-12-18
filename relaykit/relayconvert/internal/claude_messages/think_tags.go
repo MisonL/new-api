@@ -3,6 +3,7 @@ package claudemessages
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // Claude 的历史消息里可能带 <think>…</think> 标签（DeepSeek 的 Anthropic 兼容
@@ -118,6 +119,60 @@ func appendReasoningText(builder *strings.Builder, text string) {
 // appendTrimmedReasoningText 追加去掉首尾空白后的推理文本。
 func appendTrimmedReasoningText(builder *strings.Builder, text string) {
 	appendReasoningText(builder, strings.TrimSpace(text))
+}
+
+// needsVisibleTextBoundarySpace 判断相邻两段可见文本之间是否需要补一个空格。
+// think 标签块整段剥离后，前后两块文本的边界空白也被吞掉，需要在保留可见
+// 文本时补回；行首/行尾已有空白、或落在标点处（前段以开括号收尾、后段以
+// 标点开头）时不补。宿主原实现逐字迁入。
+func needsVisibleTextBoundarySpace(previous string, current string) bool {
+	if previous == "" || current == "" {
+		return false
+	}
+	if isTrailingWhitespace(previous) || isLeadingWhitespace(current) {
+		return false
+	}
+	previousRune, previousOK := lastRune(previous)
+	currentRune, currentOK := firstRune(current)
+	if !previousOK || !currentOK {
+		return false
+	}
+	return !isOpeningPunctuation(previousRune) && !isLeadingPunctuation(currentRune)
+}
+
+func isTrailingWhitespace(text string) bool {
+	last, ok := lastRune(text)
+	return ok && unicode.IsSpace(last)
+}
+
+func isLeadingWhitespace(text string) bool {
+	first, ok := firstRune(text)
+	return ok && unicode.IsSpace(first)
+}
+
+func firstRune(text string) (rune, bool) {
+	for _, r := range text {
+		return r, true
+	}
+	return 0, false
+}
+
+func lastRune(text string) (rune, bool) {
+	var last rune
+	ok := false
+	for _, r := range text {
+		last = r
+		ok = true
+	}
+	return last, ok
+}
+
+func isOpeningPunctuation(r rune) bool {
+	return strings.ContainsRune("([{", r)
+}
+
+func isLeadingPunctuation(r rune) bool {
+	return unicode.IsPunct(r) || unicode.IsSymbol(r)
 }
 
 // opaqueThinkingConversionError 描述「只有签名没有文本」的 thinking 块无法安全

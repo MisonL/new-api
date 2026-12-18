@@ -30,10 +30,7 @@ func TestGeminiConversionEmitsSingleThoughtPart(t *testing.T) {
 			},
 		}},
 	}
-	got, err := StreamResponseOpenAI2GeminiWithError(stream, info)
-	if err != nil {
-		t.Fatalf("stream convert: %v", err)
-	}
+	got := StreamResponseOpenAI2Gemini(stream, info)
 	thoughts := 0
 	for _, p := range got.Candidates[0].Content.Parts {
 		if p.Thought {
@@ -56,10 +53,7 @@ func TestGeminiConversionEmitsSingleThoughtPart(t *testing.T) {
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{Content: &plain},
 		}},
 	}
-	gotLate, err := StreamResponseOpenAI2GeminiWithError(late, info)
-	if err != nil {
-		t.Fatalf("stream convert 2: %v", err)
-	}
+	gotLate := StreamResponseOpenAI2Gemini(late, info)
 	for _, p := range gotLate.Candidates[0].Content.Parts {
 		if p.Thought {
 			t.Fatalf("content-only frame emitted a thought part with text %q", p.Text)
@@ -74,10 +68,7 @@ func TestGeminiConversionEmitsSingleThoughtPart(t *testing.T) {
 			Message: dto.Message{Content: "hello <think>R1</think> world"},
 		}},
 	}
-	gotNon, err := ResponseOpenAI2GeminiWithError(nonStream, &relaycommon.RelayInfo{})
-	if err != nil {
-		t.Fatalf("non-stream convert: %v", err)
-	}
+	gotNon := ResponseOpenAI2Gemini(nonStream, &relaycommon.RelayInfo{})
 	parts := gotNon.Candidates[0].Content.Parts
 	nonThoughts := 0
 	var visible string

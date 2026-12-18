@@ -79,6 +79,12 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 }
 
 func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiChatResponse) *dto.OpenAITextResponse {
+	// 本地守卫（LOCAL_PATCHES P-4.6，9.2.3 第 1 条裁定=保留）：上游形态对
+	// nil 响应解引用 panic；生产路径由 validateGeminiChatResponseForOpenAI
+	// 先行拦下，这里防 facade 直调。
+	if response == nil {
+		return nil
+	}
 	fullTextResponse := dto.OpenAITextResponse{
 		Id:      id,
 		Object:  "chat.completion",
@@ -97,6 +103,7 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 		}
 		if len(candidate.Content.Parts) > 0 {
 			var content strings.Builder
+			var reasoning strings.Builder
 			var inlineGrow int
 			for _, part := range candidate.Content.Parts {
 				if part.InlineData != nil {
@@ -112,6 +119,13 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 					content.WriteByte('\n')
 				}
 				appended++
+			}
+			reasoningAppended := 0
+			writeReasoningSep := func() {
+				if reasoningAppended > 0 {
+					reasoning.WriteByte('\n')
+				}
+				reasoningAppended++
 			}
 			var toolCalls []dto.ToolCallResponse
 			for _, part := range candidate.Content.Parts {
@@ -137,7 +151,11 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 						toolCalls = append(toolCalls, *call)
 					}
 				} else if part.Thought {
-					choice.Message.ReasoningContent = &part.Text
+					// 本地补丁（LOCAL_PATCHES P-4.8，9.1 思考块拼接裁定=保留）：
+					// 多个 thought part 按 "\n" 拼接，而不是上游形态的 last-wins
+					// ——丢弃前面的块会丢真实推理内容。
+					writeReasoningSep()
+					reasoning.WriteString(part.Text)
 				} else {
 					if part.ExecutableCode != nil {
 						writeSep()
@@ -160,6 +178,10 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 			if len(toolCalls) > 0 {
 				choice.Message.SetToolCalls(toolCalls)
 				isToolCall = true
+			}
+			if reasoningAppended > 0 {
+				reasoningText := reasoning.String()
+				choice.Message.ReasoningContent = &reasoningText
 			}
 			choice.Message.SetStringContent(content.String())
 		}
@@ -186,6 +208,10 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 }
 
 func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*dto.ChatCompletionsStreamResponse, bool) {
+	// 本地守卫（LOCAL_PATCHES P-4.6，9.2.3 第 1 条裁定=保留）：同上。
+	if geminiResponse == nil {
+		return nil, false
+	}
 	choices := make([]dto.ChatCompletionsStreamResponseChoice, 0, len(geminiResponse.Candidates))
 	isStop := false
 	for _, candidate := range geminiResponse.Candidates {
@@ -198,6 +224,7 @@ func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{},
 		}
 		var content strings.Builder
+		var reasoning strings.Builder
 		var inlineGrow int
 		for _, part := range candidate.Content.Parts {
 			if part.InlineData != nil {
@@ -213,6 +240,13 @@ func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 				content.WriteByte('\n')
 			}
 			appended++
+		}
+		reasoningAppended := 0
+		writeReasoningSep := func() {
+			if reasoningAppended > 0 {
+				reasoning.WriteByte('\n')
+			}
+			reasoningAppended++
 		}
 		isTools := false
 		isThought := false
@@ -245,9 +279,13 @@ func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 					choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
 				}
 			} else if part.Thought {
+				// 本地补丁（LOCAL_PATCHES P-4.8，9.1 第 7 条裁定=保留）：thought
+				// 与可见文本分开承载——上游形态把两类 part 写进同一个 builder，
+				// 混合 chunk 的可见文本会被吞进 reasoning；本地语义是 thought
+				// 归 reasoning、text 归 content，二者同 chunk 并存。
 				isThought = true
-				writeSep()
-				content.WriteString(part.Text)
+				writeReasoningSep()
+				reasoning.WriteString(part.Text)
 			} else {
 				if part.ExecutableCode != nil {
 					writeSep()
@@ -268,8 +306,9 @@ func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			}
 		}
 		if isThought {
-			choice.Delta.SetReasoningContent(content.String())
-		} else {
+			choice.Delta.SetReasoningContent(reasoning.String())
+		}
+		if content.Len() > 0 || !isThought {
 			choice.Delta.SetContentString(content.String())
 		}
 		if isTools {

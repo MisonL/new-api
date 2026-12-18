@@ -99,7 +99,14 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 		openAIRequest.Stop = claudeRequest.StopSequences
 	}
 
-	tools, _ := kitutil.Any2Type[[]dto.Tool](claudeRequest.Tools)
+	// 本地补丁（LOCAL_PATCHES P-4.18，裁定=保留本地严格性）：宿主基线
+	// parseClaudeToolsForOpenAI 解析失败即报错；上游形态静默吞掉错误后按空
+	// 工具列表转发。这里只保留解析失败的显式报错，其余校验（built-in 工具
+	// 拒绝、缺名、默认 input_schema）随批 3 裁定。
+	tools, err := kitutil.Any2Type[[]dto.Tool](claudeRequest.Tools)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse Claude tools: %w", err)
+	}
 	openAITools := make([]dto.ToolCallRequest, 0)
 	for _, claudeTool := range tools {
 		openAITool := dto.ToolCallRequest{
@@ -131,7 +138,15 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				isOpenRouterClaude := isOpenRouter && strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude")
 				if isOpenRouterClaude {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
-					for _, system := range systems {
+					for systemIndex, system := range systems {
+						// 本地补丁（LOCAL_PATCHES P-4.17）：基线 system 块校验，
+						// 非 text 块与缺 text 显式报错，不静默伪装成文本。
+						if system.Type != "" && system.Type != "text" {
+							return nil, fmt.Errorf("Claude system block[%d] type %q cannot be represented by OpenRouter", systemIndex, system.Type)
+						}
+						if system.Text == nil {
+							return nil, fmt.Errorf("Claude system block[%d] text is required", systemIndex)
+						}
 						message := dto.MediaContent{
 							Type:         "text",
 							Text:         system.GetText(),
@@ -142,10 +157,14 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 					openAIMessage.SetMediaContent(systemMediaMessages)
 				} else {
 					var systemStr strings.Builder
-					for _, system := range systems {
-						if system.Text != nil {
-							systemStr.WriteString(*system.Text)
+					for systemIndex, system := range systems {
+						if system.Type != "" && system.Type != "text" {
+							return nil, fmt.Errorf("Claude system block[%d] type %q cannot be represented by OpenAI Chat Completions", systemIndex, system.Type)
 						}
+						if system.Text == nil {
+							return nil, fmt.Errorf("Claude system block[%d] text is required", systemIndex)
+						}
+						systemStr.WriteString(*system.Text)
 					}
 					openAIMessage.SetStringContent(systemStr.String())
 				}
@@ -155,6 +174,15 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	}
 
 	options := convmeta.OptionsOf(info)
+	// 本地补丁（LOCAL_PATCHES P-4.13）：think 标签历史回传的模型门控。宿主原
+	// shouldExtractThinkTaggedClaudeHistory 用 hasDeepSeekModelName(model, info)
+	// ——请求名、origin 名与上游名任一命中即拆，判定面比 opaque signature 豁免
+	// 宽，故宿主经独立钩子注入；单名钩子 IsDeepSeekModel 保持上游既有语义，
+	// standalone 调用方只设它时行为不变。
+	extractThinkTaggedHistory := options.ShouldExtractThinkTaggedHistory(claudeRequest.Model) ||
+		options.IsDeepSeekModelName(claudeRequest.Model)
+	// 本地补丁（LOCAL_PATCHES P-4.12）：DeepSeek 空 thinking 块保留的模型门控。
+	retainEmptyReasoning := options.ShouldRetainEmptyReasoning(claudeRequest.Model)
 
 	type unnamedToolResult struct {
 		index int
@@ -163,124 +191,263 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	toolNames := make(map[string]string)
 	var unnamedToolResults []unnamedToolResult
 	for messageIndex, claudeMessage := range claudeRequest.Messages {
+		// 本地补丁（LOCAL_PATCHES P-4.17）：基线 role 白名单。Claude Code 会在
+		// messages 内嵌 role=system 的提醒消息（原样保留），其余未知 role 报错，
+		// 不静默当 user。
+		switch claudeMessage.Role {
+		case "user", "assistant", "system":
+		default:
+			return nil, fmt.Errorf("Claude messages[%d] role %q is not supported", messageIndex, claudeMessage.Role)
+		}
+		if claudeMessage.Role == "system" {
+			systemMessage := dto.Message{Role: "system"}
+			if claudeMessage.IsStringContent() {
+				systemMessage.SetStringContent(claudeMessage.GetStringContent())
+			} else {
+				content, err := claudeMessage.ParseContent()
+				if err != nil {
+					return nil, err
+				}
+				var systemBuilder strings.Builder
+				for contentIndex, mediaMsg := range content {
+					if mediaMsg.Type != "" && mediaMsg.Type != "text" && mediaMsg.Type != "input_text" {
+						return nil, fmt.Errorf("Claude messages[%d].content[%d] type %q cannot be represented in an OpenAI Chat Completions system message", messageIndex, contentIndex, mediaMsg.Type)
+					}
+					systemBuilder.WriteString(mediaMsg.GetText())
+				}
+				systemMessage.SetStringContent(systemBuilder.String())
+			}
+			openAIMessages = append(openAIMessages, systemMessage)
+			continue
+		}
+
 		openAIMessage := dto.Message{
 			Role: claudeMessage.Role,
 		}
 		if claudeMessage.IsStringContent() {
-			openAIMessage.SetStringContent(claudeMessage.GetStringContent())
-		} else {
-			content, err := claudeMessage.ParseContent()
-			if err != nil {
-				return nil, err
-			}
-			var toolCalls []dto.ToolCallRequest
-			mediaMessages := make([]dto.MediaContent, 0, len(content))
-			var reasoningBuilder strings.Builder
-
-			for contentIndex, mediaMsg := range content {
-				if _, exists := toolNames[mediaMsg.Id]; !exists {
-					toolNames[mediaMsg.Id] = mediaMsg.Name
+			// 本地补丁（LOCAL_PATCHES P-4.13）：字符串正文的 think 标签历史拆分。
+			contentText := claudeMessage.GetStringContent()
+			if claudeMessage.Role == "assistant" && extractThinkTaggedHistory {
+				visibleText, reasoningTexts, hasTaggedReasoning := splitThinkTaggedText(contentText)
+				if hasTaggedReasoning {
+					var reasoningBuilder strings.Builder
+					for _, reasoningText := range reasoningTexts {
+						appendTrimmedReasoningText(&reasoningBuilder, reasoningText)
+					}
+					if reasoningBuilder.Len() > 0 {
+						reasoningText := reasoningBuilder.String()
+						openAIMessage.ReasoningContent = &reasoningText
+					}
+					openAIMessage.SetStringContent(visibleText)
+				} else {
+					openAIMessage.SetStringContent(contentText)
 				}
-				switch mediaMsg.Type {
-				case "text", "input_text":
-					text := mediaMsg.GetText()
-					if claudeMessage.Role == "assistant" && options.IsDeepSeekModelName(claudeRequest.Model) {
-						// DeepSeek 的 Anthropic 兼容端点把推理内容以 <think> 标签塞在
-						// 正文里；不拆出来就会作为普通文本发给上游。
-						visibleText, reasoningTexts, hasTaggedReasoning := splitThinkTaggedText(text)
-						if hasTaggedReasoning {
-							for _, reasoningText := range reasoningTexts {
-								appendTrimmedReasoningText(&reasoningBuilder, reasoningText)
-							}
-							text = visibleText
-						}
-					}
-					message := dto.MediaContent{
-						Type:         "text",
-						Text:         text,
-						CacheControl: mediaMsg.CacheControl,
-					}
-					mediaMessages = append(mediaMessages, message)
-				case "image":
-					imageData := fmt.Sprintf("data:%s;base64,%s", mediaMsg.Source.MediaType, mediaMsg.Source.Data)
-					mediaMessage := dto.MediaContent{
-						Type:     "image_url",
-						ImageUrl: &dto.MessageImageUrl{Url: imageData},
-					}
-					mediaMessages = append(mediaMessages, mediaMessage)
-				case "thinking":
-					// 非 assistant 角色的 thinking 块静默跳过：它不是模型自己的推理。
-					if claudeMessage.Role != "assistant" {
-						break
-					}
-					if mediaMsg.Thinking != nil && *mediaMsg.Thinking != "" {
-						appendReasoningText(&reasoningBuilder, *mediaMsg.Thinking)
-						break
-					}
-					// 空 thinking 块上带 UUID 形态 signature 的，是 DeepSeek Anthropic
-					// 兼容端点 display=omitted 的产物，不承载可恢复状态；DeepSeek
-					// 按空块处理，其他渠道 fail-closed（判断由宿主注入）。
-					if strings.TrimSpace(mediaMsg.Signature) != "" &&
-						!options.IsDeepSeekModelName(claudeRequest.Model) {
-						return nil, opaqueThinkingConversionError(messageIndex, contentIndex, "thinking")
-					}
-				case "redacted_thinking":
-					if claudeMessage.Role != "assistant" {
-						break
-					}
-					return nil, opaqueThinkingConversionError(messageIndex, contentIndex, "redacted_thinking")
-				case "tool_use":
-					toolCall := dto.ToolCallRequest{
-						ID:   mediaMsg.Id,
-						Type: "function",
-						Function: dto.FunctionRequest{
-							Name:      mediaMsg.Name,
-							Arguments: requestToJSONString(mediaMsg.Input),
-						},
-					}
-					toolCalls = append(toolCalls, toolCall)
-				case "tool_result":
-					toolName := mediaMsg.Name
-					if toolName == "" {
-						unnamedToolResults = append(unnamedToolResults, unnamedToolResult{index: len(openAIMessages), id: mediaMsg.ToolUseId})
-					}
-					oaiToolMessage := dto.Message{
-						Role:       "tool",
-						Name:       &toolName,
-						ToolCallId: mediaMsg.ToolUseId,
-					}
-					if mediaMsg.IsStringContent() {
-						oaiToolMessage.SetStringContent(mediaMsg.GetStringContent())
-					} else {
-						content, media := claudeToolResultToChat(mediaMsg.ParseMediaContent())
-						oaiToolMessage.SetStringContent(content)
-						// A Chat tool message only carries text. Images from the tool result
-						// join the user message this Claude message becomes, which lands right
-						// after the tool batch and keeps the tool messages contiguous.
-						mediaMessages = append(mediaMessages, media...)
-					}
-					openAIMessages = append(openAIMessages, oaiToolMessage)
-				default:
-					// 未知块类型显式报错，不静默丢弃（补丁 1）。
-					return nil, fmt.Errorf(
-						"Claude content block at messages[%d].content[%d] has unsupported type %q",
-						messageIndex, contentIndex, mediaMsg.Type)
-				}
+			} else {
+				openAIMessage.SetStringContent(contentText)
 			}
+			if len(openAIMessage.ParseContent()) > 0 || openAIMessage.GetReasoningContent() != "" {
+				openAIMessages = append(openAIMessages, openAIMessage)
+			}
+			continue
+		}
 
+		content, err := claudeMessage.ParseContent()
+		if err != nil {
+			return nil, err
+		}
+		var toolCalls []dto.ToolCallRequest
+		var reasoningBuilder strings.Builder
+		mediaMessages := make([]dto.MediaContent, 0, len(content))
+		// 本地补丁（LOCAL_PATCHES P-4.15）：tool_result 里拆出的图片媒体不随
+		// 每条 tool_result 各自 flush（那样会插进 tool 消息序列、破坏连续性），
+		// 而是攒到本条 Claude 消息的收尾 flush 时拼在后续文本之前。
+		var toolResultMedia []dto.MediaContent
+		// 本地补丁（LOCAL_PATCHES P-4.13）：think 标签边界的可见文本拼接状态
+		// （基线 previousText/previousTextWasThinkStripped 语义）。
+		previousText := ""
+		previousTextWasThinkStripped := false
+		// 本地补丁（LOCAL_PATCHES P-4.12）：空 thinking 块参与 DeepSeek 空
+		// reasoning 保留判定。
+		emptyThinkingBlock := false
+
+		// 本地补丁（LOCAL_PATCHES P-4.15）：tool_result 之前必须先收口已累积的
+		// 文本（基线 flushMessage：OpenAI 要求 tool 消息紧跟 assistant 轮，文本
+		// 不能排到 tool 消息之后）。tool_result 自身拆出的图片媒体例外：它们
+		// 只在整条消息收尾时随最终 user 消息发出，保证并行 tool 消息连续。
+		flushMessage := func(includeToolResultMedia bool) error {
 			if reasoningBuilder.Len() > 0 {
-				reasoning := reasoningBuilder.String()
-				openAIMessage.ReasoningContent = &reasoning
+				reasoningText := reasoningBuilder.String()
+				openAIMessage.ReasoningContent = &reasoningText
+			} else if retainEmptyReasoning &&
+				(len(toolCalls) > 0 || (emptyThinkingBlock && len(openAIRequest.Tools) > 0)) {
+				// DeepSeek thinking 模式要求带 tool_calls 的历史 assistant 轮
+				// 必须回传 reasoning_content 键（省略或 null 均被 400 拒绝）；
+				// 空串是唯一不虚构推理内容的忠实表示。
+				emptyThinking := ""
+				openAIMessage.ReasoningContent = &emptyThinking
 			}
 			if len(toolCalls) > 0 {
 				openAIMessage.SetToolCalls(toolCalls)
 			}
-			if len(mediaMessages) > 0 && len(toolCalls) == 0 {
-				openAIMessage.SetMediaContent(mediaMessages)
+			flushMedia := mediaMessages
+			if includeToolResultMedia && len(toolResultMedia) > 0 {
+				flushMedia = make([]dto.MediaContent, 0, len(toolResultMedia)+len(mediaMessages))
+				flushMedia = append(flushMedia, toolResultMedia...)
+				flushMedia = append(flushMedia, mediaMessages...)
+			}
+			// 本地补丁（LOCAL_PATCHES P-4.10，裁定=保留本地语义）：assistant
+			// 消息同时携带 text 与 tool_use 时，上游形态会把 text 静默丢弃
+			// （content 为 null）。本地语义：全 text 时并入字符串 content 与
+			// tool_calls 并存；出现非 text 块时显式报错，不静默降级。无 media
+			// 但有 tool_calls 或 reasoning 时，content 显式置空串。
+			if len(flushMedia) > 0 {
+				if len(toolCalls) > 0 {
+					for contentIndex, mediaMessage := range flushMedia {
+						if mediaMessage.Type != dto.ContentTypeText {
+							return fmt.Errorf(
+								"Claude assistant content[%d] type %q cannot be represented alongside tool_use in OpenAI Chat Completions",
+								contentIndex, mediaMessage.Type)
+						}
+					}
+					if textContent := openAITextContentFromMediaMessages(flushMedia); textContent != "" {
+						openAIMessage.SetStringContent(textContent)
+					}
+				} else {
+					openAIMessage.SetMediaContent(flushMedia)
+				}
+			} else if len(toolCalls) > 0 || openAIMessage.GetReasoningContent() != "" {
+				openAIMessage.SetStringContent("")
+			}
+			if len(openAIMessage.ParseContent()) > 0 || len(openAIMessage.ToolCalls) > 0 || openAIMessage.GetReasoningContent() != "" {
+				openAIMessages = append(openAIMessages, openAIMessage)
+			}
+			openAIMessage = dto.Message{Role: claudeMessage.Role}
+			toolCalls = nil
+			mediaMessages = nil
+			if includeToolResultMedia {
+				toolResultMedia = nil
+			}
+			reasoningBuilder.Reset()
+			emptyThinkingBlock = false
+			previousText = ""
+			previousTextWasThinkStripped = false
+			return nil
+		}
+
+		for contentIndex, mediaMsg := range content {
+			if _, exists := toolNames[mediaMsg.Id]; !exists {
+				toolNames[mediaMsg.Id] = mediaMsg.Name
+			}
+			switch mediaMsg.Type {
+			case "text", "input_text":
+				text := mediaMsg.GetText()
+				textWasThinkStripped := false
+				if claudeMessage.Role == "assistant" && extractThinkTaggedHistory {
+					visibleText, reasoningTexts, hasTaggedReasoning := splitThinkTaggedText(text)
+					if hasTaggedReasoning {
+						for _, reasoningText := range reasoningTexts {
+							appendTrimmedReasoningText(&reasoningBuilder, reasoningText)
+						}
+						text = visibleText
+						textWasThinkStripped = true
+					}
+				}
+				if textWasThinkStripped && text == "" {
+					if previousText != "" {
+						previousTextWasThinkStripped = true
+					}
+					continue
+				}
+				if previousText != "" && (previousTextWasThinkStripped || textWasThinkStripped) &&
+					needsVisibleTextBoundarySpace(previousText, text) {
+					text = " " + text
+				}
+				message := dto.MediaContent{
+					Type:         dto.ContentTypeText,
+					Text:         text,
+					CacheControl: mediaMsg.CacheControl,
+				}
+				mediaMessages = append(mediaMessages, message)
+				previousText = text
+				previousTextWasThinkStripped = textWasThinkStripped
+			case "image":
+				imageData := fmt.Sprintf("data:%s;base64,%s", mediaMsg.Source.MediaType, mediaMsg.Source.Data)
+				mediaMessage := dto.MediaContent{
+					Type:     "image_url",
+					ImageUrl: &dto.MessageImageUrl{Url: imageData},
+				}
+				mediaMessages = append(mediaMessages, mediaMessage)
+			case "thinking":
+				// 非 assistant 角色的 thinking 块静默跳过：它不是模型自己的推理。
+				if claudeMessage.Role != "assistant" {
+					break
+				}
+				if mediaMsg.Thinking != nil && *mediaMsg.Thinking != "" {
+					appendReasoningText(&reasoningBuilder, *mediaMsg.Thinking)
+					break
+				}
+				// 空 thinking 块上带 UUID 形态 signature 的，是 DeepSeek Anthropic
+				// 兼容端点 display=omitted 的产物，不承载可恢复状态；DeepSeek
+				// 按空块处理，其他渠道 fail-closed（判断由宿主注入）。
+				if strings.TrimSpace(mediaMsg.Signature) != "" &&
+					!options.IsDeepSeekModelName(claudeRequest.Model) {
+					return nil, opaqueThinkingConversionError(messageIndex, contentIndex, "thinking")
+				}
+				emptyThinkingBlock = true
+			case "redacted_thinking":
+				if claudeMessage.Role != "assistant" {
+					break
+				}
+				return nil, opaqueThinkingConversionError(messageIndex, contentIndex, "redacted_thinking")
+			case "tool_use":
+				// 本地补丁（LOCAL_PATCHES P-4.16，裁定=保留本地语义）：nil input
+				// 归一为 "{}"，与基线一致；不把 JSON null 交给上游。
+				arguments := requestToJSONString(mediaMsg.Input)
+				if arguments == "null" {
+					arguments = "{}"
+				}
+				toolCall := dto.ToolCallRequest{
+					ID:   mediaMsg.Id,
+					Type: "function",
+					Function: dto.FunctionRequest{
+						Name:      mediaMsg.Name,
+						Arguments: arguments,
+					},
+				}
+				toolCalls = append(toolCalls, toolCall)
+			case "tool_result":
+				if err := flushMessage(false); err != nil {
+					return nil, err
+				}
+				toolName := mediaMsg.Name
+				if toolName == "" {
+					unnamedToolResults = append(unnamedToolResults, unnamedToolResult{index: len(openAIMessages), id: mediaMsg.ToolUseId})
+				}
+				oaiToolMessage := dto.Message{
+					Role:       "tool",
+					Name:       &toolName,
+					ToolCallId: mediaMsg.ToolUseId,
+				}
+				if mediaMsg.IsStringContent() {
+					oaiToolMessage.SetStringContent(mediaMsg.GetStringContent())
+				} else {
+					toolContent, media := claudeToolResultToChat(mediaMsg.ParseMediaContent())
+					oaiToolMessage.SetStringContent(toolContent)
+					// A Chat tool message only carries text. Images from the tool result
+					// join the user message this Claude message becomes, which lands right
+					// after the tool batch and keeps the tool messages contiguous.
+					toolResultMedia = append(toolResultMedia, media...)
+				}
+				openAIMessages = append(openAIMessages, oaiToolMessage)
+			default:
+				// 未知块类型显式报错，不静默丢弃（补丁 1）。
+				return nil, fmt.Errorf(
+					"Claude content block at messages[%d].content[%d] has unsupported type %q",
+					messageIndex, contentIndex, mediaMsg.Type)
 			}
 		}
-		if len(openAIMessage.ParseContent()) > 0 || len(openAIMessage.ToolCalls) > 0 {
-			openAIMessages = append(openAIMessages, openAIMessage)
+		if err := flushMessage(true); err != nil {
+			return nil, err
 		}
 	}
 	for _, result := range unnamedToolResults {
@@ -332,4 +499,15 @@ func requestToJSONString(v any) string {
 		return "{}"
 	}
 	return string(b)
+}
+
+// openAITextContentFromMediaMessages 拼接 media 块里的纯文本（P-4.10 配套）。
+func openAITextContentFromMediaMessages(messages []dto.MediaContent) string {
+	var builder strings.Builder
+	for _, message := range messages {
+		if message.Type == "text" && message.Text != "" {
+			builder.WriteString(message.Text)
+		}
+	}
+	return builder.String()
 }

@@ -183,12 +183,17 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		return nil, errors.New("request is nil")
 	}
 
-	geminiRequest, err := CovertOpenAI2Gemini(c, *request, info)
+	// 处置清单第 18 项（9.2.5）：relaykit 的 Gemini 请求转换器会静默截断
+	// stop、静默接受未知 tools/role/part type，先把本地严格语义校验走完，
+	// 不合法即报错，再交给 relaykit。
+	if err := ValidateOpenAIRequestForGeminiConversion(request); err != nil {
+		return nil, err
+	}
+	result, err := service.ConvertRequest(c, info, types.RelayFormatGemini, request)
 	if err != nil {
 		return nil, err
 	}
-
-	return geminiRequest, nil
+	return result.Value, nil
 }
 
 func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dto.RerankRequest) (any, error) {

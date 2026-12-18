@@ -32,6 +32,13 @@ func StopReasonClaudeToOpenAI(reason string) string {
 }
 
 func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCompletionsStreamResponse {
+	// 本地守卫（LOCAL_PATCHES P-4.6，9.2.1 第 5 条裁定=保留）：上游形态在
+	// nil 响应与缺 PartialJson 的 input_json_delta 上解引用 panic。该 facade
+	// 生产路径零调用（生产走 ConvertChunk，那里已有返回 error 的 nil 守卫），
+	// 但 facade 无 error 返回值，panic 降级为丢弃该 chunk。
+	if claudeResponse == nil {
+		return nil
+	}
 	var response dto.ChatCompletionsStreamResponse
 	response.Object = "chat.completion.chunk"
 	response.Model = claudeResponse.Model
@@ -77,6 +84,9 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 			choice.Delta.Content = claudeResponse.Delta.Text
 			switch claudeResponse.Delta.Type {
 			case "input_json_delta":
+				if claudeResponse.Delta.PartialJson == nil {
+					return nil
+				}
 				tools = append(tools, dto.ToolCallResponse{
 					Type:  "function",
 					Index: kitutil.GetPointer(fcIdx),
@@ -85,8 +95,11 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 					},
 				})
 			case "signature_delta":
-				signatureContent := "\n"
-				choice.Delta.ReasoningContent = &signatureContent
+				// 本地补丁（LOCAL_PATCHES P-4.7，9.2.1 第 9 条裁定=保留）：本地
+				// 语义是丢弃该帧——signature 是不透明完整性元数据，OpenAI 兼容
+				// chunk 无字段可安全承载；上游形态在此注入 "\n" reasoning，会向
+				// 客户端的推理流注入无意义换行。
+				return nil
 			case "thinking_delta":
 				choice.Delta.ReasoningContent = claudeResponse.Delta.Thinking
 			case "citations_delta":
@@ -249,7 +262,13 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 			})
 		case "thinking":
 			if message.Thinking != nil {
-				thinkingContent = *message.Thinking
+				// 本地补丁（LOCAL_PATCHES P-4.7，9.1 思考块拼接裁定=保留）：交错
+				// thinking 的多个块按 "\n" 拼接，而不是上游形态的 last-wins——
+				// 丢弃前面的块会丢真实推理内容。
+				if thinkingContent != "" {
+					thinkingContent += "\n"
+				}
+				thinkingContent += *message.Thinking
 			}
 		case "text":
 			text := message.GetText()

@@ -3,19 +3,31 @@ package service
 import (
 	"testing"
 
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/require"
 )
 
+// 第 16 项（12.20.1）：buildClaudeUsageFromOpenAIUsage 已随 C1 收敛进
+// relaykit（sharedclaude.UsageFromOpenAI），缓存扣减与 5m/1h 拆分语义改由
+// 非 streaming facade 的输出钉住。
 func TestBuildClaudeUsageFromOpenAIUsageExcludesCachedTokens(t *testing.T) {
 	t.Run("subtracts cache read", func(t *testing.T) {
-		usage := buildClaudeUsageFromOpenAIUsage(&dto.Usage{
-			PromptTokens:     123106,
-			CompletionTokens: 53,
-			PromptTokensDetails: dto.InputTokenDetails{
-				CachedTokens: 121984,
+		resp := &dto.OpenAITextResponse{
+			Model: "claude-test",
+			Choices: []dto.OpenAITextResponseChoice{{
+				Message:      dto.Message{Role: "assistant", Content: "answer"},
+				FinishReason: "stop",
+			}},
+			Usage: dto.Usage{
+				PromptTokens:     123106,
+				CompletionTokens: 53,
+				PromptTokensDetails: dto.InputTokenDetails{
+					CachedTokens: 121984,
+				},
 			},
-		})
+		}
+		usage := ResponseOpenAI2Claude(resp, &relaycommon.RelayInfo{}).Usage
 		require.NotNil(t, usage)
 		require.Equal(t, 1122, usage.InputTokens)
 		require.Equal(t, 121984, usage.CacheReadInputTokens)
@@ -24,16 +36,24 @@ func TestBuildClaudeUsageFromOpenAIUsageExcludesCachedTokens(t *testing.T) {
 	})
 
 	t.Run("subtracts cache creation too", func(t *testing.T) {
-		usage := buildClaudeUsageFromOpenAIUsage(&dto.Usage{
-			PromptTokens:     1000,
-			CompletionTokens: 7,
-			PromptTokensDetails: dto.InputTokenDetails{
-				CachedTokens:         600,
-				CachedCreationTokens: 100,
+		resp := &dto.OpenAITextResponse{
+			Model: "claude-test",
+			Choices: []dto.OpenAITextResponseChoice{{
+				Message:      dto.Message{Role: "assistant", Content: "answer"},
+				FinishReason: "stop",
+			}},
+			Usage: dto.Usage{
+				PromptTokens:     1000,
+				CompletionTokens: 7,
+				PromptTokensDetails: dto.InputTokenDetails{
+					CachedTokens:         600,
+					CachedCreationTokens: 100,
+				},
+				ClaudeCacheCreation5mTokens: 40,
+				ClaudeCacheCreation1hTokens: 60,
 			},
-			ClaudeCacheCreation5mTokens: 40,
-			ClaudeCacheCreation1hTokens: 60,
-		})
+		}
+		usage := ResponseOpenAI2Claude(resp, &relaycommon.RelayInfo{}).Usage
 		require.NotNil(t, usage)
 		require.Equal(t, 300, usage.InputTokens)
 		require.Equal(t, 600, usage.CacheReadInputTokens)
@@ -44,12 +64,20 @@ func TestBuildClaudeUsageFromOpenAIUsageExcludesCachedTokens(t *testing.T) {
 	})
 
 	t.Run("clamps negative input to zero", func(t *testing.T) {
-		usage := buildClaudeUsageFromOpenAIUsage(&dto.Usage{
-			PromptTokens: 50,
-			PromptTokensDetails: dto.InputTokenDetails{
-				CachedTokens: 60,
+		resp := &dto.OpenAITextResponse{
+			Model: "claude-test",
+			Choices: []dto.OpenAITextResponseChoice{{
+				Message:      dto.Message{Role: "assistant", Content: "answer"},
+				FinishReason: "stop",
+			}},
+			Usage: dto.Usage{
+				PromptTokens: 50,
+				PromptTokensDetails: dto.InputTokenDetails{
+					CachedTokens: 60,
+				},
 			},
-		})
+		}
+		usage := ResponseOpenAI2Claude(resp, &relaycommon.RelayInfo{}).Usage
 		require.NotNil(t, usage)
 		require.Zero(t, usage.InputTokens)
 		require.Equal(t, 60, usage.CacheReadInputTokens)

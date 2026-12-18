@@ -316,6 +316,9 @@ func TestConvertOpenAI2GeminiRejectsNonTextToolResponseContent(t *testing.T) {
 }
 
 func TestStreamResponseGeminiChat2OpenAIUsesStableGeneratedToolCallIDs(t *testing.T) {
+	// 9.2.3 第 8 条裁定=保留本地确定性：合成 ID 在批 2 形态下由宿主
+	// assignGeminiResponseToolCallIDs 预填（validate + assign + relaykit），
+	// relaykit 对已有 ID 原样透传、不再自行生成随机 UUID。
 	response := func() *dto.GeminiChatResponse {
 		return &dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
 			Index: 0,
@@ -326,8 +329,10 @@ func TestStreamResponseGeminiChat2OpenAIUsesStableGeneratedToolCallIDs(t *testin
 		}}}
 	}
 
-	first, _ := streamResponseGeminiChat2OpenAI(response())
-	second, _ := streamResponseGeminiChat2OpenAI(response())
+	first, err := convertGeminiStreamChunkForOpenAI(response())
+	require.NoError(t, err)
+	second, err := convertGeminiStreamChunkForOpenAI(response())
+	require.NoError(t, err)
 	require.Len(t, first.Choices[0].Delta.ToolCalls, 2)
 	require.Equal(t, first.Choices[0].Delta.ToolCalls[0].ID, second.Choices[0].Delta.ToolCalls[0].ID)
 	require.Equal(t, first.Choices[0].Delta.ToolCalls[1].ID, second.Choices[0].Delta.ToolCalls[1].ID)

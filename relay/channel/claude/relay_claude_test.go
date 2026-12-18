@@ -727,15 +727,18 @@ func TestStreamResponseClaude2OpenAIIgnoresOpaqueSignatureDelta(t *testing.T) {
 }
 
 func TestStreamResponseClaude2OpenAIRejectsUnknownEvent(t *testing.T) {
-	response, err := StreamResponseClaude2OpenAIWithError(&dto.ClaudeResponse{Type: "future_event"})
+	// 9.2.1 第 1 条裁定=保留本地严格性：未知事件 type 由宿主前置校验报错，
+	// relaykit 的 ConvertChunk 会静默丢弃。
+	err := validateClaudeStreamEventForOpenAI(&dto.ClaudeResponse{Type: "future_event"})
 
-	require.Nil(t, response)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "future_event")
 }
 
 func TestStreamResponseClaude2OpenAIRejectsIncompleteToolBlock(t *testing.T) {
-	response, err := StreamResponseClaude2OpenAIWithError(&dto.ClaudeResponse{
+	// 9.2.1 第 4 条裁定=保留本地严格性：tool_use 块缺 id/name 由宿主前置
+	// 校验报错，relaykit 会产出空 id/name 的 tool_call。
+	err := validateClaudeStreamEventForOpenAI(&dto.ClaudeResponse{
 		Type: "content_block_start",
 		ContentBlock: &dto.ClaudeMediaMessage{
 			Type: "tool_use",
@@ -743,7 +746,6 @@ func TestStreamResponseClaude2OpenAIRejectsIncompleteToolBlock(t *testing.T) {
 		},
 	})
 
-	require.Nil(t, response)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "requires id and name")
 }

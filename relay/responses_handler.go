@@ -254,6 +254,16 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	// 处置清单第 15 项（12.19）：思考等级后缀填充器。上游
+	// relay/responses_request.go:43 的对应落点。opaque 加密回放分支与基线一致
+	// 地整体透传：基线 BuildOpenAIResponsesRequestBody 在该输入上早退到
+	// buildOpaqueOpenAIResponsesRequestBody，从不解析模型后缀、也不写
+	// info.ReasoningEffort（TestResponsesHelperDoesNotInjectLogicalEffortForOpaqueReplay）。
+	if !hasOpaqueEncryptedContent {
+		if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
+			return newConvertRequestFailedError(c, info, err)
+		}
+	}
 	applyResponsesCompactSummaryModelOverride(c, info, request, hasOpaqueEncryptedContent)
 	if !hasOpaqueEncryptedContent {
 		requestWithLogicalEffort, applied := relaycommon.ApplyResponsesLogicalModelReasoningEffort(info, *request)
