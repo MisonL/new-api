@@ -71,7 +71,8 @@ go test -p 4 ./service/search ./controller ./setting/operation_setting ./service
 - **29 后端引擎测试**（`POST /api/option/search/test`，显式列出全部 id）：8 个 ok（searxng、bing、ddg、ddg_lite、keenable、firecrawl、parallel、tinyfish）；18 个带 key 后端按预期 fail 并返回准确的缺失变量名（14 个付费 + openai/gemini/claude/grok）；免 key 真实端点失败按分类处理：anysearch `quota status=402`、exa `invalid-response`、tavily `transient status=429`。验证了注册表 29 个 id、凭据诊断、失败分类与真实免 key egress。
 - **通道 D 端到端**：临时开启 `search_setting.enabled` 与 `enable_search_api` 后，`POST /v1/search`（Bearer，SearXNG）返回 200，`provider=searxng`，3 条结果；计费四腿中用户腿实测 quota `-5000`、`used_quota +5000`、`request_count +1`（`web_search` 单价 10）。`time_range=hour` 请求 200（SearXNG 按 day 近似）；公开 `GET /v1/search/manual?topic=engines` 返回 404。测完恢复开关后 `/v1/search` 重新 404。
 - **providers 校验**：`search_setting.providers` 写入 `perplexity.credential_env` 返回 success；未知字段 `bogus_field` 被拒绝（"后端 perplexity 不支持配置字段 bogus_field"）；`kimi.base_url` 含 userinfo 被拒绝（"base_url 不能包含用户名密码"）。
-- 验收使用隔离环境临时令牌，测试后恢复 `providers`/`enabled`/`enable_search_api` 到基线，临时令牌与日志文件已删除。
+- **通道 B 边车**：真实 Claude Code 2.1.335 以隔离配置（`CLAUDE_CONFIG_DIR` 指向临时目录、`ANTHROPIC_BASE_URL` 指向隔离网关、专用 default 分组令牌）发起 WebSearch 任务，请求确实到达 `/v1/messages`，但隔离副本的可用 Anthropic 渠道对 `anthropic/claude-sonnet-5.5` 无渠道、对 `anthropic/claude-sonnet-5` 返回上游余额不足（403/503），模型回合无法完成，真实客户端全链路未跑通。改用与 Claude Code 边车同形状的请求直接验证：非流式 200，content 为 `server_tool_use` + `web_search_tool_result`（8 条结果）；流式 200，8 个 SSE 事件（`message_start`、2×`content_block_start`、`content_block_delta`、2×`content_block_stop`、`message_delta`、`message_stop`）。两次各计 5000：用户 quota `-10000`、`used_quota +10000`、`request_count +2`，渠道 `used_quota` 零增量，消费日志 type=2、`channel_id=0`、`other` 含 `ok_count`/`precharged`/`reconcile_required=false`。
+- 验收使用隔离环境临时令牌（default 分组），测试后恢复 `providers`/`enabled`/`enable_search_api`/`enable_anthropic_sidecar` 到基线，临时令牌已软删，临时配置与日志文件已删除。
 
 ## 文档
 
@@ -80,7 +81,8 @@ go test -p 4 ./service/search ./controller ./setting/operation_setting ./service
 
 ## 未覆盖边界
 
-- 19 个适配器只做了契约级测试（httptest 回放），未持有真实付费 key 逐个联调真实上游；响应结构依据 dsh v0.11.0 与 Magpie v0.7.3 源码与各厂商公开文档实现。
+- 真实 Claude Code 完整对话链路（模型回合 + 边车）未跑通：隔离库副本的可用 Anthropic 渠道无该模型渠道或上游余额不足；边车协议形状已用同形状 HTTP 请求完成非流式与流式验收。
+- 19 个适配器只做了契约级测试（httptest 回放），未持有真实付费 key 逐个联调真实上游；响应结构依据 dsh v0.11.0 与 Magpie v0.7.3 源码与各厂商公开文档实现。免 key 后端（searxng/bing/ddg/ddg_lite/keenable/firecrawl/parallel/tinyfish）已在隔离环境引擎测试中真实调用。
 - 模型内置后端按次计搜索费（`billing_tool_name`），上游 token 成本由管理员承担；本轮未做真实计费链路联调（复用阶段 2 已验证的计费链路）。
 - tinyfish 匿名 MCP 无 SLA；付费 key 与匿名档行为差异只在契约测试覆盖。
 - 多副本部署时冷却与缓存按副本独立（阶段 1 已记录的多租户边界，未变）。
