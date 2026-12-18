@@ -92,3 +92,5 @@ go test -p 4 ./service/search ./controller ./setting/operation_setting ./service
 
 - 生产升级与发布需用户明确授权后按仓库发布流程执行；本 CR 记录后不直接升级生产。
 - `CHANGELOG.md` Unreleased 已记录内置搜索四通道与 29 后端（提交 `4ccc9a90c`，`make verify-versioning` 通过）；正式发布时按发布流程归档。
+- 2026-12-18 已推送 `origin/feat/ai-tools-search` 并开 PR #30（base `dev`，31 提交，208 文件 +35315/-18）。首轮 CI 的 `frontend-checks` 在 `web/default format`（prettier `format:check`）失败：三份搜索设置页文件（`search-settings.tsx`、`search-engine-tools.tsx`、`section-registry.tsx`）未按 prettier 格式化；`514b76f26` 仅做换行与 import 顺序重排，本地 `bun run format:check`、`lint`、`typecheck`、`bun run test`（352 pass）、`bun run build` 均通过。二轮 CI 全绿：go-tests、race-tests、shuffle-tests、frontend-checks、i18n-gate、operational-contracts、relaykit-gates、version-changelog、GitGuardian 及六个平台构建（Linux/macOS/Windows × amd64/arm64）全部 pass；CodeRabbit 与 Sourcery review 为 skipping。
+- 可复用经验：`web/default` 的 CI 门禁除 `lint`/`typecheck`/`build` 外还跑 `bun run format:check`（prettier），推送前应在两个前端各跑一次 `format:check`，本地只跑 lint 三件套会漏。
