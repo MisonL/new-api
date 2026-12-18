@@ -745,7 +745,9 @@ relaykit 内部的转换与校验语义。
 - 本地改动：`message.Role` 先 TrimSpace 再分支（system/developer/tool/function）
   与写入 `GeminiChatContent.Role`；tool 消息 `Name`、`ToolCallId` 查找、
   tool call 的 `ID`/`FunctionName` 全部 TrimSpace；空 call ID 按出现序生成
-  `call_N`（并登记到 `toolCallIDs` 供后续 tool 消息配对）。
+  `call_N`（并登记到 `toolCallIDs` 供后续 tool 消息配对）。复核修正：结果侧
+  `functionResp.ID` 同样 TrimSpace 后再编码（与调用侧归一一致，历史可按 ID
+  配对）；`message.Name` 显式为空/空白时与缺省同样回填 `toolCallIDs` 的调用名。
 - 测试：宿主 `relay/channel/gemini/request_guard_test.go` 与
   `service/gemini_request_parity_test.go`。
 
@@ -755,17 +757,20 @@ relaykit 内部的转换与校验语义。
   新文件 `to_oai_chat_req_media.go`。
 - 本地改动：
   - `geminiRequest == nil` 报错；`convertGeminiRoleToOpenAI` 入参 TrimSpace。
-  - part 循环：thought-only 跳过；`InlineData` 要求 mimeType/data 非空并经
-    `geminiInlineDataToChatMedia` 分派 image/audio/video/default；`FileData`
-    要求 fileUri 非空并经 `geminiFileDataToChatMedia`；`FunctionCall` 的
-    arguments 经 `geminiFunctionArgumentsJSON`（nil → `"{}"`；string 必须
-    解析为 map；其他须编码为 object，否则报错），Name TrimSpace；
-    `ExecutableCode`/`CodeExecutionResult` 报错；空 part（无
+  - part 循环：thought part 记 `reasoningSeen`（含显式空文本 thought——必须
+    回传空的 `reasoning_content`，不静默丢弃）；`InlineData` 要求 mimeType/
+    data 非空并经 `geminiInlineDataToChatMedia` 分派 image/audio/video/
+    default；`FileData` 要求 fileUri 非空并经 `geminiFileDataToChatMedia`；
+    `FunctionCall` 的 arguments 经 `geminiFunctionArgumentsJSON`（nil →
+    `"{}"`；string 必须解析为 map；其他须编码为 object，否则报错），Name
+    TrimSpace；`ExecutableCode`/`CodeExecutionResult` 报错；空 part（无
     ThoughtSignature）报 `has no supported content`。
   - `MaxOutputTokens` 只在 >0 时设置；`ResponseMimeType == "application/json"`
     → `ResponseFormat{Type: "json_object"}`；`ResponseSchema` /
     `ResponseJsonSchema` 编码为
-    `ResponseFormat{Type: "json_schema", JsonSchema: {"name":"response","schema":…}}`。
+    `ResponseFormat{Type: "json_schema", JsonSchema: {"name":"response","schema":…}}`；
+    复核修正：`ResponseJsonSchema` 为显式 `null`（或空字节）与宿主 guard 同判
+    据视为未启用，不把 `json_object` 覆盖成 `schema:null`。
   - history：reservedIDs / add / match 的 ID 与 name 均 TrimSpace。
 - 测试：宿主 `service/gemini_request_parity_test.go`。
 

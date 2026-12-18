@@ -137,6 +137,35 @@ D3 的 3 项不计入上述数字。
 - 非流式 OpenAI→Claude 额外保留 multipart text-only、tool id/name/arguments 严格校验，接在 `service.ConvertResponse`。
 - 本批未重录 golden；阶段 4 批 2 的既有差异说明仍有效。
 
+## 复核修正（5 项，均已复现后修复）
+
+批 3 提交后由独立只读评审报回 5 项边界问题（P1 × 2、P2 × 3），逐条复现并修复：
+
+1. P1：oai→gemini 的调用侧 ID TrimSpace 后，结果侧 `functionResponse.ID` 仍用
+   原串编码，" call_1 " 两侧归一不一致、历史无法按 ID 配对。修复：结果侧同样
+   TrimSpace 后再编码（P-4.25），`TestConvertOpenAI2GeminiTrimsWhitespaceRoleNameAndToolID`
+   增加 `FunctionResponse.ID == "call_1"` 断言。
+2. P1：gemini→oai 的显式空 thought part（`{thought:true,text:""}`）被静默跳过，
+   丢失空 `reasoning_content` 回传语义。修复：恢复基线 `reasoningSeen` 逻辑
+   （P-4.26），含显式空文本的 thought 也写回空 reasoning_content；
+   `TestGeminiRequestConversionPreservesExplicitEmptyThought`。
+3. P2：oai→gemini 的 tool 消息 `name:""` 显式非 nil 时转换器不回填调用名，
+   与 guard 的放行口径不一致、产物留下空 `functionResponse.name`。修复：
+   TrimSpace 后为空即回填 `toolCallIDs`（P-4.25）；`TestGeminiAdaptorBackfillsEmptyToolResponseName`。
+4. P2：gemini→oai 的 `responseJsonSchema:null` 被按「非空字节」进入 schema
+   分支，覆盖 `json_object` 并产出 `schema:null`。修复：与宿主 guard 同判据，
+   空字节与显式 null 视为未启用（P-4.26）；`TestGeminiRequestConversionNullSchemaKeepsJsonObject`。
+5. P2：`functionResponse.ID` 为 `null`/`""` 被当成非空 ID 报未知调用，数字等
+   非字符串类型被静默改写为字符串。修复：解码区分——空/缺省/null 视为未提供
+   并按名配对，合法 JSON 字符串按值返回，其他类型报 `must be a string`
+   （`normalizeGeminiFunctionResponseID` 改为返回 error）；
+   `TestGeminiRequestConversionFunctionResponseIDDecoding`（null/"" 按名回退、
+   数字 7 拒绝）。
+
+复核修正后重跑：`GOWORK=off go test -C relaykit ./... -count=1` 11 包 ok、
+`GOWORK=off go test -p 2 ./service ./relay/channel/gemini -count=1` exit 0。
+其余 host 包未受本轮修复触及（上一轮全量 70 包 ok）。
+
 ## 验证记录
 
 | 命令 | 退出码 | 结果 |
