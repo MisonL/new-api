@@ -73,6 +73,7 @@ go test -p 4 ./service/search ./controller ./setting/operation_setting ./service
 - **providers 校验**：`search_setting.providers` 写入 `perplexity.credential_env` 返回 success；未知字段 `bogus_field` 被拒绝（"后端 perplexity 不支持配置字段 bogus_field"）；`kimi.base_url` 含 userinfo 被拒绝（"base_url 不能包含用户名密码"）。
 - **通道 B 边车**：真实 Claude Code 2.1.335 以隔离配置（`CLAUDE_CONFIG_DIR` 指向临时目录、`ANTHROPIC_BASE_URL` 指向隔离网关、专用 default 分组令牌）发起 WebSearch 任务，请求确实到达 `/v1/messages`，但隔离副本的可用 Anthropic 渠道对 `anthropic/claude-sonnet-5.5` 无渠道、对 `anthropic/claude-sonnet-5` 返回上游余额不足（403/503），模型回合无法完成，真实客户端全链路未跑通。改用与 Claude Code 边车同形状的请求直接验证：非流式 200，content 为 `server_tool_use` + `web_search_tool_result`（8 条结果）；流式 200，8 个 SSE 事件（`message_start`、2×`content_block_start`、`content_block_delta`、2×`content_block_stop`、`message_delta`、`message_stop`）。两次各计 5000：用户 quota `-10000`、`used_quota +10000`、`request_count +2`，渠道 `used_quota` 零增量，消费日志 type=2、`channel_id=0`、`other` 含 `ok_count`/`precharged`/`reconcile_required=false`。
 - 验收使用隔离环境临时令牌（default 分组），测试后恢复 `providers`/`enabled`/`enable_search_api`/`enable_anthropic_sidecar` 到基线，临时令牌已软删，临时配置与日志文件已删除。
+- 收尾验证（HEAD `42ff231f2`）：`go vet ./controller/ ./router/ ./middleware/ ./relay/ ./service/search/` 退出 0；`go test -p 4 ./controller ./model ./relay/common ./relay/helper ./service -count=1` 五包全 ok（controller 28.1s、model 16.9s、relay/common 0.1s、relay/helper 23.9s、service 24.1s）。
 
 ## 文档
 
