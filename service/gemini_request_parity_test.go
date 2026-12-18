@@ -86,6 +86,66 @@ func TestGeminiRequestConversionPreservesResponseFormat(t *testing.T) {
 	}
 }
 
+func TestGeminiRequestConversionNullSchemaKeepsJsonObject(t *testing.T) {
+	req := &dto.GeminiChatRequest{}
+	req.GenerationConfig.ResponseMimeType = "application/json"
+	req.GenerationConfig.ResponseJsonSchema = common.RawMessage(`null`)
+	got, err := GeminiToOpenAIRequest(req, &relaycommon.RelayInfo{})
+	require.NoError(t, err)
+	require.NotNil(t, got.ResponseFormat)
+	require.Equal(t, "json_object", got.ResponseFormat.Type)
+}
+
+func TestGeminiRequestConversionFunctionResponseIDDecoding(t *testing.T) {
+	base := func() *dto.GeminiChatRequest {
+		return &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{
+			{Role: "model", Parts: []dto.GeminiPart{{FunctionCall: &dto.FunctionCall{ID: "call_1", FunctionName: "lookup"}}}},
+			{Role: "user", Parts: []dto.GeminiPart{{FunctionResponse: &dto.GeminiFunctionResponse{Name: "lookup", Response: map[string]any{"ok": true}}}}},
+		}}
+	}
+
+	t.Run("null_id_falls_back_to_name", func(t *testing.T) {
+		req := base()
+		req.Contents[1].Parts[0].FunctionResponse.ID = common.RawMessage(`null`)
+		got, err := GeminiToOpenAIRequest(req, &relaycommon.RelayInfo{})
+		require.NoError(t, err)
+		require.Len(t, got.Messages, 2)
+		require.Equal(t, "call_1", got.Messages[1].ToolCallId)
+	})
+
+	t.Run("empty_string_id_falls_back_to_name", func(t *testing.T) {
+		req := base()
+		req.Contents[1].Parts[0].FunctionResponse.ID = common.RawMessage(`""`)
+		got, err := GeminiToOpenAIRequest(req, &relaycommon.RelayInfo{})
+		require.NoError(t, err)
+		require.Equal(t, "call_1", got.Messages[1].ToolCallId)
+	})
+
+	t.Run("numeric_id_rejected", func(t *testing.T) {
+		req := base()
+		req.Contents[0].Parts[0].FunctionCall.ID = "7"
+		req.Contents[1].Parts[0].FunctionResponse.ID = common.RawMessage(`7`)
+		_, err := GeminiToOpenAIRequest(req, &relaycommon.RelayInfo{})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be a string")
+	})
+}
+
+func TestGeminiRequestConversionPreservesExplicitEmptyThought(t *testing.T) {
+	req := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{
+		Role: "model",
+		Parts: []dto.GeminiPart{
+			{Thought: true, Text: ""},
+			{FunctionCall: &dto.FunctionCall{ID: "call_1", FunctionName: "lookup"}},
+		},
+	}}}
+	got, err := GeminiToOpenAIRequest(req, &relaycommon.RelayInfo{})
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 1)
+	require.NotNil(t, got.Messages[0].ReasoningContent)
+	require.Equal(t, "", *got.Messages[0].ReasoningContent)
+}
+
 func TestGeminiRequestConversionRejectsUnrepresentablePartsAndArguments(t *testing.T) {
 	for _, part := range []dto.GeminiPart{
 		{},

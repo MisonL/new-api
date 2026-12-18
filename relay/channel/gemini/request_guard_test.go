@@ -20,6 +20,22 @@ func TestGeminiAdaptorNormalizesToolDefinitionsWithoutMutatingRequest(t *testing
 	require.Equal(t, " lookup ", request.Tools[0].Function.Name)
 }
 
+func TestGeminiAdaptorBackfillsEmptyToolResponseName(t *testing.T) {
+	empty := ""
+	request := &dto.GeneralOpenAIRequest{Model: "gemini-2.5-flash", Messages: []dto.Message{
+		{Role: "assistant", ToolCalls: common.RawMessage(`[{"id":" call_1 ","type":"function","function":{"name":"lookup","arguments":"{}"}}]`)},
+		{Role: "tool", ToolCallId: " call_1 ", Name: &empty, Content: "ok"},
+	}}
+	result, err := (&Adaptor{}).ConvertOpenAIRequest(nil, &relaycommon.RelayInfo{}, request)
+	require.NoError(t, err)
+	converted := result.(*dto.GeminiChatRequest)
+	require.Len(t, converted.Contents, 2)
+	response := converted.Contents[1].Parts[0].FunctionResponse
+	require.NotNil(t, response)
+	require.Equal(t, "lookup", response.Name)
+	require.Equal(t, `"call_1"`, string(response.ID))
+}
+
 func TestGeminiAdaptorRejectsInvalidRequestMatrix(t *testing.T) {
 	cases := []struct {
 		name    string

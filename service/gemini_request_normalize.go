@@ -60,7 +60,10 @@ func prepareGeminiRequestForOpenAI(request *dto.GeminiChatRequest) (*dto.GeminiC
 			}
 			if part.FunctionResponse != nil {
 				response := *part.FunctionResponse
-				id := normalizeGeminiFunctionResponseID(response.ID)
+				id, idErr := normalizeGeminiFunctionResponseID(response.ID)
+				if idErr != nil {
+					return nil, idErr
+				}
 				response.Name = strings.TrimSpace(response.Name)
 				match := -1
 				for index, call := range pending {

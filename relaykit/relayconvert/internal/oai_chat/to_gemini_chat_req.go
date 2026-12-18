@@ -231,8 +231,14 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			name := ""
 			if message.Name != nil {
 				name = strings.TrimSpace(*message.Name)
-			} else if val, exists := toolCallIDs[strings.TrimSpace(message.ToolCallId)]; exists {
-				name = val
+			}
+			if name == "" {
+				// 本地补丁（LOCAL_PATCHES P-4.25）：显式空/空白 name 与缺省同样
+				// 回填调用名；只在 Name 非 nil 时跳过回填会让 guard 放行的合法
+				// 输入在产物里留下空 functionResponse.name。
+				if val, exists := toolCallIDs[strings.TrimSpace(message.ToolCallId)]; exists {
+					name = val
+				}
 			}
 			var contentMap map[string]any
 			contentStr := message.StringContent()
@@ -250,12 +256,14 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				Name:     name,
 				Response: contentMap,
 			}
-			if message.ToolCallId != "" {
-				id, err := kitutil.Marshal(message.ToolCallId)
+			if id := strings.TrimSpace(message.ToolCallId); id != "" {
+				// 本地补丁（LOCAL_PATCHES P-4.25）：结果侧 ID 与调用侧同样
+				// TrimSpace，否则 " call_1 " 两侧归一不一致，历史无法按 ID 配对。
+				rawID, err := kitutil.Marshal(id)
 				if err != nil {
 					return nil, fmt.Errorf("failed to marshal function response ID: %w", err)
 				}
-				functionResp.ID = id
+				functionResp.ID = rawID
 			}
 
 			*parts = append(*parts, dto.GeminiPart{

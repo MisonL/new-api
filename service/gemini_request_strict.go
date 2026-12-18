@@ -128,7 +128,11 @@ func validateGeminiRequestForOpenAIConversion(geminiRequest *dto.GeminiChatReque
 				// 9.2.4 #6：显式 ID 必须能对上已见 functionCall 且只消费一次；
 				// 无 ID 时按名字配对一个尚未消费的 pending 调用（基线语义）。
 				// Gemini SDK 回传的 id 常是 JSON 编码字符串（原始字节带引号）。
-				if callID := normalizeGeminiFunctionResponseID(response.ID); callID != "" {
+				callID, idErr := normalizeGeminiFunctionResponseID(response.ID)
+				if idErr != nil {
+					return fmt.Errorf("gemini contents[%d].parts[%d]: %w", contentIndex, partIndex, idErr)
+				}
+				if callID != "" {
 					callName, known := callNamesByID[callID]
 					if !known {
 						return fmt.Errorf("gemini functionResponse references unknown functionCall id %q", callID)
@@ -382,16 +386,17 @@ func validateGeminiRequestPartForOpenAI(part dto.GeminiPart, contentIndex int, p
 	return nil
 }
 
-// normalizeGeminiFunctionResponseID 把 JSON 编码的 functionResponse id
-// 反解成裸字符串；不是合法 JSON 字符串时按原文返回。
-func normalizeGeminiFunctionResponseID(rawID json.RawMessage) string {
-	callID := strings.TrimSpace(string(rawID))
-	if callID == "" {
-		return ""
+// normalizeGeminiFunctionResponseID 把 JSON 编码的 functionResponse id 反解
+// 成裸字符串：缺省、空串与 null 视为未提供（返回空串，走按名配对）；合法
+// JSON 字符串按值返回；数字等其它 JSON 类型报错，不静默改写类型。
+func normalizeGeminiFunctionResponseID(rawID json.RawMessage) (string, error) {
+	trimmed := strings.TrimSpace(string(rawID))
+	if trimmed == "" || trimmed == "null" {
+		return "", nil
 	}
 	var decoded string
-	if err := common.Unmarshal(rawID, &decoded); err == nil && decoded != "" {
-		return decoded
+	if err := common.Unmarshal(rawID, &decoded); err != nil {
+		return "", fmt.Errorf("gemini functionResponse id must be a string, got %s", trimmed)
 	}
-	return callID
+	return strings.TrimSpace(decoded), nil
 }

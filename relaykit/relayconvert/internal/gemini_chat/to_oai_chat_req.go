@@ -1,6 +1,7 @@
 package geminichat
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -83,10 +84,13 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 		var mediaContents []dto.MediaContent
 		var toolCalls []dto.ToolCallRequest
 		var reasoningTexts []string
-		// 本地补丁（LOCAL_PATCHES P-4.14/P-4.15，裁定=保留本地语义）：基线
-		// flushMessage——文本/媒体、tool_calls 与 reasoning 同时落到一条消息
-		// （上游形态让 toolCalls 抑制文本）；functionResponse 之前先收口已
+		// 本地补丁（LOCAL_PATCHES P-4.14/P-4.15/P-4.26，裁定=保留本地语义）：
+		// 基线 flushMessage——文本/媒体、tool_calls 与 reasoning 同时落到一条
+		// 消息（上游形态让 toolCalls 抑制文本）；functionResponse 之前先收口已
 		// 累积的内容，tool 消息落在它原本的位置，不把所有 tool 消息排到末尾。
+		// reasoningSeen 记录出现过 thought part（含显式空文本）：显式空
+		// thought 必须回传为空的 reasoning_content，而不是被静默丢弃。
+		reasoningSeen := false
 		flushMessage := func() {
 			if len(toolCalls) > 0 {
 				message.SetToolCalls(toolCalls)
@@ -96,7 +100,7 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 			} else if len(mediaContents) > 0 {
 				message.SetMediaContent(mediaContents)
 			}
-			if len(reasoningTexts) > 0 {
+			if reasoningSeen {
 				reasoningContent := strings.Join(reasoningTexts, "\n")
 				message.ReasoningContent = &reasoningContent
 			}
@@ -107,11 +111,13 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 			mediaContents = nil
 			toolCalls = nil
 			reasoningTexts = nil
+			reasoningSeen = false
 		}
 		for _, part := range content.Parts {
 			if part.Text != "" {
 				if part.Thought {
 					reasoningTexts = append(reasoningTexts, part.Text)
+					reasoningSeen = true
 					continue
 				}
 				mediaContent := dto.MediaContent{
@@ -120,8 +126,9 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 				}
 				mediaContents = append(mediaContents, mediaContent)
 			} else if part.Thought {
-				// 只带 thought 标记、无可见文本的 part 不承载可转换内容。
-				continue
+				// 显式空 thought：保留空 reasoning_content 回传语义（基线
+				// reasoningSeen），不产出内容 part。
+				reasoningSeen = true
 			} else if part.InlineData != nil {
 				if strings.TrimSpace(part.InlineData.MimeType) == "" || strings.TrimSpace(part.InlineData.Data) == "" {
 					return nil, fmt.Errorf("Gemini contents.parts inlineData requires mimeType and data")
@@ -223,11 +230,14 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 
 	// 本地补丁（LOCAL_PATCHES P-4.26，批 3 裁定=保留本地语义）：Gemini 的
 	// responseMimeType/responseSchema 必须映射为 OpenAI ResponseFormat，否则
-	// 结构化输出请求在上游失去 JSON 约束。
-	if geminiRequest.GenerationConfig.ResponseMimeType != "" && geminiRequest.GenerationConfig.ResponseMimeType == "application/json" {
+	// 结构化输出请求在上游失去 JSON 约束。responseJsonSchema 为 null 时与
+	// 宿主 guard 一致视为未启用，不得把 json_object 覆盖成 schema:null。
+	if geminiRequest.GenerationConfig.ResponseMimeType == "application/json" {
 		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
 	}
-	if geminiRequest.GenerationConfig.ResponseSchema != nil || len(geminiRequest.GenerationConfig.ResponseJsonSchema) > 0 {
+	if geminiRequest.GenerationConfig.ResponseSchema != nil ||
+		(geminiRequest.GenerationConfig.ResponseJsonSchema != nil &&
+			!geminiJSONFieldDisabled(geminiRequest.GenerationConfig.ResponseJsonSchema)) {
 		var schema any = geminiRequest.GenerationConfig.ResponseSchema
 		if schema == nil {
 			if err := kitutil.Unmarshal(geminiRequest.GenerationConfig.ResponseJsonSchema, &schema); err != nil {
@@ -358,4 +368,11 @@ func extractTextFromGeminiParts(parts []dto.GeminiPart) string {
 		}
 	}
 	return strings.Join(texts, "\n")
+}
+
+// geminiJSONFieldDisabled 判断原始 JSON 字段是否等同于未提供（空字节或
+// 显式 null），与宿主 guard 的 geminiJSONFieldEnabled 判据一致。
+func geminiJSONFieldDisabled(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }

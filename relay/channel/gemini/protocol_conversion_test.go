@@ -404,4 +404,5 @@ func TestConvertOpenAI2GeminiTrimsWhitespaceRoleNameAndToolID(t *testing.T) {
 	response := converted.Contents[2].Parts[0].FunctionResponse
 	require.NotNil(t, response)
 	require.Equal(t, "lookup", response.Name)
+	require.JSONEq(t, `"call_1"`, string(response.ID))
 }
