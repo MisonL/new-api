@@ -15,8 +15,16 @@ func ConvertResponse(c *gin.Context, info *relaycommon.RelayInfo, target types.R
 	// 校验（多 choice / content 数组白名单 / tool_calls 严格解析），所有生产
 	// 调用点都经本包装层进入 relaykit。
 	if target == types.RelayFormatClaude {
-		if openAIResponse, ok := response.(*dto.OpenAITextResponse); ok {
-			if validateErr := ValidateOpenAITextResponseForClaude(openAIResponse); validateErr != nil {
+		// 值形态同样要校验：relaykit 的 inferResponseRelayFormat 同时接受
+		// *dto.OpenAITextResponse 与 dto.OpenAITextResponse，只认指针会让值
+		// 传参的调用点静默绕过严格层。
+		switch typed := response.(type) {
+		case *dto.OpenAITextResponse:
+			if validateErr := ValidateOpenAITextResponseForClaude(typed); validateErr != nil {
+				return nil, fmt.Errorf("claude response validation: %w", validateErr)
+			}
+		case dto.OpenAITextResponse:
+			if validateErr := ValidateOpenAITextResponseForClaude(&typed); validateErr != nil {
 				return nil, fmt.Errorf("claude response validation: %w", validateErr)
 			}
 		}

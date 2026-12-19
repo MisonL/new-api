@@ -88,3 +88,19 @@ func TestValidateOpenAITextResponseForClaudeRejectsMalformedToolArguments(t *tes
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "must be a JSON object")
 }
+
+// 值形态的响应在 relaykit 的格式推断里同样被识别为 OpenAI 响应（见
+// relaykit/relayconvert/response_registry.go 的 inferResponseRelayFormat），
+// 因此包装层的严格校验不能只认指针：值传参的调用点以前会因为类型断言失败
+// 而绕过校验，多 choice 的响应会被静默转换。
+func TestValidateOpenAITextResponseForClaudeRejectsMultipleChoicesInValueForm(t *testing.T) {
+	response := dto.OpenAITextResponse{
+		Choices: []dto.OpenAITextResponseChoice{
+			{Index: 0, Message: dto.Message{Role: "assistant", Content: "a"}, FinishReason: "stop"},
+			{Index: 1, Message: dto.Message{Role: "assistant", Content: "b"}, FinishReason: "stop"},
+		},
+	}
+	_, err := ConvertResponse(nil, &relaycommon.RelayInfo{}, types.RelayFormatClaude, response)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "multiple choices")
+}
