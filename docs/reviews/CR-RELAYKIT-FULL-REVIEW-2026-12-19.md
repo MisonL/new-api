@@ -110,13 +110,19 @@ GOWORK=off go test ./relay/... ./service/... ./common/... -count=1
 GOWORK=off go test ./controller/ ./model/ -count=1
 GOWORK=off go test -C relaykit ./... -count=1
 GOWORK=off go test -race -count=1 -timeout 20m -C relaykit ./...
-python3 scripts/relaykit-citation-check.py                # sha ok=47 failed=0
+python3 scripts/relaykit-citation-check.py --ref 789c97019  # 87/87、宿主 152/152、upstream-full 47/47、sha 47/47、裸引用 67/67（未解析 3）
 python3 scripts/relaykit-gate-selfcheck.py
 python3 scripts/relaykit-doc-structure-check.py
 python3 scripts/relaykit-c-symbols-check.py
 ```
 
 新增用例 33 条（全部先红后绿），另从基线迁回 13 条 dto 用例（承接补齐，迁移后直接通过）；其中 8 条做反变异验证（删掉生产调用点后必须变红）。golden 快照重录 10 个 stream 快照，逐个 diff 确认差异只有 usage 由估计值变 null。
+
+citation 门禁必须带 `--ref 789c97019`：脚本默认 ref 是会漂移的 `upstream/main`，
+不带参数运行当前退出码为 1（relaykit 组 78/87，9 处「引用行为空白」）。这是设计稿
+§7「版本锚定 / 行号引用的机械核对」段已记录的既有状态（第 40 轮实测），不是本轮
+回归；`scripts/relaykit-gate-selfcheck.py` 内部本来就按设计稿声明的锚点跑
+（`UPSTREAM_PIN`），故自述计数比对仍然全绿。
 
 ## 10. 经验
 
