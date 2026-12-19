@@ -137,7 +137,7 @@ settings.header_profile_strategy.passthrough_mode: "none" | "passthrough" | "aut
 
 1. **选渠期**（`controller/relay.go` 的 `missingResponsesCodexDynamicHeaders`）：三档模式都不再因缺动态头跳过渠道；该函数只保留 `RequireCodexDynamicHeaderIdentity` 那条独立的客户端身份门（§5.8）。
 2. **运行期**（`relay/channel/api_request.go` 的 `validateCodexProfileRuntimeHeaders`）：拆成两个独立检查——
-   - **反伪造检查（所有模式都执行）**：出站的动态头必须等于客户端原值，或等于受信派生值（`info.RuntimePassedRequestHeaders`）。覆盖范围是 `operation_setting.IsCodexDynamicRequestHeader` 认定的**全部**动态头——`session_id` / `session-id` / `thread-id` / `x-client-request-id` 以及全部 `x-codex-*`（判定函数见 `setting/operation_setting/channel_affinity_setting.go:72`）。只查 `x-codex-*` 前缀会漏掉"把真实会话值替换成固定值"这类伪造。
+   - **反伪造检查（所有模式都执行，但只对启用了 Codex 系 profile 的渠道生效）**：出站的动态头必须等于客户端原值，或等于受信派生值（`info.RuntimePassedRequestHeaders`）。覆盖范围是 `operation_setting.IsCodexDynamicRequestHeader` 认定的**全部**动态头——`session_id` / `session-id` / `thread-id` / `x-client-request-id` 以及全部 `x-codex-*`（判定函数见 `setting/operation_setting/channel_affinity_setting.go:72`）。只查 `x-codex-*` 前缀会漏掉"把真实会话值替换成固定值"这类伪造。
    - **完整性检查（仅 `passthrough`，以及 `auto` 且结论为 enforced 时执行）**：客户端发出的动态头必须都被原样透传。
 
 反伪造检查不因模式放宽：它防的是"网关替客户端编造 Codex 身份"，与"要不要透传"无关。
@@ -327,7 +327,7 @@ codex_header_gate: {
 
 `controller/channel_header_profile_validation.go` 的 `validateHeaderProfilePassthrough` 相应改写：
 
-- 模式 `passthrough`：用户在 `param_override` 里没有无条件 `pass_headers` 时，**自动并入预设清单**再保存，并在响应里回报“已自动补齐 N 个头”（不再硬错误）。自动并入的操作标 `source=template`（第 3 轮修订：标 manual 会导致之后切到 `none` 时它仍始终生效，达不到“关掉模板头”的目的）。注意运行期 passthrough 档会用**当前内置预设替代**这条落库操作（§5.2 决策表：先摘除 template 操作再追加当前预设），因此保存期落库表达的是“管理员选择了透传”这一意图，而不是运行时的头名集合。这需要两处改动：`controller/channel.go:603-652` 的 `validateChannelOtherSettings` 目前只返回 error，要能返回补齐条数；`AddChannel` 的响应体（`controller/channel.go:984-987` 一带）需要带上该信息。
+- 模式 `passthrough`：用户在 `param_override` 里没有无条件 `pass_headers` 时，**自动并入预设清单**再保存，并在响应里回报“已自动补齐 N 个头”（不再硬错误）。自动并入的操作标 `source=template` 并与已有条目**去重**（第 3 轮修订：标 manual 会导致之后切到 `none` 时它仍始终生效，达不到“关掉模板头”的目的；不去重则会在同一条操作里出现重复头名）。注意运行期 passthrough 档会用**当前内置预设替代**这条落库操作（§5.2 决策表：先摘除 template 操作再追加当前预设），因此保存期落库表达的是“管理员选择了透传”这一意图，而不是运行时的头名集合。这需要两处改动：`controller/channel.go:603-652` 的 `validateChannelOtherSettings` 目前只返回 error，要能返回补齐条数；`AddChannel` 的响应体（`controller/channel.go:984-987` 一带）需要带上该信息。
 - 模式 `auto` / `none`：不再要求 `param_override` 里有 `pass_headers`；`validateCodexHeaderProfilePassthrough` 里“必须至少透传一个 x-codex-* 头”的要求随之取消。
 - 注意与 §5.2 的关系：`passthrough` 档的“自动并入”是**保存时落库**（管理员显式选择了透传，把清单固化下来没有歧义），而 `auto` / `none` 档不落库、由运行时注入。这是有意的差别——显式选择可以固化，隐式推导不能。
 
@@ -366,6 +366,7 @@ codex_header_gate: {
   - 条件型操作（带 `conditions` / `when`）不参与拆分，保持 `manual` 且不受模式控制；
   - `keep_origin` 等非来源字段原样复制到拆出的两个操作上。
   - 头名归一化按 §5.2 第 4 点：展开数组 / `{names}` / `{header}` / 逗号串四种写法，大小写不敏感，`Session_id` 与 `Session-Id` 视为两个不同头名。
+  - **通配条目按字面归属、不展开**：`X-Codex-*` 本身就是内置预设的一项（`channel_affinity_setting.go:63`），因此库里已有的 `X-Codex-*` 归入 template；管理员手写的其它通配（如 `X-Custom-*`）不在预设集合内，保持 manual。拆分时通配条目整体移动，不做展开匹配。
   - 迁移对每个渠道输出两份清单：**已归入 template 的头**与**未匹配、仍留在 manual 的头**（后者含 `copy_header` 变体与任何自定义头，它们本就该始终生效，列出来供管理员确认）。
 - 恢复方式：反向拆分（把 template 与 manual 合并回一条）不是字节级可逆，因此迁移前必须把原始 `param_override` 文本快照落盘（按渠道 id 归档），回滚时按快照原样还原。
 - 原子性与并发：分批处理，每批在事务内提交；批内失败回滚该批并记录失败渠道；游标写进 marker 旁的进度项，支持断点续跑；全部成功后才写完成 marker。
@@ -391,6 +392,7 @@ codex_header_gate: {
 
 - `web/default`：`features/channels/components/header-profile-strategy-editor.tsx` 增加三档选择器与每档语义说明；新增"立即检测"（含真实头样本输入）、当前结论与证据展示、人工锁定入口；`lib/header-profile-utils.ts` 删除过时的清单常量与写回逻辑，改为只提交模式。
 - `web/classic`：`components/table/channels/modals/HeaderProfileStrategySection.jsx` 与 `headerProfile.helpers.js` 同步；删除同源的写回逻辑。
+- **前端删除写回的范围只限 Codex 系模板**（第 3 轮修订）：`collectHeaderProfileRequiredPassHeaders` 有两个分支——Codex 模板分支（写 `CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS`）与 `passthroughRequired` 自定义 profile 分支（写该 profile 自己的头名）。**只删 Codex 分支**。自定义分支必须保留：后端 `collectRequiredHeaderProfilePassthroughHeaders` 对 `PassthroughRequired=true` 的非 Codex profile 仍要求清单（`controller/channel_header_profile_validation.go:76-92`），整体删除会让这类渠道新建时无法保存。内置非 Codex 模板（claude-code / gemini-cli / qwen-code / droid / agy）的 `PassthroughRequired` 为 false，不受影响。
 - **参数覆盖编辑器必须保留并回写 `source`**（第 3 轮修订）：`web/default/.../param-override-editor-dialog.tsx`（`normalizeOperation` 与 `buildOperationsJson`）与 `web/classic/.../ParamOverrideEditorModal.jsx` 都按白名单重建 operation，管理员编辑一次参数覆盖就会把 `source` 静默删掉 → 该操作变成 `manual` → 永远生效 → `none` 又关不掉。`source` 必须纳入编辑器字段并原样回写；模板按钮（`channel-affinity-template.constants.js` 一带）插入的预设清单也必须带 `source=template`。
 - **写回必须保留 `passthrough_mode`**（第 3 轮修订）：两前端重建 `header_profile_strategy` 时按 4 键白名单重写（`header-profile-utils.ts:1242`、`headerProfile.helpers.js:498`），读侧同样不解析该字段。缺 `passthrough_mode` 视为 `auto` 只解决了{L}读{R}，{L}写{R}会把管理员选好的模式静默冲回 `auto`。白名单要加上第 5 个键，并保留原值。
 - **UI 要能纠正来源并查看生效结果**：提供"该头属于模板还是手写"的切换入口（§5.2 第 5 点的兜底），以及"查看本次请求最终生效的透传并集"的只读入口（排查用）。
