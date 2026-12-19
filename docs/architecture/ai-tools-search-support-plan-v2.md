@@ -741,7 +741,7 @@ id 用 snake_case（dsh 的 `ddg-lite`/`deepseek-official` 在实现时映射）
 | `youtube` | `GET https://www.youtube.com/results?search_query=`（`Accept-Language: en-US,en;q=0.9`）；截取 `ytInitialData` 平衡花括号 JSON，递归收集 `videoRenderer`；`videoId`/标题/频道/时长/观看数/发布时间，URL `watch?v=` | 页面结构可能变化 |
 | `vimeo` | `GET https://vimeo.com/search?q=`（英文 Accept-Language）；正则 `"uri":"/videos/{id}"`，附近取 `name`；URL `https://vimeo.com/{id}` | 空结果时回落 `provider.search("site:vimeo.com <q>")` 并只保留 vimeo.com host，note 说明 |
 
-平台结果统一 `{title,url,snippet}`；未知平台或未在 `platforms` 内返回 400（`platforms=[]` 时全部平台均 400），上游错误统一 502；每个平台请求统一 `context.WithTimeout(15s)`，不依赖 `GetHttpClient` 的客户端超时。`v2ex`/`vimeo`/无结果在 `Response.Note` 说明局限。
+平台结果统一 `{title,url,snippet}`；未知平台或未在 `platforms` 内返回 400（`platforms=[]` 时全部平台均 400），上游错误统一 502；每个平台请求统一 `context.WithTimeout(15s)`，不依赖 `GetHttpClient` 的客户端超时。`v2ex`/`vimeo`/无结果在 `Response.Note` 说明局限。**平台响应体上限按形态分档**：JSON API（github/v2ex/bilibili/reddit/hn/stackoverflow/wikipedia/npm）沿用 1MB；HTML 整页（youtube/vimeo）用 4MB——YouTube 桌面结果页实测 1.2-1.9MB，1MB 会让 youtube 平台恒定返回 `invalid-response`；超限仍由 `common.ReadAllWithLimit` 报错，不静默截断。
 
 **视频搜索**（`enable_video_search=true` 才启用；`source` 缺省依次 `bing`→`ddg`，合并到上限即停；URL 去重；缺源记 note；全空报 502）：
 

@@ -10,7 +10,8 @@
 //     dsh 是在插件工具层调用默认 provider。
 //
 // 安全：平台请求 ctx 显式 WithFetchSSRFValidation(false)——目标 host 是固定
-// 公网 API，逐跳 SSRF 校验生效且不读全局开关；响应 1MB 上限；每平台 15s。
+// 公网 API，逐跳 SSRF 校验生效且不读全局开关；响应上限 JSON API 1MB、HTML
+// 整页 4MB（见 maxPlatformResponseBytes）；每平台 15s。
 package search
 
 import (
@@ -30,6 +31,12 @@ import (
 
 // platformTimeout 是每个平台请求的统一超时（方案 §3.9.8）。
 const platformTimeout = 15 * time.Second
+
+// maxPlatformResponseBytes 是平台抓取响应体的硬上限（4MB）。平台页面是整页
+// HTML（YouTube 桌面结果页实测 1.2-1.9MB），搜索后端与抓取共用的 1MB 上限
+// （maxResponseBytes）挡不住真实页面；超出仍由 common.ReadAllWithLimit 报错，
+// 不静默截断。
+const maxPlatformResponseBytes int64 = 4 << 20
 
 // platformMaxResults / platformDefaultResults 是结果上限与默认值。
 const (
@@ -157,8 +164,14 @@ func platformSSRFContext(ctx context.Context) context.Context {
 }
 
 // platformGet 发送平台 GET 请求：fetch 端点客户端（5 跳逐跳 SSRF）、显式
-// 禁止私网、1MB 上限。4xx/5xx 与传输错误归 transient（上游错误统一 502）。
+// 禁止私网、1MB 上限（JSON API 响应体足够小）。4xx/5xx 与传输错误归 transient
+// （上游错误统一 502）。
 func platformGet(ctx context.Context, id, target string, headers map[string]string) (backendResponse, error) {
+	return platformGetLimited(ctx, id, target, headers, maxResponseBytes)
+}
+
+// platformGetLimited 是 platformGet 的带上限版本：上限由调用方按响应形态决定。
+func platformGetLimited(ctx context.Context, id, target string, headers map[string]string, limit int64) (backendResponse, error) {
 	req, err := http.NewRequestWithContext(platformSSRFContext(ctx), http.MethodGet, target, nil)
 	if err != nil {
 		return backendResponse{}, newProviderError(id, ClassUnknown, 0, sanitizeMessage(target, err.Error()))
@@ -177,7 +190,7 @@ func platformGet(ctx context.Context, id, target string, headers map[string]stri
 		return backendResponse{}, newProviderError(id, ClassTransient, 0, sanitizeMessage(target, err.Error()))
 	}
 	defer resp.Body.Close()
-	body, readErr := common.ReadAllWithLimit(resp.Body, maxResponseBytes)
+	body, readErr := common.ReadAllWithLimit(resp.Body, limit)
 	if readErr != nil {
 		return backendResponse{}, newProviderError(id, ClassInvalidResponse, resp.StatusCode,
 			sanitizeMessage(target, readErr.Error()))
@@ -190,7 +203,8 @@ func platformGet(ctx context.Context, id, target string, headers map[string]stri
 }
 
 // platformGetHTML 与 platformGet 相同，仅 Accept 与 Accept-Language 默认值
-// 面向 HTML 抓取（dsh fetchVideoHtml 语义）。
+// 面向 HTML 抓取（dsh fetchVideoHtml 语义）。HTML 整页比 JSON API 大得多
+// （YouTube 桌面结果页实测 1.2-1.9MB），因此用平台自己的 4MB 上限。
 func platformGetHTML(ctx context.Context, id, target string, headers map[string]string) (backendResponse, error) {
 	if headers == nil {
 		headers = map[string]string{}
@@ -198,7 +212,7 @@ func platformGetHTML(ctx context.Context, id, target string, headers map[string]
 	if _, ok := headers["Accept"]; !ok {
 		headers["Accept"] = "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8"
 	}
-	return platformGet(ctx, id, target, headers)
+	return platformGetLimited(ctx, id, target, headers, maxPlatformResponseBytes)
 }
 
 func searchGithub(ctx context.Context, query string, opt Options) ([]Result, error) {

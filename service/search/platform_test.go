@@ -265,6 +265,44 @@ func TestSearchYoutube(t *testing.T) {
 	require.Equal(t, ClassInvalidResponse, failure.Class)
 }
 
+// TestSearchYoutubeLargePage 覆盖真实桌面结果页体积：线上 ytInitialData 前的
+// 引导脚本让整页达到 1.2MB-1.9MB，超过搜索后端与抓取共用的 1MB 上限。平台
+// 抓取必须按平台自己的上限读取，否则 youtube 平台恒定返回 invalid-response。
+func TestSearchYoutubeLargePage(t *testing.T) {
+	renderer := `{"videoRenderer":{"videoId":"bigpage","title":{"runs":[{"text":"大页面视频"}]}}}`
+	prefix := `<html><script>var ytcfg = ` + strings.Repeat("1", int(maxResponseBytes)) + `;</script>`
+	body := prefix + `<script>var ytInitialData = {"contents":{"section":[{"item":` + renderer + `}]}};</script></html>`
+	require.Greater(t, len(body), int(maxResponseBytes), "夹具必须超过 1MB 才能覆盖真实场景")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	swapBaseURL(t, &platformYoutubeURL, server.URL+"/results")
+
+	response, err := SearchPlatform(setupPlatformTest(t), "youtube", "网关", Options{MaxResults: 5})
+	require.NoError(t, err, "超过 1MB 的平台页必须能解析")
+	require.Len(t, response.Results, 1)
+	require.Equal(t, "https://www.youtube.com/watch?v=bigpage", response.Results[0].URL)
+	require.Equal(t, "大页面视频", response.Results[0].Title)
+}
+
+// TestSearchPlatformRejectsOversizedPage 断言平台响应体上限是硬上限：超过平台
+// 上限时必须报错，不静默截断成半个页面。
+func TestSearchPlatformRejectsOversizedPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("a", int(maxPlatformResponseBytes)+1024)))
+	}))
+	t.Cleanup(server.Close)
+	swapBaseURL(t, &platformYoutubeURL, server.URL+"/results")
+
+	_, err := SearchPlatform(setupPlatformTest(t), "youtube", "网关", Options{MaxResults: 5})
+	require.Error(t, err, "超限必须报错而不是截断")
+	var failure *ProviderError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, ClassInvalidResponse, failure.Class)
+}
+
 func TestSearchVimeo(t *testing.T) {
 	body := `<div>{"uri":"/videos/111","name":"Vimeo 视频 \"一\""}</div>` +
 		`<div>{"uri":"/videos/222"}</div>` +
