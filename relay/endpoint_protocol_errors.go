@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 )
 
 // IsEndpointProtocolUnsupported reports whether a conversion error means the

@@ -1290,7 +1290,7 @@ func TestValidateChannelOtherSettingsRejectsInvalidToolLossPolicy(t *testing.T) 
 func TestValidateChannelOtherSettingsAcceptsKnownToolLossPolicies(t *testing.T) {
 	for _, policy := range []string{"", "allow", "safe", "strict"} {
 		channel := &model.Channel{
-			Type: constant.ChannelTypeOpenAI,
+			Type:          constant.ChannelTypeOpenAI,
 			OtherSettings: fmt.Sprintf(`{"tool_loss_policy":%q}`, policy),
 		}
 

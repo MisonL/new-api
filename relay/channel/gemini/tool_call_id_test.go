@@ -3,8 +3,8 @@ package gemini
 import (
 	"testing"
 
-	relayconvert "github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	relayconvert "github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/stretchr/testify/require"
 )
 
