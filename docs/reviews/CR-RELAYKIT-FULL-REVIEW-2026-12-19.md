@@ -403,9 +403,9 @@ python3 scripts/relaykit-c-symbols-check.py                  # ok
   `2f9a28e29` → `668605d65` → **`7bc777335`**（最后一次，build exit 0），并用
   `docker compose ... up -d --no-deps --force-recreate new-api` 重建容器。
 - `docker exec relaykit-review-new-api-1 /new-api --build-info` 的 commit 为
-  `7bc777335a8fa970bcd199bdd3886b68860e3948`。**分支 HEAD 只比它多 1 条纯文档提交**
-  （`4ef47a420`，本文件的 §12.6 补记），二进制输入无变化——最后一次 Go 代码变更是
-  `ef022945c`（黑名单正则缓存），已在该镜像内。
+  `7bc777335a8fa970bcd199bdd3886b68860e3948`。**分支 HEAD 只比它多若干条纯文档提交**
+  （都是本文件自身的后续修订，不含任何 Go 代码变化），二进制输入无变化——最后一次 Go
+  代码变更是 `ef022945c`（黑名单正则缓存），已在该镜像内。
 - `GET http://127.0.0.1:3003/api/status` 200、`success=true`、`version=v1.3.0`（容器重建后实测）。
 - 真实请求：`POST /v1/chat/completions`，`model=deepseek-v4.1-flash`（渠道 `review-openai`
   映射到上游），HTTP 200，`choices[0].message.content="ok"`，`usage.total_tokens=112`
