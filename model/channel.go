@@ -1527,7 +1527,7 @@ func (channel *Channel) ValidateSettings() error {
 			return err
 		}
 	}
-	return nil
+	return channelParams.ValidateHTTPTransport()
 }
 
 func (channel *Channel) GetSetting() dto.ChannelSettings {

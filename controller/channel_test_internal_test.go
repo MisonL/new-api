@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1273,4 +1274,35 @@ func TestValidateChannelRejectsInvalidModelMapping(t *testing.T) {
 	err := validateChannel(channel, false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "model_mapping_empty_target")
+}
+
+func TestValidateChannelOtherSettingsRejectsInvalidToolLossPolicy(t *testing.T) {
+	channel := &model.Channel{
+		Type: constant.ChannelTypeOpenAI,
+		OtherSettings: `{
+			"tool_loss_policy":"bogus"
+		}`,
+	}
+
+	require.ErrorContains(t, validateChannelOtherSettings(channel, map[string]struct{}{}), "tool_loss_policy")
+}
+
+func TestValidateChannelOtherSettingsAcceptsKnownToolLossPolicies(t *testing.T) {
+	for _, policy := range []string{"", "allow", "safe", "strict"} {
+		channel := &model.Channel{
+			Type: constant.ChannelTypeOpenAI,
+			OtherSettings: fmt.Sprintf(`{"tool_loss_policy":%q}`, policy),
+		}
+
+		require.NoError(t, validateChannelOtherSettings(channel, map[string]struct{}{}))
+	}
+}
+
+func TestValidateSettingsRejectsInvalidHTTPTransport(t *testing.T) {
+	channel := &model.Channel{
+		Type:    constant.ChannelTypeOpenAI,
+		Setting: common.GetPointer[string](`{"http_protocol":"http2"}`),
+	}
+
+	require.ErrorContains(t, channel.ValidateSettings(), "http_protocol")
 }

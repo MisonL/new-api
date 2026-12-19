@@ -612,6 +612,9 @@ func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[stri
 		}
 	}
 
+	if err := settings.ValidateToolLossPolicy(); err != nil {
+		return err
+	}
 	if err := validateHeaderProfileStrategy(settings.HeaderProfileStrategy); err != nil {
 		return err
 	}
