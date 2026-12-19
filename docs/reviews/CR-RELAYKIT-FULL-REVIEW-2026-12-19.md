@@ -410,6 +410,13 @@ python3 scripts/relaykit-c-symbols-check.py                  # ok
   （重建前同一请求 `total_tokens=112`，差额在 completion/reasoning tokens，属上游抖动）。
 - 负向探针：`deepseek-v4.1-flash-high` 与 `gpt-5.1-high` 均 503「No available channel」
   ——等级后缀不参与选渠，渠道 `models` 必须显式声明带后缀的模型名（与上游一致）。
+- **R3-2 的运行时 A/B 验证**（在真实网关上跑通，验证完已把评审环境的
+  `thinking_model_blacklist` 与渠道 5 的 `models` 还原）：把 `gpt-5.1-high` 登记进黑名单
+  并加进渠道 5 的 `models` 后请求该模型——上游 magpie 回
+  `404, magpie knows no model "gpt-5.1-high"`，即**带后缀的完整名到了上游**；
+  把黑名单条目撤掉后同一请求——上游回 `401, OpenCode Zen: Missing API key`，
+  即 magpie 认得这个模型名并把它路由给了某个 provider，说明**去掉后缀的 `gpt-5.1`
+  才是上游收到的名字**。两次请求的网关日志分别记录于 channel #5 的 404 与 401 行。
 - 未触碰端口 3001 的 `new-api-dev-isolated` 栈。
 
 ### 12.4 前端面验证（本轮补齐）
