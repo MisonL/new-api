@@ -193,6 +193,8 @@ func TestSearchRateLimitExemptsAdminWhenEnabled(t *testing.T) {
 		common.SearchRateLimitEnable = true
 		common.SearchRateLimitNum = 2
 		common.SearchRateLimitDuration = 60
+		common.SearchEndpointRateLimitNum = 2
+		common.SearchEndpointRateLimitDuration = 60
 	})
 
 	router := setupAdminExemptRouter(t, SearchRateLimit(), common.RoleAdminUser, true)
@@ -305,10 +307,11 @@ type limiterCase struct {
 // documented exempt set; wrapping is what makes a limiter exempt, so a
 // regression that removes a wrap fails the probe below.
 var exemptLimiters = map[string]limiterCase{
-	"GlobalWebRateLimit":  {build: func() gin.HandlerFunc { return GlobalWebRateLimit() }},
-	"GlobalAPIRateLimit":  {build: func() gin.HandlerFunc { return GlobalAPIRateLimit() }},
-	"SearchRateLimit":     {build: func() gin.HandlerFunc { return SearchRateLimit() }},
-	"SuggestionRateLimit": {build: func() gin.HandlerFunc { return SuggestionRateLimit() }},
+	"GlobalWebRateLimit":      {build: func() gin.HandlerFunc { return GlobalWebRateLimit() }},
+	"GlobalAPIRateLimit":      {build: func() gin.HandlerFunc { return GlobalAPIRateLimit() }},
+	"SearchRateLimit":         {build: func() gin.HandlerFunc { return SearchRateLimit() }},
+	"SearchEndpointRateLimit": {build: func() gin.HandlerFunc { return SearchEndpointRateLimit() }},
+	"SuggestionRateLimit":     {build: func() gin.HandlerFunc { return SuggestionRateLimit() }},
 }
 
 // limitedLimiters must keep limiting administrators even with the exemption
@@ -338,6 +341,8 @@ func TestExemptableLimiterCoversExactlyTheDocumentedLimiters(t *testing.T) {
 		common.SearchRateLimitEnable = true
 		common.SearchRateLimitNum = 2
 		common.SearchRateLimitDuration = 60
+		common.SearchEndpointRateLimitNum = 2
+		common.SearchEndpointRateLimitDuration = 60
 		common.SuggestionRateLimitEnable = true
 		common.SuggestionRateLimitNum = 2
 		common.SuggestionRateLimitDuration = 60

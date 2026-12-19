@@ -205,6 +205,7 @@ func InitOptionMap() {
 
 	common.OptionMapRWMutex.Unlock()
 	loadOptionsFromDatabase()
+	diagnoseSearchSettingConfig()
 }
 
 func loadOptionsFromDatabase() {
@@ -244,6 +245,10 @@ func UpdateOption(key string, value string) error {
 
 	optionWriteMutex.Lock()
 	defer optionWriteMutex.Unlock()
+
+	if err := validateConfigCandidates(map[string]string{key: normalizedValue}); err != nil {
+		return err
+	}
 
 	// Save to database first
 	option := Option{
@@ -288,6 +293,9 @@ func UpdateOptions(updates map[string]string) error {
 	sort.Strings(keys)
 	optionWriteMutex.Lock()
 	defer optionWriteMutex.Unlock()
+	if err := validateConfigCandidates(normalized); err != nil {
+		return err
+	}
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		for _, key := range keys {
 			option := Option{Key: key}
@@ -728,6 +736,9 @@ func updateOptionMap(key string, value string) (err error) {
 }
 
 func normalizeOptionValueForInMemoryConfig(key string, value string) (string, error) {
+	if strings.HasPrefix(key, operation_setting.ConfigName+".") {
+		return operation_setting.NormalizeValue(strings.TrimPrefix(key, operation_setting.ConfigName+"."), value)
+	}
 	if strings.HasPrefix(key, log_retention_setting.ConfigName+".") {
 		return log_retention_setting.NormalizeValue(strings.TrimPrefix(key, log_retention_setting.ConfigName+"."), value)
 	}
@@ -815,6 +826,9 @@ func normalizeInviteRebateRate(value string) (string, error) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.HasPrefix(key, operation_setting.ConfigName+".") {
+		return operation_setting.ValidateValue(strings.TrimPrefix(key, operation_setting.ConfigName+"."), value)
+	}
 	if strings.HasPrefix(key, log_retention_setting.ConfigName+".") {
 		return log_retention_setting.ValidateValue(strings.TrimPrefix(key, log_retention_setting.ConfigName+"."), value)
 	}
@@ -968,4 +982,58 @@ func validatePositiveFiniteFloat(key, value string, allowZero bool) error {
 		return fmt.Errorf("%s 必须大于 0", key)
 	}
 	return nil
+}
+
+// validateConfigCandidates 在 optionWriteMutex 内、写库之前校验候选合并快照。
+// 单键 validateOptionValue 看不到同一批 UpdateOptions 里尚未发布的另一个候选值：
+// 例如同时改 search_setting.billing_tool_name 与 tool_price_setting.prices，
+// 或删除仍被引用的价格键，只有把候选叠加到当前快照上才能判断。
+func validateConfigCandidates(normalized map[string]string) error {
+	searchTouched := false
+	pricesTouched := false
+	var pricesCandidate map[string]float64
+	searchFields := make(map[string]string)
+	for key, value := range normalized {
+		switch {
+		case strings.HasPrefix(key, operation_setting.ConfigName+"."):
+			searchTouched = true
+			searchFields[strings.TrimPrefix(key, operation_setting.ConfigName+".")] = value
+		case key == "tool_price_setting.prices":
+			pricesTouched = true
+			if err := common.UnmarshalJsonStr(value, &pricesCandidate); err != nil {
+				return fmt.Errorf("工具定价配置格式无效: %w", err)
+			}
+		}
+	}
+	if !searchTouched && !pricesTouched {
+		return nil
+	}
+	candidate := operation_setting.GetSearchSetting()
+	if len(searchFields) > 0 {
+		// 对私有副本应用候选值，不触碰已注册的全局配置模块。
+		if err := config.UpdateConfigFromMap(&candidate, searchFields); err != nil {
+			return err
+		}
+	}
+	exists := operation_setting.HasToolPrice
+	if pricesTouched {
+		overrides := pricesCandidate
+		if overrides == nil {
+			overrides = map[string]float64{}
+		}
+		exists = func(toolName string) bool {
+			return operation_setting.ToolPriceExistsIn(overrides, toolName)
+		}
+	}
+	return operation_setting.ValidateSearchSettingSnapshotWith(candidate, exists)
+}
+
+// diagnoseSearchSettingConfig 在启动加载存量配置后做一次诊断。老配置可能不满足
+// 新校验（例如 searxng 在链中却未填 endpoint），诊断只记录错误日志，不阻断启动；
+// 运行时由各校验兜底显式失败。
+func diagnoseSearchSettingConfig() {
+	settings := operation_setting.GetSearchSetting()
+	if err := operation_setting.ValidateSearchSettingSnapshot(settings); err != nil {
+		common.SysError("search_setting diagnostic: " + err.Error())
+	}
 }

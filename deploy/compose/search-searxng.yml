@@ -1,0 +1,70 @@
+name: ${SEARCH_COMPOSE_PROJECT_NAME:-new-api-search}
+
+# 内置搜索后端的 SearXNG 编排（方案 v2.4 阶段 0 / 任务 10）。
+#
+# 设计目标：
+# - 独立于正式环境与隔离开发环境的容器、网络与端口，不共享任何卷。
+# - 只监听 127.0.0.1：容器内的 8080 映射到宿主 8888，
+#   对应 search_setting.providers.searxng.endpoint = http://127.0.0.1:8888。
+# - 仓库内的 settings.yml 打开 search.formats 的 json 输出，网关的
+#   SearXNG 适配器只请求 format=json 的接口，html 保留给人工调试。
+# - secret_key 从 SEARXNG_SECRET 环境变量注入，不写进仓库文件：
+#   SearXNG 的 settings_defaults 对 secret_key 声明了
+#   environ_name=SEARXNG_SECRET，环境变量优先于 settings.yml 的字面量。
+#
+# 启动：
+#   cp deploy/env/search-searxng.env.example deploy/env/search-searxng.env
+#   编辑其中的 SEARCH_SEARXNG_SECRET（真实随机值）
+#   docker compose -f deploy/compose/search-searxng.yml \
+#     --env-file deploy/env/search-searxng.env up -d
+#
+# 验收：
+#   curl 'http://127.0.0.1:8888/search?q=test&format=json'
+
+services:
+  searxng:
+    # 钉 digest：latest 会随上游发布漂移，同一份编排重建后行为不再可追溯。
+    image: searxng/searxng@sha256:dd79ab04f65f3a68b5fcf5530b6fb51958b2e1e965c9e771318571e600fcd5f2
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1g
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "127.0.0.1:${SEARCH_SEARXNG_PORT:-8888}:8080"
+    volumes:
+      # 只挂 settings.yml 且只读：entrypoint 只在文件不存在时才用模板覆盖
+      # /etc/searxng/settings.yml，挂单个文件就不会重写仓库里的配置，也避免
+      # 把整个 /etc/searxng 目录（含图片代理缓存）放到 SMB 挂载上。
+      - type: bind
+        source: ${SEARCH_SEARXNG_SETTINGS_FILE:-./searxng/settings.yml}
+        target: /etc/searxng/settings.yml
+        read_only: true
+      # 运行时目录用命名卷：SearXNG 会往 /var/cache/searxng 写图片代理缓存
+      # 与静态资源，放宿主目录在 macOS SMB 上会有权限与性能问题。
+      - searxng-cache:/var/cache/searxng
+    environment:
+      - SEARXNG_SECRET=${SEARCH_SEARXNG_SECRET:?set SEARCH_SEARXNG_SECRET}
+      - SEARXNG_BIND_ADDRESS=0.0.0.0
+      - SEARXNG_PORT=8080
+    networks:
+      - search-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 5 -O /dev/null 'http://127.0.0.1:8080/' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  searxng-cache:
+
+networks:
+  search-network:
+    driver: bridge

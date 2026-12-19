@@ -376,6 +376,17 @@ func SearchRateLimit() func(c *gin.Context) {
 	return exemptableLimiter(limiter)
 }
 
+// SearchEndpointRateLimit 是通道 D 网关原生搜索 API 的独立按用户限流
+// （mark SW，不与后台搜索的 SR 共享预算）。enable 开关与 SEARCH_RATE_LIMIT_ENABLE
+// 共用：整体关闭时与既有搜索限流一起放行。必须紧随 TokenAuth 挂载。
+func SearchEndpointRateLimit() func(c *gin.Context) {
+	if !common.SearchRateLimitEnable {
+		return defNext
+	}
+	limiter := userRateLimitFactory(common.SearchEndpointRateLimitNum, common.SearchEndpointRateLimitDuration, "SW")
+	return exemptableLimiter(limiter)
+}
+
 // SuggestionRateLimit returns a per-user rate limiter for autocomplete suggestion endpoints.
 // Configurable via SUGGESTION_RATE_LIMIT_ENABLE / SUGGESTION_RATE_LIMIT / SUGGESTION_RATE_LIMIT_DURATION.
 func SuggestionRateLimit() func(c *gin.Context) {

@@ -285,6 +285,38 @@ export type ModelSettings = {
   AutoGroups: string
   DefaultUseAutoGroup: boolean
   'group_ratio_setting.group_special_usable_group': string
+  'search_setting.enabled': boolean
+  'search_setting.enable_search_api': boolean
+  'search_setting.enable_video_search': boolean
+  'search_setting.allow_fetch': boolean
+  'search_setting.enable_coding_endpoints': boolean
+  'search_setting.enable_worker_endpoints': boolean
+  'search_setting.enable_codex_standalone': boolean
+  'search_setting.enable_anthropic_sidecar': boolean
+  'search_setting.provider': string
+  'search_setting.provider_order': string[]
+  'search_setting.disabled_providers': string[]
+  'search_setting.explicit_engine_allowlist': string[]
+  'search_setting.platforms': string[]
+  'search_setting.fallback_on': string[]
+  'search_setting.language': string
+  'search_setting.max_results': number
+  'search_setting.timeout_ms': number
+  'search_setting.total_timeout_ms': number
+  'search_setting.multi_max_engines': number
+  'search_setting.billing_tool_name': string
+  'search_setting.unmatched_tool_policy': string
+  'search_setting.cache_enabled': boolean
+  'search_setting.cache_ttl_minutes': number
+  'search_setting.fetch_allow_private': boolean
+  'search_setting.fetch_cookie_enabled': boolean
+  'search_setting.fetch_cookie_groups': string[]
+  'search_setting.fetch_timeout_ms': number
+  'search_setting.max_fetch_chars': number
+  'search_setting.fetch_user_agent': string
+  'search_setting.fetch_referer': string
+  'search_setting.fetch_cookie_map_env': string
+  'search_setting.providers': string
 }
 
 export type MaintenanceSettings = {
@@ -405,4 +437,51 @@ export type UpstreamRatiosResponse = {
     differences: DifferencesMap
     test_results: TestResult[]
   }
+}
+
+export type SearchEngineTestRequest = {
+  engines?: string[]
+  query?: string
+  time_range?: string
+  max_results?: number
+}
+
+export type SearchEngineTestResult = {
+  engine: string
+  status: 'ok' | 'fail' | 'disabled'
+  results?: Array<{ title: string; url: string; snippet?: string }>
+  engine_used?: string
+  sample_title?: string
+  sample_url?: string
+  note?: string
+  error?: string
+  failure_class?: string
+}
+
+export type SearchEngineTestResponse = {
+  success: boolean
+  message?: string
+  data?: { results: SearchEngineTestResult[] }
+}
+
+export type SearchProbeResult = {
+  url: string
+  ok: boolean
+  latency_ms: number
+  status?: number
+  results?: number
+  hint?: string
+}
+
+export type SearchProbeResponse = {
+  success: boolean
+  message?: string
+  data?: { results: SearchProbeResult[] }
+}
+
+export type SearchManualResponse = {
+  topic?: string
+  text?: string
+  success?: boolean
+  message?: string
 }

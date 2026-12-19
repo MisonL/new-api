@@ -13,6 +13,7 @@
 | 桌面端 MyGo 迁移方案与验证状态 | [architecture/desktop-mygo-migration-plan.md](architecture/desktop-mygo-migration-plan.md)、[reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md](reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md) |
 | 查运维步骤与门禁 | [operations/](operations/) |
 | 发版本、改版本号 | [operations/release-process.md](operations/release-process.md) |
+| 部署与配置内置搜索后端 | [operations/search-backend.md](operations/search-backend.md) |
 | 查渠道与模型配置 | [channel/](channel/) |
 
 ## 目录说明

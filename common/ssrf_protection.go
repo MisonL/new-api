@@ -23,6 +23,7 @@ type validatedURLIPsContextKey struct{}
 type validatedURLIPSPinningDisabledContextKey struct{}
 type ssrfValidationRequiredContextKey struct{}
 type ssrfRemoteDNSContextKey struct{}
+type fetchSSRFAllowPrivateContextKey struct{}
 
 // WithSSRFValidation marks a request for destination validation by the shared
 // HTTP transport. Relay requests are not marked because their channel URL is a
@@ -42,6 +43,31 @@ func RequiresSSRFValidation(ctx context.Context) bool {
 	}
 	required, _ := ctx.Value(ssrfValidationRequiredContextKey{}).(bool)
 	return required
+}
+
+// WithFetchSSRFValidation marks a request as belonging to the built-in search
+// fetch endpoint. Unlike WithSSRFValidation the marker carries the private-
+// address decision explicitly, so transports never read the global
+// AllowPrivateIp value for it, and the boundary is enforced regardless of the
+// global SSRF protection switch. allowPrivate=false must therefore stay
+// fail-closed even when the global switch is off or globally relaxed; the
+// marker must be set on the initial request context because net/http copies
+// that context into every redirect hop.
+func WithFetchSSRFValidation(ctx context.Context, allowPrivate bool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, fetchSSRFAllowPrivateContextKey{}, allowPrivate)
+}
+
+// FetchSSRFAllowPrivate reports whether the request carries the fetch endpoint
+// marker and, if so, the explicit private-address decision it brought.
+func FetchSSRFAllowPrivate(ctx context.Context) (allowPrivate bool, marked bool) {
+	if ctx == nil {
+		return false, false
+	}
+	value, ok := ctx.Value(fetchSSRFAllowPrivateContextKey{}).(bool)
+	return value, ok
 }
 
 // WithSSRFRemoteDNS marks a protected request that uses a SOCKS transport. The
@@ -566,4 +592,41 @@ func ValidateURLWithFetchSettingAndResolveContextOptions(ctx context.Context, ur
 		ApplyIPFilterForDomain: applyIPFilterForDomain,
 	}
 	return protection.ValidateURLAndResolveContextWithOptions(ctx, urlStr, resolveDomain)
+}
+
+// FetchSSRFPolicy 是内置搜索 fetch 端点的显式校验策略载体。黑白名单与端口
+// 白名单沿用 FetchSetting 配置；私网决定不在其中——它由请求标记逐跳显式
+// 传入，避免 fetch 的私网策略被全局 AllowPrivateIp 连带放宽。
+type FetchSSRFPolicy struct {
+	DomainFilterMode       bool
+	DomainList             []string
+	IpFilterMode           bool
+	IpList                 []string
+	AllowedPorts           []string
+	ApplyIPFilterForDomain bool
+}
+
+// ValidateURLForFetch validates a user-controlled fetch URL. It always
+// enforces the http/https restriction, the port whitelist and the domain/IP
+// policy, and always resolves the hostname so private and special DNS results
+// are caught. Two deliberate differences from ValidateURLWithFetchSetting*:
+// the private-address decision comes from the allowPrivate argument instead
+// of the global AllowPrivateIp value, and there is no fail-open early return
+// on a disabled global switch — the fetch endpoint is guarded by its own
+// explicit policy, not by the shared relay switch.
+func ValidateURLForFetch(ctx context.Context, urlStr string, allowPrivate bool, policy FetchSSRFPolicy) ([]net.IP, error) {
+	allowedPortInts, err := parsePortRanges(policy.AllowedPorts)
+	if err != nil {
+		return nil, fmt.Errorf("invalid port configuration: %v", err)
+	}
+	protection := &SSRFProtection{
+		AllowPrivateIp:         allowPrivate,
+		DomainFilterMode:       policy.DomainFilterMode,
+		DomainList:             policy.DomainList,
+		IpFilterMode:           policy.IpFilterMode,
+		IpList:                 policy.IpList,
+		AllowedPorts:           allowedPortInts,
+		ApplyIPFilterForDomain: policy.ApplyIPFilterForDomain,
+	}
+	return protection.ValidateURLAndResolveContextWithOptions(ctx, urlStr, true)
 }

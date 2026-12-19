@@ -151,6 +151,11 @@ func InitEnv() {
 	SearchRateLimitNum = GetEnvOrDefault("SEARCH_RATE_LIMIT", 10)
 	SearchRateLimitDuration = int64(GetEnvOrDefault("SEARCH_RATE_LIMIT_DURATION", 60))
 
+	// 通道 D 网关原生搜索 API 的独立限流（mark SW）：与后台搜索的 SR 键族
+	// 不共享预算；enable 开关与 SEARCH_RATE_LIMIT_ENABLE 共用（整体关闭）。
+	SearchEndpointRateLimitNum = GetEnvOrDefault("SEARCH_ENDPOINT_RATE_LIMIT", 10)
+	SearchEndpointRateLimitDuration = int64(GetEnvOrDefault("SEARCH_ENDPOINT_RATE_LIMIT_DURATION", 60))
+
 	SuggestionRateLimitEnable = GetEnvOrDefaultBool("SUGGESTION_RATE_LIMIT_ENABLE", true)
 	SuggestionRateLimitNum = GetEnvOrDefault("SUGGESTION_RATE_LIMIT", 60)
 	SuggestionRateLimitDuration = int64(GetEnvOrDefault("SUGGESTION_RATE_LIMIT_DURATION", 60))

@@ -10,7 +10,7 @@
 | [enterprise-auth-three-phase-plan.md](enterprise-auth-three-phase-plan.md) | 企业统一认证三阶段开发规划 |
 | [channel-routing-priority-weight-concurrency-plan.md](channel-routing-priority-weight-concurrency-plan.md) | 渠道路由优先级、百分比权重与并发容量设计 |
 | [responses-compat-plan.md](responses-compat-plan.md) | Responses 兼容折中方案：reasoning 文本保留与 opaque 状态拒绝边界 |
-| [ai-tools-search-support-plan-v2.md](ai-tools-search-support-plan-v2.md) | AI 工具内置搜索支持：核实结论与实施方案（执行依据，422 行）；含对交接单与初稿的 10 条修正 |
+| [ai-tools-search-support-plan-v2.md](ai-tools-search-support-plan-v2.md) | AI 工具内置搜索支持：核实结论与实施方案（执行依据，v2.4，2026-12-17 多后端、全量移植与 Magpie 选择性吸收）；含 C1-C10、R1-R16、R17-R23、M1-M17 决策表、四条腿计费、控制器边车钩子、结算状态机、29 个后端注册表与回退链、通道 D 网关原生 `/v1/search*`、平台/视频搜索、advance_fetch 全量、缓存与引擎测试/探测（§3.9）；全量移植后循环复评覆盖计价快照、部分提交对账与逐跳抓取安全，实施状态仍为未开始 |
 | [ai-tools-search-support-plan.md](ai-tools-search-support-plan.md) | 上述方案的初稿（1040 行，已标"已被取代"，只作调研记录） |
 | [ai-tools-search-support-handoff.md](ai-tools-search-support-handoff.md) | 内置搜索实施交接报告（给实施 agent 的作业单：实现顺序、验收、必读陷阱、未验证项） |
 | [codex-bridge-interactive-cli-plan.md](codex-bridge-interactive-cli-plan.md) | Codex Bridge 交互式 CLI：模型目录注入与提供方配置 |

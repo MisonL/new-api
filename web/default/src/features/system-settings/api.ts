@@ -3,6 +3,10 @@ import type {
   DeleteLogsResponse,
   FetchUpstreamRatiosRequest,
   LogRetentionExecutionResponse,
+  SearchEngineTestRequest,
+  SearchEngineTestResponse,
+  SearchManualResponse,
+  SearchProbeResponse,
   SystemOptionsResponse,
   UpdateOptionRequest,
   UpdateOptionResponse,
@@ -55,5 +59,30 @@ export async function fetchUpstreamRatios(request: FetchUpstreamRatiosRequest) {
     request,
     { timeout: 120_000 }
   )
+  return res.data
+}
+
+export async function testSearchEngines(request: SearchEngineTestRequest) {
+  const res = await api.post<SearchEngineTestResponse>(
+    '/api/option/search/test',
+    request,
+    { timeout: 130_000 }
+  )
+  return res.data
+}
+
+export async function probeSearchInstances(urls: string[]) {
+  const res = await api.post<SearchProbeResponse>(
+    '/api/option/search/probe',
+    { urls },
+    { timeout: 30_000 }
+  )
+  return res.data
+}
+
+export async function getSearchManual(topic: string) {
+  const res = await api.get<SearchManualResponse>('/api/option/search/manual', {
+    params: { topic },
+  })
   return res.data
 }

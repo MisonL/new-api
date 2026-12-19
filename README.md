@@ -26,6 +26,11 @@
 - **协议与中继**
   - 流式中断语义与首帧前跨渠道重试
   - 加密推理回放能力观测与诊断
+- **内置搜索**
+  - 29 个搜索后端：SearXNG 三态、Bing/DDG 免费抓取、免 key 与付费 API、模型内置引擎（只取 citations）
+  - 回退链、失败分类与冷却、auto/multi 路由、进程内缓存（默认关闭、按用户隔离）
+  - 通道 A（Kimi/Codex/CCR 兼容端点）、通道 B Claude 边车仿真、通道 D 原生 `/v1/search*`
+  - 搜索计费走工具定价（`billing_tool_name`），管理端设置页含引擎测试、SearXNG 实例探测与引擎手册
 - **计费与结算**
   - 预扣费与结算会话，退款与重放可正确归零
   - 配额退款账本与任务计费退款，支持跨重启恢复
@@ -124,6 +129,7 @@ make verify-versioning
 - [文档索引](docs/README.md)：部署、运维、架构与审计记录的入口
 - [变更记录](CHANGELOG.md) 与 [版本管理与发布流程](docs/operations/release-process.md)
 - [定价维护](docs/operations/pricing-maintenance.md)
+- [内置搜索后端部署与配置](docs/operations/search-backend.md)
 - [生产发布门禁](docs/operations/new-api-production-release-gates.md)
 - [渠道高级配置](docs/channel/)：Header Profile、模型测试运行配置等
 

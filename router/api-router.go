@@ -241,6 +241,11 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.DELETE("/channel_affinity_cache", controller.ClearChannelAffinityCache)
 			optionRoute.POST("/rest_model_ratio", controller.ResetModelRatio)
 			optionRoute.POST("/migrate_console_setting", controller.MigrateConsoleSetting) // 用于迁移检测的旧键，下个版本会删除
+			// 内置搜索管理端：引擎测试、SearXNG 实例探测与 engines 手册（不计费、
+			// 不触发 SearchEndpointRateLimit）。
+			optionRoute.POST("/search/test", controller.SearchEngineTestHandler)
+			optionRoute.POST("/search/probe", controller.SearchProbeHandler)
+			optionRoute.GET("/search/manual", controller.SearchAdminManualHandler)
 		}
 		apiRouter.GET("/option/channel_health_status", middleware.AdminAuth(), controller.GetChannelHealthRuntimeStatus)
 
