@@ -90,17 +90,17 @@ settings.header_profile_strategy.passthrough_mode: "none" | "passthrough" | "aut
 - 缺省视为 `auto`。
 - 模式属于"使用这个身份模板时如何处理真实客户端动态头"，与用哪个模板内聚，故放在 `header_profile_strategy` 内；未启用任何 profile 的渠道不受本模式约束，其行为仍由自身 `param_override` 决定。
 
-三档语义（**这是第 1 轮的修订：passthrough 档不再依赖选渠期跳过**）：
+三档语义（**注入与否以 §5.4 的注入决策表为准**；第 3 轮统一，避免同一事实在两处给出不同答案）：
 
 | 档位 | 预设动态头是否注入 | 选渠期是否因缺头跳过渠道 | 运行期完整性校验 | 上游身份校验被拒时 |
 | --- | --- | --- | --- | --- |
 | `none` | 否 | 否 | 不做 | 直接失败，不自动改档 |
 | `passthrough` | 是 | 否 | 做（客户端发了就必须原样透传） | 直接失败 |
-| `auto`（默认） | 取决于 §5.4 的当前结论 | 否 | 仅当结论为 enforced 时做 | 记证据；达到阈值才升档并按透传重发一次 |
+| `auto`（默认） | 有存量透传配置 → 是；无（新建）→ 否，直到阶段二观测判定 `enforced` | 否 | 仅当实际处于注入且阶段二结论为 enforced 时做 | 阶段二：记证据，达到阈值才升档并按透传重发一次 |
 
 三档**都不做**选渠期跳过：运行时注入预设后，"客户端发了而渠道没覆盖"的缺失集合恒为空（预设已覆盖全部 `x-codex-*` 与 `session-id`/`thread-id`/`x-client-request-id`），选渠期跳过分支不可达；完整性保证改由运行期校验承担。原先 `RequireCodexDynamicHeaderIdentity` 那条"客户端必须带身份头"的门保持独立（§5.8）。
 
-`none` 与 `auto` 不做完整性校验，但**仍然执行反伪造校验**（§5.3），不允许用 `set_header` 伪造 `x-codex-*`。
+`none` 与 `auto` 不做完整性校验，但**仍然执行反伪造校验**（§5.3）：对启用了 Codex 系 profile 的渠道，出站动态头必须等于客户端原值或受信派生值，不允许用 `set_header` 伪造。
 
 ### 5.2 透传清单的来源标记与运行时注入
 
@@ -294,8 +294,8 @@ codex_header_gate: {
 - 理由：opaque 请求体是加密回放内容，重建它需要重开受管存储并保持字节一致，触碰它会牵动 `strip_codex_encrypted_context` 一类既有契约；收益（Codex 会话透传）远小于风险。
 - 普通 Responses 路径的请求体重开能力来自 `info.UpstreamRequestGetBody`（工厂函数，`relay/responses_handler.go:55/65/1281` 一带），**不是**受管 reader 本身——`managedResponsesRequestBody` 只有 `io.Reader` 与 `Close`，不能当作可 Seek 的请求体复用。补头重试必须通过该工厂重新取得 body。
 
-- 命中身份拒绝签名、`auto` 结论升为 `enforced`、且本次尚未换档时，**在同一个循环内**重建出站：按 §5.2 注入预设清单 → 重建 param override 与 header override → 复用受管请求体（`requestBody`，可 rewind）→ `continue` 一次。
-- **继承全部既有安全门**，与 413 恢复路径同口径：请求已取消、usage 已结算（`ContextKeyUsageSettledBeforeRelayError`）、响应已写出（`c.Writer.Written()`）、流式首帧已下发、或请求体无法 rewind——任一成立则不重试，直接返回错误。
+- 命中身份拒绝签名、`auto` 结论升为 `enforced`、且本次尚未换档时，**在同一个循环内**重建出站：按 §5.2 注入预设清单 → 重建 param override 与 header override → 通过 `info.UpstreamRequestGetBody()` 工厂**重新取得**请求体（不是复用受管 reader，见上）→ `continue` 一次。
+- **继承全部既有安全门**，与 413 恢复路径同口径：请求已取消、usage 已结算（`ContextKeyUsageSettledBeforeRelayError`）、响应已写出（`c.Writer.Written()`）、流式首帧已下发、或 `UpstreamRequestGetBody` 不可用（无法重新取得请求体）——任一成立则不重试，直接返回错误。
 - 不占渠道重试预算（用独立的 `passthroughRetryUsed` 标记，每请求最多一次）；同渠道同请求内只做一次。
 - **与选渠期注入共用同一份生效值**（第 3 轮修订）：注入逻辑必须抽成共享函数（形如 `BuildEffectiveParamOverride(channel, strategy, gateState, baseOverride)`），`middleware/distributor.go` 的注入点与 relay 内的补头重试都调用它；两处各算一遍必然漂移。
 - 补头重试还要复位请求级头覆盖状态：`info.RuntimeHeadersOverride` 与 `info.UseRuntimeHeadersOverride`（`relay/common/relay_info.go:264` 与 `:269`）必须复位，否则上一轮的覆盖会带进重发。
@@ -346,13 +346,14 @@ codex_header_gate: {
 
 **前端写回必须改掉**：两前端在保存渠道时会把预设清单并入 `param_override`（`web/default/.../channel-mutate-drawer.tsx:304,1226` → `header-profile-utils.ts:681-698`；classic `EditChannelModal.jsx:2577` → `headerProfile.helpers.js:542-562`）。这一行为要整体删除，改为只提交模式与身份头；`source` 标记由后端在注入时产生，前端不再需要维护那份会过时的清单常量（`header-profile-utils.ts:78` 的 `CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS` 随之删除）。
 
-**前端回显必须剔除服务端字段**：`web/default/.../channel-form.ts:770` 与 `classic/.../EditChannelModal.jsx:401` 目前只剔除 `encrypted_replay`，新增的 `codex_header_gate`（含人工锁定）也必须剔除，否则管理员打开旧表单再保存就会抹掉观测与锁定（§5.10 的服务端合并只能兜住"payload 省略整个 registry"的情况，表单回显整份 settings 时不生效）。
+**前端回显必须剔除服务端字段**（第 3 轮修订落点修正）：真实回显是整份 `settings` 原样回传——`web/default/.../channel-form.ts:401,403` 与 `classic/.../EditChannelModal.jsx:1789`；`channel-form.ts:770` 与 `EditChannelModal.jsx:401` 那两处是"清除加密回放观测后同步本地快照"，不是回显落点。新增的 `codex_header_gate`（含人工锁定）必须在这条回显链路上剔除，否则管理员打开旧表单再保存就会把观测与锁定带回去（§5.10 的服务端无条件覆盖只能保护那 4 个既有字段）。
 
 ### 5.10 观测的持久化协议与存量标记迁移
 
 **服务端所有权**（第 1 轮修订：`model/channel.go` 的服务端观测保留清单目前只有 `EncryptedReplay` / `Observed` / `ObservedTools` / `Source`，新观测不加进去就会被表单保存抹掉）：
 
-- `model/channel.go` 的"编辑渠道时恢复服务端观测"逻辑（`preserveResponsesCapabilityRegistryOnUpdate` 一带，约 `:997-1027`）必须把 `codex_header_gate` 纳入恢复清单；创建渠道与复制渠道的清理路径同样要纳入。
+- `model/channel.go:997` 的 `mergeServerOwnedCapabilityObservation` 在 Update 事务内**无条件**用持久化行的 `EncryptedReplay` / `Observed` / `ObservedTools` / `Source` 四个字段覆盖 payload（第 3 轮修订：此前表述为"仅在 payload 省略整个 registry 时保留"不准确——`controller/channel.go:1669` 的 `preserveResponsesCapabilityRegistryOnUpdate` 才是只兜省略的情况）。`codex_header_gate` 必须进这个无条件覆盖名单，否则表单回显会覆盖或抹掉它。
+- 创建渠道与复制渠道的清理路径同样要纳入 `codex_header_gate`。
 - 人工锁定必须走专用写入入口（服务端合并 + 校验 `upstream_generation`），不能靠表单回显整份 settings 写入。
 - 观测写入必须带行锁与事务内读改写（照 `model/channel_responses_encrypted_replay.go:46-48` 的行锁与合并写入），避免并发写互相覆盖。服务端保留入口是 `controller/channel.go:1669` 的 `preserveResponsesCapabilityRegistryOnUpdate`，`model/channel.go:997` 的 `mergeServerOwnedCapabilityObservation` 是它的实现侧，两者都要扩展到新字段。
 
@@ -378,7 +379,13 @@ codex_header_gate: {
 - 旧二进制不认识 `passthrough_mode` 与 `codex_header_gate`：`common.UnmarshalJsonStr` 基于 jsonv2 且全仓未启用 `DisallowUnknownFields`（已核对 `common/json.go` 与全仓 grep），所以旧版读取新字段不报错。
 - **但"读得到"不等于"能用"**：新版允许 `none` / `auto` 渠道不再落库 `pass_headers`，而旧版的选渠预检与运行期校验仍要求"客户端发了动态头就必须原样透传"（`controller/relay.go:2160`、`relay/channel/api_request.go:378`）。因此这类渠道在旧镜像下会被预检跳过、或被运行期校验拒绝，出现可用性回归。
 - 因此**切回旧镜像前必须先执行一次配置回填**：把新版改为运行时注入的预设清单写回这些渠道的 `param_override`（等价于旧版的期望配置），回填完成并核对条数后才能切换镜像。回填脚本与来源标记拆分互为逆操作，可重复执行。
-- 回滚验收必须用旧路由与旧出站校验入口跑一遍"新版 `none`/`auto` 且无 `pass_headers`"的渠道，确认回填后旧镜像能正常服务这类渠道。
+- **前端随镜像嵌入，回滚镜像即回滚前端**（第 3 轮修订：`main.go:45/51` 的 `go:embed all:web/*/dist` 与 `Dockerfile` 把 dist 拷进镜像）。切回旧镜像后旧前端会重新生效，而旧前端每次保存渠道都会把过时清单并入 `param_override` 的**第一个无条件 `pass_headers` 操作**（`web/default/.../header-profile-utils.ts:619-679` 一带）。因此：
+  - **回填范围必须覆盖全部 Codex 渠道**（含 189 / 213 / 180 这类已存旧清单的），不能只覆盖"新版 `none`/`auto` 且无 `pass_headers`"的那些；
+  - **回填内容必须是当前后端预设**（含 `X-Codex-Exclude`、`X-Codex-Exclude-Stream-Fields`、`X-Codex-*` 通配），否则旧镜像的预检仍会判缺失并跳过渠道；
+  - **回滚验收必须包含"用旧前端保存一次渠道后，仍能通过旧预检"**；只验"回填后立即可用"不够。
+- **`source=template` 的操作必须排在 `source=manual` 之前**（第 3 轮修订）：旧前端只并入**第一个**无条件 `pass_headers` 操作。template 在前时，旧清单被并进 template 操作（升级后 `none` 仍可摘除）；manual 在前时，旧清单被并进 manual 操作（`none` 关不掉，且迁移 marker 已完成不会重新拆分）。这是硬性契约，不只是实现细节。
+- 回滚验收还要用旧路由与旧出站校验入口跑一遍"新版 `none`/`auto` 且无 `pass_headers`"的渠道，确认回填后旧镜像能正常服务这类渠道。
+- 回滚后 `source` 标记的存活范围要分清：旧后端对 `param_override` 是 `*string` 原样存取（`model/channel.go:51` 与 Update 路径），**不会**删 `source`；但旧前端的结构化参数覆盖编辑器仍会删——因此"回滚后 source 存活"只在后端成立。
 - 但旧版**写回** `settings` 时会按结构体重新序列化整个对象（`controller/channel.go:608-650` 一带），未知字段会被丢弃 → 回滚后再升级，`passthrough_mode` 回落为 `auto`（等价默认），`codex_header_gate` 回落为 `unknown`。这属于可接受的降级，但必须在发版说明里写明。
 - 迁移只加来源标记，因此回滚旧镜像不需要逆向脚本；若要恢复标记前的状态，提供一个按 marker 反向标记的脚本（同样只删 `source` 字段）。
 
@@ -394,7 +401,12 @@ codex_header_gate: {
 - `web/classic`：`components/table/channels/modals/HeaderProfileStrategySection.jsx` 与 `headerProfile.helpers.js` 同步；删除同源的写回逻辑。
 - **前端删除写回的范围只限 Codex 系模板**（第 3 轮修订）：`collectHeaderProfileRequiredPassHeaders` 有两个分支——Codex 模板分支（写 `CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS`）与 `passthroughRequired` 自定义 profile 分支（写该 profile 自己的头名）。**只删 Codex 分支**。自定义分支必须保留：后端 `collectRequiredHeaderProfilePassthroughHeaders` 对 `PassthroughRequired=true` 的非 Codex profile 仍要求清单（`controller/channel_header_profile_validation.go:76-92`），整体删除会让这类渠道新建时无法保存。内置非 Codex 模板（claude-code / gemini-cli / qwen-code / droid / agy）的 `PassthroughRequired` 为 false，不受影响。
 - **参数覆盖编辑器必须保留并回写 `source`**（第 3 轮修订）：`web/default/.../param-override-editor-dialog.tsx`（`normalizeOperation` 与 `buildOperationsJson`）与 `web/classic/.../ParamOverrideEditorModal.jsx` 都按白名单重建 operation，管理员编辑一次参数覆盖就会把 `source` 静默删掉 → 该操作变成 `manual` → 永远生效 → `none` 又关不掉。`source` 必须纳入编辑器字段并原样回写；模板按钮（`channel-affinity-template.constants.js` 一带）插入的预设清单也必须带 `source=template`。
-- **写回必须保留 `passthrough_mode`**（第 3 轮修订）：两前端重建 `header_profile_strategy` 时按 4 键白名单重写（`header-profile-utils.ts:1242`、`headerProfile.helpers.js:498`），读侧同样不解析该字段。缺 `passthrough_mode` 视为 `auto` 只解决了“读”，“写”会把管理员选好的模式静默冲回 `auto`。白名单要加上第 5 个键，并保留原值。
+- **写回必须保留 `passthrough_mode`**（第 3 轮修订）：范围不止序列化函数一处——
+  - 类型定义与读侧只有 4 个键（`web/default/.../header-profile-utils.ts:32-37` 与 `:1042`、`classic/.../headerProfile.helpers.js:440`），要加第 5 个键并解析它；
+  - 策略对象被**按字面量重建**：`web/default/.../header-profile-strategy-editor.tsx:743-749` 集中了 7 个 `updateStrategy` 调用，classic 侧 `EditChannelModal.jsx:1075/1083/1126/1168/1179/1213/1272/1318` 共 8 处；只给 `buildHeaderProfileStrategySettings`（`:1242` / `helpers.js:498`）加键不够——那些字面量重建点写入的是 undefined，仍会把模式冲回 `auto`。
+  - 统一要求：**未显式改动模式时，保留 `settings` 里的原值**；只有管理员在 UI 里显式切换时才写入新值。
+  - 缺 `passthrough_mode` 视为 `auto` 只解决“读”，“写”会把管理员选好的模式静默冲回 `auto`。
+- **两份预设按钮都要带 `source=template`**（第 3 轮修订）：除了策略编辑器，参数覆盖编辑器里还有独立的预设清单来源——`web/default/.../param-override-editor-dialog.tsx:356-363`（这份比 `:78` 还少 `Installation-Id` / `Parent-Thread-Id` / `Turn-State` 三个头）与 classic 同源的 `constants.js:48-60,117-121`。两处按钮插入的清单都要标 `source=template`，否则插入的操作会被当成 manual 而始终生效。
 - **UI 要能纠正来源并查看生效结果**：提供"该头属于模板还是手写"的切换入口（§5.2 第 5 点的兜底），以及"查看本次请求最终生效的透传并集"的只读入口（排查用）。
 - 两前端的渠道表单序列化：缺 `passthrough_mode` 视为 `auto`；回显时剔除服务端观测字段（含 `codex_header_gate`）。
 - 文案：classic 需补 7 个语言文件词条（手工 raw-line 写入）；`web/default` 走 `bun run i18n:sync`。
