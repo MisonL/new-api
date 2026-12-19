@@ -1129,3 +1129,31 @@ func TestNonStreamClaudeStopReasonNormalizesEmptyToStop(t *testing.T) {
 	require.Len(t, converted.Choices, 1)
 	require.Equal(t, "stop", converted.Choices[0].FinishReason)
 }
+
+func TestValidateClaudeResponseForOpenAIRejectsNonObjectToolUseInput(t *testing.T) {
+	for _, input := range []any{[]any{1, 2}, "text", 3, true} {
+		err := ValidateClaudeResponseForOpenAI(&dto.ClaudeResponse{Content: []dto.ClaudeMediaMessage{
+			{Type: "tool_use", Id: "call_1", Name: "lookup", Input: input},
+		}})
+		require.Error(t, err, "input %v", input)
+		require.Contains(t, err.Error(), "JSON object")
+	}
+	// A missing input is normalized to "{}" by the converter and stays valid.
+	require.NoError(t, ValidateClaudeResponseForOpenAI(&dto.ClaudeResponse{Content: []dto.ClaudeMediaMessage{
+		{Type: "tool_use", Id: "call_1", Name: "lookup"},
+	}}))
+}
+
+func TestResponseClaude2OpenAINilToolUseInputBecomesEmptyObject(t *testing.T) {
+	converted := ResponseClaude2OpenAI(&dto.ClaudeResponse{
+		Type:       "message",
+		StopReason: "tool_use",
+		Content: []dto.ClaudeMediaMessage{
+			{Type: "tool_use", Id: "call_1", Name: "lookup"},
+		},
+	})
+	require.Len(t, converted.Choices, 1)
+	calls := converted.Choices[0].Message.ParseToolCalls()
+	require.Len(t, calls, 1)
+	require.Equal(t, "{}", calls[0].Function.Arguments)
+}

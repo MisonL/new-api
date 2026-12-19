@@ -45,6 +45,23 @@ func ValidateOpenAIStreamToolCallsForGemini(info *relaycommon.RelayInfo, frame *
 			toolIndex := 0
 			if toolCall.Index != nil {
 				toolIndex = *toolCall.Index
+				if toolIndex < 0 {
+					return fmt.Errorf("choice[%d] tool call index must not be negative", choice.Index)
+				}
+			} else if len(choice.Delta.ToolCalls) > 1 {
+				// 基线语义：并行工具调用要求每一帧都带 index，否则无法把
+				// 参数增量归到正确的调用上。
+				return fmt.Errorf("choice[%d] parallel tool calls require an index in every stream chunk", choice.Index)
+			}
+			if toolCall.Type != nil {
+				declaredType, ok := toolCall.Type.(string)
+				if !ok {
+					return fmt.Errorf("choice[%d] tool call type must be a string, got %T", choice.Index, toolCall.Type)
+				}
+				declaredType = strings.TrimSpace(declaredType)
+				if declaredType != "" && declaredType != "function" {
+					return fmt.Errorf("choice[%d] tool call type %q is not supported by Gemini", choice.Index, declaredType)
+				}
 			}
 			if _, exists := seen[toolIndex]; !exists {
 				if strings.TrimSpace(toolCall.ID) == "" || strings.TrimSpace(toolCall.Function.Name) == "" {
@@ -67,7 +84,11 @@ func ValidateOpenAITextToolCallsForGemini(openAIResponse *dto.OpenAITextResponse
 		return fmt.Errorf("OpenAI response is nil")
 	}
 	for _, choice := range openAIResponse.Choices {
-		for _, toolCall := range choice.Message.ParseToolCalls() {
+		toolCalls, err := choice.Message.ParseToolCallsStrict()
+		if err != nil {
+			return fmt.Errorf("choice[%d] %w", choice.Index, err)
+		}
+		for _, toolCall := range toolCalls {
 			if strings.TrimSpace(toolCall.ID) == "" || strings.TrimSpace(toolCall.Function.Name) == "" {
 				return fmt.Errorf("choice[%d] tool call requires id and function name", choice.Index)
 			}

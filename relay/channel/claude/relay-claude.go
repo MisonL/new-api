@@ -489,6 +489,17 @@ func ValidateClaudeResponseForOpenAI(claudeResponse *dto.ClaudeResponse) error {
 			if strings.TrimSpace(block.Id) == "" || strings.TrimSpace(block.Name) == "" {
 				return fmt.Errorf("Claude content[%d] tool_use requires id and name", index)
 			}
+			// 基线语义：工具参数必须是 JSON 对象；非对象输入无法安全表示为
+			// OpenAI function.arguments，显式报错比静默下发畸形参数好。
+			if block.Input != nil {
+				encoded, err := common.Marshal(block.Input)
+				if err != nil {
+					return fmt.Errorf("Claude content[%d] tool_use input: %w", index, err)
+				}
+				if common.GetJsonType(encoded) != "object" {
+					return fmt.Errorf("Claude content[%d] tool_use input must be a JSON object", index)
+				}
+			}
 		case "redacted_thinking":
 			return fmt.Errorf("Claude content[%d] redacted_thinking cannot be represented as OpenAI reasoning_content", index)
 		default:

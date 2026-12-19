@@ -623,3 +623,71 @@ func TestGeminiToOpenAIRequestDropsThoughtSignatureOnReplay(t *testing.T) {
 	require.Equal(t, "write_file", calls[0].Function.Name)
 	require.Equal(t, "tool", result.Messages[2].Role)
 }
+
+func TestValidateOpenAITextToolCallsForGeminiRejectsMalformedToolCallsPayload(t *testing.T) {
+	// 基线用 ParseToolCallsStrict：tool_calls 不是数组时报错。宽松解析会把
+	// 畸形负载当成空工具列表，工具调用被静默丢弃。
+	message := dto.Message{Role: "assistant", Content: ""}
+	message.ToolCalls = common.RawMessage(`{"id":"call_1"}`)
+
+	err := ValidateOpenAITextToolCallsForGemini(&dto.OpenAITextResponse{
+		Choices: []dto.OpenAITextResponseChoice{{
+			Index:   0,
+			Message: message,
+		}},
+	})
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "tool_calls")
+}
+
+func TestValidateOpenAIStreamToolCallsForGeminiRejectsUnsupportedToolCallType(t *testing.T) {
+	frame := &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
+				ToolCalls: []dto.ToolCallResponse{{
+					ID:   "call_1",
+					Type: "custom",
+					Function: dto.FunctionResponse{
+						Name: "lookup",
+					},
+				}},
+			},
+		}},
+	}
+
+	err := ValidateOpenAIStreamToolCallsForGemini(&relaycommon.RelayInfo{}, frame)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "custom")
+}
+
+func TestValidateOpenAIStreamToolCallsForGeminiRejectsParallelCallsWithoutIndex(t *testing.T) {
+	frame := &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
+				ToolCalls: []dto.ToolCallResponse{
+					{
+						ID:   "call_1",
+						Type: "function",
+						Function: dto.FunctionResponse{
+							Name: "lookup",
+						},
+					},
+					{
+						ID:   "call_2",
+						Type: "function",
+						Function: dto.FunctionResponse{
+							Name: "search",
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	err := ValidateOpenAIStreamToolCallsForGemini(&relaycommon.RelayInfo{}, frame)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "index")
+}
