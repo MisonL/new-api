@@ -24,7 +24,11 @@ set -euo pipefail
 # 该口径的当前计数记录在 relaykit/LOCAL_PATCHES.md 第三节。
 PRE_MERGE_SNAPSHOT="c375b094ba42f3b479bb967a25330a255e562938"
 LOCAL_REF="${LOCAL_REF:-$PRE_MERGE_SNAPSHOT}"
-KIT_REF="${KIT_REF:-upstream/main}"
+# 上游侧默认取 relaykit/VERSION 记录的钉点，而不是会漂移的 upstream/main：
+# strict 模式比对的是设计稿 12.0.6 记录的期望计数，那份计数是在钉点上算出来的，
+# 用 upstream/main 比会在上游一有提交就误报（fieldSet 33 -> 40）。
+KIT_PIN="$(sed -n 's/^commit:[[:space:]]*//p' relaykit/VERSION | head -n 1)"
+KIT_REF="${KIT_REF:-${KIT_PIN:-upstream/main}}"
 LOCAL_DIR="${LOCAL_DIR:-dto}"
 KIT_DIR="${KIT_DIR:-relaykit/dto}"
 
