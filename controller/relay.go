@@ -2153,7 +2153,7 @@ func missingResponsesCodexDynamicHeaders(c *gin.Context, info *relaycommon.Relay
 	if !runtimeOverride {
 		// Candidate preflight runs before SetupContextForSelectedChannel applies
 		// the request-scoped affinity template to the candidate override.
-		if merged, applied := service.PreviewChannelAffinityOverrideTemplate(c, paramOverride); applied {
+		if merged, applied := service.PreviewChannelAffinityOverrideTemplate(c, paramOverride, strategy); applied {
 			paramOverride = merged
 		}
 	}
@@ -2236,7 +2236,8 @@ func opaqueResponsesReplayParamOverride(c *gin.Context, channel *model.Channel) 
 		}
 	}
 	paramOverride := channel.GetParamOverride()
-	if merged, applied := service.PreviewChannelAffinityOverrideTemplate(c, paramOverride); applied {
+	strategy := channel.GetOtherSettings().HeaderProfileStrategy
+	if merged, applied := service.PreviewChannelAffinityOverrideTemplate(c, paramOverride, strategy); applied {
 		return merged
 	}
 	return paramOverride

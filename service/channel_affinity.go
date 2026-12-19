@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/cachex"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -490,19 +491,28 @@ func cloneStringAnyMap(src map[string]interface{}) map[string]interface{} {
 	return dst
 }
 
-func mergeChannelOverride(base map[string]interface{}, tpl map[string]interface{}) map[string]interface{} {
+// mergeChannelOverride merges a rule template into the channel override.
+//
+// The template's own pass_headers operations are attributed by preset header-name
+// ownership before they are merged in: names owned by the built-in Codex preset
+// become source=template, every other name stays manual. The attribution is
+// scoped to the profile the strategy selects, so a channel that does not use a
+// Codex profile keeps its affinity template untouched (spec §5.1).
+func mergeChannelOverride(base map[string]interface{}, tpl map[string]interface{}, strategy *dto.HeaderProfileStrategy) map[string]interface{} {
 	if len(base) == 0 && len(tpl) == 0 {
 		return map[string]interface{}{}
 	}
 	if len(tpl) == 0 {
 		return base
 	}
+	presetNames := relaycommon.CodexPresetHeaderNamesForStrategy(strategy)
 	out := cloneStringAnyMap(base)
 	for k, v := range tpl {
 		if strings.EqualFold(strings.TrimSpace(k), "operations") {
 			baseOps, hasBaseOps := extractParamOperations(out[k])
 			tplOps, hasTplOps := extractParamOperations(v)
 			if hasTplOps {
+				tplOps = relaycommon.AttributePassThroughOperations(tplOps, presetNames)
 				if hasBaseOps {
 					out[k] = append(tplOps, baseOps...)
 				} else {
@@ -577,7 +587,9 @@ func appendChannelAffinityTemplateAdminInfo(c *gin.Context, meta channelAffinity
 // PreviewChannelAffinityOverrideTemplate merges a rule template without
 // recording selection-side effects. It is safe to call while evaluating a
 // candidate channel before that channel is selected.
-func PreviewChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[string]interface{}) (map[string]interface{}, bool) {
+//
+// strategy 是被评估渠道的请求头策略：它决定模板里的预设清单如何归属来源标记。
+func PreviewChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[string]interface{}, strategy *dto.HeaderProfileStrategy) (map[string]interface{}, bool) {
 	if c == nil {
 		return paramOverride, false
 	}
@@ -589,12 +601,12 @@ func PreviewChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[st
 		return paramOverride, false
 	}
 
-	return mergeChannelOverride(paramOverride, meta.ParamTemplate), true
+	return mergeChannelOverride(paramOverride, meta.ParamTemplate, strategy), true
 }
 
 // ApplyChannelAffinityOverrideTemplate merges per-rule channel override templates onto the selected channel override config.
-func ApplyChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[string]interface{}) (map[string]interface{}, bool) {
-	mergedParam, applied := PreviewChannelAffinityOverrideTemplate(c, paramOverride)
+func ApplyChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[string]interface{}, strategy *dto.HeaderProfileStrategy) (map[string]interface{}, bool) {
+	mergedParam, applied := PreviewChannelAffinityOverrideTemplate(c, paramOverride, strategy)
 	if !applied {
 		return mergedParam, false
 	}

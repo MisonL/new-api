@@ -119,7 +119,7 @@ func TestApplyChannelAffinityOverrideTemplate_NoTemplate(t *testing.T) {
 		"temperature": 0.7,
 	}
 
-	merged, applied := ApplyChannelAffinityOverrideTemplate(ctx, base)
+	merged, applied := ApplyChannelAffinityOverrideTemplate(ctx, base, nil)
 	require.False(t, applied)
 	require.Equal(t, base, merged)
 }
@@ -144,7 +144,7 @@ func TestApplyChannelAffinityOverrideTemplate_MergeTemplate(t *testing.T) {
 		"max_tokens":  2000,
 	}
 
-	merged, applied := ApplyChannelAffinityOverrideTemplate(ctx, base)
+	merged, applied := ApplyChannelAffinityOverrideTemplate(ctx, base, nil)
 	require.True(t, applied)
 	require.Equal(t, 0.7, merged["temperature"])
 	require.Equal(t, 0.95, merged["top_p"])
@@ -187,7 +187,7 @@ func TestApplyChannelAffinityOverrideTemplate_MergeOperations(t *testing.T) {
 		},
 	}
 
-	merged, applied := ApplyChannelAffinityOverrideTemplate(ctx, base)
+	merged, applied := ApplyChannelAffinityOverrideTemplate(ctx, base, nil)
 	require.True(t, applied)
 	require.Equal(t, 0.7, merged["temperature"])
 
@@ -228,14 +228,14 @@ func TestPreviewChannelAffinityOverrideTemplateDoesNotRecordSelection(t *testing
 		},
 	}
 
-	preview, previewApplied := PreviewChannelAffinityOverrideTemplate(ctx, base)
+	preview, previewApplied := PreviewChannelAffinityOverrideTemplate(ctx, base, nil)
 
 	require.True(t, previewApplied)
 	require.NotEqual(t, base, preview)
 	_, recorded := ctx.Get(ginKeyChannelAffinityLogInfo)
 	require.False(t, recorded)
 
-	applied, applyApplied := ApplyChannelAffinityOverrideTemplate(ctx, base)
+	applied, applyApplied := ApplyChannelAffinityOverrideTemplate(ctx, base, nil)
 
 	require.True(t, applyApplied)
 	require.Equal(t, preview, applied)
@@ -298,7 +298,7 @@ func TestPreviewChannelAffinityOverrideTemplateUsesOpaqueResponsesAffinityRule(t
 
 	require.True(t, found)
 	require.Equal(t, 206, channelID)
-	preview, applied := PreviewChannelAffinityOverrideTemplate(ctx, map[string]interface{}{})
+	preview, applied := PreviewChannelAffinityOverrideTemplate(ctx, map[string]interface{}{}, nil)
 	require.True(t, applied)
 	operations, ok := preview["operations"].([]interface{})
 	require.True(t, ok)
@@ -409,7 +409,7 @@ func TestChannelAffinityHitCodexDoesNotInjectPassHeadersByDefault(t *testing.T) 
 	baseOverride := map[string]interface{}{
 		"temperature": 0.2,
 	}
-	mergedOverride, applied := ApplyChannelAffinityOverrideTemplate(ctx, baseOverride)
+	mergedOverride, applied := ApplyChannelAffinityOverrideTemplate(ctx, baseOverride, nil)
 	require.False(t, applied)
 	require.Equal(t, 0.2, mergedOverride["temperature"])
 	require.NotContains(t, mergedOverride, "operations")

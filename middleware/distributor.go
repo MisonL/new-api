@@ -950,7 +950,7 @@ func setupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		}
 	}
 	if !useSnapshotRoutePolicy {
-		if mergedParam, applied := service.ApplyChannelAffinityOverrideTemplate(c, paramOverride); applied {
+		if mergedParam, applied := service.ApplyChannelAffinityOverrideTemplate(c, paramOverride, channelOtherSettings.HeaderProfileStrategy); applied {
 			paramOverride = mergedParam
 		}
 	}
@@ -1079,6 +1079,17 @@ func setupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, baseURL)
 
+	// 选渠完成后按透传模式重算本次生效的 param override（spec §5.2）。
+	// 注入点必须落在凭据与 base_url 落定之后：此刻才知道本次请求真正用的哪一份配置。
+	// 非 Codex profile 的渠道不受影响，它们的 param_override 原样生效（spec §5.1）。
+	effectiveParamOverride, codexPassthroughInjected := service.BuildEffectiveChannelParamOverride(
+		channelOtherSettings.HeaderProfileStrategy,
+		channelOtherSettings.AllowMissingCodexDynamicRequestHeaders != nil && *channelOtherSettings.AllowMissingCodexDynamicRequestHeaders,
+		paramOverride,
+	)
+	common.SetContextKey(c, constant.ContextKeyChannelParamOverride, effectiveParamOverride)
+	common.SetContextKey(c, constant.ContextKeyChannelCodexPassthroughInjected, codexPassthroughInjected)
+
 	common.SetContextKey(c, constant.ContextKeySystemPromptOverride, false)
 
 	// TODO: api_version统一
@@ -1162,6 +1173,7 @@ func resetSelectedChannelContext(c *gin.Context, nextChannel *model.Channel, nex
 		constant.ContextKeyChannelHeaderOverride:               map[string]any(nil),
 		constant.ContextKeyChannelHeaderPolicyAudit:            service.RuntimeHeaderPolicyAudit{},
 		constant.ContextKeyChannelHeaderProfileSelection:       service.RuntimeHeaderProfileSelection{},
+		constant.ContextKeyChannelCodexPassthroughInjected:     false,
 		constant.ContextKeyChannelOrganization:                 "",
 		constant.ContextKeyChannelAutoBan:                      false,
 		constant.ContextKeyChannelModelMapping:                 "",

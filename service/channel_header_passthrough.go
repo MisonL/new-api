@@ -17,8 +17,8 @@ import (
 // 而过时，正是生产上高优先级渠道被选渠预检跳过的根因。
 
 const (
-	codexHeaderProfileBaseCLI     = "codex-cli"
-	codexHeaderProfileBaseDesktop = "codex-desktop"
+	codexHeaderProfileBaseCLI     = relaycommon.CodexHeaderProfileBaseCLI
+	codexHeaderProfileBaseDesktop = relaycommon.CodexHeaderProfileBaseDesktop
 )
 
 // CodexPassthroughPresetHeaders returns the dynamic header names the current
@@ -42,18 +42,10 @@ func CodexPassthroughPresetHeaders(profileBaseID string) []string {
 // Only the Codex profiles are included on purpose: the passthrough mode only
 // governs Codex channels, so a header listed by another profile's preset must
 // not be claimed by the Codex presets.
+//
+// 归属判定只有这一份实现：运行期接线与存量迁移都必须用它。
 func CodexPresetHeaderNames() map[string]struct{} {
-	names := make(map[string]struct{})
-	for _, profileBaseID := range []string{codexHeaderProfileBaseCLI, codexHeaderProfileBaseDesktop} {
-		for _, header := range CodexPassthroughPresetHeaders(profileBaseID) {
-			normalized := strings.ToLower(strings.TrimSpace(header))
-			if normalized == "" {
-				continue
-			}
-			names[normalized] = struct{}{}
-		}
-	}
-	return names
+	return relaycommon.CodexPresetHeaderNames(codexHeaderProfileBaseCLI, codexHeaderProfileBaseDesktop)
 }
 
 // SplitPresetHeaderNames splits header names into the ones that belong to the
@@ -65,19 +57,7 @@ func CodexPresetHeaderNames() map[string]struct{} {
 // itself, while a hand-written "X-Custom-*" is not part of it and stays
 // manual. Wildcards are never expanded.
 func SplitPresetHeaderNames(names []string) (templateNames, manualNames []string) {
-	preset := CodexPresetHeaderNames()
-	for _, name := range names {
-		normalized := strings.ToLower(strings.TrimSpace(name))
-		if normalized == "" {
-			continue
-		}
-		if _, ok := preset[normalized]; ok {
-			templateNames = append(templateNames, name)
-			continue
-		}
-		manualNames = append(manualNames, name)
-	}
-	return templateNames, manualNames
+	return relaycommon.SplitPresetHeaderNames(names, CodexPresetHeaderNames())
 }
 
 // StrategyHasCodexProfile reports whether the strategy selects a Codex header
@@ -162,30 +142,10 @@ func rawOperationAt(rawOperations []interface{}, index int) map[string]interface
 // isConditionalRawOperation mirrors the existing save-time rule: an operation
 // with a non-empty "conditions" list or a non-empty "when" is evaluated per
 // request and must not be treated as an unconditional forwarding switch.
+//
+// 判定口径与存量迁移共用同一份实现，避免两处对"条件型操作"的理解分叉。
 func isConditionalRawOperation(raw map[string]interface{}) bool {
-	if raw == nil {
-		return false
-	}
-	if rawConditions, exists := raw["conditions"]; exists && rawConditions != nil {
-		if conditions, ok := rawConditions.([]interface{}); ok {
-			if len(conditions) > 0 {
-				return true
-			}
-		} else {
-			return true
-		}
-	}
-	if rawWhen, exists := raw["when"]; exists {
-		switch value := rawWhen.(type) {
-		case nil:
-			return false
-		case string:
-			return strings.TrimSpace(value) != ""
-		default:
-			return true
-		}
-	}
-	return false
+	return relaycommon.IsConditionalRawOperation(raw)
 }
 
 // HasUnconditionalPassthroughConfig reports whether the channel already had a
@@ -231,7 +191,13 @@ func ShouldInjectCodexPassthrough(strategy *dto.HeaderProfileStrategy, hasExisti
 	if !StrategyHasCodexProfile(strategy) {
 		return false
 	}
-	switch strategy.GetPassthroughMode() {
+	return ShouldInjectCodexPassthroughForMode(strategy.GetPassthroughMode(), hasExistingConfig)
+}
+
+// ShouldInjectCodexPassthroughForMode is the mode-parameterised form of
+// ShouldInjectCodexPassthrough. 已经按 §5.8 优先级解析出本次生效模式时用它。
+func ShouldInjectCodexPassthroughForMode(mode dto.HeaderProfilePassthroughMode, hasExistingConfig bool) bool {
+	switch mode {
 	case dto.HeaderProfilePassthroughModeNone:
 		return false
 	case dto.HeaderProfilePassthroughModePassthrough:
@@ -239,6 +205,40 @@ func ShouldInjectCodexPassthrough(strategy *dto.HeaderProfileStrategy, hasExisti
 	default:
 		return hasExistingConfig
 	}
+}
+
+// EffectivePassthroughMode resolves the passthrough mode that actually governs
+// this request.
+//
+// 第 7 轮复评确定的优先级（spec §5.8）：passthrough_mode 显式为 none 或
+// passthrough 时忽略 allow_missing；缺省或 auto 且 allow_missing=true 时，本次
+// 行为按 none 走——不注入、不做完整性校验。GetPassthroughMode 把缺省值折叠为
+// auto，所以"缺省或 auto"只需判断 auto。
+func EffectivePassthroughMode(strategy *dto.HeaderProfileStrategy, allowMissing bool) dto.HeaderProfilePassthroughMode {
+	mode := strategy.GetPassthroughMode()
+	if mode == dto.HeaderProfilePassthroughModeAuto && allowMissing {
+		return dto.HeaderProfilePassthroughModeNone
+	}
+	return mode
+}
+
+// BuildEffectiveChannelParamOverride resolves the param override that actually
+// applies to this request for the selected channel, and reports whether the
+// built-in Codex preset was injected into it.
+//
+// 选渠后的注入点（middleware/distributor.go）与后续的补头重试共用这一个入口：
+// 两处各算一遍必然漂移（spec §5.7）。
+func BuildEffectiveChannelParamOverride(strategy *dto.HeaderProfileStrategy, allowMissing bool, base map[string]interface{}) (map[string]interface{}, bool) {
+	if !StrategyHasCodexProfile(strategy) {
+		return base, false
+	}
+	mode := EffectivePassthroughMode(strategy, allowMissing)
+	hasExisting := false
+	if mode == dto.HeaderProfilePassthroughModeAuto {
+		hasExisting = HasUnconditionalPassthroughConfig(strategy, base)
+	}
+	inject := ShouldInjectCodexPassthroughForMode(mode, hasExisting)
+	return BuildEffectiveParamOverride(strategy, inject, base), inject
 }
 
 // BuildEffectiveParamOverride returns the param override that applies to this

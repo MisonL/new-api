@@ -115,6 +115,11 @@ const (
 	ContextKeyChannelParamOverride     ContextKey = "param_override"
 	ContextKeyChannelHeaderOverride    ContextKey = "header_override"
 	ContextKeyChannelHeaderPolicyAudit ContextKey = "channel_header_policy_audit"
+	// ContextKeyChannelCodexPassthroughInjected records whether this request actually
+	// injects the built-in Codex dynamic header preset. Runtime validation and the
+	// request log read it to explain why a request did or did not forward the
+	// client's dynamic headers.
+	ContextKeyChannelCodexPassthroughInjected ContextKey = "codex_passthrough_injected"
 	// ContextKeyChannelHeaderProfileSelection stores the request-scoped profile
 	// chosen for the current channel attempt. Preflight and the actual outbound
 	// request must consume this same selection rather than advancing the
