@@ -34,7 +34,8 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		return nil, err
 	}
 	if request.MaxTokens == nil {
-		defaultMaxTokens := uint(model_setting.GetClaudeSettings().GetDefaultMaxTokens(request.Model))
+		claudeSettings := model_setting.ClaudeSettingsSnapshot()
+		defaultMaxTokens := uint(claudeSettings.GetDefaultMaxTokens(request.Model))
 		request.MaxTokens = &defaultMaxTokens
 	}
 	// ApplyClaudeThinkingModel 不再改写 request.Model；不要把仍带后缀的名字

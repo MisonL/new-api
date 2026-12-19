@@ -82,6 +82,14 @@ func (a *Adaptor) ConvertGeminiRequest(*gin.Context, *relaycommon.RelayInfo, *dt
 
 func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, req *dto.ClaudeRequest) (any, error) {
 	if supportsAliAnthropicMessages(info.UpstreamModelName) {
+		// DashScope 的 Anthropic 兼容端点要求 max_tokens，缺失时上游直接 400。
+		// 该端点服务的是 qwen/kimi/glm 等非 Claude 模型，因此只补齐 schema
+		// 必填项，不套用 Claude 模型的思考渲染规则。
+		if req.MaxTokens == nil || *req.MaxTokens == 0 {
+			claudeSettings := model_setting.ClaudeSettingsSnapshot()
+			defaultMaxTokens := uint(claudeSettings.GetDefaultMaxTokens(req.Model))
+			req.MaxTokens = &defaultMaxTokens
+		}
 		return req, nil
 	}
 
