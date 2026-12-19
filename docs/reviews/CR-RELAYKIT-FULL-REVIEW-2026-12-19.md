@@ -100,7 +100,7 @@
 | 编号 | 问题 | 影响 | 状态 |
 | --- | --- | --- | --- |
 | BLK-1 | `global.effort_tail_model_ids` 与 `ThinkingModelBlacklist` 的 `re:` 正则语法未接入 `web/default`、`web/classic` 的设置页（本分支 `b1c28f24c` 新增该设置） | 逃生舱只能经 `/api/option` 接口写入；默认 5 项对 OpenAI 模式仅 `gpt-5.1-codex-max` 生效，运营侧无法自助调整 | **已解决**（第 2 轮复核时补记）：提交 `af4bccd5a` 已在两个前端补上该 JSON 数组字段入口、黑名单 `re:` 正则说明与 i18n |
-| BLK-2 | `relaykit/dto/channel_settings.go` 的 `AdvancedCustom`（任意 `upstream_path`）等新字段并入宿主 DTO 后未接线 | 当前无生产读取点，不产生行为差异；将来接线时必须补 allowlist 校验 | 记账，后续接线时随接线一并补校验 |
+| BLK-2 | 随 P-2.5 并入宿主的钉点独有字段中，有 **8 个在宿主没有任何生产读取点**（第 3 轮实测：全仓 grep 在 relaykit 与测试之外零命中）：`AdvancedCustom`（任意 `upstream_path`）、`HTTPProtocol`、`HTTP2ConnectionShards`、`TaskPluginKey`、`TaskExtendPluginKeys`、`ResponsesWebSocketEnabled`、`DisableTaskPollingSleep`、`OllamaOpenAIChat`（同批的 `ToolLossPolicy` 已被 P3-4 接线） | 当前不产生行为差异（`http_protocol`/`http2_connection_shards` 只在保存路径被 `ValidateHTTPTransport` 校验，运行期不生效）；将来接线时必须补 allowlist 校验 | 记账，后续接线时随接线一并补校验 |
 | TODO-1..6 | §6 列出的 6 条 P3（测试基建与可维护性） | 无生产行为影响 | 后续批次 |
 
 ## 9. 验证记录
@@ -119,7 +119,7 @@ python3 scripts/relaykit-doc-structure-check.py
 python3 scripts/relaykit-c-symbols-check.py
 ```
 
-新增用例 33 条（全部先红后绿），另从基线迁回 13 条 dto 用例（承接补齐，迁移后直接通过）；其中 8 条做反变异验证（删掉生产调用点后必须变红）。golden 快照重录 10 个 stream 快照（本轮提交 `fd9007f14` 的 P-4.41；**这 10 个是 relaykit 侧快照**）。2026-12-20 复评逐份 diff 钉点后订正本句原措辞：10 份**都删掉了顶层 `usage` 键**（比较器 `golden_test.go` 的 `checkStreamEventsGolden` 只读 `events`，该键从不参与比较），`events` 内容里**只有 `gemini_to_openai` 一份变了**（首帧 `usage` 由全 0 对象变 `null`），其余 9 份逐字节相同——原写「差异只有 usage 由估计值变 null」不准确。宿主侧 `service/testdata/golden/stream/openai_to_gemini` 的「事件框 6→5」与 `usage.billing_usage` 新增字段属于阶段 4 批 2（`b1c28f24c`）的重录，不在本轮这 10 个快照之内（见阶段 4 批 2 CR 的 golden 重录段与本文件 §11.4 的 G2-1）。
+新增用例 33 条（全部先红后绿），另从基线迁回 13 条 dto 用例（承接补齐，迁移后直接通过）；其中 8 条做反变异验证（删掉生产调用点后必须变红）。golden 快照重录 10 个 stream 快照（本轮提交 `fd9007f14` 的 P-4.41；**这 10 个是 relaykit 侧快照**）。2026-12-20 复评逐份 diff 钉点后订正本句原措辞：10 份**都删掉了顶层 `usage` 键**（比较器 `golden_test.go` 的 `checkStreamEventsGolden` 只读 `events`，该键从不参与比较），`events` 内容里**只有 `gemini_to_openai` 一份变了**（首帧 `usage` 由全 0 对象变 `null`），其余 9 份的 `events` 子树逐字节相同（**文件整体并不相同**——10 份都少了顶层 `usage` 键）——原写「差异只有 usage 由估计值变 null」不准确。宿主侧 `service/testdata/golden/stream/openai_to_gemini` 的「事件框 6→5」与 `usage.billing_usage` 新增字段属于阶段 4 批 2（`b1c28f24c`）的重录，不在本轮这 10 个快照之内（见阶段 4 批 2 CR 的 golden 重录段与本文件 §11.4 的 G2-1）。
 
 citation 门禁必须带 `--ref 789c97019`：脚本默认 ref 是会漂移的 `upstream/main`，
 不带参数运行当前退出码为 1（relaykit 组 78/87，9 处「引用行为空白」）。这是设计稿
@@ -502,3 +502,29 @@ bash scripts/relaykit-dto-compat.sh --strict                         # 计数与
 4. **归因要说清是「迁移引入」还是「既有分叉」**：R3-2/R3-3 的代码在 origin/dev 上
    就缺黑名单判定，属既有分叉；修它是因为上游有且本轮正在收口同一缺陷类，不是为了
    把既有代码全量对齐上游——CR 里写明这件事，下一轮不会再被当成「新回归」。
+
+### 12.8 独立复评结果与处置
+
+第 3 轮另起一路独立复评（独立会话，不带本会话的推理过程），范围
+`3dde68756..2f9a28e29`（5 个提交），方法是逐提交读码到行 + 反向变异（改生产代码 →
+确认测试变红 → 逐字节恢复）+ 上游 `upstream/main` 对照 + kit 探针实测。结论：
+**无 P0、无 P1**；2 条 P2、3 条 P3、2 条观察项。评审者共做 5 处反向变异，全部先红
+后绿并逐字节恢复（md5 与 HEAD 一致，工作区无残留）。
+
+**评审者结论不直接采信**：下表每条都经本会话独立复核（代码证据、探针实测或
+`git show` 对照），复核结论与评审者一致或给出不同理由。
+
+| 编号 | 级别 | 评审者结论 | 本会话独立复核 | 处置 |
+| --- | --- | --- | --- | --- |
+| F-1 | P2 | 等级尾缀解析只查 `effort_tail_model_ids`、不查思考等级黑名单；上游两个 OpenAI 落点都查，宿主没有 | 一致——本会话在评审者报告到达**之前**已独立实测到同一现象（探针：黑名单登记 `gpt-5.1-high` 后填充器路径保留完整名、适配器却裁成 `gpt-5.1` 并写 `reasoning_effort=high`） | 已在基线后由 `13a20c3c7` + `4afd2c08e` 修掉（§12.2 R3-2/R3-3）。台账口径补记：`e7ab48466` 当时只消掉「家族白名单」这一维，「黑名单」这一维是后补的 |
+| F-2 | P2 | 复制路径只校验 `setting` 一列，`other_settings`/`param_override` 漏；评审者另指出既有夹具「Codex Profile 无 `x-codex-*` 透传」在新建路径本就会被拒 | 一致——该 Codex 门禁在 `origin/dev` 即存在，夹具确实陈旧（复制路径此前不校验才一直绿） | 已在基线后由 `668605d65` 修掉（§12.2 R3-4/R3-5） |
+| F-3 | P3 | 「其余 9 份逐字节相同」作用域有歧义（9 个**文件**并不逐字节相同，逐字节相同的只是 `events` 子树） | 一致——复核方式是逐份做「文件级」与「`events` 子树级」原始字节比对：文件级 10 份全不相同，`events` 级 9 份相同 | 已改：本文件 §9 与 `relaykit/LOCAL_PATCHES.md` 均改为「其余 9 份的 `events` 子树逐字节相同（文件整体并不相同——10 份都少了顶层 `usage` 键）」 |
+| F-4 | P3 | `relaykit/LOCAL_PATCHES.md` 的 10 个快照文件名清单里 `openai_responses_to_openai_responses` 在磁盘上不存在 | 一致——`ls` 无此文件；`git show fd9007f14 --stat` 确认实际重录的是 `openai_responses_to_openai.golden.json`（该笔误沿袭自上一版，非本轮引入） | 已改：清单改为 `openai_responses_to_openai` |
+| F-5 | P3 | `service/response_converter.go` 的值形态分支当前不可达（宿主 5 个 `ConvertResponse` 调用点实测全传指针） | 一致——保留该分支是正确的防御口径：kit 的 `inferResponseRelayFormat` 同时接受指针与值形态，宿主严格层若只认指针，将来任何一个值传参调用点都会静默绕过校验 | 保留，不处置（登记为观察项） |
+| F-6 | P3 | §8 的 `BLK-2` 台账覆盖面窄于实际 | 一致并已扩到准确清单——全仓逐字段 grep（relaykit 与测试之外）：`AdvancedCustom`、`HTTPProtocol`、`HTTP2ConnectionShards`、`TaskPluginKey`、`TaskExtendPluginKeys`、`ResponsesWebSocketEnabled`、`DisableTaskPollingSleep`、`OllamaOpenAIChat` 共 **8 个**字段零生产读取点；同批的 `ToolLossPolicy` 已被 P3-4 接线 | 已改：§8 的 `BLK-2` 行改为 8 个字段的准确清单 |
+
+**两条 P2 的独立性说明**：F-1 与 F-2 的现象在本会话收到评审者报告之前就已被独立
+实测到并修掉，评审者的结论与本会话的独立结论一致——两条是独立同现，不是采纳
+评审者报告的结果。评审者另建议把「与新建/更新对齐」收窄为「与新建/更新的 `setting`
+列校验对齐」；该措辞已在 §12.2 R3-4 里按实际覆盖面写明（复制路径现已补上
+`other_settings` 与 `param_override` 两列，「同一套校验」在合并前成立）。

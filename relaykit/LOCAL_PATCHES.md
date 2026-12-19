@@ -154,14 +154,15 @@ Claude 方向与测试有效性复评新增 `oai_chat/to_claude_messages_req_bra
 - `relaykit/relayconvert/testdata/golden/stream/` 下 10 个流式快照
   （`claude_to_openai`、`claude_to_openai_responses`、`gemini_to_openai`、
   `gemini_to_openai_responses`、`openai_responses_to_claude`、
-  `openai_responses_to_gemini`、`openai_responses_to_openai_responses`、
+  `openai_responses_to_gemini`、`openai_responses_to_openai`、
   `openai_to_claude`、`openai_to_gemini`、`openai_to_openai_responses`）：
   `fd9007f14`（P-4.41）用 `-update` 重录。逐份 diff 钉点的实际差异：
   **10 份都删掉了顶层 `usage` 键**（比较器 `golden_test.go` 的
   `checkStreamEventsGolden` 只读 `events`，顶层键从不参与比较，重录器也只写
   `{"events": …}`，该键是历史遗留）；`events` 内容里**只有
   `gemini_to_openai` 一份变了**（首帧 `usage` 由全 0 对象变为 `null`，即
-  去掉 Gemini 方向凭空捏造的 usage），其余 9 份逐字节相同。
+  去掉 Gemini 方向凭空捏造的 usage），其余 9 份的 `events` 子树逐字节相同
+  （文件整体不相同——10 份都少了顶层 `usage` 键）。
   跟进上游重录时只比对 `events`，顶层键的有无不影响判定。
 
 ### P-1.1 `relaykit/relayconvert/kitutil/mask.go`：脱敏实现替换为本地加强版
