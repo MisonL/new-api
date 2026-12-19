@@ -1,4 +1,4 @@
-# CR：relaykit 迁移全维度全场景循环评审（第 1 轮处置 + 第 2 轮复评）
+# CR：relaykit 迁移全维度全场景循环评审（第 1 轮处置 + 第 2 轮复评 + 第 3 轮全维度复核）
 
 - 日期：2026-12-19
 - 评审对象：worktree `/Volumes/GLOWAY/code/new-api/relaykit-migration`，分支 `feat/relaykit-migration`
@@ -34,6 +34,9 @@
 | P3 | 14 | 7 | 1 | 6 |
 
 来源分布：P2 = A 路 8 + B 路 4 + E 路 3 + D 路 1；P3 = A 路 1 + B 路 3 + C 路 3 + D 路 5 + E 路 2。
+
+第 3 轮的发现与处置见 §12.2（P2 4 条、R3-1~R3-4；P3 3 条、R3-5~R3-7），全部已修，
+不计入上表的上界统计。
 
 ## 4. P1 明细（全部已修）
 
@@ -362,3 +365,139 @@ python3 scripts/relaykit-c-symbols-check.py                  # ok
    这类差异，即使已裁定采用上游终态，也只写在 CR 里是不够的——本轮补了断言后，
    反变异（把 `finishChoice` 移回 `hasFinish` 之外）能立刻报红，形态回退不会再
    只靠人读代码发现。
+
+## 12. 第 3 轮：全维度复核（补齐前端面、CI 面与测试环境证据）
+
+### 12.1 本轮新增覆盖面
+
+第 1、2 轮覆盖了宿主 Go 代码、relaykit module、门禁与真实渠道；第 3 轮补上三处
+此前**完全没有记录**的面：
+
+1. **两个前端**：本 CR 前两轮全文没有任何一次 bun 命令，但分支相对 dev 改了 20 个
+   前端文件——`web/default` 与 `web/classic` 的全局模型设置页各增
+   `global.effort_tail_model_ids` 字段（提交 `af4bccd5a`）与 7 份语言文件。
+2. **CI 门禁里此前未在 CR 记录过的作业**：`go vet`、两个 `-race` 作业、
+   `web/default` 的 `format:check`、`frontend-bundle-versions`、`version.mjs check`、
+   `changelog.mjs check`。
+3. **测试环境的可复现证据**：此前 §1 只写了环境地址与端口，本轮把「镜像构建自 HEAD
+   」「容器内 `--build-info` 的 commit 与 `git rev-parse HEAD` 逐字相同」「真实请求
+   200」落成可核对的记录。
+
+### 12.2 本轮发现与处置
+
+| 编号 | 级别 | 问题 | 复核方式 | 处置 |
+| --- | --- | --- | --- | --- |
+| R3-1 | P2 | 宿主的 `ParseOpenAIReasoningEffortFromModelSuffix` 用本地副本解析（词表缺 `-max`、无家族白名单），而同仓库填充器路径走 kit 白名单解析——`qwen3-32b-high` 在兼容渠道被裁成 `qwen3-32b` 并写 `reasoning_effort=high`，在填充器路径保持原样。设计稿 §12.19 判据 ③④ 明确要 `gpt-*-max` 被裁、非 gpt/o 家族不裁 | 读码对照 kit 解析器；新增断言先红（`gpt-5.1-max` 的 effort 为空） | `e7ab48466`：解析整体转出 kit（`kitreasoning` 解析器 + `ShouldPreserveEffortTail` 逃生舱），`OpenAIEffortSuffixes` 改与 kit 同源 |
+| R3-2 | P2 | 思考等级黑名单（`global.thinking_model_blacklist`）只在填充器路径生效：`relay/helper.ApplyReasoningModelSuffix` 解析前先查黑名单、命中保留完整模型名；而 OpenAI 适配器 chat/responses 两个等级尾缀落点只查 `effort_tail_model_ids`。实测黑名单登记 `gpt-5.1-high` 后，填充器保留完整名、适配器裁成 `gpt-5.1` 并写 `reasoning_effort=high`——同一个模型名两套答案；上游在 `upstream/main:relay/channel/openai/adaptor.go:264`、`:682` 两处都按 `ShouldPreserveThinkingSuffix` 置空 effort | 探针实测两条路径（填充器保留，适配器裁掉）；3 条新用例先红（effort 实测 `"high"`、模型名实测 `gpt-5.1`）、修后全绿；反变异：把适配器两处调用改指 kit 解析器（绕过宿主入口）后适配器 2 条变红、解析器 1 条仍绿 | `13a20c3c7`：在宿主的等级尾缀解析入口补同一份黑名单判定，四个直调点（OpenAI 适配器 chat/responses、`responses_handler`、`responses_reasoning_context`）一次性同口径 |
+| R3-3 | P2 | 同 R3-2 的缺陷类在另两条路径：DeepSeek 适配器三处（OpenAI/Claude/Responses 三协议）与 xAI 适配器 grok-3-mini 的 `-high`/`-low` 裁剪，都不查思考等级黑名单。上游两处都有：`upstream/main:relay/channel/deepseek/adaptor.go:249`、`upstream/main:relay/channel/xai/adaptor.go:85` | 4 条新用例先红（DeepSeek 三协议模型名被裁成 `deepseek-v4-flash`、xAI `grok-3-mini-high` 被裁成 `grok-3-mini`）、各带 1 条未登记对照用例 | `4afd2c08e`：DeepSeek 三处与 xAI 一处补 `ShouldPreserveThinkingSuffix` 判定，黑名单语义在全部等级尾缀路径一致 |
+| R3-4 | P2 | 复制渠道只校验 channel setting：`f87ddc658` 让复制路径走 `clone.ValidateSettings()`（与上游 CopyChannel 同形），但上游的 `ValidateSettings` 还覆盖 `other_settings`（`tool_loss_policy` 等），宿主把 `other_settings` 校验拆在控制器层的 `validateChannelOtherSettings` / `validateChannelParamOverride` 里，复制路径漏了这两步——脏行仍会被复制一份出来 | 4 条新用例先红（非法 `tool_loss_policy`、无法解析的 `other_settings`、无法解析的 `param_override` 改前复制成功）、1 条合法对照 | `668605d65`：复制路径补上两处校验；把 `validateChannelOtherSettings` 拆成纯校验（`validateChannelOtherSettingsContent`，不归一化）与归一化两段，复制路径只借纯校验以保证复制结果与源渠道逐字段一致 |
+| R3-5 | P3 | `TestCopyChannelPreservesRuntimeConfiguration` 的夹具选了 Codex Profile 却只在 `param_override` 透传 `User-Agent`/`Originator`——按 `validateHeaderProfilePassthrough` 的 Codex 门禁（origin/dev 即存在），这份配置在新建/更新路径上本就会被拒，只是复制路径此前不校验才一直绿 | 改 R3-4 的修复让复制路径校验 `other_settings` 后该用例变红；确认门禁在 origin/dev 已存在 | `668605d65` 内订正夹具：补 `x-codex-session-id`，测试意图（复制保留全部运行期配置）不变 |
+| R3-6 | P3 | 迁移 import 改写留下的 28 处 gofmt 漂移 | `gofmt -l` | `abffea7a5` |
+| R3-7 | P3 | 第 1 轮 CR 与 `relaykit/LOCAL_PATCHES.md` 对 10 个重录 golden 快照的差异描述不准确（「差异只有 usage 由估计值变 null」） | 逐份 diff 钉点：10 份都删掉顶层 `usage` 键（比较器只读 `events`），`events` 内容里只有 `gemini_to_openai` 一份变了（首帧 `usage` 由全 0 对象变 `null`） | `2f9a28e29` 订正两处表述 |
+
+### 12.3 测试环境升级与复验
+
+- 镜像 `new-api-local:relaykit-review` 由 `scripts/build-docker-local.sh` 从分支 HEAD
+  构建（`HTTPS_PROXY=http://host.docker.internal:7890`，exit 0）。本轮共重建两次：
+  先到 `2f9a28e29`，随后在 `668605d65` 上重建（build exit 0）并用
+  `docker compose ... up -d --no-deps --force-recreate new-api` 重建容器。
+- `docker exec relaykit-review-new-api-1 /new-api --build-info` 的 commit 与
+  `git rev-parse HEAD` 逐字相同：`668605d65d4d75b85ef01b4559a751e92a7c7143`。
+- `GET http://127.0.0.1:3003/api/status` 200、`success=true`、`version=v1.3.0`。
+- 真实请求：`POST /v1/chat/completions`，`model=deepseek-v4.1-flash`（渠道 `review-openai`
+  映射到上游），HTTP 200，`choices[0].message.content="ok"`，`usage.total_tokens=111`
+  （重建前同一请求 `total_tokens=112`，差额在 completion/reasoning tokens，属上游抖动）。
+- 负向探针：`deepseek-v4.1-flash-high` 与 `gpt-5.1-high` 均 503「No available channel」
+  ——等级后缀不参与选渠，渠道 `models` 必须显式声明带后缀的模型名（与上游一致）。
+- 未触碰端口 3001 的 `new-api-dev-isolated` 栈。
+
+### 12.4 前端面验证（本轮补齐）
+
+`web/default`（Rsbuild + Tailwind/Radix）：
+
+```
+bun run lint                 exit 0
+bun run typecheck            exit 0
+bun run format:check         exit 0（Prettier）
+bun run test                 352 pass / 0 fail（56 文件）
+bun run build                exit 0
+```
+
+`web/classic`（Vite + Semi Design）：
+
+```
+bun run lint                 exit 0（prettier --check && eslint）
+bun test                     260 pass / 0 fail（25 文件）
+bun run test:node            192 pass / 0 fail
+bun run build                exit 0
+bun run i18n:coverage        exit 0（7 个语言文件覆盖代码全部键）
+bun run i18n:complete        exit 0
+```
+
+仓库级：`bun scripts/frontend-bundle-versions.mjs` exit 0（classic 打包 katex 0.18.11、
+default 未打包）、`node scripts/version.mjs check` exit 0、`node scripts/changelog.mjs check` exit 0。
+
+**`bun run i18n:sync` 会把英文原值逐字复制进 fr/ja/ru/vi，从而打破 `i18n:complete`
+门禁（实测 exit 1，56 条未翻译）。** 本轮为验证执行过一次 `i18n:sync`，它向 4 个语言
+文件补进 60 个与分支无关的键（ai-tools-search 遗留漂移，origin/dev 同样缺这些键），
+并使 `i18n:complete` 从 0 变 1；随即用 `git show HEAD:<path>` 还原这 4 个文件与
+`_sync-report.json`、删掉 4 个未跟踪的 `*.untranslated.json`，复查 `i18n:complete`
+回到 exit 0。分支自身的 3 个新键在 `af4bccd5a` 已由人工补齐译文并在全部语言文件里，
+这才是门禁通过的原因。
+
+### 12.5 与 CI 门禁逐条对照的执行记录
+
+对照 `.github/workflows/repo-gates.yml`（本轮实际跑过、退出码均为 0）：
+
+```
+GOWORK=off go build ./...
+GOWORK=off go vet ./...
+GOWORK=off go test ./... -count=1                                    # 宿主全量：72 个包 ok，0 FAIL
+GOWORK=off go test -C relaykit ./... -count=1                        # relaykit：12 个包 ok，0 FAIL
+GOWORK=off go test -race -count=1 -timeout 20m ./service ./model ./relay ./relay/common ./relay/helper  # 5 个包 ok
+GOWORK=off go test -race -count=1 -timeout 20m -C relaykit ./...     # 12 个包 ok
+python3 scripts/relaykit-citation-check.py --ref 789c97019           # sha 47/47、裸引用 67/67（未解析 3）
+python3 scripts/relaykit-gate-selfcheck.py
+python3 scripts/relaykit-doc-structure-check.py                      # 2 个文档、0 个结构问题
+python3 scripts/relaykit-c-symbols-check.py                          # C 行 8、符号 10、带锚点文件 17
+bash scripts/relaykit-dto-compat.sh --strict                         # 计数与声明一致
+```
+
+未在本机复跑的两步：`bun install --frozen-lockfile` 与 `bun audit --production`（依赖树
+未改动，本轮不重装）、`govulncheck`（见第 2 轮记录，需用与 Dockerfile 相同的工具链）。
+
+### 12.6 本轮确认的既有状态与限制
+
+- **`ShouldPreserveThinkingSuffix` 的黑名单判定只在填充器与两处适配器生效**，不覆盖
+  `setting/reasoning.TrimEffortSuffix`（gemini/vertex 走 `reasoning.TrimEffortSuffix(info.UpstreamModelName)`，
+  已由调用点的 `!ShouldPreserveThinkingSuffix(info.OriginModelName)` 守）。gemini 的
+  `ThinkingAdaptor`（`relay/channel/gemini/relay-gemini.go`）与 OpenAI 适配器的
+  `senseNovaDeepSeekV4VariantFor` 都是宿主本地函数，上游无对应物，只做变体识别或
+  注入 thinkingConfig、不改模型名，本轮不动。
+- **`global.thinking_model_blacklist` 的默认值不含 gpt/o 家族尾缀**（只含
+  `moonshotai/kimi-k2-thinking`、`kimi-k2-thinking`），R3-2/R3-3 只在运营显式登记
+  `gpt-5.1-high` 一类名字时才触发；`effort_tail_model_ids` 才是设计上管「真实模型名以
+  等级词结尾」的逃生舱。
+- **`model.Channel.ValidateSettings` 的覆盖面比上游窄**：上游版本还做 `ParseProxyURLStrict`
+  与 `other_settings` 校验；宿主没有 `ParseProxyURLStrict`（全仓无此函数），`other_settings`
+  校验在控制器层（`validateChannelOtherSettings`）。本轮已让复制路径补上后者（R3-4），
+  `ParseProxyURLStrict` 未引入（会改变保存路径的既有行为，超出迁移范围）。
+- **合并就绪**：`git rev-list --left-right --count origin/dev...HEAD` 在本轮结束时为
+  `4 63`；`git merge-tree --write-tree origin/dev HEAD` exit 0（见合并就绪 CR 的采样记录）。
+- **`scripts/relaykit-dto-compat.sh` 的 `LOCAL_REF`** 钉在 `c375b094b`（阶段 1 验收记录，
+  仅本分支历史），合并进 dev 后该提交即成为 dev 历史的一部分，pin 解析不再依赖分支。
+
+### 12.7 第 3 轮经验
+
+1. **同一机制的多条路径必须一起核**：R3-2 修了 OpenAI 路径，R3-3 才发现 DeepSeek 与
+   xAI 路径同一缺陷；把「查黑名单」散落在各适配器里必然漏。评审这类「逃生舱 / 黑名单」
+   机制时，先 grep 出全部后缀解析调用点再逐条对照上游。
+2. **消费者与生产者要一起看**：R3-2 的填充器（生产者）保留了后缀，适配器（消费者）
+   又把它裁掉——只看单侧代码各自都「对」。判「这个机制有没有生效」要沿「写入意图 →
+   渲染字段」整条链路走一遍。
+3. **夹具本身可能已经违反新规则**：R3-5 的旧测试一直绿，是因为复制路径不校验；修复
+   让复制路径与新规则对齐后，夹具立即暴露。订正夹具时先确认「这份配置在新建路径上
+   是否真的会被拒」，再改夹具，别改断言。
+4. **归因要说清是「迁移引入」还是「既有分叉」**：R3-2/R3-3 的代码在 origin/dev 上
+   就缺黑名单判定，属既有分叉；修它是因为上游有且本轮正在收口同一缺陷类，不是为了
+   把既有代码全量对齐上游——CR 里写明这件事，下一轮不会再被当成「新回归」。
