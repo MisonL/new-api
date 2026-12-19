@@ -56,3 +56,23 @@ func TestParseOpenAIReasoningEffortFromModelSuffixHonorsEffortTailEscapeHatch(t 
 	require.Equal(t, "high", effort)
 	require.Equal(t, "gpt-5.6", baseModel)
 }
+
+// 宿主侧解析器必须与 kit 同口径（设计稿 §12.19 判据第 3、4 条）：
+// 词表含 -max，且只对 gpt-* / o[1-9]* 家族生效。宿主与 kit 两套答案会让
+// 同一个模型名在不同路径上被裁成不同的上游模型名。
+func TestParseOpenAIReasoningEffortFromModelSuffixMatchesKitFamilyWhitelist(t *testing.T) {
+	// 判据 3：gpt-*-max 现在被裁。
+	effort, baseModel := ParseOpenAIReasoningEffortFromModelSuffix("gpt-5.1-max")
+	require.Equal(t, "max", effort)
+	require.Equal(t, "gpt-5.1", baseModel)
+
+	// 判据 4：非 gpt/o 系列的名字带 -high 时保持原样不裁。
+	effort, baseModel = ParseOpenAIReasoningEffortFromModelSuffix("qwen3-32b-high")
+	require.Equal(t, "", effort)
+	require.Equal(t, "qwen3-32b-high", baseModel)
+
+	// o 系列仍在白名单内。
+	effort, baseModel = ParseOpenAIReasoningEffortFromModelSuffix("o3-minimal")
+	require.Equal(t, "minimal", effort)
+	require.Equal(t, "o3", baseModel)
+}

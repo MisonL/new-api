@@ -10,7 +10,11 @@ import (
 
 var EffortSuffixes = []string{"-max", "-xhigh", "-high", "-medium", "-low", "-minimal"}
 
-var OpenAIEffortSuffixes = []string{"-high", "-minimal", "-low", "-medium", "-none", "-xhigh"}
+// OpenAIEffortSuffixes 与 kit 同源：词表含 -max（本地旧词表缺 -max，
+// `gpt-*-max` 不被裁），且只对 gpt-* / o[1-9]* 家族生效（家族白名单在
+// kit 的解析器里，宿主本地副本没有，两套答案会让同一个模型名在不同路径上
+// 被裁成不同的上游模型名）。
+var OpenAIEffortSuffixes = kitreasoning.OpenAIEffortSuffixes
 
 // Keep the richer public suffix vocabulary used by the gateway, and normalize
 // it to the effort values accepted by the DeepSeek API. DeepSeek maps
@@ -34,18 +38,15 @@ func TrimEffortSuffixWithSuffixes(modelName string, suffixes []string) (string, 
 
 // ParseOpenAIReasoningEffortFromModelSuffix 解析模型名末尾的思考等级后缀。
 // 逃生舱 global.effort_tail_model_ids 登记的真实模型 ID（如 gpt-5.5-high）
-// 不裁后缀：它们的名字本身就以等级词结尾。旧后缀解析器（ParseLegacyModelSuffix）
-// 一直遵守该逃生舱，这里此前没有遵守，Responses 方向与 OpenAI 适配器仍会裁掉
-// 后缀，两条路径口径不一致。
+// 不裁后缀：它们的名字本身就以等级词结尾。
+//
+// 解析整体转出 kit（与 upstream/main 同形）：家族白名单只认 gpt-* / o[1-9]*，
+// 词表含 -max。宿主此前用自己的副本解析（无白名单、词表少 -max），而同仓库
+// 的填充器路径走 kit 的白名单解析，同一个模型名因此有两套答案：例如
+// `qwen3-32b-high` 在兼容渠道被裁成 `qwen3-32b` 并写 reasoning_effort=high，
+// 在填充器路径却保持原样，上游只认完整名字时会 404。
 func ParseOpenAIReasoningEffortFromModelSuffix(modelName string) (string, string) {
-	if model_setting.ShouldPreserveEffortTail(modelName) {
-		return "", modelName
-	}
-	baseModel, effort, ok := TrimEffortSuffixWithSuffixes(modelName, OpenAIEffortSuffixes)
-	if !ok {
-		return "", modelName
-	}
-	return effort, baseModel
+	return kitreasoning.ParseOpenAIReasoningEffortFromModelSuffix(modelName, model_setting.ShouldPreserveEffortTail)
 }
 
 func ParseDeepSeekV4ThinkingSuffix(modelName string) (baseModel string, thinkingType string, effort string, ok bool) {
