@@ -1,7 +1,7 @@
 # CR: relaykit 迁移分支与最新 dev 的合并就绪核验
 
 采样时间：2026-12-19。分支：`feat/relaykit-migration`（worktree `/Volumes/GLOWAY/code/new-api/relaykit-migration`）。
-基线：dev `7f5a49e17`；本轮同步到的 dev：`origin/dev` `af77e5800`（比基线多 39 个提交）；核验提交后 dev 又前进 1 条纯文档提交 `a6e548e12`（仅新增 `docs/superpowers/specs/2026-12-19-codex-header-passthrough-mode-design.md`），已用追加合并 `a530a6da6` 并入（见 §二、§五）。
+基线：dev `7f5a49e17`；本轮同步到的 dev：`origin/dev` `af77e5800`（比基线多 39 个提交）；核验提交后 dev 持续被并行会话推进，先后以 `a530a6da6`、`d6f6ea5a9`、`15e98c324` 三次纯文档合并追平（见 §二、§五）。
 目的：把分支同步到最新 dev，确认「文本可合并且编译、测试、门禁全绿」，把迁移从「分支内自洽」推进到「可交付」。
 
 ## 一、差集与重叠面
@@ -14,7 +14,8 @@
 
 - 预检：`git merge-tree --write-tree HEAD origin/dev` 退出码 0（无冲突），输出合并树 `cedf0a2b…`。
 - 实际合并：分支上 `git merge --no-edit origin/dev` 生成合并提交 `fe5e6a27f`，文本层面无冲突标记。
-- 追平最新 dev：核验文档提交之后，dev 前进 1 条纯文档提交 `a6e548e12`（`docs(spec)`，新增 spec 文件 256 行，与本分支改动面零重叠）；`git merge --no-ff dev` 生成 `a530a6da6`，`git diff HEAD^1 HEAD --stat` 只含该新增文件，无代码变化，不需要复跑代码验证。此后 `origin/dev` 是 HEAD 祖先，分支相对 `origin/dev` 领先 30 个提交（29 自有 + 本合并）。
+- 追平最新 dev：核验文档提交之后，dev 前进 1 条纯文档提交 `a6e548e12`（`docs(spec)`，新增 spec 文件 256 行，与本分支改动面零重叠）；`git merge --no-ff dev` 生成 `a530a6da6`，`git diff HEAD^1 HEAD --stat` 只含该新增文件，无代码变化，不需要复跑代码验证。
+- 二次追平（同日，并行会话仍在推进 dev）：本地 `dev` 新增 6 条 `docs(spec)` 提交（把 `a6e548e12` 的 Codex 头透传设计稿扩到 358+/134−），`origin/dev` 另有 2 条提交（新增/修订 `docs/reviews/CR-PROD-UPGRADE-V1.3.0-2026-12-19.md`）。分别以 `d6f6ea5a9`、`15e98c324` 合入，两次 `git diff HEAD^1 HEAD --stat` 都只含上述文档文件，无代码变化；合入后 `dev` 与 `origin/dev` 均为 HEAD 祖先，合并后 `GOWORK=off go build ./...` 再次 exit 0。分支相对 `origin/dev` 领先 40 个提交（34 自有与合并 + 6 条随本地 dev 带入）、相对本地 `dev` 领先 36 个。**结论：与 dev 的可合并性要在提 PR 前用 `git merge-tree --write-tree HEAD origin/dev` 再预检一次**——dev 在持续移动，本节的「已同步」是 15:10 采样时刻的状态。
 
 ## 三、真正的冲突：语义合并破编译（6 个 dev 新增文件）
 
@@ -52,7 +53,7 @@
 
 ## 五、结论与边界
 
-- 分支已与最新 dev 同步（`origin/dev` 是 HEAD 祖先）：合并提交 `fe5e6a27f` + 修复提交 `e19651dd6` + 追平纯文档提交的合并 `a530a6da6`，合并后构建、静态检查、宿主与 relaykit 全量测试、5 个门禁、Dockerfile 契约、gofmt 全绿；分叉期间 dev 引入的 6 处宿主布局失效已按迁移口径修完。`a530a6da6` 只带入 1 个新增 spec 文件，未改变上述验证所覆盖的代码。
+- 分支已与 dev 同步（采样时 `dev` 与 `origin/dev` 都是 HEAD 祖先）：合并提交 `fe5e6a27f` + 修复提交 `e19651dd6` + 三次纯文档追平合并 `a530a6da6`（dev 的 spec 新增）、`d6f6ea5a9`（本地 dev 的 6 条 spec 修订）、`15e98c324`（origin/dev 的 2 条 v1.3.0 升级 CR 提交）；合并后构建、静态检查、宿主与 relaykit 全量测试、5 个门禁、Dockerfile 契约、gofmt 全绿；分叉期间 dev 引入的 6 处宿主布局失效已按迁移口径修完。三次追平都只带入文档文件，未改变上述验证所覆盖的代码。
 - 阶段 0 遗留的三库语义缺口已补齐：在一次性真实 MySQL 8.4 / PostgreSQL 15 / Redis 7 上，`common`+`model`+`controller` 的门控用例全部执行并通过（PASS 2044 / SKIP 0 / FAIL 0，全仓 71 包 ok），同一命令清空 DSN 后为 SKIP 53（§六）。
 - 边界：**未 push、未合并到 dev、未发布、未动生产**；本轮只在本地分支上做合并与验证。前端零改动，dev 自带的前端变更由 dev 的 CI 覆盖。
 - 建议的交付路径（待人执行）：push `feat/relaykit-migration` → 提 PR 到 dev → 等 `repo-gates.yml`（两前端 lint/typecheck/build/单测 + classic eslint/i18n）→ 评审 → 合并。回滚路径：revert 合并提交 `fe5e6a27f`（单点可逆，迁移提交本身未改任何既有公开行为）。
