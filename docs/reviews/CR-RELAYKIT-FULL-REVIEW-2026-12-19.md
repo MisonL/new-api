@@ -35,7 +35,7 @@
 
 来源分布：P2 = A 路 8 + B 路 4 + E 路 3 + D 路 1；P3 = A 路 1 + B 路 3 + C 路 3 + D 路 5 + E 路 2。
 
-第 3 轮的发现与处置见 §12.2（P2 4 条、R3-1~R3-4；P3 3 条、R3-5~R3-7），全部已修，
+第 3 轮的发现与处置见 §12.2（P2 5 条、R3-1~R3-4、R3-8；P3 3 条、R3-5~R3-7），全部已修，
 不计入上表的上界统计。
 
 ## 4. P1 明细（全部已修）
@@ -394,6 +394,7 @@ python3 scripts/relaykit-c-symbols-check.py                  # ok
 | R3-5 | P3 | `TestCopyChannelPreservesRuntimeConfiguration` 的夹具选了 Codex Profile 却只在 `param_override` 透传 `User-Agent`/`Originator`——按 `validateHeaderProfilePassthrough` 的 Codex 门禁（origin/dev 即存在），这份配置在新建/更新路径上本就会被拒，只是复制路径此前不校验才一直绿 | 改 R3-4 的修复让复制路径校验 `other_settings` 后该用例变红；确认门禁在 origin/dev 已存在 | `668605d65` 内订正夹具：补 `x-codex-session-id`，测试意图（复制保留全部运行期配置）不变 |
 | R3-6 | P3 | 迁移 import 改写留下的 28 处 gofmt 漂移 | `gofmt -l` | `abffea7a5` |
 | R3-7 | P3 | 第 1 轮 CR 与 `relaykit/LOCAL_PATCHES.md` 对 10 个重录 golden 快照的差异描述不准确（「差异只有 usage 由估计值变 null」） | 逐份 diff 钉点：10 份都删掉顶层 `usage` 键（比较器只读 `events`），`events` 内容里只有 `gemini_to_openai` 一份变了（首帧 `usage` 由全 0 对象变 `null`） | `2f9a28e29` 订正两处表述 |
+| R3-8 | P2 | `b1c28f24c` 给 `thinking_model_blacklist` 加了 `re:` 正则条目语法（两个前端的设置页也写明了该语法），但实现是逐次调用重新 `regexp.Compile`；`ShouldPreserveThinkingSuffix` 在多个每请求路径上被调用（`relay_info` 构造、各通道 adaptor、填充器、等级尾缀解析），正则编译成本因此落到每个请求一次。origin/dev 的同名函数只做精确匹配、没有正则——编译成本是本分支引入的 | 实测 200k 次：compile+match 5.742µs/次、命中已编译正则 0.863µs/次、`strings.Join`（缓存 key）0.172µs/次；按每请求约 5 次调用计，一个 `re:` 条目每请求多花约 28µs | `ef022945c`：按上游 `upstream/main:setting/model_setting/global.go:96` 的 `compiledThinkingBlacklist` 同形加缓存（source key + RWMutex）；条目本身在配置管理器读锁内取——上游那份直接读包级变量、与本仓写入方（`config.GlobalConfig.Update`）构成竞态，本仓不能照抄；反变异：短路两处缓存命中判定后「复用已编译正则」变红 |
 
 ### 12.3 测试环境升级与复验
 
