@@ -116,7 +116,7 @@ python3 scripts/relaykit-doc-structure-check.py
 python3 scripts/relaykit-c-symbols-check.py
 ```
 
-新增用例 33 条（全部先红后绿），另从基线迁回 13 条 dto 用例（承接补齐，迁移后直接通过）；其中 8 条做反变异验证（删掉生产调用点后必须变红）。golden 快照重录 10 个 stream 快照（本轮提交 `fd9007f14` 的 P-4.41，逐个 diff 确认差异只有 usage 由估计值变 null；**这 10 个是 relaykit 侧快照**）。宿主侧 `service/testdata/golden/stream/openai_to_gemini` 的「事件框 6→5」与 `usage.billing_usage` 新增字段属于阶段 4 批 2（`b1c28f24c`）的重录，不在本轮这 10 个快照之内（见阶段 4 批 2 CR 的 golden 重录段与本文件 §11.4 的 G2-1）。
+新增用例 33 条（全部先红后绿），另从基线迁回 13 条 dto 用例（承接补齐，迁移后直接通过）；其中 8 条做反变异验证（删掉生产调用点后必须变红）。golden 快照重录 10 个 stream 快照（本轮提交 `fd9007f14` 的 P-4.41；**这 10 个是 relaykit 侧快照**）。2026-12-20 复评逐份 diff 钉点后订正本句原措辞：10 份**都删掉了顶层 `usage` 键**（比较器 `golden_test.go` 的 `checkStreamEventsGolden` 只读 `events`，该键从不参与比较），`events` 内容里**只有 `gemini_to_openai` 一份变了**（首帧 `usage` 由全 0 对象变 `null`），其余 9 份逐字节相同——原写「差异只有 usage 由估计值变 null」不准确。宿主侧 `service/testdata/golden/stream/openai_to_gemini` 的「事件框 6→5」与 `usage.billing_usage` 新增字段属于阶段 4 批 2（`b1c28f24c`）的重录，不在本轮这 10 个快照之内（见阶段 4 批 2 CR 的 golden 重录段与本文件 §11.4 的 G2-1）。
 
 citation 门禁必须带 `--ref 789c97019`：脚本默认 ref 是会漂移的 `upstream/main`，
 不带参数运行当前退出码为 1（relaykit 组 78/87，9 处「引用行为空白」）。这是设计稿
