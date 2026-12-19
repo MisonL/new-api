@@ -42,19 +42,33 @@ func init() {
 	RegisterProvider(grokProviderID, newGrokProvider)
 }
 
-// bodyErrorMap 识别 HTTP 200 正文里的 truthy error 字段（模型内置 4 个共用）。
+// bodyErrorMap 识别 HTTP 200 正文里的 truthy error 字段（模型内置 4 个与
+// perplexity 共用）。
 func bodyErrorMap(body []byte) (string, bool) {
 	var probe map[string]any
 	if err := common.Unmarshal(body, &probe); err != nil {
 		return "", false
 	}
+	return bodyErrorText(probe)
+}
+
+// bodyErrorText 从已解析的响应对象里提取 error 字段的分类文本：error 对象的
+// message 与 type/code/status 字段一起拼接，机器码（如 insufficient_quota、
+// rate_limit_error、RESOURCE_EXHAUSTED）往往只出现在这些字段里。
+func bodyErrorText(probe map[string]any) (string, bool) {
 	if !truthyJSON(probe, "error") {
 		return "", false
 	}
 	switch value := probe["error"].(type) {
 	case map[string]any:
-		if message, ok := value["message"].(string); ok && strings.TrimSpace(message) != "" {
-			return message, true
+		parts := make([]string, 0, 4)
+		for _, key := range []string{"message", "type", "code", "status"} {
+			if text, ok := value[key].(string); ok && strings.TrimSpace(text) != "" {
+				parts = append(parts, text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " "), true
 		}
 		return fmt.Sprintf("%v", value), true
 	case string:
@@ -144,8 +158,8 @@ func (p *openaiProvider) Search(ctx context.Context, query string, opt Options) 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, openaiProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if _, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, backendPayloadFailure(openaiProviderID, ClassUnknown, resp.Status)
+		if text, hasError := bodyErrorMap(resp.Body); hasError {
+			return Response{}, bodyErrorFailure(openaiProviderID, resp.Status, text)
 		}
 		var parsed responsesAPIResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -232,8 +246,8 @@ func (p *geminiProvider) Search(ctx context.Context, query string, opt Options) 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, geminiProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if _, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, backendPayloadFailure(geminiProviderID, ClassUnknown, resp.Status)
+		if text, hasError := bodyErrorMap(resp.Body); hasError {
+			return Response{}, bodyErrorFailure(geminiProviderID, resp.Status, text)
 		}
 		var parsed geminiInteractionsResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -332,8 +346,8 @@ func (p *claudeBuiltinProvider) Search(ctx context.Context, query string, opt Op
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, claudeProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if _, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, backendPayloadFailure(claudeProviderID, ClassUnknown, resp.Status)
+		if text, hasError := bodyErrorMap(resp.Body); hasError {
+			return Response{}, bodyErrorFailure(claudeProviderID, resp.Status, text)
 		}
 		var parsed claudeBuiltinResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -406,8 +420,8 @@ func (p *grokProvider) Search(ctx context.Context, query string, opt Options) (R
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, grokProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if _, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, backendPayloadFailure(grokProviderID, ClassUnknown, resp.Status)
+		if text, hasError := bodyErrorMap(resp.Body); hasError {
+			return Response{}, bodyErrorFailure(grokProviderID, resp.Status, text)
 		}
 		var parsed responsesAPIResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {

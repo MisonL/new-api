@@ -124,6 +124,64 @@ func TestValidateProvidersJSONRejectsUnknownIdAndField(t *testing.T) {
 	require.Error(t, ValidateProvidersJSON(`{"not-json"}`))
 }
 
+func TestValidateProvidersJSONPerplexityParams(t *testing.T) {
+	require.NoError(t, ValidateProvidersJSON(`{"perplexity":{"credential_env":"PERPLEXITY_API_KEY","search_type":"web","country":"US","search_language_filter":["en","zh"]}}`))
+	require.NoError(t, ValidateProvidersJSON(`{"perplexity":{"search_type":"fast"}}`))
+	require.NoError(t, ValidateProvidersJSON(`{"perplexity":{"search_language_filter":[]}}`))
+
+	// search_type 只开放 web/fast：people 是人物搜索，方案 §3.9.1 未纳入。
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"search_type":"people"}}`))
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"search_type":3}}`))
+	// country 必须是 2 位 ISO 3166-1 alpha-2。
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"country":"USA"}}`))
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"country":"u1"}}`))
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"country":1}}`))
+	// search_language_filter 必须是 2 位 ISO 639-1 语言码数组，最多 20 个且不重复。
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"search_language_filter":"en"}}`))
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"search_language_filter":["eng"]}}`))
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"search_language_filter":["en",""]}}`))
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"search_language_filter":["en","EN"]}}`))
+	makeCodes := func(n int) string {
+		codes := make([]string, 0, n)
+		for i := 0; i < n; i++ {
+			codes = append(codes, `"`+string(rune('a'+i/26))+string(rune('a'+i%26))+`"`)
+		}
+		return strings.Join(codes, ",")
+	}
+	require.Error(t, ValidateProvidersJSON(`{"perplexity":{"search_language_filter":[`+makeCodes(21)+`]}}`))
+	require.NoError(t, ValidateProvidersJSON(`{"perplexity":{"search_language_filter":[`+makeCodes(20)+`]}}`))
+
+	// 这三个字段只对 perplexity 开放。
+	require.Error(t, ValidateProvidersJSON(`{"bing":{"search_type":"fast"}}`))
+	require.Error(t, ValidateProvidersJSON(`{"tavily":{"country":"US"}}`))
+	require.Error(t, ValidateProvidersJSON(`{"openai":{"search_language_filter":["en"]}}`))
+}
+
+func TestValidateSearchSettingSnapshotPerplexityParams(t *testing.T) {
+	always := func(string) bool { return true }
+
+	setting := defaultTestSetting()
+	setting.Providers = map[string]SearchProviderSetting{"perplexity": {SearchType: "fast", Country: "us", SearchLanguageFilter: []string{"EN", " zh "}}}
+	require.NoError(t, ValidateSearchSettingSnapshotWith(setting, always))
+
+	setting.Providers = map[string]SearchProviderSetting{"perplexity": {SearchType: "people"}}
+	require.Error(t, ValidateSearchSettingSnapshotWith(setting, always))
+
+	setting.Providers = map[string]SearchProviderSetting{"perplexity": {Country: "china"}}
+	require.Error(t, ValidateSearchSettingSnapshotWith(setting, always))
+
+	setting.Providers = map[string]SearchProviderSetting{"perplexity": {SearchLanguageFilter: []string{"en", "en"}}}
+	require.Error(t, ValidateSearchSettingSnapshotWith(setting, always))
+
+	// 其它后端带这三个字段同样按不支持字段拒绝。
+	setting.Providers = map[string]SearchProviderSetting{"searxng": {SearchType: "fast"}}
+	require.Error(t, ValidateSearchSettingSnapshotWith(setting, always))
+	setting.Providers = map[string]SearchProviderSetting{"exa": {Country: "US"}}
+	require.Error(t, ValidateSearchSettingSnapshotWith(setting, always))
+	setting.Providers = map[string]SearchProviderSetting{"you": {SearchLanguageFilter: []string{"en"}}}
+	require.Error(t, ValidateSearchSettingSnapshotWith(setting, always))
+}
+
 func TestValidateSearchSettingSnapshotCrossField(t *testing.T) {
 	always := func(string) bool { return true }
 

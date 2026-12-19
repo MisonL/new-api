@@ -140,3 +140,14 @@ func TestEffectiveFallbackOnDistinguishesNilAndEmpty(t *testing.T) {
 	require.Len(t, operation_setting.EffectiveFallbackOn(nil), 6)
 	require.Empty(t, operation_setting.EffectiveFallbackOn([]string{}))
 }
+
+func TestProviderConfigFromCarriesPerplexityParams(t *testing.T) {
+	cfg := providerConfigFrom("perplexity", operation_setting.SearchProviderSetting{
+		SearchType:           " fast ",
+		Country:              " us ",
+		SearchLanguageFilter: []string{" EN ", "zh"},
+	}, 5, "zh")
+	require.Equal(t, "fast", cfg.SearchType)
+	require.Equal(t, "US", cfg.Country)
+	require.Equal(t, []string{"en", "zh"}, cfg.SearchLanguageFilter)
+}
