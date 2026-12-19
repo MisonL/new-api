@@ -2115,6 +2115,14 @@ func CopyChannel(c *gin.Context) {
 		clone.BalanceUpdatedTime = 0
 	}
 
+	// 复制出来的渠道必须与新建/更新走同一套渠道设置校验：脏行（历史遗留或
+	// 手工改库）在新建/更新时被拒，复制却能把它原样复制出来，错误点离因过远。
+	if err := clone.ValidateSettings(); err != nil {
+		common.SysError("failed to validate cloned channel: " + err.Error())
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败：渠道设置不合法"})
+		return
+	}
+
 	// insert
 	if err := model.InsertChannel(&clone); err != nil {
 		common.SysError("failed to clone channel: " + err.Error())

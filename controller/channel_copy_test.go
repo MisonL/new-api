@@ -225,6 +225,65 @@ func TestCopyChannelAllowsEmptyOtherSettings(t *testing.T) {
 	require.Equal(t, dto.ChannelOtherSettings{}, clone.GetOtherSettings())
 }
 
+// 复制渠道必须与新建/更新走同一套渠道设置校验：脏行（历史遗留或手工改库）
+// 在新建/更新时被拒，复制却能把它原样复制出来，错误点离因过远。
+// 上游 upstream/main 的 CopyChannel 同样在插入前调用 clone.ValidateSettings()。
+func TestCopyChannelRejectsInvalidTransportSettings(t *testing.T) {
+	setupChannelControllerTestDB(t)
+
+	invalidSetting := `{"http_protocol":"http3"}`
+	origin := &model.Channel{
+		Type:    constant.ChannelTypeOpenAI,
+		Key:     "sk-copy-source",
+		Status:  common.ChannelStatusEnabled,
+		Name:    "copy-invalid-transport",
+		Models:  "gpt-5.5",
+		Group:   "default",
+		Setting: &invalidSetting,
+	}
+	require.NoError(t, model.DB.Create(origin).Error)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPost, "/api/channel/copy/"+strconv.Itoa(origin.Id), map[string]any{})
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(origin.Id)}}
+
+	CopyChannel(ctx)
+
+	response := decodeCopyChannelAPIResponse(t, recorder.Body.Bytes())
+	require.False(t, response.Success, "复制渠道必须拒绝非法渠道设置")
+
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", origin.Name+"_复制").Count(&count).Error)
+	require.Zero(t, count, "校验失败时不得写入复制出来的渠道")
+}
+
+func TestCopyChannelAcceptsValidTransportSettings(t *testing.T) {
+	setupChannelControllerTestDB(t)
+
+	validSetting := `{"http_protocol":"http1","http2_connection_shards":1}`
+	origin := &model.Channel{
+		Type:    constant.ChannelTypeOpenAI,
+		Key:     "sk-copy-source",
+		Status:  common.ChannelStatusEnabled,
+		Name:    "copy-valid-transport",
+		Models:  "gpt-5.5",
+		Group:   "default",
+		Setting: &validSetting,
+	}
+	require.NoError(t, model.DB.Create(origin).Error)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPost, "/api/channel/copy/"+strconv.Itoa(origin.Id), map[string]any{})
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(origin.Id)}}
+
+	CopyChannel(ctx)
+
+	response := decodeCopyChannelAPIResponse(t, recorder.Body.Bytes())
+	require.True(t, response.Success, response.Message)
+
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", origin.Name+"_复制").Count(&count).Error)
+	require.Equal(t, int64(1), count)
+}
+
 func TestCopyChannelPreservesDisabledStatusAndAbilities(t *testing.T) {
 	setupChannelControllerTestDB(t)
 
