@@ -90,21 +90,27 @@ platform=youtube http 200  results 5  note （无回落，直接命中上游）
 - 已实测的相邻结论是：vimeo 的 403 挑战页与 reddit 的 403 Blocked 属于「上游直接拒绝」，走的是平台级 `site:` 回落，不是 fetch 内核的挑战页识别分支；
 - 本条按环境边界记录，不声称已验证。
 
-## 遗留缺口：classic 主题无搜索设置页（本轮未修）
+## 遗留缺口：classic 主题无搜索设置页（已在 PR #33 补齐）
 
 **事实**（读代码与读生产状态核实）：
 
 - 正式环境前端主题为 `classic`：`GET /api/status` 返回 `theme = classic`（`controller/misc.go` 取 `system_setting.ThemeSettingsSnapshot().Frontend`）；代码默认同样为 `classic`（`setting/system_setting/theme.go` 的 `Frontend: "classic"`）。
-- 搜索设置页只存在于 `web/default`：`web/default/src/features/system-settings/models/search-settings.tsx`（455 行）与 `search-engine-tools.tsx`（385 行），经 `section-registry.tsx` 的 `search` 分区注册。
-- `web/classic` 全仓零命中 `search_setting` / `SearchSetting`（`grep -rn` 计 0 条），classic 设置页装配清单 `web/classic/src/components/settings/OperationSetting.jsx` 里也没有对应条目。
+- 搜索设置页原本只存在于 `web/default`：`web/default/src/features/system-settings/models/search-settings.tsx`（455 行）与 `search-engine-tools.tsx`（385 行），经 `section-registry.tsx` 的 `search` 分区注册。
+- 补齐前 `web/classic` 全仓零命中 `search_setting` / `SearchSetting`（`grep -rn` 计 0 条），classic 设置页装配清单 `web/classic/src/components/settings/OperationSetting.jsx` 里也没有对应条目。
 
-**后果**：正式环境主题下的管理员没有任何界面可以配置内置搜索——总开关、29 后端与 provider_order、10 个平台、视频搜索开关、抓取策略、引擎测试与 SearXNG 探测都只能走 `PUT /api/option/` 的 JSON 接口手工写。这是可用性缺口，不是功能缺失（后端接口与 classic 的通用 option API 都在）。
+**后果**：补齐前正式环境主题下的管理员没有任何界面可以配置内置搜索——总开关、29 后端与 provider_order、10 个平台、视频搜索开关、抓取策略、引擎测试与 SearXNG 探测都只能走 `PUT /api/option/` 的 JSON 接口手工写。这是可用性缺口，不是功能缺失（后端接口与 classic 的通用 option API 都在）。
 
-**未在本轮修的理由**：本轮分支是后端修复分支（P3 收尾），而补齐需要在前端新建 classic 版的搜索设置页与引擎诊断页（含 7 个语言文件的手工补词）。方案 v2.4 的阶段 4 只列了 `web/default` 的文件清单（§任务 4 新增文件清单），未列 classic 侧文件——按方案执行即不包含 classic 侧。本条按未覆盖边界登记，**不声称 classic 已具备搜索配置界面**。
+**补齐情况**：已在 **PR #33**（`feat/classic-search-settings` → `dev`，提交 `342d838f1`）补齐，只动前端、不动后端：
 
-**建议的后续动作**（需用户决定是否纳入下一轮）：在 `web/classic/src/pages/Setting/Operation/` 新增搜索设置页并接入 `OperationSetting.jsx`，控件沿用 classic 既有 Semi Design 模式；`search_setting.*` 的写入仍走 `PUT /api/option/`，复用同一批后端键与校验，无需后端改动。注意 classic 的 `bun run i18n:coverage` 与 `bun run i18n:complete` 门禁要求新词条在 7 个语言文件里都补齐（含 fr/ru/ja/vi 的实际翻译，不能留英文）。
+- `web/classic/src/helpers/searchSettings.js`：`search_setting.*` 的取值解析、序列化与差异计算。列表字段按序列化后的线上格式比较，`'bing, ddg'` 与 `'["bing","ddg"]'` 视为同一个值，避免把无关键写进库。
+- `web/classic/src/pages/Setting/Operation/SettingsSearch.jsx`：功能开关、后端与回退链、请求参数与计费、抓取策略、后端 JSON 五组；控件沿用 classic 既有 Semi Design 模式。
+- `web/classic/src/pages/Setting/Operation/SearchEngineDiagnostics.jsx`：引擎测试、失败引擎一键写入 `disabled_providers`、engines 手册、SearXNG 实例探测与设为首选。`providers` 不是合法 JSON 对象时拒绝写入，不覆盖既有配置。
+- 新增 94 条文案，7 个语言文件全部补齐（fr/ru/vi 为实际翻译）。
 
-**临时绕过**：classic 的「系统信息」卡片有「切换到新版前端」按钮（`web/classic/src/components/settings/OtherSetting.jsx`，写 `theme.frontend=default`）。管理员可先切到 `web/default` 完成搜索配置，再切回——但这是全局主题切换，影响所有用户，不是长期方案。
+**门禁与实测**：classic 的 `bun test`（270 通过）、`bun run test:node`（192 通过）、`bun run lint`、`bun run build`、`bun run i18n:coverage`、`bun run i18n:complete`、`bun run i18n:lint` 全部退出码 0；浏览器实测（隔离环境 3001 + classic dev 5180）页面渲染无控制台错误，`max_results` 8 → 11 → 8 保存回环生效，引擎测试返回 searxng ok，SearXNG 探测可达 200，engines 手册可读。
+
+**本 PR（后端 P3 收尾）不包含 classic 前端改动**；两者互不依赖（`/api/option/search/{test,probe}`、`/api/option/search/manual` 在 `origin/dev` 上已存在）。
+
 
 ## 验证
 
@@ -126,7 +132,7 @@ go test -p 4 ./service/search ./controller ./setting/operation_setting -count=1 
 
 ## 未覆盖边界
 
-- **classic 主题没有搜索设置界面**（见上节）——正式环境主题下的管理员只能手工调 option API。
+- **classic 主题的搜索设置界面已在 PR #33 补齐**（见上节）——本 PR 不含该改动。
 - **反爬挑战页识别没有真实样本**（见上节）——仅单元测试覆盖。
 - **reddit/vimeo 的匿名上游端点对本部署出口不可用**是外部事实，回落是缓解不是修复；上游恢复后回落分支自然不再触发（回落只在「上游错误或空结果」时进入）。
 - **平台级回落的可用性取决于网关回退链**：若管理员把 `provider` 与 `provider_order` 配成不可用组合，reddit/vimeo 回落也会失败，此时返回上游错误（不伪造空结果）。
@@ -137,4 +143,4 @@ go test -p 4 ./service/search ./controller ./setting/operation_setting -count=1 
 
 - 本 CR 记录后不自动升级生产；生产发布需用户明确授权并按 `docs/operations/release-process.md` 执行。
 - 提交本 PR 前在两个前端各跑一次 `format:check`（`web/default` 的 CI 门禁除 lint/typecheck/build 外还跑 prettier），本地只跑 lint 三件套会漏。
-- classic 搜索设置页是否补齐，待用户决定；补齐时按上文建议，只动前端，不动后端。
+- classic 搜索设置页已在 PR #33 补齐（只动前端，不动后端）；PR #33 合并前需与本 PR 一并过 CI 门禁。
