@@ -600,6 +600,25 @@ func validateHeaderProfileStrategySnapshots(strategy *dto.HeaderProfileStrategy)
 	return nil
 }
 
+// validateChannelOtherSettingsContent 只校验 other_settings 的内容，不做任何
+// 归一化改写。保存路径在校验之后会把归一化结果写回 channel.OtherSettings；复制
+// 路径要求复制结果与源渠道逐字段一致，因此只借这条纯校验，不改写被复制的行。
+func validateChannelOtherSettingsContent(settings *dto.ChannelOtherSettings, passedHeaders map[string]struct{}) error {
+	if settings == nil {
+		return nil
+	}
+	if err := settings.ValidateToolLossPolicy(); err != nil {
+		return err
+	}
+	if err := validateHeaderProfileStrategy(settings.HeaderProfileStrategy); err != nil {
+		return err
+	}
+	if err := validateHeaderProfilePassthrough(settings.HeaderProfileStrategy, passedHeaders); err != nil {
+		return err
+	}
+	return nil
+}
+
 func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[string]struct{}) error {
 	if channel == nil {
 		return nil
@@ -612,13 +631,7 @@ func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[stri
 		}
 	}
 
-	if err := settings.ValidateToolLossPolicy(); err != nil {
-		return err
-	}
-	if err := validateHeaderProfileStrategy(settings.HeaderProfileStrategy); err != nil {
-		return err
-	}
-	if err := validateHeaderProfilePassthrough(settings.HeaderProfileStrategy, passedHeaders); err != nil {
+	if err := validateChannelOtherSettingsContent(&settings, passedHeaders); err != nil {
 		return err
 	}
 
@@ -2117,8 +2130,31 @@ func CopyChannel(c *gin.Context) {
 
 	// 复制出来的渠道必须与新建/更新走同一套渠道设置校验：脏行（历史遗留或
 	// 手工改库）在新建/更新时被拒，复制却能把它原样复制出来，错误点离因过远。
+	// 上游 upstream/main 的 CopyChannel 同样在插入前调用 clone.ValidateSettings()；
+	// 上游的 ValidateSettings 还覆盖 other_settings，宿主把它拆在控制器层的
+	// validateChannelOtherSettings / validateChannelParamOverride 里，复制路径
+	// 一并补上，否则 other_settings 与 param_override 的脏行仍会被复制出去。
 	if err := clone.ValidateSettings(); err != nil {
 		common.SysError("failed to validate cloned channel: " + err.Error())
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败：渠道设置不合法"})
+		return
+	}
+	passedHeaders, err := validateChannelParamOverride(&clone)
+	if err != nil {
+		common.SysError("failed to validate cloned channel param override: " + err.Error())
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败：渠道设置不合法"})
+		return
+	}
+	clonedOtherSettings := dto.ChannelOtherSettings{}
+	if strings.TrimSpace(clone.OtherSettings) != "" {
+		if err := common.UnmarshalJsonStr(clone.OtherSettings, &clonedOtherSettings); err != nil {
+			common.SysError("failed to validate cloned channel other settings: " + err.Error())
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败：渠道设置不合法"})
+			return
+		}
+	}
+	if err := validateChannelOtherSettingsContent(&clonedOtherSettings, passedHeaders); err != nil {
+		common.SysError("failed to validate cloned channel other settings: " + err.Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败：渠道设置不合法"})
 		return
 	}

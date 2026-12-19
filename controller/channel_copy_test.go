@@ -47,7 +47,10 @@ func TestCopyChannelPreservesRuntimeConfiguration(t *testing.T) {
 	modelMapping := `{"gpt-5.5-compact":"gpt-5.4"}`
 	statusCodeMapping := `{"524":"502"}`
 	setting := `{"proxy":"http://127.0.0.1:7890","system_prompt":"keep"}`
-	paramOverride := `{"operations":[{"mode":"pass_headers","value":["User-Agent","Originator"]}]}`
+	// 选了 Codex Profile 就必须在 param_override 里无条件透传至少一个
+	// x-codex-* 请求头（validateHeaderProfilePassthrough 的 Codex 门禁），
+	// 否则这份配置在新建/更新路径上本就会被拒，复制路径也必须拒。
+	paramOverride := `{"operations":[{"mode":"pass_headers","value":["User-Agent","Originator","x-codex-session-id"]}]}`
 	headerOverride := `{"User-Agent":"` + dto.BuiltinCodexCLIUserAgent + `","Originator":"` + dto.BuiltinCodexCLIOriginator + `"}`
 	remark := "copy all config"
 	tag := "copy-test-tag"
@@ -282,6 +285,121 @@ func TestCopyChannelAcceptsValidTransportSettings(t *testing.T) {
 	var count int64
 	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", origin.Name+"_复制").Count(&count).Error)
 	require.Equal(t, int64(1), count)
+}
+
+// 复制渠道必须与新建/更新走同一套渠道设置校验：新建/更新除 channel setting 外
+// 还校验 other_settings（tool_loss_policy、header profile 策略）与 param_override，
+// 复制路径漏掉这些时，脏行会被原样复制一份出来。
+func TestCopyChannelRejectsInvalidOtherSettings(t *testing.T) {
+	setupChannelControllerTestDB(t)
+
+	origin := &model.Channel{
+		Type:          constant.ChannelTypeOpenAI,
+		Key:           "sk-copy-source",
+		Status:        common.ChannelStatusEnabled,
+		Name:          "copy-invalid-tool-loss-policy",
+		Models:        "gpt-5.5",
+		Group:         "default",
+		OtherSettings: `{"tool_loss_policy":"bogus"}`,
+	}
+	require.NoError(t, model.DB.Create(origin).Error)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPost, "/api/channel/copy/"+strconv.Itoa(origin.Id), map[string]any{})
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(origin.Id)}}
+
+	CopyChannel(ctx)
+
+	response := decodeCopyChannelAPIResponse(t, recorder.Body.Bytes())
+	require.False(t, response.Success, "复制渠道必须拒绝非法的其他设置")
+
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", origin.Name+"_复制").Count(&count).Error)
+	require.Zero(t, count, "校验失败时不得写入复制出来的渠道")
+}
+
+func TestCopyChannelRejectsMalformedOtherSettings(t *testing.T) {
+	setupChannelControllerTestDB(t)
+
+	origin := &model.Channel{
+		Type:          constant.ChannelTypeOpenAI,
+		Key:           "sk-copy-source",
+		Status:        common.ChannelStatusEnabled,
+		Name:          "copy-malformed-other-settings",
+		Models:        "gpt-5.5",
+		Group:         "default",
+		OtherSettings: `{"tool_loss_policy":`,
+	}
+	require.NoError(t, model.DB.Create(origin).Error)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPost, "/api/channel/copy/"+strconv.Itoa(origin.Id), map[string]any{})
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(origin.Id)}}
+
+	CopyChannel(ctx)
+
+	response := decodeCopyChannelAPIResponse(t, recorder.Body.Bytes())
+	require.False(t, response.Success, "复制渠道必须拒绝无法解析的其他设置")
+
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", origin.Name+"_复制").Count(&count).Error)
+	require.Zero(t, count, "校验失败时不得写入复制出来的渠道")
+}
+
+func TestCopyChannelRejectsMalformedParamOverride(t *testing.T) {
+	setupChannelControllerTestDB(t)
+
+	paramOverride := `{"operations":[`
+	origin := &model.Channel{
+		Type:          constant.ChannelTypeOpenAI,
+		Key:           "sk-copy-source",
+		Status:        common.ChannelStatusEnabled,
+		Name:          "copy-malformed-param-override",
+		Models:        "gpt-5.5",
+		Group:         "default",
+		ParamOverride: &paramOverride,
+	}
+	require.NoError(t, model.DB.Create(origin).Error)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPost, "/api/channel/copy/"+strconv.Itoa(origin.Id), map[string]any{})
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(origin.Id)}}
+
+	CopyChannel(ctx)
+
+	response := decodeCopyChannelAPIResponse(t, recorder.Body.Bytes())
+	require.False(t, response.Success, "复制渠道必须拒绝无法解析的参数覆写")
+
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", origin.Name+"_复制").Count(&count).Error)
+	require.Zero(t, count, "校验失败时不得写入复制出来的渠道")
+}
+
+// 对照用例：合法的其他设置与参数覆写仍要能复制。
+func TestCopyChannelAcceptsValidOtherSettingsAndParamOverride(t *testing.T) {
+	setupChannelControllerTestDB(t)
+
+	paramOverride := `{"operations":[{"mode":"pass_headers","value":["User-Agent"]}]}`
+	origin := &model.Channel{
+		Type:          constant.ChannelTypeOpenAI,
+		Key:           "sk-copy-source",
+		Status:        common.ChannelStatusEnabled,
+		Name:          "copy-valid-other-settings",
+		Models:        "gpt-5.5",
+		Group:         "default",
+		OtherSettings: `{"tool_loss_policy":"safe"}`,
+		ParamOverride: &paramOverride,
+	}
+	require.NoError(t, model.DB.Create(origin).Error)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPost, "/api/channel/copy/"+strconv.Itoa(origin.Id), map[string]any{})
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(origin.Id)}}
+
+	CopyChannel(ctx)
+
+	response := decodeCopyChannelAPIResponse(t, recorder.Body.Bytes())
+	require.True(t, response.Success, response.Message)
+
+	clone, err := model.GetChannelById(response.Data.Id, true)
+	require.NoError(t, err)
+	require.Equal(t, "safe", clone.GetOtherSettings().ToolLossPolicy)
 }
 
 func TestCopyChannelPreservesDisabledStatusAndAbilities(t *testing.T) {
