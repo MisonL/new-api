@@ -83,10 +83,42 @@
 ## 六、未覆盖边界与保留项
 
 - Claude 模型（anthropic/claude-sonnet-4.6）真实 200 验收被上游账户余额 403 阻断：R3–R6 在真实 Claude 上的接受与否未取得 200 证据（403 响应体为 Anthropic 错误格式，只能证明请求到达端点）。迁移前宿主转换器在同一真实渠道的表现未直接对照（未动 3001 并行会话环境）；源码对照：base `7f5a49e17` 的 `relay/channel/claude/relay-claude.go` 809–826 行同样生成不带 signature 的 thinking 块，P-4.30 与旧本地实现同形。
+  **§八已用「映射模型 id」补做**：真实 Anthropic/Gemini 方言端点（本机 magpie 的 `qoder/ultimate`）两方向均取到 200；官方 api.anthropic.com 语义仍未验。
 - 3 个 type-14 渠道（248/249/251）在验证窗口内全部 502 `unexpected EOF`，未取得其上游 200。
 - 无真实 Gemini 渠道：Chat→Gemini 只完成捕获阶段载荷观测（G1–G5），未做真实上游接受性验收。
-- 验证栈、数据目录与含密钥临时文件已清理；验证镜像 `new-api-local:relaykit-verify` 留在本机，未推任何 registry。
+  **§八已补**：经 magpie 的 Gemini 方言端点跑通 10 例真实上游验收。
+- 验证栈两轮（§一至§五 一轮、§八 一轮）结束后均已 `docker compose down`、删除数据目录与含密钥临时文件；验证镜像 `new-api-local:relaykit-verify` 留在本机，未推任何 registry。
 
 ## 七、结论
 
-阶段 6 的「未连真实渠道」边界按当前环境能力收口：Chat→Claude 转换载荷在真实 Anthropic 协议端点（DeepSeek via tokenrouter #252）上 11 例接受性验收通过，覆盖 P-4.29–P-4.33、P-4.39 的关键载荷；P-4.40 在真实镜像上完成线上可观测验证；另修掉镜像构建缺口 `9aff3af52`。Claude 模型侧 200 验收、3 个 502 渠道与 Gemini 真实渠道因环境缺失（账户余额、渠道可达性、无 Gemini 渠道）登记为保留项。
+阶段 6 的「未连真实渠道」边界按当前环境能力收口：Chat→Claude 转换载荷在真实 Anthropic 协议端点（DeepSeek via tokenrouter #252）上 11 例接受性验收通过，覆盖 P-4.29–P-4.33、P-4.39 的关键载荷；P-4.40 在真实镜像上完成线上可观测验证；另修掉镜像构建缺口 `9aff3af52`。Claude 模型侧 200 验收、3 个 502 渠道与 Gemini 真实渠道因环境缺失（账户余额、渠道可达性、无 Gemini 渠道）登记为保留项。§八按「映射模型 id」补做了两个方向的真实方言端点验收，官方 Anthropic/Gemini API 语义仍是保留项。
+
+## 八、映射模型 id 的补做验收（Claude 与 Gemini 两方向，2026-12-19）
+
+用户指示：没有资源的模型不再追；或改用模型 id 映射。先摸可用性，再决定映射对象。
+
+**上游可用性探测（只读，不落库）**
+
+| 目标 | 结果 |
+| --- | --- |
+| tokenrouter `anthropic/claude-{haiku-4.5,opus-5.5,fable-5.2,sonnet-4.6}` 直连 `/v1/messages` | 全部 403 `Insufficient balance for this model`；`/v1/models` 173 个模型里 anthropic 13 个、无 `-free` 变体，映射换 id 绕不过额度规则 |
+| tokenrouter 直连 `deepseek-v4.1-flash` | 404 `model_not_found`——该渠道 `model_mapping` 把它映射到 `deepseek/deepseek-v4.1-flash-1017-free`（§四 的 200 是走 free 变体，映射本身在生产路径上生效） |
+| magpie `opencode-zen/*`（Claude 与 Gemini 模型） | 401 `OpenCode Zen: Missing API key`；`/v1/magpie/quotas` 同源报错 |
+| magpie `devin/claude-{fable-5-2,opus-5-5}` | 502 `Devin: This model is no longer available for your account` |
+| magpie `workbuddy-ai/gemini-3.8-flash`、`auto/gemini-3.8-flash` | 429 `Credits exhausted`、401 `Missing API key` |
+| magpie `qoder/ultimate`、`qoder/cmodel` | `qoder/ultimate` 在 `/v1/messages` 与 `/v1beta/models/{model}:generateContent` 双方言均 200，`qoder/cmodel` 在 `/v1/messages` 200；`qoder` 账户余 19.75 credits，`ultimate` 标 `free: true` |
+
+**映射做法**：复用 dev 克隆库里的渠道 241（magpie-local，type 14，base_url `http://host.docker.internal:3425`，key 6 字符占位——magpie 不校验），置 `models=claude-sonnet-4.6`、`model_mapping={"claude-sonnet-4.6":"qoder/ultimate"}`、清空 `settings`/`other_info`（去掉 dev 上的 Claude Code Header Profile 与模型更新检查），删除其 306 行 magpie-* ability 后按 V2 口径重建 1 行 ability；再新建 type 24 渠道 `magpie-gemini-verify`（同 base_url），`models=gemini-2.5-flash`、`model_mapping={"gemini-2.5-flash":"qoder/ultimate"}`，同样补 ability。其余渠道保持停用。镜像、库、令牌与 §一至§五 同一套（`new-api-local:relaykit-verify`，commit `9aff3af52`）。
+
+**结果（11 + 10 全通过）**
+
+| 方向 | 用例 | 结果 |
+| --- | --- | --- |
+| Chat→Claude（channel 241 → `/v1/messages`） | D1–D11，载荷与 §四 完全一致（非流式、流式、strict+required+disable_parallel、tool_choice none/指定函数、`output_config.format`、system+developer 合并、无签名 thinking 历史、空 thinking 回显、web_search_options、thinking+tool 混合历史） | 11/11 200；`D6` 结构化输出 `{"name":"张三"}`，`D3/D5/D11` 均 `finish_reason=tool_calls` |
+| Chat→Gemini（channel 264 → `/v1beta/models/{model}:generateContent`） | G1 非流式、G2 流式、G3 system+developer、G4 tools+required、G5 tool_choice 指定函数、G6 tool 结果 `"null"` 历史、G7 `thinking_budget=2048`、G8 `max_completion_tokens:0` 回退、G9 `response_format` json_schema、G10 不透明 `tool_choice` | 10/10 符合预期（G1–G9 200 且 G9 返回 `{"name":"张三"}`；G10 在网关侧 500 拒绝，未打到上游） |
+
+证据链：网关响应 `model` 字段回显 `qoder/ultimate`（映射在真实请求上生效）；验证库 logs 归属 channel 241 成功 12 条（含 1 条冒烟）、channel 264 成功 9 条 + 1 条 `type=5` 的 `tool_choice "sometimes" is not supported by Gemini`。
+
+顺带观测：Responses 入站（`/v1/responses`）打这两个渠道被宿主协议能力闸门 503 拒绝（`responses protocol unsupported by channel type: channel #241 (type 14) ... no responses-to-chat conversion rule applies`），未进入转换层，与既有能力闸门口径一致。
+
+**这条证据的边界（必须写清）**：magpie 的 `qoder/ultimate` 是**第三方对 Anthropic/Gemini 方言的实现**——它自己再把 Anthropic 请求转成 OpenAI Chat 发给 qoder。所以本轮证明的是「网关发出的 Anthropic/Gemini 方言载荷被独立实现接受并走通端到端（含 `model_mapping`、type 14 与 type 24 两条 relay 路径）」，**不等于 api.anthropic.com / generativelanguage.googleapis.com 官方校验通过**；`strict`、`web_search_20250305` 这类字段在 magpie 侧被吸收而非按 Anthropic 语义校验。官方端点的 200 验收仍登记为保留项，需要 Claude/Gemini 侧有额度的渠道才能补做。
