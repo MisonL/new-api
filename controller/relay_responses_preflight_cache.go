@@ -9,9 +9,8 @@ import (
 )
 
 type responsesPreflightCache struct {
-	Settings       map[int]dto.ChannelSettings
-	OtherSettings  map[int]dto.ChannelOtherSettings
-	ParamOverrides map[int]map[string]interface{}
+	Settings      map[int]dto.ChannelSettings
+	OtherSettings map[int]dto.ChannelOtherSettings
 }
 
 func getResponsesPreflightCache(c *gin.Context) *responsesPreflightCache {
@@ -22,9 +21,8 @@ func getResponsesPreflightCache(c *gin.Context) *responsesPreflightCache {
 		return cache
 	}
 	cache := &responsesPreflightCache{
-		Settings:       make(map[int]dto.ChannelSettings),
-		OtherSettings:  make(map[int]dto.ChannelOtherSettings),
-		ParamOverrides: make(map[int]map[string]interface{}),
+		Settings:      make(map[int]dto.ChannelSettings),
+		OtherSettings: make(map[int]dto.ChannelOtherSettings),
 	}
 	common.SetContextKey(c, constant.ContextKeyResponsesPreflightCache, cache)
 	return cache
@@ -66,23 +64,4 @@ func cachedResponsesChannelOtherSettings(c *gin.Context, channel *model.Channel)
 	settings := channel.GetOtherSettings()
 	cache.OtherSettings[channel.Id] = settings
 	return settings
-}
-
-func cachedResponsesChannelParamOverride(c *gin.Context, channel *model.Channel) map[string]interface{} {
-	if channel == nil {
-		return nil
-	}
-	if channel.Id <= 0 {
-		return channel.GetParamOverride()
-	}
-	cache := getResponsesPreflightCache(c)
-	if cache == nil {
-		return channel.GetParamOverride()
-	}
-	if params, ok := cache.ParamOverrides[channel.Id]; ok {
-		return params
-	}
-	params := channel.GetParamOverride()
-	cache.ParamOverrides[channel.Id] = params
-	return params
 }

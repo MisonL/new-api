@@ -2117,57 +2117,34 @@ func skipExplicitlyUnsupportedResponsesTools(c *gin.Context, info *relaycommon.R
 	return skipped
 }
 
+// missingResponsesCodexDynamicHeaders reports the dynamic headers a candidate
+// channel cannot serve.
+//
+// 选渠期只剩一条门：require_codex_dynamic_header_identity 要求客户端请求自带
+// x-codex-* 身份头（spec §5.3.1）。三档模式都不再因为"渠道没有透传清单"而跳过
+// 渠道——缺覆盖不是错误，透传与否由运行期按模式决定。
+//
+// allow_missing_codex_dynamic_request_headers 是旧开关，不再短路这条门：
+// 两条开关各管各的（spec §5.8）。
 func missingResponsesCodexDynamicHeaders(c *gin.Context, info *relaycommon.RelayInfo, channel *model.Channel) []string {
 	if c == nil || info == nil || channel == nil {
 		return nil
 	}
 	settings := responsesCompactionChannelOtherSettings(c, info, channel)
-	if settings.AllowMissingCodexDynamicRequestHeaders != nil && *settings.AllowMissingCodexDynamicRequestHeaders {
-		// Channel-level opt-out. The routing preflight requires at least one
-		// x-codex-* value because a Sub2API upstream refuses clients that cannot
-		// prove Codex identity; a channel that does not sit behind such a gate
-		// would otherwise be marked unusable for every non-Codex client even
-		// though its upstream accepts the request. The runtime passthrough check
-		// in the request path is unaffected: a Codex client whose metadata cannot
-		// be forwarded still fails there.
-		return nil
-	}
 	strategy := settings.HeaderProfileStrategy
 	if strategy == nil || !strategy.Enabled {
 		return nil
 	}
-	selection, err := service.PrepareChannelRuntimeHeaderProfileSelection(c, channel.Id, strategy, info.RetryIndex)
-	if err != nil {
+	// Opt-in strict identity gate for upstreams that refuse clients which
+	// cannot prove Codex identity. The default policy lets any agent use a
+	// unified header template, so this sentinel is never implicit.
+	if settings.RequireCodexDynamicHeaderIdentity == nil || !*settings.RequireCodexDynamicHeaderIdentity {
 		return nil
 	}
-	profileID := selection.ProfileID
-	paramOverride := cachedResponsesChannelParamOverride(c, channel)
-	runtimeOverride := false
-	if info.ChannelMeta != nil && info.ChannelId == channel.Id {
-		paramOverride = info.ChannelMeta.ParamOverride
-		runtimeOverride = true
-	} else if common.GetContextKeyInt(c, constant.ContextKeyChannelId) == channel.Id {
-		paramOverride = common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
-		runtimeOverride = true
+	if relaycommon.HasCodexDynamicHeader(info.RequestHeaders) {
+		return nil
 	}
-	if !runtimeOverride {
-		// Candidate preflight runs before SetupContextForSelectedChannel applies
-		// the request-scoped affinity template to the candidate override.
-		if merged, applied := service.PreviewChannelAffinityOverrideTemplate(c, paramOverride, strategy); applied {
-			paramOverride = merged
-		}
-	}
-	missing := relaycommon.MissingCodexDynamicRequestHeaders(profileID, paramOverride, info.RequestHeaders)
-	if len(missing) == 0 &&
-		settings.RequireCodexDynamicHeaderIdentity != nil &&
-		*settings.RequireCodexDynamicHeaderIdentity &&
-		!relaycommon.HasCodexDynamicHeader(info.RequestHeaders) {
-		// Opt-in strict identity gate for upstreams that refuse clients which
-		// cannot prove Codex identity. The default policy lets any agent use a
-		// unified header template, so this sentinel is never implicit.
-		missing = []string{"x-codex-*"}
-	}
-	return missing
+	return []string{"x-codex-*"}
 }
 
 func skipUnsupportedResponsesNamespaceTools(c *gin.Context, info *relaycommon.RelayInfo, channel *model.Channel) bool {

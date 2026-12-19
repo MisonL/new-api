@@ -2266,7 +2266,9 @@ func TestShouldSkipNativeResponsesChannelWhenNamespaceToolsExplicitlyUnsupported
 	require.True(t, errors.Is(info.LastError, errResponsesNamespaceToolsUnsupported))
 }
 
-func TestShouldSkipNativeResponsesChannelWhenCodexDynamicHeadersAreMissing(t *testing.T) {
+// 选渠期不再因为"客户端的动态头没有被覆盖"而跳过渠道：缺覆盖不是错误，
+// 透传与否由运行期按模式决定（spec §5.3.1、§5.9）。
+func TestShouldNotSkipNativeResponsesChannelWhenCodexDynamicHeadersAreMissing(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(nil)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	ctx.Request.Header.Set("X-Codex-Turn-State", "turn-state")
@@ -2291,15 +2293,11 @@ func TestShouldSkipNativeResponsesChannelWhenCodexDynamicHeadersAreMissing(t *te
 	skip, err := shouldSkipChannelForResponsesToChatCompatibility(ctx, info, channel)
 
 	require.NoError(t, err)
-	require.True(t, skip)
-	require.NotNil(t, info.LastError)
-	require.Equal(t, http.StatusServiceUnavailable, info.LastError.StatusCode)
-	require.ErrorIs(t, info.LastError, errResponsesCodexDynamicHeadersUnsupported)
-	require.Contains(t, info.LastError.Error(), "x-codex-turn-state")
-	requireResponsesRoutingChannelSkips(t, ctx, []dto.ResponsesRoutingChannelSkip{{
-		ChannelID: channel.Id,
-		Reason:    responsesRoutingChannelSkipReasonUnsupportedCodexDynamicHeaders,
-	}})
+	require.False(t, skip)
+	// LastError is a typed pointer; NoError would box a nil pointer as non-nil.
+	require.Nil(t, info.LastError)
+	skips, _ := common.GetContextKeyType[[]dto.ResponsesRoutingChannelSkip](ctx, constant.ContextKeyResponsesRoutingChannelSkips)
+	require.Empty(t, skips)
 }
 
 // A client that is not Codex sends no dynamic headers; by default the channel
@@ -2421,7 +2419,8 @@ func TestShouldSkipNativeResponsesChannelUsesAffinityTemplateForCandidate(t *tes
 	require.False(t, skip)
 }
 
-func TestGetChannelSpecificCodexDynamicHeadersMissingReturns503(t *testing.T) {
+// 指定渠道时不再因为"客户端的动态头没有被覆盖"而返回 503（spec §5.9）。
+func TestGetChannelAllowsSpecificChannelWithUncoveredCodexDynamicHeaders(t *testing.T) {
 	db := setupChannelControllerTestDB(t)
 	channel, _ := seedRemoteCompactionRouteChannels(t, db)
 	channel.SetOtherSettings(dto.ChannelOtherSettings{
@@ -2455,15 +2454,11 @@ func TestGetChannelSpecificCodexDynamicHeadersMissingReturns503(t *testing.T) {
 		Retry:      common.GetPointer(0),
 	})
 
-	require.Nil(t, selected)
-	require.NotNil(t, err)
-	require.Equal(t, http.StatusServiceUnavailable, err.StatusCode)
-	require.ErrorIs(t, err, errResponsesCodexDynamicHeadersUnsupported)
-	require.Contains(t, err.Error(), "x-codex-turn-state")
-	requireResponsesRoutingChannelSkips(t, ctx, []dto.ResponsesRoutingChannelSkip{{
-		ChannelID: channel.Id,
-		Reason:    responsesRoutingChannelSkipReasonUnsupportedCodexDynamicHeaders,
-	}})
+	require.Nil(t, err)
+	require.NotNil(t, selected)
+	require.Equal(t, channel.Id, selected.Id)
+	skips, _ := common.GetContextKeyType[[]dto.ResponsesRoutingChannelSkip](ctx, constant.ContextKeyResponsesRoutingChannelSkips)
+	require.Empty(t, skips)
 }
 
 func TestGetChannelAllowsCodexDynamicHeadersWithUnconditionalPassHeaders(t *testing.T) {
@@ -2508,22 +2503,25 @@ func TestGetChannelAllowsCodexDynamicHeadersWithUnconditionalPassHeaders(t *test
 	require.Empty(t, ctx.GetStringSlice("use_channel"))
 }
 
-func TestGetChannelAutoRoutesAwayFromCodexDynamicHeaderIncompatibleChannel(t *testing.T) {
+// 高优先级的 Codex 渠道不再因为"客户端的动态头没有被覆盖"而被踢出候选池：
+// 选渠期只保留 require 那条身份门（spec §5.3.1、§5.9）。
+func TestGetChannelKeepsCodexChannelEligibleWithoutUncoveredDynamicHeaders(t *testing.T) {
 	db := setupChannelControllerTestDB(t)
-	unsupported, supported := seedRemoteCompactionRouteChannels(t, db)
-	unsupported.SetOtherSettings(dto.ChannelOtherSettings{
+	codexChannel, _ := seedRemoteCompactionRouteChannels(t, db)
+	codexChannel.SetOtherSettings(dto.ChannelOtherSettings{
 		HeaderProfileStrategy: &dto.HeaderProfileStrategy{
 			Enabled:            true,
 			Mode:               dto.HeaderProfileModeFixed,
 			SelectedProfileIDs: []string{"codex-cli@latest"},
 		},
 	})
-	require.NoError(t, db.Save(unsupported).Error)
+	require.NoError(t, db.Save(codexChannel).Error)
+	setChannelPriorityForTest(t, db, codexChannel, 20)
 
 	ctx, _ := gin.CreateTestContext(nil)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	ctx.Request.Header.Set("X-Codex-Turn-State", "turn-state")
-	require.Nil(t, middleware.SetupContextForSelectedChannel(ctx, unsupported, "gpt-5.5"))
+	require.Nil(t, middleware.SetupContextForSelectedChannel(ctx, codexChannel, "gpt-5.5"))
 	info := &relaycommon.RelayInfo{
 		TokenGroup:      "default",
 		UsingGroup:      "default",
@@ -2546,14 +2544,9 @@ func TestGetChannelAutoRoutesAwayFromCodexDynamicHeaderIncompatibleChannel(t *te
 
 	require.Nil(t, err)
 	require.NotNil(t, selected)
-	require.Equal(t, supported.Id, selected.Id)
-	require.Equal(t, []string{fmt.Sprintf("%d", unsupported.Id)}, ctx.GetStringSlice("use_channel"))
-	require.NotNil(t, info.ChannelMeta)
-	require.Equal(t, supported.Id, info.ChannelMeta.ChannelId)
-	requireResponsesRoutingChannelSkips(t, ctx, []dto.ResponsesRoutingChannelSkip{{
-		ChannelID: unsupported.Id,
-		Reason:    responsesRoutingChannelSkipReasonUnsupportedCodexDynamicHeaders,
-	}})
+	require.Equal(t, codexChannel.Id, selected.Id)
+	skips, _ := common.GetContextKeyType[[]dto.ResponsesRoutingChannelSkip](ctx, constant.ContextKeyResponsesRoutingChannelSkips)
+	require.Empty(t, skips)
 }
 
 func TestShouldSkipNativeResponsesChannelWhenToolSearchExplicitlyUnsupported(t *testing.T) {

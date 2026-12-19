@@ -29,6 +29,12 @@ func codexHeaderProfileStrategy() *dto.HeaderProfileStrategy {
 	}
 }
 
+func codexHeaderProfileStrategyWithMode(mode dto.HeaderProfilePassthroughMode) *dto.HeaderProfileStrategy {
+	strategy := codexHeaderProfileStrategy()
+	strategy.PassthroughMode = mode
+	return strategy
+}
+
 func newCodexPreflightContext(t *testing.T, settings dto.ChannelOtherSettings, channelID int) (*gin.Context, *relaycommon.RelayInfo, *model.Channel) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -74,30 +80,42 @@ func TestCodexDynamicHeaderPreflightAllowsNonCodexClientByDefault(t *testing.T) 
 	require.False(t, skip)
 }
 
-// A Codex client whose dynamic headers are not covered by pass_headers is
-// still rejected: forwarding nothing would silently break session continuity.
-func TestCodexDynamicHeaderPreflightRequiresCoverageForCodexClient(t *testing.T) {
-	settings := dto.ChannelOtherSettings{HeaderProfileStrategy: codexHeaderProfileStrategy()}
-	ctx, info, channel := newCodexPreflightContext(t, settings, 221)
-	info.RequestHeaders = map[string]string{"X-Codex-Turn-Metadata": "turn"}
+// 三档模式下都不再因为"渠道没有透传清单"而跳过渠道：缺覆盖不是错误，透传与否
+// 由运行期按模式决定（spec §5.3.1、§5.9）。
+func TestCodexDynamicHeaderPreflightDoesNotSkipAnyMode(t *testing.T) {
+	modes := []dto.HeaderProfilePassthroughMode{
+		dto.HeaderProfilePassthroughModeNone,
+		dto.HeaderProfilePassthroughModePassthrough,
+		dto.HeaderProfilePassthroughModeAuto,
+	}
 
-	require.Equal(t, []string{"x-codex-turn-metadata"}, missingResponsesCodexDynamicHeaders(ctx, info, channel))
+	for _, mode := range modes {
+		t.Run(string(mode), func(t *testing.T) {
+			settings := dto.ChannelOtherSettings{HeaderProfileStrategy: codexHeaderProfileStrategyWithMode(mode)}
+			ctx, info, channel := newCodexPreflightContext(t, settings, 221)
+			info.RequestHeaders = map[string]string{"X-Codex-Turn-Metadata": "turn"}
 
-	info.ChannelMeta.ParamOverride = withWildcardPassHeaders()
-	require.Empty(t, missingResponsesCodexDynamicHeaders(ctx, info, channel))
+			require.Empty(t, missingResponsesCodexDynamicHeaders(ctx, info, channel))
+
+			skip, err := shouldSkipChannelForResponsesToChatCompatibility(ctx, info, channel)
+			require.NoError(t, err)
+			require.False(t, skip)
+		})
+	}
 }
 
-// The legacy opt-out skips the routing preflight entirely.
-func TestCodexDynamicHeaderPreflightHonoursChannelOptOut(t *testing.T) {
+// allow_missing 是旧开关，不再短路 require 那条独立的客户端身份门（spec §5.8）。
+func TestCodexDynamicHeaderAllowMissingDoesNotShortCircuitIdentityGate(t *testing.T) {
 	allow := true
+	requireIdentity := true
 	settings := dto.ChannelOtherSettings{
 		HeaderProfileStrategy:                  codexHeaderProfileStrategy(),
 		AllowMissingCodexDynamicRequestHeaders: &allow,
+		RequireCodexDynamicHeaderIdentity:      &requireIdentity,
 	}
 	ctx, info, channel := newCodexPreflightContext(t, settings, 221)
-	info.RequestHeaders = map[string]string{"X-Codex-Turn-Metadata": "turn"}
 
-	require.Empty(t, missingResponsesCodexDynamicHeaders(ctx, info, channel))
+	require.Equal(t, []string{"x-codex-*"}, missingResponsesCodexDynamicHeaders(ctx, info, channel))
 }
 
 // Upstreams that prove Codex identity can opt in to the strict sentinel.
