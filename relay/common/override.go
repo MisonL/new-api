@@ -1660,6 +1660,14 @@ func passThroughNameMatches(name string, passed map[string]struct{}, patterns []
 	return false
 }
 
+// ParseHeaderPassThroughNames exposes the pass_headers value parser to other
+// packages. The accepted shapes (comma separated string, stringified JSON array
+// or object, array, and the object keys headers/names/header) are the contract
+// callers must match when they inspect a channel's stored configuration.
+func ParseHeaderPassThroughNames(value interface{}) ([]string, error) {
+	return parseHeaderPassThroughNames(value)
+}
+
 func parseHeaderPassThroughNames(value interface{}) ([]string, error) {
 	normalizeNames := func(values []string) []string {
 		names := lo.FilterMap(values, func(item string, _ int) (string, bool) {
