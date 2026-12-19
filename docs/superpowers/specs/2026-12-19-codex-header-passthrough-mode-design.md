@@ -30,7 +30,7 @@
 
 1. 渠道侧显式三选一：只用模板固定身份（不透传）、强制透传、自动（默认）。
 2. "自动"档默认按**不透传**发起；仅当**以足够证据检测到上游确实校验 Codex 身份**时才自动转为透传。
-3. 预设透传清单**不再落库**，由运行时按模式注入；前端不再把清单写回 `param_override`。
+3. 预设透传清单**不再落库**，由运行时按模式注入；前端不再把清单写回 `param_override`。唯一例外是显式 `passthrough` 档：保存期为表达管理员意图可把清单落库（§5.8），但运行时仍以当前预称为准。
 4. 管理端提供"立即检测"按钮与人工锁定，可纠正自动判定。
 5. 一次性把存量渠道的透传清单标记来源，区分"模板自动生成"与"管理员手写"。
 
@@ -100,7 +100,7 @@ settings.header_profile_strategy.passthrough_mode: "none" | "passthrough" | "aut
 
 三档**都不做**选渠期跳过：运行时注入预设后，"客户端发了而渠道没覆盖"的缺失集合恒为空（预设已覆盖全部 `x-codex-*` 与 `session-id`/`thread-id`/`x-client-request-id`），选渠期跳过分支不可达；完整性保证改由运行期校验承担。原先 `RequireCodexDynamicHeaderIdentity` 那条"客户端必须带身份头"的门保持独立（§5.8）。
 
-`none` 与 `auto` 不做完整性校验，但**仍然执行反伪造校验**（§5.3）：对启用了 Codex 系 profile 的渠道，出站动态头必须等于客户端原值或受信派生值，不允许用 `set_header` 伪造。
+`none` 不做完整性校验；`auto` 仅在结论为 `enforced` 时做（§5.4 决策表）。两档都**仍然执行反伪造校验**（§5.3）：对启用了 Codex 系 profile 的渠道，出站动态头必须等于客户端原值或受信派生值，不允许用 `set_header` 伪造。
 
 ### 5.2 透传清单的来源标记与运行时注入
 
@@ -123,11 +123,11 @@ settings.header_profile_strategy.passthrough_mode: "none" | "passthrough" | "aut
    - 这也保持存量渠道行为不变：存量渠道今天就在透传动态头，阶段一之后仍透传，只是头名集合从旧快照换成当前预设。
    - “按现状保持”的确切定义：**保持的是"是否透传动态头"这一启用状态，不是旧快照里的头名集合**；头名集合一律以当前内置预称为准。
 4. **注入点位置**（第 3 轮修订）：`middleware/distributor.go:957` 那一处早于凭据落定（`ContextKeyChannelKey` 在 `:1068`、`ChannelBaseUrl` 在 `:1080`），在该点算不出配置代次；`:953` 的 affinity 模板合并也在其前，其产出的预设清单会以 manual 身份进入。因此注入点必须**后移到凭据与 base_url 确定之后**，并把 affinity 模板产出的预设清单归类为 `source=template`（它本就是模板来源）。
-4. 存量处置（一次性迁移，见 §5.10）：**按头名归属拆分**存量渠道中的无条件 `pass_headers` 操作——把属于模板预设的头名拆成独立的 `source=template` 操作，管理员手写的头名留在原 `source=manual` 操作里。拆分只重组操作、不增删任何头名，因此可逆。
+5. 存量处置（一次性迁移，见 §5.10）：**按头名归属拆分**存量渠道中的无条件 `pass_headers` 操作——把属于模板预设的头名拆成独立的 `source=template` 操作，管理员手写的头名留在原 `source=manual` 操作里。拆分只重组操作、不增删任何头名，因此可逆。
    - 必须拆分而不是整操作判定的原因：旧前端会把预设清单**并进已有的无条件操作**（`web/default/.../header-profile-utils.ts:640-675` 的合并分支、`classic/.../headerProfile.helpers.js:659` 同构）。于是存量里存在"手写 `X-Custom-Trace` + 旧 Codex 清单"这种**混合操作**；按整操作判定它是 `manual`，`none` 档下模板头仍会被透传，核心目标在这个真实输入上直接失效。操作级来源标记无法同时表达"保留手写头"与"关掉模板头"，所以必须拆到头级归属。
    - 判定要按**归一化后的头名集合**做，不能按字符串原样比；头名大小写不敏感，`Session_id` 与 `Session-Id` 视为两个不同头名。取值形式**以现有解析器接受的全部输入为准，不得另写一份更窄的清单**：`parseHeaderPassThroughNames`（`relay/common/override.go:1640-1700` 一带）接受逗号分隔字符串、字符串化的 JSON 数组与对象（递归解析）、数组，以及对象形式且键为 `headers` / `names` / `header` 的三种（可并存）。迁移与运行时判定都必须复用该解析器，否则遇到库里已存在的合法形态会漏判、误归类或直接中止。
    - 迁移对每个渠道输出两份清单：**已归入 template 的头**与**未匹配、仍留在 manual 的头**。后者包括上述 `copy_header` 变体和任何不在预设集合内的自定义头——它们本就该始终生效，列出来只是让管理员确认。
-5. 兜底：管理员手写的头名若恰好与预设同名，迁移无法区分。处置：迁移只做一次性拆分，拆分结果在渠道页可见、可人工纠正（把某个头在 `template` 与 `manual` 之间移动），并把"同名归属误判"记为一条 P2 遗留项（§7）。
+6. 兜底：管理员手写的头名若恰好与预设同名，迁移无法区分。处置：迁移只做一次性拆分，拆分结果在渠道页可见、可人工纠正（把某个头在 `template` 与 `manual` 之间移动），并把"同名归属误判"记为一条 P2 遗留项（§7）。
 
 **覆盖完整性判定**（"客户端发了、渠道覆盖不到"）以运行时的生效并集为准：预设清单 ∪ `source=manual` 的无条件清单 ∪ 命中条件的条件型清单（后者只在命中时透传，不计入完整性）。
 
@@ -144,170 +144,176 @@ settings.header_profile_strategy.passthrough_mode: "none" | "passthrough" | "aut
 
 ### 5.4 auto 的观测状态机（阶段二）
 
-**先说清观测的前提**：只有"当前不注入动态头"的渠道，观测才有信息量——注入了动态头就看不到上游对"无身份请求"的反应。因此本节的状态机只描述**处于不带状态**的渠道（即 `auto` 且无存量透传配置的新建渠道，或管理员显式切到 `none` 后又被纳入观测的渠道）。处于注入状态的渠道（存量渠道在阶段一、显式 `passthrough` 档）不参与自动升降档。
+**适用范围**（第 4 轮修订）：
 
-**存量与新建的判定**（"是否有存量透传配置"）：迁移按头名归属拆分后，该渠道存在**无条件**的 `source=template` 操作，或存在**无条件**的、含 Codex 动态头的 `source=manual` 清单，即为"有存量透传配置"。判定按归一化头名集合做（§5.2 第 4 点）。
+- 状态机**只对 `auto` 档生效**。`none` 与 `passthrough` 不参与自动升降档：`none` 的语义就是"直接失败，不自动改档"（§5.1）；`passthrough` 一直注入，无需判定。
+- `auto` 里只有**无存量透传配置**的渠道从 `unknown` 起步参与判定；**有存量透传配置**的渠道固定在注入行为，阶段二也不自动降级（§7 遗留项），因此只读不写观测。
+- 只有"当前不注入动态头"的请求才产生有效观测：注入了就看不到上游对"无身份请求"的反应。
 
-**条件型操作不计入该判据**（第 4 轮修订）：`applyOperations` 对带 `conditions` / `when` 的操作逐请求求值，条件不满足就跳过（`relay/common/override.go:943-958`）。若把"手写过一条**条件型** `pass_headers`（例如条件为 `metadata.send_identity=true`）"当成有存量透传配置，就会对该渠道无条件注入整份预设——条件控制被绕过，不匹配条件的请求也会向上游发送会话、窗口等动态头。因此：
-
-- 只有**无条件**的 template 操作或**无条件**的 manual 动态头清单能启用阶段一的自动注入；
-- 条件型操作始终按自身条件逐请求求值，既不受模式控制，也不参与存量判定；
-- 验收需覆盖"条件命中"与"条件不命中"两条真实入口。
-
-**注入决策（§5.2 决策表的完整形式）**：
-
-| 档位 | 有存量透传配置 | 无存量透传配置（新建） |
-| --- | --- | --- |
-| `none` | 不注入，不校验 | 不注入，不校验 |
-| `passthrough` | 注入 + 完整性校验 | 注入 + 完整性校验 |
-| `auto`（阶段一） | **注入**（维持现状），不校验 | **不注入**（默认不带） |
-| `auto`（阶段二） | 注入（阶段二不自动降级，见遗留项） | 不注入，直到观测判定 `enforced` |
-
-两条口径因此没有歧义：
-
-- **存量渠道**（今天就在透传动态头）：阶段一、阶段二都注入，行为不变——"按现状保持"指的是保持**是否透传**这一启用状态，头名集合一律以当前内置预称为准。
-- **新建渠道**：默认不带，符合“自动 = 检测到上游校验才开透传”的语义；阶段二检测到 `enforced` 后转为注入。
-
-**状态与证据**（状态落在渠道 `settings.responses_capability_registry.codex_header_gate`，按 §5.4 的作用域键分桶）：
+**状态结构**（落在渠道 `settings.responses_capability_registry.codex_header_gate`；第 4 轮修订：单一 `status/source/evidence_count` 撑不住规则——成功与拒绝要分开计数、"24h 内无拒绝"需要独立时间戳、去重需要证据标识、`probe` 与 `observed_calls` 需要并存）：
 
 ```
 codex_header_gate: {
   scopes: {
     "<scope key>": {
-      status: "unknown" | "enforced" | "not_enforced" | "locked_enforced" | "locked_not_enforced",
-      source: "observed_calls" | "probe",
-      observed_at, expires_at, evidence_count,
-      last_error_signature  // 枚举值，不存上游原文
+      generation: <upstream_generation>,
+      observed: {                       // source=observed_calls
+        status: "unknown" | "enforced" | "not_enforced",
+        success_count, last_success_at,
+        rejection_count, last_rejection_at,
+        evidence_keys: [...],           // 去重标识，最多保留 8 条
+        last_error_signature            // 枚举值，不存上游原文
+        observed_at, expires_at
+      },
+      probe: {                          // source=probe，结构同上（可无 rejection 计数）
+        status, observed_at, expires_at
+      },
+      lock: "" | "enforced" | "not_enforced",   // 管理员锁定，独立于两类证据
+      lock_conflict_count, lock_conflict_last_at
     }
   }
 }
 ```
 
-- `enforced`：上游确认校验 Codex 身份 → 按透传发。
-- `not_enforced`：上游确认不校验 → 按不透传发。
-- `locked_enforced` / `locked_not_enforced`：管理员锁定，覆盖自动判定。
-- `unknown`：无结论。
+- 生效结论 = `lock` 优先 → 否则 `observed` 与 `probe` 按优先级取（`observed_calls` > `probe`）。沿用既有 registry 用 `Observed` / `Probe` 两个指针并存的做法（`dto/channel_settings.go:256-259`）。
+- `lock` 为空即未锁定。锁定/解锁只改 `lock` 字段，**不清除**两类证据；解锁后按证据重新得出结论。
 
-**两条阈值**（对所有未锁定状态统一适用）：
-
-- **升档阈值**：累计 **≥2 条来自独立请求**的身份拒绝证据，才允许升为 `enforced`。第 1 条只记 `pending` 证据，不改变状态、不改变发送行为。
-- **降档阈值**：从 `unknown` 降为 `not_enforced` 需要 **≥2 条独立的成功证据**；从 `enforced` 降为 `not_enforced` 需要 **≥2 条独立成功证据**，**且最近 24 小时窗口内没有任何身份拒绝证据**。
-
-**转移表**：
-
-| 当前状态 | 事件 | 新状态 | 本次请求动作 |
-| --- | --- | --- | --- |
-| `unknown` | 无动态头请求成功（第 1 条） | `unknown`（只记证据） | 不注入，正常返回 |
-| `unknown` | 无动态头请求成功（累计 ≥2 条） | `not_enforced`（source=observed_calls） | 不注入，正常返回 |
-| `unknown` | 命中身份拒绝签名（第 1 条） | `unknown`（只记 pending 证据） | 不注入，按原样失败返回 |
-| `unknown` | 命中身份拒绝签名（累计 ≥2 条） | `enforced`（source=observed_calls） | 本次注入并按透传重发一次（§5.7） |
-| `not_enforced` | 无动态头请求成功 | `not_enforced`（刷新计数与 `observed_at`） | 不注入 |
-| `not_enforced` | 命中身份拒绝签名（第 1 条） | `not_enforced`（只记 pending 证据） | 不注入，按原样失败返回 |
-| `not_enforced` | 命中身份拒绝签名（累计 ≥2 条） | `enforced`（source=observed_calls） | 本次注入并按透传重发一次 |
-| `not_enforced` | 命中非身份类 4xx | `not_enforced` | 按原样失败返回 |
-| `enforced` | 命中身份拒绝签名 | `enforced`（刷新计数） | 已按透传发，不再重发 |
-| `enforced` | 无动态头请求成功 | `enforced`（**不降档**，见下方相反证据规则） | 注入 |
-| `enforced` | 命中非身份类 4xx | `enforced` | 按原样失败返回 |
-| `enforced` | 24h 窗口内无拒绝证据，且成功证据累计 ≥2 条 | `not_enforced` | 不注入 |
-| `locked_enforced` | 任意事件 | `locked_enforced`（不改） | 始终按透传发 |
-| `locked_not_enforced` | 任意事件 | `locked_not_enforced`（不改） | 始终不带动态头；若上游因此拒绝，记一条 `lock_conflict` 事件供管理员查看（**不自动解锁**） |
-| 任意（`source=probe`） | 探测得出结论 | 按结论写 `enforced` / `not_enforced`（`source=probe`）；不得覆盖 `locked_*`；与同 scope 的 `observed_calls` 证据并存时按证据优先级取值 | 按合并后的结论发送 |
-| 任意 | 观测到期（24h） | `unknown` | 按 `unknown` 处理 |
-| `locked_*` | 到期 | 不变 | 锁定不过期 |
-
-**相反证据的取舍**：在同一 24 小时窗口内，**拒绝证据优先于成功证据**——存在身份拒绝证据时不得降档（否则一次偶发成功就会把"必须透传"的渠道降级，导致 Codex 会话连续性被反复打断）。降档只发生在"窗口内无任何拒绝证据，且成功证据累计 ≥2 条"时。理由：漏判（该透传而没透传）直接打断会话可用性；误判（不该透传而透传）只是多带了会话标识，而标识本就来自同一客户端、发给同一上游。管理员可用 `locked_not_enforced` 覆盖。
-
-**证据优先级**：管理员锁定 > `source=observed_calls` > `source=probe`。同来源的相反证据按上表处理（取 enforced），不再"只刷新计数"。
-
-**证据去重**（第 3 轮修订）：`evidence_count` 本身不能说明“独立请求”——同一客户端连续失败两次就会凑够升档阈值。因此每条证据要带可去重的标识（请求指纹与用户 id，沿用既有 `EvidenceUsers` 的做法），同一请求重复上报只刷新时间戳、不增加计数；阈值按“不同请求“计数。
-
-**scopes 容量**（第 3 轮修订）：`settings` 是整列读改写，scopes 随作用域键增长会撑爆该列并放大写开销。因此每渠道的 scopes 条数设上限（例如 64 条），超出时按最近更新淘汰；渠道编辑、key 变更与代次递增时清理失效条目。
-
-**过期语义自定，不复用既有观测**：本字段明确 `expires_at <= 0` 表示永不过期（管理员锁定同此），到期一律回落 `unknown`。既有 `observed_tools` 与 `encrypted_replay` 对 `ExpiresAt <= 0` 的处理相反（`dto/channel_settings.go:128` 与 `:197`），且它们到期后回落的是 profile 默认能力而非某个确定结论，因此不复用其判定。
-
-**观测作用域**（不能只有渠道级，否则一个宽松模型的成功会被当成全渠道不校验）：观测键为
+**作用域键（六元）**：
 
 ```
 (channel_id, model, transport, profile_base_id, client_kind, upstream_generation)
 ```
 
-- `model`：本次请求的模型名。
-- `transport`：`/v1/responses` 等协议端点。
+- `model`：取 `info.OriginModelName`（请求侧模型名，不是映射后的上游模型名）。
+- `transport`：`responses` / `responses_compact` 分开（`/v1/responses` 与 `/v1/responses/compact` 是不同契约，不共用结论）。
 - `profile_base_id`：`codex-cli` / `codex-desktop`。
-- `client_kind`：本次请求是否携带 Codex 动态头（`codex_dynamic` / `no_dynamic`）。这一维不可省：普通客户端的请求里根本没有动态头可透传，它成功与否与“上游是否校验身份”无关，若不区分，同渠道同模型的一次普通流量成功就会把 scope 打成 `not_enforced`，随后真正的 Codex 请求丢掉透传。相应地，`not_enforced` 证据**只接受 `client_kind=codex_dynamic` 的请求**（客户端带了动态头、网关选择不透传、而上游接受）。
-- `upstream_generation`：渠道配置代次（见下）。**不含密钥材料**：作用域键里放 key 会把凭据写进 settings 文本列。代次由新增字段 `settings.header_profile_generation` 承载，在 `base_url`、key 集合或影响透传的关键设置变更时递增，旧代次的观测立即失效。`model.Channel` 现无此类字段（只有 `CreatedTime` / `TestTime` / `BalanceUpdatedTime`），需要新增并写明递增点。
+- `client_kind`：本次请求是否携带 Codex 动态头，判据统一用 `operation_setting.IsCodexDynamicRequestHeader`（宽口径：`x-codex-*` 加 `session_id` / `session-id` / `thread-id` / `x-client-request-id`）。**不要**用 `HasCodexDynamicHeader`（只认 `x-codex-*`）——两处判据不同会让同一请求被归到不同桶。
+- `upstream_generation`：见下。
 
-**多 key 渠道不参与自动判定**（第 2 轮修订：作用域键无法区分同一渠道内的不同实际凭据）：多 key 渠道（`channel_info.is_multi_key = true`）的随机/轮询只改变**本次**的 key 索引，`base_url`、完整 key 列表与业务配置不变，`upstream_generation` 因而对不同 key 完全相同——同一个 scope 会同时容纳"宽松 key 的成功"与"严格 key 的拒绝"，结论互相污染，且在不泄露密钥内容的前提下无法为 key 构造稳定标识。因此：
+**`upstream_generation` 的定义与递增点**（第 4 轮修订：`model.Channel` 现有时间字段只有 `CreatedTime` / `TestTime` / `BalanceUpdatedTime`，算不出代次，必须新增）：
 
-- 多 key 渠道**不参与 `auto` 的自动升档与自动降档**，其 `auto` 行为固定为"按存量透传配置发送"。
-- 多 key 渠道只能用显式 `none` / `passthrough`，或由管理员人工锁定结论。
-- 探测接口对多 key 渠道禁用（结论同样无法归属到具体 key），界面需明示。
+- 新增字段 `settings.header_profile_generation`（int64，创建时初始化为 0）。
+- 渠道更新时比较持久化行与新 payload 的以下项，任一变化即 +1：`base_url`、key 集合（数量与指纹，**不存明文**）、`model_mapping`、`header_profile_strategy`、`param_override`。
+- 递增写入点与渠道更新同一事务；代次变化时该渠道所有 scopes 立即失效（按代次过滤即可，无需删除）。
+- 多 key 渠道每请求轮换实际 key 不改变 key 集合，因此不会误递增。
 
-**可见性**：生产当前未开内存缓存（`common.MemoryCacheEnabled` 为 false），观测写入后立即对所有实例可见。开启内存缓存的部署存在跨实例滞后（`SyncChannelCache` 周期，默认 60 秒），因此观测写入必须复用 `model/channel_responses_encrypted_replay.go` 的"先取行锁、再在事务内读取并合并"的写法，避免并发写互相覆盖；本地缓存用 `model.CacheUpdateChannelOtherSettings` 同步。文档需写明这一延迟。
+**阈值与去重**（第 4 轮修订，统一口径）：
+
+- **升档**：同一 scope 内 `rejection_count ≥ 2`，且这 2 条拒绝的**去重标识不同**、时间间隔 ≥60 秒。去重标识取"本次请求的 `session-id`（或 `thread-id`）+ 请求指纹前 12 位"。第 1 条只记证据、不改状态、不改发送行为。
+- **不采用既有的 distinct-user 阈值**（`ResponsesEncryptedReplayRejectedDistinctUserThreshold = 2`，`dto/channel_settings.go:184`）：本部署是单用户网关（日志里 userId 恒为 1），按不同用户计数会让 auto 永不触发。
+- **降档**：`not_enforced` 需要 `success_count ≥ 2`（同样按去重标识）。
+- **`enforced` 不自动降档**（第 4 轮修订：原设计的降档行不可达——一旦升为 `enforced` 就注入动态头，"不带动态头的请求成功"这类事件根本不会发生）。`enforced` 只在 24 小时到期时回 `unknown`，由下一轮观测重新判定；要立即改变只能由管理员锁定或改档。
+- **写入节流**：同一 scope 同一结论在 1 小时内不重复落库（沿用 `ResponsesEncryptedReplayAcceptedRefreshSeconds = 3600` 的做法），避免每请求一次行锁 + 整列读改写。
+
+**转移表**（未锁定态；`observed` 与 `probe` 各自适用，探测见 §5.6）：
+
+| 当前状态 | 事件 | 新状态 | 本次请求动作 |
+| --- | --- | --- | --- |
+| `unknown` | 未注入且上游成功（第 1 条） | `unknown`（记证据） | 不注入，正常返回 |
+| `unknown` | 未注入且上游成功（去重后 ≥2 条） | `not_enforced` | 不注入 |
+| `unknown` | 命中身份拒绝签名（第 1 条） | `unknown`（记 pending 证据） | 不注入，按原样失败返回 |
+| `unknown` | 命中身份拒绝签名（去重后 ≥2 条） | `enforced` | 本次注入并按透传重发一次（§5.7） |
+| `unknown` | 非身份类 4xx | `unknown` | 不改状态，按原样失败返回 |
+| `not_enforced` | 未注入且上游成功 | `not_enforced`（刷新计数与时间） | 不注入 |
+| `not_enforced` | 命中身份拒绝签名（第 1 条） | `not_enforced`（记 pending 证据） | 不注入，按原样失败返回 |
+| `not_enforced` | 命中身份拒绝签名（去重后 ≥2 条） | `enforced` | 本次注入并按透传重发一次 |
+| `not_enforced` | 非身份类 4xx / 5xx / 超时 / 网络错误 | `not_enforced` | 不改状态 |
+| `enforced` | 命中身份拒绝签名 | `enforced`（刷新计数） | 已按透传发，不再重发 |
+| `enforced` | 非身份类 4xx / 5xx / 超时 / 网络错误 | `enforced` | 按原样失败返回 |
+| `enforced` | 24h 到期 | `unknown` | 重新按 `unknown` 判定（**不存在自动降为 `not_enforced` 的路径**） |
+| 任意 | 24h 到期 | `unknown` | 按 `unknown` 处理 |
+| 任意 | 5xx / 超时 / 连接错误 | 不变 | 不改状态、不记证据（这类结果与身份无关） |
+| 未锁定 → 锁定 | 管理员 `lock=enforced/not_enforced` | 状态不变，`lock` 写入 | 立即按锁定值发送 |
+| 锁定 → 解锁 | 管理员清空 `lock` | 按 `observed` / `probe` 证据重新得出结论 | 按结论发送 |
+
+**相反证据的取舍**：同一 24 小时窗口内**拒绝证据优先于成功证据**——存在身份拒绝证据时不得判为 `not_enforced`。理由：漏判（该透传而没透传）直接打断会话可用性；误判（不该透传而透传）只是多带了会话标识，而标识本就来自同一客户端、发给同一上游。管理员可用 `lock=not_enforced` 覆盖。
+
+**scopes 容量与清理**：每渠道 scopes 上限 **64** 条，超出按 `last_*_at` 最旧淘汰；仅在代次变化与到期时失效（按代次过滤，不做额外清理动作，避免与代次机制重复）。
+
+**可见性与并发**：生产未开内存缓存（`common.MemoryCacheEnabled` 为 false），观测写入后对所有实例立即可见。开启内存缓存的部署存在跨实例滞后（`SyncChannelCache` 周期，默认 60 秒），因此观测写入必须照 `model/channel_responses_encrypted_replay.go:46-48` 的做法：先取行锁、事务内读取合并再写，并用 `model.CacheUpdateChannelOtherSettings` 同步本地缓存。
 
 ### 5.5 身份校验错误签名分类器
 
-新增 `ClassifyCodexIdentityRejection(statusCode int, body []byte) (signature string, ok bool)`，建议落在 `relay/common/`（与 `MissingCodexDynamicRequestHeaders` 同域）。
+新增 `ClassifyCodexIdentityRejection(err *types.NewAPIError) (signature CodexIdentityRejectionSignature, ok bool)`，落在 `relay/common/`。
 
-**收紧后的判据**（第 1 轮修订：原规则式判据会把 `The Codex model is unsupported` 这类与身份无关的错误判成身份校验）：
+**输入必须按现有错误对象的实际能力定**（第 4 轮修订：原设计写 `body []byte`，但挂接点只有 `NewAPIError`——`RelayErrorHandler` 读完即关体，Responses 侧 `showBodyWhenFail=false` 时非 JSON 体只剩状态行文本）：
+
+- 判据字段：`err.GetErrorCode()`、`err.Message`、`err.Param`、原始状态码。
+- **状态码取原始值**（`OriginalStatusCode` 一类字段），不能用可能被 5xx→400 重写、或被渠道 `status_code_mapping` 改写后的 `StatusCode`。
+- **白名单必须按脱敏后的文本固化**：`Message` / `Param` 已过 `common.MaskSensitiveInfo`（`sess-` / `sk-` 之类会被替换成 `***`），照原文写的规则在真实数据上永远匹配不上。
+- 拿不到可判文本（非 JSON 体且状态行无身份信息）→ 返回 `ok=false`，即"无法判定"，不改状态、不升档。
+
+**判据**（保守，宁可漏判不误判）：
 
 - 状态码属于 400 / 401 / 403；
-- **必须明确点名某个 Codex 动态头**（`session-id` / `session_id` / `thread-id` / `originator` / 具体的 `x-codex-*` 头名），且该名字出现在"缺失/非法"语境的同一句里；
-- **不得**仅凭 `codex` + `invalid`/`unsupported` 之类的泛化组合判定；
-- 优先使用上游的结构化错误字段（`error.code` / `error.param`），只有结构化字段缺失时才退回文本判定。
+- **必须点名某个 Codex 动态头**（`session-id` / `session_id` / `thread-id` / `originator` / 具体 `x-codex-*` 头名），且与"缺失/非法"语境同句出现；
+- **禁止**仅凭 `codex` + `invalid`/`unsupported` 之类泛化组合判定（`The Codex model is unsupported`、`Invalid model gpt-6.2-codex: unsupported` 都是必须不命中的负例）；
+- 优先使用结构化错误字段（`error.code` / `error.param`），只有结构化字段缺失时才退回文本判定。
 
-**证据与授权分离**（第 1 轮修订）：单次命中只产生 `pending` 证据，不改变发送行为；累计 ≥2 条**独立请求**的证据才升为 `enforced`。这样上游单次措辞变化、或被诱导返回一条精心构造的错误，都不足以让网关开始扩大透传范围。
+**签名枚举**（命名空间统一为 `codex_identity_*`，只存枚举、不存上游原文）：`codex_identity_missing_header`、`codex_identity_invalid_value`、`codex_identity_forbidden`、`codex_identity_unsupported_client`。
 
-**实施第一步的调研项**：从真实上游采集身份类拒绝样本，把确切文案固化为白名单（枚举签名，不是模糊匹配）。生产现网没有这类样本（当前是网关自己在预检阶段就跳过了），因此在采集到样本之前，auto 不会自动升档——这与"发版即破坏存量"相比是更安全的默认。
+**证据与授权分离**：单次命中只记 `pending` 证据；按 §5.4 的去重阈值（≥2 条、去重标识不同、间隔 ≥60 秒）才升为 `enforced`。因此上游单次措辞变化、或被诱导返回一条精心构造的错误，都不足以让网关开始扩大透传范围。
 
-`last_error_signature` 只存归一化后的枚举值，不存上游原文（避免把上游可控文本写进数据库与日志）。
+**实施前置条件**：从真实上游采集身份类拒绝样本并固化为白名单。生产现网没有这类样本（当前是网关自己在预检阶段就跳过了），**在采到样本之前 auto 不会自动升档**——这是有意的保守默认，也意味着阶段二上线初期 `auto` 的行为等同阶段一。
 
 ### 5.6 管理端"立即检测"
 
-新接口（管理权限）：`POST /api/channel/:id/codex_header_gate/probe`。
+新接口（管理权限，注册在 `router/api-router.go` 的 AdminAuth 分组）：`POST /api/channel/:id/codex_header_gate/probe`。
 
-**固定实验条件**（第 1 轮修订：原设计没有固定 key/模板/端点，可能第一次用坏 key、第二次用好 key 就被判成 enforced）：
+**固定实验条件**：
 
 - 两次请求必须使用**同一个 key、同一个模板、同一个 transport 端点、同一个模型、同一份最小 body**，唯一差异是动态头集合。
-- 两次请求都必须用"不带动态头"和"带动态头"这一对，且只有当**不带动态头的那次失败命中 §5.5 的身份拒绝白名单、而带动态头的那次成功**时才产出 `enforced`；其余一律"无法判定"、不写状态。
-  - 明确排除：429、5xx、超时、连接错误等任何非身份拒绝的失败都**不得**作为负控。仅凭"一次失败 + 一次成功"就判定身份校验是不成立的——两次请求可能相差一次限流或一次上游瞬时抖动。渠道测试链路会把普通错误原样返回（`controller/channel-test.go:563` 一带），因此判定必须由分类器给出，不能由"失败与否"给出。
-  - 反向对照（不带成功 + 带失败）同样只能给出"无法判定"：带动态头失败更可能是上游自身故障。
-- **动态头取值必须来自真实客户端**：由管理员在探测对话框粘贴，或从该渠道近期真实请求的审计里选取。系统**不伪造** session id / turn metadata——伪造的标识可能本身就被上游拒绝，会把结论判歪。当前渠道测试链路会丢弃 `{client_header:` 占位（`relay/channel/api_request.go:301`），因此探测需要独立的取值来源。
-- 探测证据标记为 `source=probe` 且带 `synthetic=false` 标记（本次探测使用的是真实样本）；使用合成标识的探测必须标记 `synthetic=true` 且**不参与**自动升档。
-- 探测结论不得覆盖 `locked_*`。
-- **探测必须绕过模式注入与运行期硬校验**：探测要分别发出“带动态头”与“不带动态头”两次请求，因此走独立构造的请求，不能套用 §5.2 的生效并集，也不能被 `validateCodexProfileRuntimeHeaders` 拦下。两次请求用同一模型、同一最小 body，差异只有动态头。
-  - 具体改动点：`info.IsChannelTest` 在渠道测试的 setup **之后**才置位（`controller/channel-test.go:345` 一带），而模式注入发生在 `middleware/distributor.go:957` 的 setup 阶段，注入点在测试链路里同样生效。因此需要**一个在 setup 之前置位的独立上下文标记**（如 `ContextKeyChannelHeaderProbe`），供注入点与运行期校验识别并旁路；复用 `IsChannelTest` 做不到，置位时机不对。
-  - 渠道测试自身的模板准备会重建 `dto.HeaderProfileStrategy` 字面量且只保留 4 个字段（`controller/channel_test_runtime_config.go:271-282` 一带），新增的 `passthrough_mode` 会被静默丢弃，使渠道测试与复用它的探测都退化成默认 `auto`。该处必须补上新字段，否则探测结论建立在被篡改的模式之上。
+- 只有"不带动态头那次失败**且命中 §5.5 白名单**、带动态头那次成功"才产出 `enforced`；"不带成功 + 带失败"、两次都失败、失败非身份拒绝（429 / 5xx / 超时 / 连接错误）一律**无法判定**、不写状态。
+- 探测可产出 `enforced` 与 `not_enforced` 两种结论（`not_enforced` 来自"不带且成功、带且也成功"这一对；仍要求两次条件严格一致）。
 
-**执行与计费**（第 1 轮修订：原设计说"复用渠道测试链路所以不扣额度"是错的——`controller/channel-test.go:621` 无条件 `RecordConsumeLog`）：
+**动态头取值**（第 4 轮修订：原设计说"可从该渠道近期请求的审计里选取"不可行——`service/channel_header_policy_runtime.go:60-67` 的可见键只有 `originator` / `session_id` / `user-agent` / `x-client-request-id` / `x-codex-beta-features` / `x-codex-window-id` 六个，其余一律 `[redacted]`，且记的是**出站生效值**而非客户端原值）：
+
+- 只接受管理员在探测对话框里**粘贴的真实客户端头**。
+- 系统不伪造 `session-id` / `turn-metadata` 等标识：伪造值本身可能被上游拒绝，会把结论判歪。渠道测试链路还会丢弃 `{client_header:` 占位（`relay/channel/api_request.go:301`），拿不到真实值。
+- 没有有效样本时接口返回"无法判定"，不写状态。
+- 使用合成样本的探测必须记 `synthetic=true`，且**不参与**自动升档。
+
+**执行与计费**：
 
 - 探测需要一条**不写消费日志、不扣用户额度**的独立执行路径，具体改动点：
   - `controller/channel-test.go:108-112` 强制要求 `testUserID`，探测需允许匿名执行，否则消费记录会挂到调用管理员或 root 名下。
   - `controller/channel-test.go:616-633` 的成功路径无条件 `settleTestQuota` 并按 testUserID 调 `model.RecordConsumeLog`（TokenName 为"模型测试"、类型为消费），`DataExportEnabled` 时还会写 `LogQuotaData` 进入 quota_data 聚合。探测必须整体跳过这条结算与日志链路，而不只是跳过其中一处。
   - 给 `channelTestOptions` 增加"不结算、不写日志"的选项，探测走该选项。
-- 它消耗的是该渠道自己的上游额度，界面需如实说明，并要求管理员显式点击才发起。
-- 限流与冷却：路由挂 `middleware.CriticalRateLimit()`（同类先例：`npm_version_options/refresh`），并加每渠道冷却（例如 5 分钟内不重复探测）。
+- **探测必须绕过模式注入与运行期硬校验**：两次请求要分别带与不带动态头，不能套用 §5.2 的生效并集，也不能被 `validateCodexProfileRuntimeHeaders` 拦下。
+  - `info.IsChannelTest` 在渠道测试的 setup **之后**才置位（`controller/channel-test.go:345` 一带），而模式注入发生在 setup 阶段，注入点在测试链路里同样生效。因此需要**一个在 setup 之前置位的独立上下文标记**（如 `ContextKeyChannelHeaderProbe`），供注入点与运行期校验识别并旁路；复用 `IsChannelTest` 做不到，置位时机不对。
+  - 渠道测试自身的模板准备会重建 `dto.HeaderProfileStrategy` 字面量且只保留 4 个字段（`controller/channel_test_runtime_config.go:270-282` 一带），新增的 `passthrough_mode` 会被静默丢弃，使渠道测试与复用它的探测都退化成默认 `auto`。该处必须补上新字段。
+- 探测证据写入 scope 的 `probe` 子对象，不得覆盖 `lock`。
+- **限流与冷却**：路由挂 `middleware.CriticalRateLimit()`（同类先例 `npm_version_options/refresh`）；每渠道冷却 **5 分钟**，落点为 `options` 表（`model.KeyColumn()` 引用键列）而非进程内状态，保证多实例一致。
+- 它消耗的是该渠道自己的上游额度，界面需如实说明，并要求管理员显式点击才发起。多 key 渠道禁用探测（结论无法归属到具体 key）。
 
-**审计**：探测、锁定、解锁都写 `model.RecordLog(..., model.LogTypeManage, ...)`（仓库已有 24 处该写法，参照 `controller/channel_tag_policy.go:126`）。
+**审计**：探测、锁定、解锁都写 `model.RecordLog(..., model.LogTypeManage, ...)`（controller 包内非测试代码已有 14 处该写法，另有 10 处在测试中；参照 `controller/channel_tag_policy.go:126`）。
 
 ### 5.7 同渠道补头重试
 
-**挂接点**（第 1 轮修订：原设计没说清在哪儿重建请求）：`relay/responses_handler.go` 已有"同渠道内重建请求体再发一次"的成熟先例——413 压缩恢复路径在同一 `for {}` 循环内构造 `recoveryBody` 后 `continue`。本设计复用同一模式。
+**适用范围**（第 4 轮修订）：
 
-**覆盖范围只含普通 Responses 请求**（第 2 轮修订）：opaque 加密回放请求走的是独立入口 `executeOpaqueOpenAIResponsesRequest`（`relay/responses_handler.go:582` 一带），该函数按设计"不进入兼容性转换与重试处理"，也不经过上面的内部循环。因此第一版：
+- 只覆盖普通 Responses 请求。opaque 加密回放请求走 `executeOpaqueOpenAIResponsesRequest`（`relay/responses_handler.go:582` 一带，注释明确"不做兼容性转换与重试处理"），**第一版不参与** `auto` 观测与补头重试，其既有 4xx 重试契约不被触碰。
+- 理由：opaque 请求体是加密回放内容，重建它需要重开受管存储并保持字节一致，牵动既有加密回放契约，收益（会话透传）远小于风险。
 
-- opaque 请求**不参与** `auto` 的观测与升档，也不参与同渠道补头重试；opaque 路径的既有 4xx 重试契约不被本设计触碰。
-- 理由：opaque 请求体是加密回放内容，重建它需要重开受管存储并保持字节一致，触碰它会牵动 `strip_codex_encrypted_context` 一类既有契约；收益（Codex 会话透传）远小于风险。
-- 普通 Responses 路径的请求体重开能力来自 `info.UpstreamRequestGetBody`（工厂函数，`relay/responses_handler.go:55/65/1281` 一带），**不是**受管 reader 本身——`managedResponsesRequestBody` 只有 `io.Reader` 与 `Close`，不能当作可 Seek 的请求体复用。补头重试必须通过该工厂重新取得 body。
+**挂接点与请求体**（第 4 轮修订：顺序坑必须写明）：
 
-- 命中身份拒绝签名、`auto` 结论升为 `enforced`、且本次尚未换档时，**在同一个循环内**重建出站：按 §5.2 注入预设清单 → 重建 param override 与 header override → 通过 `info.UpstreamRequestGetBody()` 工厂**重新取得**请求体（不是复用受管 reader，见上）→ `continue` 一次。
-- **继承全部既有安全门**，与 413 恢复路径同口径：请求已取消、usage 已结算（`ContextKeyUsageSettledBeforeRelayError`）、响应已写出（`c.Writer.Written()`）、流式首帧已下发、或 `UpstreamRequestGetBody` 不可用（无法重新取得请求体）——任一成立则不重试，直接返回错误。
-- 不占渠道重试预算（用独立的 `passthroughRetryUsed` 标记，每请求最多一次）；同渠道同请求内只做一次。
-- **与选渠期注入共用同一份生效值**（第 3 轮修订）：注入逻辑必须抽成共享函数（形如 `BuildEffectiveParamOverride(channel, strategy, gateState, baseOverride)`），`middleware/distributor.go` 的注入点与 relay 内的补头重试都调用它；两处各算一遍必然漂移。
+- 参照 413 压缩恢复路径：在同一 `for {}` 循环内重建请求后 `continue` 一次。
+- 请求体只能通过 `info.UpstreamRequestGetBody()` 工厂重新取得。`managedResponsesRequestBody` 只有 `io.Reader` 与 `Close`，**不可 Seek**，不能当作可复用请求体。
+- **顺序硬约束**：`closeManagedResponsesRequestBody` 一旦调用，工厂会返回 `ErrStorageClosed`（413 先例正是先关旧体再建新体，`relay/responses_handler.go:491/541/572`）。补头重试必须**先取新体、成功后再关旧体**；取不到新体就不重试。
+- `buildOpenAIResponsesRequestBody` 入口会把 `info.UpstreamRequestGetBody` 置 nil（`:1083` 一带），因此补头重试不能直接复用该入口重建，需要在重建前保存工厂引用或走显式传入工厂的分支。
+- 与 413 先例的差别：413 是**重建**请求体（换内容），补头重试只改头，body 内容不变——因此复用工厂取到的原体即可，但必须重新走一遍 header override 构建。
+
+**注入一致性**：
+
+- 注入逻辑必须抽成共享函数（形如 `BuildEffectiveParamOverride(channelMeta, strategy, gateState, baseOverride)`），`middleware/distributor.go` 的注入点与 relay 内的补头重试都调用它；两处各算一遍必然漂移。签名用 `ChannelMeta` 而不是 `model.Channel`——relay 侧只拿得到 meta。
 - 补头重试还要复位请求级头覆盖状态：`info.RuntimeHeadersOverride` 与 `info.UseRuntimeHeadersOverride`（`relay/common/relay_info.go:264` 与 `:269`）必须复位，否则上一轮的覆盖会带进重发。
-- 请求体只能通过 `info.UpstreamRequestGetBody()` 工厂重新取得（见上）；413 先例是**重建** body 而不是复用受管 reader，补头重试同理。
-- **不重复结算**：重发成功后只结算一次（与 §8"不改计费口径"一致，需在测试中断言）。
-- 已按透传发仍然被拒 → 只刷新 `enforced` 证据，不再重发。
+
+**安全门**（与 413 恢复路径同口径，并补齐既有例外）：
+
+- 请求已取消、usage 已结算（`ContextKeyUsageSettledBeforeRelayError`）、响应已写出（`c.Writer.Written()`）、流式首帧已下发、请求体无法重新取得——任一成立则不重试，直接返回错误。
+- 沿用既有的 prelude-retry-safe 例外判定（流式前导已写但仍在可安全重试窗口内的既有规则），不得另立一套。
+- 不占渠道重试预算：独立的 `passthroughRetryUsed` 标记，每请求最多一次。
+- 重发成功只结算一次（与 §8"不改计费口径"一致，测试需断言）。
 
 ### 5.8 旧开关、模板语义与保存期校验
 
@@ -345,12 +351,13 @@ codex_header_gate: {
 | --- | --- | --- |
 | `controller/relay_codex_dynamic_headers_test.go:79` | 缺覆盖时 `missingResponsesCodexDynamicHeaders` 返回缺失头 | 改为断言三档下均不再跳过渠道 |
 | `controller/channel_header_profile_test.go:380` 等 | 选 Codex 模板但未配 `param_override` 时保存被拒 | 改为断言不再硬拒绝 |
-| `controller/channel_header_profile_test.go:698/841/1032/1525` | 运行时 `rejected` 状态 | 拆成"完整性检查（passthrough 拒）"与"反伪造检查（各档都拒）"两组断言 |
+| `controller/channel_header_profile_test.go:1032`（`AddChannelRejectsBuiltinCLIHeaderProfileWithoutParamOverride`） | 内置 CLI/Codex profile 未配清单时保存被拒 | 改为断言不再硬拒绝 |
+| `controller/channel_header_profile_test.go:698/841/1525` | 带 `PassthroughRequired` 的**自定义** profile 保存被拒 | 按 §5.8 **保持不变**（这三条是自定义 profile 的保存期拒绝测试，不受 Codex 放宽影响） |
 | `relay/channel/api_request_test.go:413` | Codex profile 运行期校验 | 同上 |
 | `web/default/tests/channel-header-profile-strategy.test.ts:322` | 快照写入 `passthrough_required` | 改为来源标记与模式序列化断言 |
 | `web/classic/.../headerProfile.helpers.test.js:1482/2109/2144/2179/2470` | 同上 | 同上 |
 
-**前端写回必须改掉**：两前端在保存渠道时会把预设清单并入 `param_override`（`web/default/.../channel-mutate-drawer.tsx:304,1226` → `header-profile-utils.ts:681-698`；classic `EditChannelModal.jsx:2577` → `headerProfile.helpers.js:542-562`）。这一行为要整体删除，改为只提交模式与身份头；`source` 标记由后端在注入时产生，前端不再需要维护那份会过时的清单常量（`header-profile-utils.ts:78` 的 `CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS` 随之删除）。
+**前端写回必须改掉**：两前端在保存渠道时会把预设清单并入 `param_override`（`web/default/.../channel-mutate-drawer.tsx:304,1226` → `header-profile-utils.ts:681-698`；classic `EditChannelModal.jsx:2577` → `headerProfile.helpers.js:542-562`）。这一行为要**只删除 Codex 系模板分支**（与 §5.11 一致；`passthroughRequired` 自定义 profile 的分支必须保留），改为只提交模式与身份头；`source` 标记由后端在注入时产生，前端不再需要维护那份会过时的清单常量（`header-profile-utils.ts:78` 的 `CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS` 随之删除）。
 
 **前端回显必须剔除服务端字段**（第 3 轮修订落点修正）：真实回显是整份 `settings` 原样回传——`web/default/.../channel-form.ts:401,403` 与 `classic/.../EditChannelModal.jsx:1789`；`channel-form.ts:770` 与 `EditChannelModal.jsx:401` 那两处是"清除加密回放观测后同步本地快照"，不是回显落点。新增的 `codex_header_gate`（含人工锁定）必须在这条回显链路上剔除，否则管理员打开旧表单再保存就会把观测与锁定带回去（§5.10 的服务端无条件覆盖只能保护那 4 个既有字段）。
 
@@ -372,12 +379,12 @@ codex_header_gate: {
   - 只有 manual 部分 → 保持缺省（即 `manual`）；
   - 条件型操作（带 `conditions` / `when`）不参与拆分，保持 `manual` 且不受模式控制；
   - `keep_origin` 等非来源字段原样复制到拆出的两个操作上。
-  - 头名归一化按 §5.2 第 4 点：**复用 `parseHeaderPassThroughNames`**，覆盖逗号串、字符串化 JSON 数组/对象、数组，以及对象键 `headers` / `names` / `header` 的全部形态；大小写不敏感，`Session_id` 与 `Session-Id` 视为两个不同头名。
+  - 头名归一化按 §5.2 第 5 条（存量处置）：**复用 `parseHeaderPassThroughNames`**，覆盖逗号串、字符串化 JSON 数组/对象、数组，以及对象键 `headers` / `names` / `header` 的全部形态；大小写不敏感，`Session_id` 与 `Session-Id` 视为两个不同头名。
   - **通配条目按字面归属、不展开**：`X-Codex-*` 本身就是内置预设的一项（`channel_affinity_setting.go:63`），因此库里已有的 `X-Codex-*` 归入 template；管理员手写的其它通配（如 `X-Custom-*`）不在预设集合内，保持 manual。拆分时通配条目整体移动，不做展开匹配。
   - 迁移对每个渠道输出两份清单：**已归入 template 的头**与**未匹配、仍留在 manual 的头**（后者含 `copy_header` 变体与任何自定义头，它们本就该始终生效，列出来供管理员确认）。
 - 恢复方式：反向拆分（把 template 与 manual 合并回一条）不是字节级可逆，因此迁移前必须把原始 `param_override` 文本快照落盘（按渠道 id 归档），回滚时按快照原样还原。
 - 原子性与并发：分批处理，每批在事务内提交；批内失败回滚该批并记录失败渠道；游标写进 marker 旁的进度项，支持断点续跑；全部成功后才写完成 marker。
-- dry-run：仓库现有迁移**没有** dry-run 先例（已核对 `model/main.go` 与 `model/log_index_cleanup_migration.go`），本次需要新增——提供环境变量或启动参数开关，打印将标记的渠道与操作清单，不写库。
+- dry-run：仓库已有先例可参照——`model/channel_route_scope.go:1159` 的 `EnsureRouteFieldsBackfilled(tx, dryRun bool)` 就是"只读预览 + 显式应用"的写法，并有对应的 preview/apply 管理路由（第 4 轮修订：此前写作"没有先例"不准确）。本次照此提供 dry-run：打印将拆分/标记的渠道与操作清单，不写库。
 - 引用 `options.key` 必须走 `model.KeyColumn()`（MySQL 保留字）。
 
 **回滚路径**：
@@ -414,7 +421,7 @@ codex_header_gate: {
 - **参数覆盖编辑器必须保留并回写 `source`**（第 3 轮修订）：`web/default/.../param-override-editor-dialog.tsx`（`normalizeOperation` 与 `buildOperationsJson`）与 `web/classic/.../ParamOverrideEditorModal.jsx` 都按白名单重建 operation，管理员编辑一次参数覆盖就会把 `source` 静默删掉 → 该操作变成 `manual` → 永远生效 → `none` 又关不掉。`source` 必须纳入编辑器字段并原样回写；模板按钮（`channel-affinity-template.constants.js` 一带）插入的预设清单也必须带 `source=template`。
 - **写回必须保留 `passthrough_mode`**（第 3 轮修订）：范围不止序列化函数一处——
   - 类型定义与读侧只有 4 个键（`web/default/.../header-profile-utils.ts:32-37` 与 `:1042`、`classic/.../headerProfile.helpers.js:440`），要加第 5 个键并解析它；
-  - 策略对象被**按字面量重建**：`web/default/.../header-profile-strategy-editor.tsx:743-749` 集中了 7 个 `updateStrategy` 调用，classic 侧 `EditChannelModal.jsx:1075/1083/1126/1168/1179/1213/1272/1318` 共 8 处；只给 `buildHeaderProfileStrategySettings`（`:1242` / `helpers.js:498`）加键不够——那些字面量重建点写入的是 undefined，仍会把模式冲回 `auto`。
+  - 策略对象被**按字面量重建**：`web/default/.../header-profile-strategy-editor.tsx` 的 `updateStrategy` 定义在 `:734`，7 处调用在 `:808/:861/:923/:997/:1016/:1037/:1063`，classic 侧 `EditChannelModal.jsx:1075/1083/1126/1168/1179/1213/1272/1318` 共 8 处；只给 `buildHeaderProfileStrategySettings`（`:1242` / `helpers.js:498`）加键不够——那些字面量重建点写入的是 undefined，仍会把模式冲回 `auto`。
   - 统一要求：**未显式改动模式时，保留 `settings` 里的原值**；只有管理员在 UI 里显式切换时才写入新值。
   - 缺 `passthrough_mode` 视为 `auto` 只解决“读”，“写”会把管理员选好的模式静默冲回 `auto`。
 - **两份预设按钮都要带 `source=template`**（第 3 轮修订）：除了策略编辑器，参数覆盖编辑器里还有独立的预设清单来源——`web/default/.../param-override-editor-dialog.tsx:356-363`（这份比 `:78` 还少 `Installation-Id` / `Parent-Thread-Id` / `Turn-State` 三个头）与 classic 同源的 `constants.js:48-60,117-121`。两处按钮插入的清单都要标 `source=template`，否则插入的操作会被当成 manual 而始终生效。
@@ -442,14 +449,14 @@ Go 单测（`go test ./controller ./relay ./relay/common ./relay/channel ./servi
 3. §5.2 解析：预设注入位置正确；`source=manual` 的操作在 `none` 档仍生效；`source=template` 的操作在 `none` 档不生效。
 4. 状态机：按 §5.4 转移表逐格断言（含先成功后拒绝、锁定期间拒绝、到期回 unknown、同级相反证据取 enforced）。
 5. 分类器：命中 / 不命中样本各若干，含 `The Codex model is unsupported`、`Invalid API key` 等负样本；单次命中不升档，两条独立证据才升档。
-6. 探测：固定 key/模板/端点/body；不带成功 + 带失败 → 结论正确；两次都失败 → 不写状态；不写消费日志、不扣额度；受冷却与限流约束；`source=probe` 不覆盖 `locked_*`。
+6. 探测：固定 key/模板/端点/body；**不带动态头失败且命中身份拒绝白名单 + 带动态头成功** → 结论为 `enforced`；不带成功 + 带失败、或两次都失败、或失败非身份拒绝 → 一律"无法判定"、不写状态；不写消费日志、不扣额度；受冷却与限流约束；`source=probe` 不覆盖 `locked_*`。
 7. 同渠道补头重试：注入预设后重建出站并重发一次；已取消 / 已结算 / 首帧已写 / 请求体不可 rewind 四种情况均不重试；重发成功只结算一次。
 8. 观测持久化：渠道编辑保存（表单回显整份 settings）不抹掉观测与锁定；创建与复制渠道按预期清理；并发写观测不互相覆盖。
 9. 迁移：只加来源标记不改头名集合；幂等；断点续跑；中途失败回滚该批；dry-run 不写库；反向脚本可清除标记。
 10. 旧二进制兼容：带新字段的 settings 用旧解析路径读取不报错（以旧结构体反序列化断言）。
 11. 保存期校验：`auto` / `none` 不再硬错误；`passthrough` 自动补齐并回报补齐条数。
 12. 既有断言改写：按 §5.9 表格逐条更新，并保留原有覆盖意图。
-13. 混合操作拆分（§5.2 第 4 点）：存量“手写头 + 旧 Codex 清单”混合操作迁移后被拆成 template 与 manual 两个操作；切到 `none` 后模板头不再出站、手写头仍在。
+13. 混合操作拆分（§5.2 第 5 条（存量处置））：存量“手写头 + 旧 Codex 清单”混合操作迁移后被拆成 template 与 manual 两个操作；切到 `none` 后模板头不再出站、手写头仍在。
 14. 状态机边界（第 2 轮修订）：`not_enforced` 遇到第 1 条身份拒绝**不升档**（只记 pending），第 2 条才升；`enforced` 遇到成功证据**不降档**，只有“24h 窗口内无拒绝证据且成功证据 ≥2 条”才降；`locked_*` 在任何事件下不变。
 15. 多 key 渠道（§5.4）：不参与自动升档与降档；探测接口对其禁用并返回明确提示。
 16. 探测负控（第 2 轮修订）：不带动态头得到 429/5xx/超时 + 带动态头成功 → 结论为“无法判定”，不写状态；只有命中 §5.5 身份拒绝白名单的失败才构成负控。
@@ -459,8 +466,14 @@ Go 单测（`go test ./controller ./relay ./relay/common ./relay/channel ./servi
 20. 条件型 manual 清单不计入存量判据（§5.4 第 4 轮）：渠道仅有条件型 `pass_headers`（含 `conditions` 或 `when`）时不被判为"有存量透传配置"；条件命中走透传、条件不命中不注入预设，两条入口都断言真实出站头。
 21. 迁移解析形态（§5.10 第 4 轮）：库里 `pass_headers` 的 value 分别为逗号串、字符串化 JSON、数组、`{"headers":[...]}`、`{"names":...}`、`{"header":...}` 时都能正确归一化拆分，与现有 `parseHeaderPassThroughNames` 的接受范围一致。
 22. 回滚窗口往返（§5.10 第 4 轮）：迁移 → 回滚旧镜像 → 旧编辑器保存（丢 `source`）→ 再升级，来源核对把退化成 manual 的模板操作重新标回 template，切 `none` 后模板头不再出站。
+23. 分类器接口（§5.5 第 4 轮）：以 `NewAPIError` 构造被 5xx→400 重写与渠道 `status_code_mapping` 改写过的错误，断言仍按原始状态码判定；`Message` 含 `sess-` / `sk-` 时按脱敏后文本命中；`showBodyWhenFail=false` 且无结构化字段时返回"无法判定"。
+24. 观测阈值与去重（§5.4 第 4 轮）：同一会话连续两次拒绝只记一条证据；不同会话且间隔 ≥60 秒的两条才升档；单用户部署下也能触发（不按 distinct user 计数）。
+25. `enforced` 不自动降档（§5.4 第 4 轮）：升档后即使出现成功证据也不降为 `not_enforced`；24 小时到期才回 `unknown`，并清理对应 scopes。
+26. 观测写入节流与 scopes 上限（§5.4 第 4 轮）：同 scope 同结论 1 小时内不重复落库；scopes 超过 64 条按最旧淘汰。
+27. 补头重试的请求体顺序（§5.7 第 4 轮）：先取新体再关旧体，工厂在旧体关闭后不可用时不做重试；`buildOpenAIResponsesRequestBody` 把工厂置 nil 的分支不被误用；共享注入函数在选渠期与 relay 内给出相同生效值。
+28. 锁定与解锁（§5.4 第 4 轮）：锁定立即改变本次发送行为且不被证据覆盖；解锁后按证据重新得出结论，证据不被清除。
 
-前端测试：`web/default` 的 `channel-form.test.ts` 与 `web/classic` 的 `headerProfile.helpers.test.js` 补三档序列化、来源标记、旧数据兼容、**保存后不抹掉服务端观测**（评审指出这一条原设计完全没覆盖）。
+前端测试：`web/default/src/features/channels/lib/channel-form.test.ts` 与 `web/classic/src/components/table/channels/modals/headerProfile.helpers.test.js` 补三档序列化、来源标记、旧数据兼容、**保存后不抹掉服务端观测**（评审指出这一条原设计完全没覆盖）。
 
 CI 门禁沿用 `.github/workflows/repo-gates.yml`。
 
@@ -473,7 +486,15 @@ CI 门禁沿用 `.github/workflows/repo-gates.yml`。
 | 相反证据取舍 | 取 `enforced`（§5.4） | 决定可用性与隐私的偏重 |
 | 全局止血开关默认值 | 随版本默认开启 `auto` 判定，但保留一键关闭 | 决定发版后的可回退性 |
 | 观测作用域粒度 | §5.4 的六元键（channel_id、model、transport、profile_base_id、client_kind、upstream_generation） | 决定模型/模板/凭据变化时的失效规则 |
-| 来源标记误判（手写清单恰好等于预设） | 先只做一次性迁移 + UI 可人工纠正 | 遗留 P2，见 §5.2 第 5 点 |
+| 来源标记误判（手写清单恰好等于预设） | 先只做一次性迁移 + UI 可人工纠正 | 遗留项 P2，见 §5.2 第 6 条 |
+| 存量渠道在阶段二是否自动降级 | 不自动降级（维持注入），要降级需管理员显式切换；抽样观测另立项 | 遗留项：决定"存量渠道永远透传"是已知行为而非缺陷 |
+| 多 key 渠道的自动判定 | 禁止自动升降档与探测（§5.4） | 遗留项：key 维度无法在不泄露密钥的前提下稳定标识 |
+| 证据去重标识 | 用客户端会话标识（`session-id` / `thread-id`）+ 请求指纹，两条证据间隔 ≥60 秒 | 决定单个调用方能否靠连发两次失败扩大透传范围 |
+| `enforced` 的回落方式 | 只在 24 小时到期时回 `unknown`，不自动降为 `not_enforced` | 注入态下拿不到"无动态头请求成功"这类事件，自动降档不可达 |
+| 观测写入节流 | 同 scope 同结论 1 小时内不落库（沿用 3600 秒先例） | 避免每请求一次行锁与整列读改写 |
+| scopes 容量 | 每渠道 64 条，超出按最旧淘汰 | settings 是整列读改写，需限制放大 |
+| 探测冷却 | 5 分钟，落 `options` 表（多实例一致） | 探测会真实消耗上游额度 |
+| 分类器白名单来源 | 从真实上游采集拒绝样本后固化；采不到则 auto 不自动升档 | 阶段二上线初期 `auto` 行为等同阶段一 |
 | 混合操作（手写头 + 模板头混在一个操作） | 迁移时按头名归属拆成 template 与 manual 两个操作 | 决定 `none` 档能否真正关掉模板头 |
 | 多 key 渠道的自动判定 | 禁止自动升/降档，只允许显式模式或人工锁定 | 决定 auto 的适用范围 |
 | opaque 加密回放请求是否参与 | 第一版不参与观测与补头重试 | 避免触碰既有 opaque 重试与字节保持契约 |
@@ -488,7 +509,7 @@ CI 门禁沿用 `.github/workflows/repo-gates.yml`。
 本设计的复杂度集中在 `auto` 的自动判定，而生产的实际问题（189 / 213 / 180 被选渠预检跳过、优先级不生效）**只靠阶段一即可解决**。因此分两期交付：
 
 - **阶段一（解决生产命中问题）**：三档模式 + `pass_headers` 来源标记 + 前端不再写回清单 + 运行时注入预设 + 运行期校验拆分（反伪造 / 完整性）+ 存量来源拆分迁移 + 两前端 UI + 既有测试改写。
-  - 阶段一还必须包含**渠道测试入口的模式保留修复**（第 3 轮修订：`controller/channel_test_runtime_config.go:270` 的 `prepareChannelTestRequestHeaders` 重建 `HeaderProfileStrategy` 时只保留 4 个字段，`passthrough_mode` 会在进入 setup 之前被丢弃）。否则管理员用阶段一 UI 测试 `none` 或 `passthrough` 渠道时，实际发出的请求按缺省 `auto` 走，测试行为与业务请求的显式模式不一致。同时把普通 `TestChannel` 的三档出站测试纳入阶段一；探测专用的旁路标记随阶段二实现。
+  - 阶段一还必须包含**渠道测试入口的模式保留修复**（第 3 轮修订：`controller/channel_test_runtime_config.go:270-282` 的 `prepareChannelTestRequestHeaders` 重建 `HeaderProfileStrategy` 时只保留 4 个字段，`passthrough_mode` 会在进入 setup 之前被丢弃）。否则管理员用阶段一 UI 测试 `none` 或 `passthrough` 渠道时，实际发出的请求按缺省 `auto` 走，测试行为与业务请求的显式模式不一致。同时把普通 `TestChannel` 的三档出站测试纳入阶段一；探测专用的旁路标记随阶段二实现。
   - 阶段一之后，存量渠道的模板清单由运行时按**当前内置预设**注入，不再被前端的旧清单覆盖，预检不再把高优先级渠道踢出候选——生产症状直接消失。
   - 阶段一的 `auto` 行为按 §5.4 的注入决策表执行：**有存量透传配置的渠道维持透传**（头名集合换成当前内置预设，启用状态不变），**新建渠道默认不透传**。因此阶段一不改变存量行为，可独立发版。
   - **迁移不写 `passthrough_mode`**（第 3 轮明确）：存量渠道缺省即 `auto`，而 `auto` 对“有存量透传配置”的渠道就是注入当前预设——正是修复所需行为。迁移只加来源标记、不改模式，避免把“没配过透传”的渠道错误地标成有配置。
