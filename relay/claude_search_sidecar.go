@@ -24,14 +24,14 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/search"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 )
@@ -282,10 +282,10 @@ func claudeSidecarResultBlocks(results []search.Result) []map[string]any {
 // claudeSidecarMessageJSON 生成非流式等价单条 message（与流式事件内容一致）。
 func claudeSidecarMessageJSON(messageID, model, toolUseID, toolName, query string, results []search.Result) map[string]any {
 	return map[string]any{
-		"id":      messageID,
-		"type":    "message",
-		"role":    "assistant",
-		"model":   model,
+		"id":    messageID,
+		"type":  "message",
+		"role":  "assistant",
+		"model": model,
 		"content": []any{
 			map[string]any{
 				"type":  "server_tool_use",
