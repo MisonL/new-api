@@ -1179,7 +1179,7 @@ func convertGeminiChatResponseToOAIChat(_ context.Context, info convmeta.Meta, r
 	if err != nil {
 		return nil, nil, err
 	}
-	usage := UsageFromGeminiMetadata(geminiResponse.GetUsageMetadata(), fallbackPromptTokens(info))
+	usage := geminiUsageFromChunk(geminiResponse.GetUsageMetadata(), info)
 	openAIResponse := ResponseGeminiChat2OpenAI(fmt.Sprintf("chatcmpl-%s", kitutil.GetUUID()), kitutil.GetTimestamp(), geminiResponse)
 	if info != nil && info.HasChannelMeta() {
 		openAIResponse.Model = info.GetUpstreamModelName()
@@ -1203,7 +1203,7 @@ func convertGeminiChatStreamResponseChunkToOAIChat(_ context.Context, info convm
 	if !ok || streamState == nil {
 		return nil, nil, errors.New("Gemini chat to OAI chat stream state is required")
 	}
-	usage := UsageFromGeminiMetadata(geminiResponse.GetUsageMetadata(), fallbackPromptTokens(info))
+	usage := geminiUsageFromChunk(geminiResponse.GetUsageMetadata(), info)
 	model := ""
 	if info != nil && info.HasChannelMeta() {
 		model = info.GetUpstreamModelName()
@@ -1237,7 +1237,7 @@ func convertGeminiChatStreamResponseToOAIChat(_ context.Context, info convmeta.M
 		return nil, nil, err
 	}
 	openAIResponse, _ := StreamResponseGeminiChat2OpenAI(geminiResponse)
-	usage := UsageFromGeminiMetadata(geminiResponse.GetUsageMetadata(), fallbackPromptTokens(info))
+	usage := geminiUsageFromChunk(geminiResponse.GetUsageMetadata(), info)
 	if openAIResponse != nil {
 		openAIResponse.Id = fmt.Sprintf("chatcmpl-%s", kitutil.GetUUID())
 		openAIResponse.Created = kitutil.GetTimestamp()
@@ -1247,6 +1247,17 @@ func convertGeminiChatStreamResponseToOAIChat(_ context.Context, info convmeta.M
 		openAIResponse.Usage = usage
 	}
 	return openAIResponse, usage, nil
+}
+
+// geminiUsageFromChunk builds the usage of a Gemini chunk. A chunk without
+// usage metadata carries no measured usage: publishing the local prompt
+// estimate as usage would report an estimate as if the upstream had measured
+// it, and the Gemini stream path attaches usage to every chunk it converts.
+func geminiUsageFromChunk(metadata *dto.GeminiUsageMetadata, info convmeta.Meta) *dto.Usage {
+	if !dto.HasGeminiUsageMetadataTokens(metadata) {
+		return nil
+	}
+	return UsageFromGeminiMetadata(metadata, fallbackPromptTokens(info))
 }
 
 func fallbackPromptTokens(info convmeta.Meta) int {

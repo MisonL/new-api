@@ -408,11 +408,18 @@ func decodeGeminiDefinitions(raw json.RawMessage) ([]Definition, error) {
 		return nil, err
 	}
 	definitions := make([]Definition, 0)
-	if functions, ok := tool["functionDeclarations"].([]any); ok {
-		for _, value := range functions {
+	if raw, exists := tool["functionDeclarations"]; exists && raw != nil {
+		functions, ok := raw.([]any)
+		if !ok {
+			// A malformed declaration list must not be dropped as if the
+			// request carried no tools at all: the model would silently lose
+			// the tool surface.
+			return nil, fmt.Errorf("functionDeclarations must be an array")
+		}
+		for position, value := range functions {
 			function, ok := value.(map[string]any)
 			if !ok {
-				continue
+				return nil, fmt.Errorf("functionDeclarations[%d] must be an object", position)
 			}
 			parameters := function["parameters"]
 			parametersJSONSchema, hasParametersJSONSchema := function["parametersJsonSchema"]

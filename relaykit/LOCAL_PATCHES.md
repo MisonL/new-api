@@ -1125,6 +1125,36 @@ fail-closed 行为与 thinking 历史回传会随删除一起消失。裁定与�
   stream 的 events 数组全等）。宿主 `service/convert_golden_test.go` 保留，
   继续钉宿主 `RelayInfo` + 真实 `model_setting` 的入口形态。
 
+### P-4.41 全维度评审修复：响应转换的严格语义与可用性补丁
+
+本轮来自 `feat/relaykit-migration` 全维度评审（第 1 轮）的独立复核，逐条按
+9.1/9.2 裁定「保留本地严格性」与「不可用输入显式报错」修入。
+
+- `relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go`：
+  `tool_use` 的 `input` 缺失时归一为 `{}` 而非 `null`（与请求方向 P-4.16
+  同口径）；thinking 字段的死赋值删除，只有一个生效的写入点。
+- `relaykit/relayconvert/internal/gemini_chat/to_oai_chat_resp.go`：
+  `isToolCall` 从 candidates 循环外移入循环内，避免一个候选的工具调用污染
+  后续纯文本候选的 `finish_reason`；无参数的 `functionCall` 产出 `{}` 而非
+  `null`，且 Marshal 失败不再静默丢整个工具调用；
+  `UsageFromGeminiMetadata` 补 VIDEO 模态并把纯图片 prompt 的 TEXT 回填加
+  `ImageTokens == 0` 守卫，与宿主 `buildUsageFromGeminiMetadata` 一致。
+- `relaykit/relayconvert/response_registry.go`：Gemini→Chat 的 usage 只在
+  `HasGeminiUsageMetadataTokens` 为真时构造，剔除无 usage 帧时用本地估计
+  prompt 伪造 usage 的路径，与状态机无状态分支同口径。
+- `relaykit/relayconvert/internal/toolconv/decode.go`：畸形
+  `functionDeclarations`（非数组、非对象条目）显式报错，不再静默丢弃工具
+  声明；`encode.go` 的无 schema 函数工具不再输出 `"parameters": null`。
+- 测试：`claude_messages/tool_use_arguments_test.go`、
+  `gemini_chat/response_strictness_test.go`、`toolconv/strict_declarations_test.go`、
+  `relayconvert/gemini_usage_test.go`；全部先跑红再修绿，反向验证含
+  registry 估计 usage 注入（关掉门控后测试报 `PromptTokens:42`）。
+- 宿主配套：`relay/channel/claude/relay-claude.go` 的
+  `ValidateClaudeResponseForOpenAI` 拒绝非对象 `tool_use.input`；
+  `service/openai_to_gemini_strict.go` 非流式改 `ParseToolCallsStrict`，流式补
+  `tool_call.type` 校验（必须 string 且为 function）、并行缺 index 与负
+  index 报错，均有先红后绿用例。
+
 ## 五、改动清单中尚未落地的行
 
 以下行来自设计稿的改动清单，落地时移入第一节或第二节并补真实落点。

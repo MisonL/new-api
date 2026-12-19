@@ -251,7 +251,13 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 	for _, message := range claudeResponse.Content {
 		switch message.Type {
 		case "tool_use":
-			args, _ := kitutil.Marshal(message.Input)
+			// 本地补丁（LOCAL_PATCHES P-4.41，9.2.1 裁定=保留本地严格性）：
+			// tool_use 的 input 缺失时归一为 "{}"，与请求方向（P-4.16）和
+			// 基线一致；不把 JSON null 当作工具参数交给客户端。
+			args := requestToJSONString(message.Input)
+			if args == "null" {
+				args = "{}"
+			}
 			tools = append(tools, dto.ToolCallResponse{
 				ID:   message.Id,
 				Type: "function",
@@ -292,11 +298,13 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 	if encodedAnnotations, err := marshalChatAnnotations(annotations); err == nil && len(encodedAnnotations) > 0 {
 		choice.Message.Annotations = encodedAnnotations
 	}
-	if len(responseThinking) > 0 {
-		choice.ReasoningContent = &responseThinking
-	}
 	if len(tools) > 0 {
 		choice.Message.SetToolCalls(tools)
+	}
+	// The thinking blocks are the authoritative source; the first content
+	// block's thinking field is only used when no thinking block was present.
+	if thinkingContent == "" && len(responseThinking) > 0 {
+		thinkingContent = responseThinking
 	}
 	if thinkingContent != "" {
 		choice.Message.ReasoningContent = &thinkingContent

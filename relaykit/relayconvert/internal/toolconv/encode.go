@@ -125,7 +125,11 @@ func attachOpenAIResponsesRequest(request any, set Set) (any, []types.Conversion
 				"type":        "function",
 				"name":        definition.Function.Name,
 				"description": definition.Function.Description,
-				"parameters":  definition.Function.Parameters,
+			}
+			// A tool without a parameter schema must not carry an explicit
+			// "parameters": null member: strict upstreams reject it.
+			if definition.Function.Parameters != nil {
+				tool["parameters"] = definition.Function.Parameters
 			}
 			if definition.Function.Strict != nil {
 				tool["strict"] = *definition.Function.Strict
@@ -389,7 +393,9 @@ func attachGeminiRequest(request any, set Set) (any, []types.ConversionDiagnosti
 			function := map[string]any{
 				"name":        definition.Function.Name,
 				"description": definition.Function.Description,
-				"parameters":  parameters,
+			}
+			if parameters != nil {
+				function["parameters"] = parameters
 			}
 			deleteEmptyStrings(function)
 			functions = append(functions, function)

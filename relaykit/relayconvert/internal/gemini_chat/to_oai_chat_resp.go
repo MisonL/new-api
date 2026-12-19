@@ -41,7 +41,7 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 	for _, detail := range metadata.PromptTokensDetails {
 		if detail.Modality == "AUDIO" {
 			usage.PromptTokensDetails.AudioTokens += detail.TokenCount
-		} else if detail.Modality == "IMAGE" {
+		} else if detail.Modality == "IMAGE" || detail.Modality == "VIDEO" {
 			usage.PromptTokensDetails.ImageTokens += detail.TokenCount
 		} else if detail.Modality == "TEXT" {
 			usage.PromptTokensDetails.TextTokens += detail.TokenCount
@@ -50,7 +50,7 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 	for _, detail := range metadata.ToolUsePromptTokensDetails {
 		if detail.Modality == "AUDIO" {
 			usage.PromptTokensDetails.AudioTokens += detail.TokenCount
-		} else if detail.Modality == "IMAGE" {
+		} else if detail.Modality == "IMAGE" || detail.Modality == "VIDEO" {
 			usage.PromptTokensDetails.ImageTokens += detail.TokenCount
 		} else if detail.Modality == "TEXT" {
 			usage.PromptTokensDetails.TextTokens += detail.TokenCount
@@ -59,6 +59,8 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 	for _, detail := range metadata.CandidatesTokensDetails {
 		switch detail.Modality {
 		case "IMAGE":
+			usage.CompletionTokenDetails.ImageTokens += detail.TokenCount
+		case "VIDEO":
 			usage.CompletionTokenDetails.ImageTokens += detail.TokenCount
 		case "AUDIO":
 			usage.CompletionTokenDetails.AudioTokens += detail.TokenCount
@@ -71,7 +73,8 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 		usage.CompletionTokens = usage.TotalTokens - usage.PromptTokens
 	}
 
-	if usage.PromptTokens > 0 && usage.PromptTokensDetails.TextTokens == 0 && usage.PromptTokensDetails.AudioTokens == 0 {
+	if usage.PromptTokens > 0 && usage.PromptTokensDetails.TextTokens == 0 &&
+		usage.PromptTokensDetails.AudioTokens == 0 && usage.PromptTokensDetails.ImageTokens == 0 {
 		usage.PromptTokensDetails.TextTokens = usage.PromptTokens
 	}
 
@@ -91,8 +94,11 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 		Created: created,
 		Choices: make([]dto.OpenAITextResponseChoice, 0, len(response.Candidates)),
 	}
-	isToolCall := false
 	for _, candidate := range response.Candidates {
+		// The tool-call finish reason belongs to the candidate that carries the
+		// tool call. A flag shared across candidates would label every later
+		// candidate as tool_calls.
+		isToolCall := false
 		choice := dto.OpenAITextResponseChoice{
 			Index: int(candidate.Index),
 			Message: dto.Message{
@@ -379,6 +385,7 @@ func NewGeminiToChatStreamState(id string, created int64) *GeminiToChatStreamSta
 }
 
 func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatResponse, model string, usage *dto.Usage) ([]*dto.ChatCompletionsStreamResponse, error) {
+
 	if s == nil || geminiResponse == nil {
 		return nil, nil
 	}
@@ -759,9 +766,15 @@ func (s *GeminiToChatStreamState) terminalChunk(model string) *dto.ChatCompletio
 }
 
 func geminiResponseToolCall(item *dto.GeminiPart) *dto.ToolCallResponse {
-	argsBytes, err := kitutil.Marshal(item.FunctionCall.Arguments)
-	if err != nil {
+	if item == nil || item.FunctionCall == nil {
 		return nil
+	}
+	// A tool call without arguments still has to reach the client as an empty
+	// JSON object. Dropping the call instead would lose the tool invocation
+	// entirely and leave the client waiting for a call that never arrives.
+	argsBytes, err := kitutil.Marshal(item.FunctionCall.Arguments)
+	if err != nil || len(argsBytes) == 0 || string(argsBytes) == "null" {
+		argsBytes = []byte("{}")
 	}
 	callID := strings.TrimSpace(item.FunctionCall.ID)
 	if callID == "" {
