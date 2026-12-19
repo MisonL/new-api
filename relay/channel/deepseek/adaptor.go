@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/reasoning"
 	"github.com/gin-gonic/gin"
 )
@@ -104,10 +105,25 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	return request, nil
 }
 
+// deepSeekSuffixAllowed 判定该模型名是否允许按 DeepSeek 等级词表裁后缀：
+// 思考等级黑名单（global.thinking_model_blacklist）登记的名字保留完整模型名。
+// 上游 deepSeekThinking 在裁之前查同一份黑名单，宿主此前没有这层判定——同一个
+// 模型名在 DeepSeek 路径上被裁、在 OpenAI 路径上被保留，上游只认完整名字时裁出
+// 的基础名会 404。
+func deepSeekSuffixAllowed(info *relaycommon.RelayInfo, modelName string) bool {
+	if model_setting.ShouldPreserveThinkingSuffix(modelName) {
+		return false
+	}
+	return info == nil || !model_setting.ShouldPreserveThinkingSuffix(info.OriginModelName)
+}
+
 func applyDeepSeekV4OpenAIThinkingSuffix(info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) error {
 	modelName := request.Model
 	if info != nil && info.ChannelMeta != nil && info.UpstreamModelName != "" {
 		modelName = info.UpstreamModelName
+	}
+	if !deepSeekSuffixAllowed(info, modelName) {
+		return nil
 	}
 	baseModel, thinkingType, effort, ok := reasoning.ParseDeepSeekV4ThinkingSuffix(modelName)
 	if !ok {
@@ -135,6 +151,9 @@ func applyDeepSeekV4ClaudeThinkingSuffix(info *relaycommon.RelayInfo, request *d
 	modelName := request.Model
 	if info != nil && info.ChannelMeta != nil && info.UpstreamModelName != "" {
 		modelName = info.UpstreamModelName
+	}
+	if !deepSeekSuffixAllowed(info, modelName) {
+		return nil
 	}
 	baseModel, thinkingType, effort, ok := reasoning.ParseDeepSeekV4ThinkingSuffix(modelName)
 	if !ok {
@@ -227,6 +246,9 @@ func applyDeepSeekV4ResponsesThinkingSuffix(info *relaycommon.RelayInfo, request
 	modelName := request.Model
 	if info != nil && info.ChannelMeta != nil && info.UpstreamModelName != "" {
 		modelName = info.UpstreamModelName
+	}
+	if !deepSeekSuffixAllowed(info, modelName) {
+		return
 	}
 	baseModel, thinkingType, effort, ok := reasoning.ParseDeepSeekV4ThinkingSuffix(modelName)
 	if ok {
