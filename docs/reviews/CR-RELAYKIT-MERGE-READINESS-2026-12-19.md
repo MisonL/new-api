@@ -1,7 +1,7 @@
 # CR: relaykit 迁移分支与最新 dev 的合并就绪核验
 
 采样时间：2026-12-19。分支：`feat/relaykit-migration`（worktree `/Volumes/GLOWAY/code/new-api/relaykit-migration`）。
-基线：dev `7f5a49e17`；本轮同步到的 dev：`origin/dev` `af77e5800`（比基线多 39 个提交）。
+基线：dev `7f5a49e17`；本轮同步到的 dev：`origin/dev` `af77e5800`（比基线多 39 个提交）；核验提交后 dev 又前进 1 条纯文档提交 `a6e548e12`（仅新增 `docs/superpowers/specs/2026-12-19-codex-header-passthrough-mode-design.md`），已用追加合并 `a530a6da6` 并入（见 §二、§五）。
 目的：把分支同步到最新 dev，确认「文本可合并且编译、测试、门禁全绿」，把迁移从「分支内自洽」推进到「可交付」。
 
 ## 一、差集与重叠面
@@ -14,6 +14,7 @@
 
 - 预检：`git merge-tree --write-tree HEAD origin/dev` 退出码 0（无冲突），输出合并树 `cedf0a2b…`。
 - 实际合并：分支上 `git merge --no-edit origin/dev` 生成合并提交 `fe5e6a27f`，文本层面无冲突标记。
+- 追平最新 dev：核验文档提交之后，dev 前进 1 条纯文档提交 `a6e548e12`（`docs(spec)`，新增 spec 文件 256 行，与本分支改动面零重叠）；`git merge --no-ff dev` 生成 `a530a6da6`，`git diff HEAD^1 HEAD --stat` 只含该新增文件，无代码变化，不需要复跑代码验证。此后 `origin/dev` 是 HEAD 祖先，分支相对 `origin/dev` 领先 30 个提交（29 自有 + 本合并）。
 
 ## 三、真正的冲突：语义合并破编译（6 个 dev 新增文件）
 
@@ -46,11 +47,11 @@
 | 格式 | `gofmt -l`（6 个改动文件） | 无输出 |
 | LOCAL_PATCHES 计数复现 | `diff -rq /tmp/relaykit_pin/relaykit relaykit` | 新增 52、改动 34、输出 86 行，与 `relaykit/LOCAL_PATCHES.md` 记录一致 |
 
-测试与门禁在临时 worktree（`/tmp/relaykit-merge-verify`）上跑的是合并后同一棵树：修复提交后的 tree 哈希 `a89c05f0f457ffe5acb97e8f7b0641a108f29669` 与分支 worktree 上的 tree 哈希逐字节相同，即「测过的树＝交付的树」。临时 worktree 与临时分支（`tmp/merge-verify-dev`）在本轮结束前删除。
+测试与门禁在临时 worktree（`/tmp/relaykit-merge-verify`）上跑的是合并后同一棵树：修复提交后的 tree 哈希 `a89c05f0f457ffe5acb97e8f7b0641a108f29669` 与分支 worktree 上的 tree 哈希逐字节相同，即「测过的树＝交付的树」。临时 worktree 与临时分支（`tmp/merge-verify-dev`）已清理：先删掉为编译复制进去的未跟踪 `web/classic/dist`、`web/default/dist`，再 `git worktree remove`（不带 `--force`）与 `git branch -D`；`git worktree list` 只剩主检出、`ai-tools-search` 与本 worktree。
 
 ## 五、结论与边界
 
-- 分支已与最新 dev 同步：合并提交 `fe5e6a27f` + 修复提交 `e19651dd6`，合并后构建、静态检查、宿主与 relaykit 全量测试、5 个门禁、Dockerfile 契约、gofmt 全绿；分叉期间 dev 引入的 6 处宿主布局失效已按迁移口径修完。
+- 分支已与最新 dev 同步（`origin/dev` 是 HEAD 祖先）：合并提交 `fe5e6a27f` + 修复提交 `e19651dd6` + 追平纯文档提交的合并 `a530a6da6`，合并后构建、静态检查、宿主与 relaykit 全量测试、5 个门禁、Dockerfile 契约、gofmt 全绿；分叉期间 dev 引入的 6 处宿主布局失效已按迁移口径修完。`a530a6da6` 只带入 1 个新增 spec 文件，未改变上述验证所覆盖的代码。
 - 边界：**未 push、未合并到 dev、未发布、未动生产**；本轮只在本地分支上做合并与验证。前端零改动，dev 自带的前端变更由 dev 的 CI 覆盖。
 - 建议的交付路径（待人执行）：push `feat/relaykit-migration` → 提 PR 到 dev → 等 `repo-gates.yml`（两前端 lint/typecheck/build/单测 + classic eslint/i18n）→ 评审 → 合并。回滚路径：revert 合并提交 `fe5e6a27f`（单点可逆，迁移提交本身未改任何既有公开行为）。
 - 官方 Claude/Gemini 端点的 200 验收仍为保留项（无资源，见 `CR-RELAYKIT-STAGE6-REALCHANNEL-2026-12-19.md` §六–§九）；阶段 7（上游重钉 `6e40d9a63`）按设计稿 D1 不在本方案内。
