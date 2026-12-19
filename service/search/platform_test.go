@@ -347,4 +347,113 @@ func TestSearchVimeoFallbackFiltersHosts(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, response.Results, 2, "回落结果只保留 vimeo.com host")
 	require.Contains(t, response.Note, "site:vimeo.com", "回落必须记 note")
+	require.Contains(t, response.Note, "empty", "主路径返回空页面时 note 必须说清楚是空页面")
+	require.NotContains(t, response.Note, "unavailable",
+		"主路径正常返回空页面时 note 不能说上游不可用")
+}
+
+// TestSearchRedditFallsBackWhenUpstreamBlocked 覆盖 Reddit 匿名 JSON 端点下线：
+// old.reddit.com/search.json 现在对本部署出口返回 403 Blocked。平台必须回落
+// site:reddit.com 网页搜索，而不是把上游错误直接抛给调用方。
+func TestSearchRedditFallsBackWhenUpstreamBlocked(t *testing.T) {
+	captureSearchSettings(t)
+	fallback := &fakeProvider{id: "searxng", perCall: func(_ int, query string, _ Options) (Response, error) {
+		require.Contains(t, query, "site:reddit.com", "回落查询必须带 site 限定")
+		return Response{Provider: "searxng", Results: []Result{
+			{Title: "reddit 命中", URL: "https://www.reddit.com/r/golang/comments/1/x/"},
+		}}, nil
+	}}
+	registerFake(t, "searxng", fallback)
+	applySearchSetting(t, map[string]string{
+		"provider": "searxng", "provider_order": "[]", "disabled_providers": "[]",
+		"providers": `{"searxng":{"searxng_mode":"public"}}`,
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("<html><head><title>Blocked</title></head><body>blocked</body></html>"))
+	}))
+	t.Cleanup(server.Close)
+	swapBaseURL(t, &platformRedditBase, server.URL)
+
+	response, err := SearchPlatform(setupPlatformTest(t), "reddit", "golang", Options{MaxResults: 5})
+	require.NoError(t, err, "上游封锁必须回落而不是直接失败")
+	require.Len(t, response.Results, 1)
+	require.Equal(t, "https://www.reddit.com/r/golang/comments/1/x/", response.Results[0].URL)
+	require.Contains(t, response.Note, "site:reddit.com", "回落必须记 note")
+	require.Contains(t, response.Note, "unavailable",
+		"上游被封锁时 note 必须说清楚是上游不可用")
+	require.NotContains(t, response.Note, "no results",
+		"上游被封锁时 note 不能说成上游无结果")
+}
+
+// TestSearchRedditFallsBackWhenUpstreamEmpty 覆盖上游正常返回但没有匹配项的情形：
+// reddit 返回 200 但 children 为空。此时回落 site:reddit.com 网页搜索，note 必须
+// 说明是「上游无结果」，不能与「上游不可用」混为一谈——两者的排障方向不同。
+func TestSearchRedditFallsBackWhenUpstreamEmpty(t *testing.T) {
+	captureSearchSettings(t)
+	fallback := &fakeProvider{id: "searxng", perCall: func(_ int, query string, _ Options) (Response, error) {
+		require.Contains(t, query, "site:reddit.com", "回落查询必须带 site 限定")
+		return Response{Provider: "searxng", Results: []Result{
+			{Title: "reddit 命中", URL: "https://www.reddit.com/r/golang/comments/1/x/"},
+		}}, nil
+	}}
+	registerFake(t, "searxng", fallback)
+	applySearchSetting(t, map[string]string{
+		"provider": "searxng", "provider_order": "[]", "disabled_providers": "[]",
+		"providers": `{"searxng":{"searxng_mode":"public"}}`,
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"children":[]}}`))
+	}))
+	t.Cleanup(server.Close)
+	swapBaseURL(t, &platformRedditBase, server.URL)
+
+	response, err := SearchPlatform(setupPlatformTest(t), "reddit", "golang", Options{MaxResults: 5})
+	require.NoError(t, err, "上游无结果必须回落而不是直接失败")
+	require.Len(t, response.Results, 1)
+	require.Contains(t, response.Note, "site:reddit.com", "回落必须记 note")
+	require.Contains(t, response.Note, "returned no results",
+		"上游正常返回但无匹配时 note 必须说明是上游无结果")
+	require.NotContains(t, response.Note, "unavailable",
+		"上游正常返回但无匹配时 note 不能说成上游不可用")
+}
+
+// TestSearchVimeoFallsBackWhenUpstreamBlocked 覆盖上游把搜索页换成挑战页的漂移：
+// vimeo.com/search 现在对匿名请求返回 403 CAPTCHA Challenge。此时平台必须回落
+// site:vimeo.com 网页搜索，而不是把上游错误直接抛给调用方。
+func TestSearchVimeoFallsBackWhenUpstreamBlocked(t *testing.T) {
+	captureSearchSettings(t)
+	fallback := &fakeProvider{id: "searxng", perCall: func(_ int, query string, opt Options) (Response, error) {
+		require.Contains(t, query, "site:vimeo.com", "回落查询必须带 site 限定")
+		require.Equal(t, "en", opt.Language,
+			"回落必须用平台自身上游的语言（vimeo 请求带 en-US Accept-Language），"+
+				"继承部署语言会让英文站点在中文部署下 0 结果")
+		return Response{Provider: "searxng", Results: []Result{
+			{Title: "vimeo 命中", URL: "https://vimeo.com/999"},
+		}}, nil
+	}}
+	registerFake(t, "searxng", fallback)
+	applySearchSetting(t, map[string]string{
+		"provider": "searxng", "provider_order": "[]", "disabled_providers": "[]",
+		"providers": `{"searxng":{"searxng_mode":"public"}}`,
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("<html><head><title>Vimeo / CAPTCHA Challenge</title></head><body>challenge</body></html>"))
+	}))
+	t.Cleanup(server.Close)
+	swapBaseURL(t, &platformVimeoURL, server.URL+"/search")
+
+	response, err := SearchPlatform(setupPlatformTest(t), "vimeo", "网关", Options{MaxResults: 5})
+	require.NoError(t, err, "上游挑战页必须回落而不是直接失败")
+	require.Len(t, response.Results, 1)
+	require.Equal(t, "https://vimeo.com/999", response.Results[0].URL)
+	require.Contains(t, response.Note, "site:vimeo.com", "回落必须记 note")
+	require.Contains(t, response.Note, "unavailable",
+		"上游返回挑战页时 note 必须说清楚是上游不可用")
+	require.NotContains(t, response.Note, "empty",
+		"上游返回挑战页时 note 不能说成搜索页为空")
 }

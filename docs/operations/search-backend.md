@@ -155,7 +155,7 @@ id 使用 snake_case。`providers.<id>.credential_env` 只存环境变量名，�
 ## 7. 抓取、平台与视频
 
 - 抓取（`/v1/search/fetch`、Kimi/CCR fetch）走 `service/search/fetch.go`：仅 http/https、5 跳重定向、逐跳 SSRF 复检；`fetch_allow_private` 默认 false；`fetch_timeout_ms` 默认 15000；`max_fetch_chars` 默认 20000。按域 Cookie 表只从 `fetch_cookie_map_env` 指定的环境变量读取（每行 `domain cookie-string`，`#` 注释），只随 https 发送、跨域重定向丢弃，不进 DB/日志。
-- 平台搜索（github/v2ex/bilibili/reddit/hn/stackoverflow/wikipedia/npm/youtube/vimeo）默认全部禁用（`platforms: []`），需管理员逐个加入；每平台单次 15s 超时。响应体上限按形态分档：JSON API 1MB，HTML 整页（youtube/vimeo）4MB——YouTube 桌面结果页实测 1.2-1.9MB。
+- 平台搜索（github/v2ex/bilibili/reddit/hn/stackoverflow/wikipedia/npm/youtube/vimeo）默认全部禁用（`platforms: []`），需管理员逐个加入；每平台单次 15s 超时。响应体上限按形态分档：JSON API 1MB，HTML 整页（youtube/vimeo）4MB——YouTube 桌面结果页实测 1.2-1.9MB。`reddit`/`vimeo` 的匿名上游端点已对本部署出口直接拒绝（reddit `search.json` 返回 403 Blocked，vimeo 搜索页返回 403 CAPTCHA Challenge），这两个平台在上游错误或上游返回空结果时回落 `site:<host> <q>` 网页搜索（走网关回退链，只保留该 host 结果，note 说明）；回落失败则返回上游错误。回落 note 按成因分开：上游直接拒绝用 `was unavailable`（vimeo `upstream search was unavailable`、reddit `search api was unavailable`），上游正常返回但无匹配用 `returned no results`（vimeo 空 HTML 页为 `search page was empty`），排障时据此区分「出口被封/上游改版」与「查询本身没匹配」。回落查询固定用 `en` 语言（与平台自身上游的 `en-US Accept-Language` 一致），不继承部署语言——英文站点按 `zh-CN` 检索会 0 结果。
 - 视频搜索需 `enable_video_search=true`，源为 Bing Videos / DDG Videos，15s，全空报 502。
 - 搜索后端请求使用 `service.NewSearchBackendHTTPClient()`：继承代理与连接池、`Timeout` 置 0（由 context 控制单次与总预算）、拒绝跟随重定向（3xx 归 transient、不重试）。搜索后端不受 `fetch_setting.allowed_ports` 影响；该端口白名单只作用于抓取与 SearXNG 实例探测（`POST /api/option/search/probe`）。探测本机端口的实例时，需要在「系统设置 → 抓取设置」的 `allowed_ports` 中放行对应端口。
 

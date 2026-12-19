@@ -74,11 +74,65 @@ func wikipediaBase(lang string) string {
 
 // platformNoteV2ex 与 platformNoteNoResults 是结果级局限说明（dsh 同款语义，
 // 文案保留英文：这些 note 是面向 Agent 的英文工作流提示）。
+//
+// 回落 note 按「上游直接拒绝」与「上游返回空结果」分开：两者的排障方向相反
+// （前者是出口被封/上游改版，后者是查询本身没匹配），说错会把上游封锁误读成
+// 查询无内容。
 const (
 	platformNoteV2ex      = "v2ex filters the hot-topics feed locally - not a site-wide search"
 	platformNoteNoResults = "no results - try another engine set or a broader query"
 	platformNoteVimeoFB   = "vimeo search page was empty - used a site:vimeo.com web search instead"
+	platformNoteVimeoUp   = "vimeo upstream search was unavailable - used a site:vimeo.com web search instead"
+	platformNoteRedditFB  = "reddit search api returned no results - used a site:reddit.com web search instead"
+	platformNoteRedditUp  = "reddit search api was unavailable - used a site:reddit.com web search instead"
 )
+
+// platformSiteFallbackHost 是可用 site: 网页搜索回落的平台与其站点域名。
+// 这两个平台的匿名上游端点已对网关出口不可用（reddit 的 search.json 返回
+// 403 Blocked，vimeo 的搜索页返回 403 CAPTCHA Challenge）：dsh 的原实现只把
+// 「抓不到结果」当回落条件，上游改为直接拒绝后这两个平台恒定失败。回落走网关
+// 自己的回退链（provider 配的引擎），只保留该站点 host 的结果。
+var platformSiteFallbackHost = map[string]string{
+	"reddit": "reddit.com",
+	"vimeo":  "vimeo.com",
+}
+
+// platformSiteFallbackLanguage 是回落查询使用的语言。平台的匿名上游请求本身
+// 带 en-US Accept-Language（§3.9.8），回落必须用同一语言：英文站点在中文
+// 部署下按 zh 检索会 0 结果（searxng 实测 site:vimeo.com + zh-CN 返回 0 条，
+// 同一查询 + en 返回 20 条）。
+var platformSiteFallbackLanguage = map[string]string{
+	"reddit": "en",
+	"vimeo":  "en",
+}
+
+// platformSiteFallback 用网关回退链做 site: 限定的网页搜索并只保留该平台 host
+// 的结果。上游不可用（403/404 等）时用它兜底；回落本身失败时返回错误，不伪造
+// 空结果。
+func platformSiteFallback(ctx context.Context, platform, query string, opt Options) ([]Result, error) {
+	host, ok := platformSiteFallbackHost[platform]
+	if !ok {
+		return nil, fmt.Errorf("search: platform %q has no site fallback", platform)
+	}
+	fallbackOpt := opt
+	fallbackOpt.Language = platformSiteFallbackLanguage[platform]
+	fallback, _, err := SearchWithChain(ctx, "site:"+host+" "+query, fallbackOpt, ChainRequest{})
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]Result, 0, len(fallback.Results))
+	for _, item := range fallback.Results {
+		parsed, err := url.Parse(item.URL)
+		if err != nil {
+			continue
+		}
+		itemHost := strings.ToLower(parsed.Hostname())
+		if itemHost == host || strings.HasSuffix(itemHost, "."+host) {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered, nil
+}
 
 // IsKnownPlatform 报告平台 id 是否在 10 个平台清单内（配置校验与 handler 400 用）。
 func IsKnownPlatform(id string) bool {
@@ -108,6 +162,7 @@ func SearchPlatform(ctx context.Context, platform string, query string, opt Opti
 	var results []Result
 	var err error
 	vimeoNote := ""
+	redditNote := ""
 	switch platform {
 	case "github":
 		results, err = searchGithub(attemptCtx, query, opt)
@@ -116,7 +171,7 @@ func SearchPlatform(ctx context.Context, platform string, query string, opt Opti
 	case "bilibili":
 		results, err = searchBilibili(attemptCtx, query, opt)
 	case "reddit":
-		results, err = searchReddit(attemptCtx, query, opt)
+		results, redditNote, err = searchRedditWithFallback(attemptCtx, query, opt)
 	case "hn":
 		results, err = searchHackerNews(attemptCtx, query, opt)
 	case "stackoverflow":
@@ -141,6 +196,10 @@ func SearchPlatform(ctx context.Context, platform string, query string, opt Opti
 	switch platform {
 	case "v2ex":
 		notes = append(notes, platformNoteV2ex)
+	case "reddit":
+		if redditNote != "" {
+			notes = append(notes, redditNote)
+		}
 	case "vimeo":
 		if vimeoNote != "" {
 			notes = append(notes, vimeoNote)
@@ -378,6 +437,34 @@ func searchReddit(ctx context.Context, query string, opt Options) ([]Result, err
 		results = append(results, sanitizeResultTexts(entry))
 	}
 	return results, nil
+}
+
+// searchRedditWithFallback 是 reddit 平台入口：上游匿名 JSON 端点不可用或
+// 返回空结果时回落 site:reddit.com 网页搜索（回落走网关自己的回退链，见
+// platformSiteFallback）。回落本身失败时返回上游错误，不伪造空结果。
+func searchRedditWithFallback(ctx context.Context, query string, opt Options) ([]Result, string, error) {
+	results, err := searchReddit(ctx, query, opt)
+	if err == nil && len(results) > 0 {
+		return results, "", nil
+	}
+	fallback, fallbackErr := platformSiteFallback(ctx, "reddit", query, opt)
+	if fallbackErr != nil {
+		if err != nil {
+			return nil, "", err
+		}
+		return nil, "", fallbackErr
+	}
+	if len(fallback) == 0 {
+		if err != nil {
+			return nil, "", err
+		}
+		return results, "", nil
+	}
+	note := platformNoteRedditFB
+	if err != nil {
+		note = platformNoteRedditUp
+	}
+	return fallback, note, nil
 }
 
 func searchHackerNews(ctx context.Context, query string, opt Options) ([]Result, error) {
@@ -767,31 +854,31 @@ func searchVimeo(ctx context.Context, query string, opt Options) ([]Result, erro
 	return results, nil
 }
 
-// searchVimeoWithFallback 是 vimeo 平台入口：搜索页为空时回落 site:vimeo.com
-// 网页搜索（走网关回退链），只保留 vimeo.com host，note 说明回落。
+// searchVimeoWithFallback 是 vimeo 平台入口：搜索页为空或上游直接拒绝
+// （vimeo 现在对匿名请求返回 403 CAPTCHA Challenge）时回落 site:vimeo.com
+// 网页搜索（回落走网关自己的回退链，见 platformSiteFallback）。回落本身失败
+// 时返回上游错误，不伪造空结果。
 func searchVimeoWithFallback(ctx context.Context, query string, opt Options) ([]Result, string, error) {
 	results, err := searchVimeo(ctx, query, opt)
-	if err != nil {
-		return nil, "", err
-	}
-	if len(results) > 0 {
+	if err == nil && len(results) > 0 {
 		return results, "", nil
 	}
-	// 回落失败忽略：返回主路径的空结果（dsh 语义）。
-	fallback, _, fbErr := SearchWithChain(ctx, "site:vimeo.com "+query, opt, ChainRequest{})
-	if fbErr != nil {
-		return results, "", nil
-	}
-	filtered := make([]Result, 0, len(fallback.Results))
-	for _, item := range fallback.Results {
-		parsed, err := url.Parse(item.URL)
+	fallback, fallbackErr := platformSiteFallback(ctx, "vimeo", query, opt)
+	if fallbackErr != nil {
 		if err != nil {
-			continue
+			return nil, "", err
 		}
-		host := strings.ToLower(parsed.Hostname())
-		if host == "vimeo.com" || strings.HasSuffix(host, ".vimeo.com") {
-			filtered = append(filtered, item)
-		}
+		return nil, "", fallbackErr
 	}
-	return filtered, platformNoteVimeoFB, nil
+	if len(fallback) == 0 {
+		if err != nil {
+			return nil, "", err
+		}
+		return results, "", nil
+	}
+	note := platformNoteVimeoFB
+	if err != nil {
+		note = platformNoteVimeoUp
+	}
+	return fallback, note, nil
 }
