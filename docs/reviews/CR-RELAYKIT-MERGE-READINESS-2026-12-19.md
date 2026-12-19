@@ -39,7 +39,8 @@
 | --- | --- | --- |
 | 合并后构建 | `GOWORK=off go build ./...` | exit 0 |
 | 静态检查 | `GOWORK=off go vet ./service ./relay/... ./controller ./relay/common` | exit 0 |
-| 宿主全量测试 | `GOWORK=off go test -p 2 ./... -count=1` | exit 0，71 个包 ok（迁移后新增搜索相关包，比迁移期多 1） |
+| 宿主全量测试 | `GOWORK=off go test -p 2 ./... -count=1` | exit 0，71 个包 ok（迁移后新增搜索相关包，比迁移期多 1）；该轮未带 DSN，三库语义用例走 SQLite 分支（§六 已用真实 MySQL/PG/Redis 补验） |
+| 三库语义用例（补验，§六） | `GOWORK=off go test ./common ./model ./controller -count=1 -p 1 -v`（带 DSN） | exit 0，PASS 2044 / SKIP 0 / FAIL 0；无 DSN 对照 SKIP 53，差值逐项对上 |
 | relaykit 模块测试 | `GOWORK=off go test -C relaykit ./... -count=1` | exit 0，11 个包 ok |
 | 受影响包复跑 | `GOWORK=off go test ./service ./relay/... ./controller ./relay/common -count=1` | exit 0，42 个包 ok |
 | 5 个 relaykit 门禁 | citation `--ref 789c97019`、gate-selfcheck、dto-compat `--strict`、doc-structure、c-symbols | 全部 exit 0 |
@@ -52,6 +53,39 @@
 ## 五、结论与边界
 
 - 分支已与最新 dev 同步（`origin/dev` 是 HEAD 祖先）：合并提交 `fe5e6a27f` + 修复提交 `e19651dd6` + 追平纯文档提交的合并 `a530a6da6`，合并后构建、静态检查、宿主与 relaykit 全量测试、5 个门禁、Dockerfile 契约、gofmt 全绿；分叉期间 dev 引入的 6 处宿主布局失效已按迁移口径修完。`a530a6da6` 只带入 1 个新增 spec 文件，未改变上述验证所覆盖的代码。
+- 阶段 0 遗留的三库语义缺口已补齐：在一次性真实 MySQL 8.4 / PostgreSQL 15 / Redis 7 上，`common`+`model`+`controller` 的门控用例全部执行并通过（PASS 2044 / SKIP 0 / FAIL 0，全仓 71 包 ok），同一命令清空 DSN 后为 SKIP 53（§六）。
 - 边界：**未 push、未合并到 dev、未发布、未动生产**；本轮只在本地分支上做合并与验证。前端零改动，dev 自带的前端变更由 dev 的 CI 覆盖。
 - 建议的交付路径（待人执行）：push `feat/relaykit-migration` → 提 PR 到 dev → 等 `repo-gates.yml`（两前端 lint/typecheck/build/单测 + classic eslint/i18n）→ 评审 → 合并。回滚路径：revert 合并提交 `fe5e6a27f`（单点可逆，迁移提交本身未改任何既有公开行为）。
 - 官方 Claude/Gemini 端点的 200 验收仍为保留项（无资源，见 `CR-RELAYKIT-STAGE6-REALCHANNEL-2026-12-19.md` §六–§九）；阶段 7（上游重钉 `6e40d9a63`）按设计稿 D1 不在本方案内。
+
+## 六、三库语义用例补验（MySQL 8.4 + PostgreSQL 15 + Redis 7）
+
+阶段 0 记录「47 个三库语义用例因未配置 MySQL/PostgreSQL DSN 而跳过」，本 CR §四 的宿主全量测试同样未带 DSN——`common`/`model`/`controller` 里的三库门控用例全部走 SQLite 分支。本节用一次性本地库把这批用例真正跑起来。
+
+环境（一次性容器，仅本机回环端口，采样 2026-12-19 14:20–14:40）：
+
+- MySQL 8.4 `relaykit-3db-mysql` → `127.0.0.1:13412`，库 `newapi_test`（主）、`newapi_ctrl`（controller 专用空库）
+- PostgreSQL 15 `relaykit-3db-pg` → `127.0.0.1:15442`，库 `newapi_test_pg`、`newapi_test_pg_log`、`newapi_ctrl_pg`
+- Redis 7 `relaykit-3db-redis` → `127.0.0.1:16390`（`requirepass`）
+- 随机口令只写进 600 权限的 `/tmp/relaykit-3db.env`，不进命令行、不进仓库；三份测试日志按口令与 DSN 片段 grep 均 0 命中。
+
+用到的环境变量（全部是仓库既有测试约定，本节未改任何代码）：`NEW_API_TEST_MYSQL_DSN`（14 处读取）、`NEW_API_POSTGRES_TEST_DSN` 与 `NEW_API_TEST_POSTGRES_DSN`（**PG 主 DSN 在基线 `7f5a49e17` 就存在两种拼写**，前者被 `model/channel_sequence_postgres_test.go` 读取、后者被 `model/migration_lock_postgres_test.go` 等 4 处读取，非迁移引入）、`NEW_API_TEST_POSTGRES_LOG_DSN`、`TEST_MYSQL_DSN`、`TEST_POSTGRES_DSN`、`NEW_API_REDIS_TEST_ADDR`、`NEW_API_REDIS_TEST_PASSWORD`。
+
+| 场景 | 命令 | 结果 |
+| --- | --- | --- |
+| 带 DSN（三包，逐用例） | `GOWORK=off go test ./common ./model ./controller -count=1 -p 1 -v` | exit 0，`--- PASS` 2044、`--- SKIP` 0、`--- FAIL` 0（common 4.1s、model 85.8s、controller 47.0s） |
+| 无 DSN 对照（同一命令、清空上述变量） | 同上 | exit 0，`--- PASS` 1991、`--- SKIP` 53、`--- FAIL` 0 |
+| 带 DSN（宿主全量） | `GOWORK=off go test -p 2 ./... -count=1` | exit 0，71 个包 ok，FAIL 0；`NEW_API_TEST_SKIP_COUNT_FILE` 无写入（skip 计数 0） |
+
+计数口径：PASS/SKIP/FAIL 为 `-v` 输出中**顶层** `--- PASS:` / `--- SKIP:` / `--- FAIL:` 行数（`grep -c '^--- '`，子测试行带缩进不计）。两轮差 `2044 - 1991 = 53`，恰等于无 DSN 轮的 53 个 SKIP，且按包归属为 model 47、common 4、controller 2——model 侧 47 与阶段 0 记录的数字一致（阶段 0 的口径是 `common.CountTestSkip` 计数器，只覆盖 `skipWithoutDSN` 路径；common 的 4 例与 controller 的 2 例走裸 `t.Skip`，不计数）。
+
+首轮只设两个 DSN 变量时仍剩 6 例跳过，逐项定位后补齐条件（这些是仓库测试自己的前置要求，不是迁移缺陷）：
+
+- 4 例 PG 迁移锁用例读的是 `NEW_API_TEST_POSTGRES_DSN`（另一种拼写），其中 `TestMigrationLockMainAndLogDoNotBlockEachOther` 还要求 `NEW_API_TEST_POSTGRES_LOG_DSN` 指向**另一个库**。
+- `TestRechargeInvalidatesQuotaCache` 需要真实 Redis（`NEW_API_REDIS_TEST_ADDR`）；`common` 的两个 key-lock 用例用 DB 15 并整库清、model 用 DB 14，必须给独立 Redis 实例。
+- `TestTokenMigrationFromChar48ToVarchar128MySQL` 在目标库已存在 `tokens` 表时**主动拒绝运行**（保护外部库），所以 `TEST_MYSQL_DSN` 要指向空库 `newapi_ctrl`，不能复用被 model 迁移过的 `newapi_test`。
+
+补验覆盖到的真实方言语义（53 例）：MySQL/PG 迁移 advisory lock 与 PG 锁超时导致启动失败、`OnConflict DoNothing` 在 MySQL 上的 `RowsAffected` 取值、`FOR UPDATE` 行锁（渠道服务端观测合并、状态更新多键累积禁用、订阅购买限额串行化、渠道按 tag 禁用回滚）、`DROP INDEX CONCURRENTLY` 与 gorm 执行器路由、日志索引 ensure/无效索引重建/列缺失跳过、`meta`/vendor/模型名在活行中的唯一索引、`quota_data` upsert 与唯一索引并发创建、PG 序列漂移同步、2FA/备份码/TOTP 并发与重放、真实 Redis 上 key lock 的跨连接互斥与 TTL 崩溃释放、充值/兑换后的用户额度缓存失效、Redis 缺哈希键重建、token 表 `char(48)→varchar(128)` 迁移在 MySQL/PG 上的兼容性。
+
+边界：一次性单实例库（非多实例争抢的真实并发）；`-shuffle`/`-race` 仍由 CI 的独立 job 覆盖；三个临时容器、临时 env 文件与日志在收尾时删除。
+

@@ -79,6 +79,6 @@ go test -count=1 ./controller ./model ./relay/common ./relay/helper ./service
 ## 边界与未覆盖
 
 - 本机未跑 `-shuffle` 与 `-race` 全量：CI 有独立 `shuffle-tests` 与 `race-tests` job；本机只跑默认顺序与 `-count=1`。CI 的实际执行需推送分支后确认。
-- 47 个三库语义用例因未配置 MySQL/PostgreSQL DSN 而跳过；本轮未覆盖真实数据库差异。
+- 47 个三库语义用例因未配置 MySQL/PostgreSQL DSN 而跳过；本轮未覆盖真实数据库差异。（2026-12-19 已补验：在一次性 MySQL 8.4 / PostgreSQL 15 / Redis 7 上 `common`+`model`+`controller` 53 例门控用例全部执行通过、SKIP 0，见 `CR-RELAYKIT-MERGE-READINESS-2026-12-19.md` §六。）
 - `web/*/dist/index.html` 占位文件仅为本机 `go build` 准备，被 gitignore，不提交。
 - 未推送、未创建 PR。
