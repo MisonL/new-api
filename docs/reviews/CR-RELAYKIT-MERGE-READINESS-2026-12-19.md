@@ -21,6 +21,7 @@
   2026-12-19 22:4x 复核：`git rev-list --left-right --count origin/dev...HEAD` = `4 50`，即 origin/dev 另有 4 个提交不在本分支、分支领先 50 个提交；`git merge-base --is-ancestor origin/dev HEAD` 退非 0，`git merge-tree --write-tree origin/dev HEAD` 仍 exit 0（可合并性未变）。
   2026-12-20 复核（采样点：分支 HEAD `af4bccd5a`）：`git rev-list --left-right --count origin/dev...HEAD` = `4 53`，即 origin/dev 另有 4 个提交不在本分支、分支领先 53 个提交。该数字随分支新增提交同步 +1，合并前以实测为准。
   2026-12-20 第 3 轮评审后复核（采样点：分支 HEAD `4afd2c08e`）：`git rev-list --left-right --count origin/dev...HEAD` = `4 61`，即 origin/dev 另有 4 个提交不在本分支、分支领先 61 个提交；`git merge-base --is-ancestor origin/dev HEAD` 退非 0，`git merge-tree --write-tree origin/dev HEAD` 仍 exit 0（输出合并树 `146d93db9…`），可合并性未变。
+  2026-12-20 第 3 轮收口复核（采样点：分支 HEAD `c5f8604f1`）：`git rev-list --left-right --count origin/dev...HEAD` = `4 67`，即 origin/dev 另有 4 个提交不在本分支、分支领先 67 个提交。该数字随分支新增提交同步 +1，合并前以实测为准。
 
 ## 三、真正的冲突：语义合并破编译（6 个 dev 新增文件）
 

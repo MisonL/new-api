@@ -484,7 +484,7 @@ bash scripts/relaykit-dto-compat.sh --strict                         # 计数与
   校验在控制器层（`validateChannelOtherSettings`）。本轮已让复制路径补上后者（R3-4），
   `ParseProxyURLStrict` 未引入（会改变保存路径的既有行为，超出迁移范围）。
 - **合并就绪**：`git rev-list --left-right --count origin/dev...HEAD` 在本轮结束时为
-  `4 63`；`git merge-tree --write-tree origin/dev HEAD` exit 0（见合并就绪 CR 的采样记录）。
+  `4 67`（采样点 `c5f8604f1`）；`git merge-tree --write-tree origin/dev HEAD` exit 0（见合并就绪 CR 的采样记录）。
 - **`scripts/relaykit-dto-compat.sh` 的 `LOCAL_REF`** 钉在 `c375b094b`（阶段 1 验收记录，
   仅本分支历史），合并进 dev 后该提交即成为 dev 历史的一部分，pin 解析不再依赖分支。
 
