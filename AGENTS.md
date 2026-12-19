@@ -218,7 +218,7 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
   - `docs/reviews/CR-CHANNEL-PROMPT-TOKEN-LIMIT-AND-CLASSIC-PARITY-2026-12-09.md`（渠道级 max_prompt_tokens 与 classic 功能补齐）
   - `docs/reviews/CR-RELEASE-REVIEW-2026-12-10.md`（发布差集多路评审：通配递归 P0、选路循环、计价绑定、观测归因与两轮复评收口）
   - `docs/reviews/CR-REVIEW-AND-FIX-2026-12-13.md`（第八/九轮复审修复收口与精炼经验）
-  - `docs/reviews/CR-RELAYKIT-FULL-REVIEW-2026-12-19.md`（relaykit 迁移全维度循环评审第 1 轮：P0 0 / P1 4 / P2 16 / P3 14；P1 全修（Gemini 原生思考后缀接线、Claude 原生通道默认 max_tokens、两组流式严格校验接线测试），P2 修 11、裁定 4、阻塞 1（EffortTailModelIDs 前端入口待决策），P3 修 7、遗留 6）
+  - `docs/reviews/CR-RELAYKIT-FULL-REVIEW-2026-12-19.md`（relaykit 迁移全维度循环评审第 1 轮：P0 0 / P1 4 / P2 16 / P3 14；P1 全修（Gemini 原生思考后缀接线、Claude 原生通道默认 max_tokens、两组流式严格校验接线测试），P2 修 11、裁定 4、阻塞 1（EffortTailModelIDs 前端入口待决策），P3 修 7、遗留 6；第 2 轮为 P0/P1 定向猎取：3 路只读评审 + 可达性先证，可达 P0/P1 为 0，落地 2 处（严格层值形态 fail-closed、Gemini 流式帧位回归测试），G1 的 6 条潜伏缺陷裁定随阶段 7 重钉带入）
   - `docs/reviews/CR-AI-TOOLS-SEARCH-PHASE-2-3-2026-12-18.md`（内置搜索阶段 2 通道 A、阶段 3 Claude 边车、阶段 4 流式计数与 web/default 搜索设置页/引擎诊断、未覆盖项）
   - `docs/reviews/CR-AI-TOOLS-SEARCH-PHASE-5-2026-12-18.md`（内置搜索阶段 5：付费 15 与模型内置 4 搜索后端适配器、credential_env 修复、29 个 id 全部注册、契约测试、隔离环境集成验收与未覆盖边界）
   - `docs/reviews/CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md`（升级后真实渠道真实 Agent 复验：两模型 × 四协议 × type 1/14 上游，10 个 Agent CLI）

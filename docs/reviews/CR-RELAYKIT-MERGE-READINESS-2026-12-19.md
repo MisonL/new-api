@@ -19,6 +19,7 @@
 - 三次追平（并行会话把同一批 spec 提交**改写**了：标题相同、SHA 全变，`d95d59fec` 不再是 `dev` 的祖先）。此时 `git merge-tree --write-tree HEAD origin/dev` 退出码 1，冲突仅 `docs/superpowers/specs/2026-12-19-codex-header-passthrough-mode-design.md` 一个文档文件——同一份设计稿的改写版本 vs 分支上已并入的旧版本。处置：`git merge --no-ff dev` 后 `git restore --source=MERGE_HEAD --worktree -- <该文件>` 取 dev 版本（该文件在本分支从未被自有提交改动，只由合并带入），`git add` 后 `git commit --no-edit` 生成合并提交 `354b2ebaa`；解决后 `git diff dev -- <该文件>` 为 0 行差异，`git merge-tree --write-tree HEAD origin/dev` 退出码回到 0，`GOWORK=off go build ./...` exit 0。
 - **结论：与 dev 的可合并性要在提 PR 前用 `git merge-tree --write-tree HEAD origin/dev` 再预检一次**——dev 在持续移动，本节的「已同步」是 2026-12-19 15:2x 采样时刻的状态；分支相对 `origin/dev` 领先 42 个提交（36 自有与合并 + 6 条随 dev 带入）。
   2026-12-19 22:4x 复核：`git rev-list --left-right --count origin/dev...HEAD` = `4 50`，即 origin/dev 另有 4 个提交不在本分支、分支领先 50 个提交；`git merge-base --is-ancestor origin/dev HEAD` 退非 0，`git merge-tree --write-tree origin/dev HEAD` 仍 exit 0（可合并性未变）。
+  2026-12-20 复核（采样点：分支 HEAD `af4bccd5a`）：`git rev-list --left-right --count origin/dev...HEAD` = `4 53`，即 origin/dev 另有 4 个提交不在本分支、分支领先 53 个提交。该数字随分支新增提交同步 +1，合并前以实测为准。
 
 ## 三、真正的冲突：语义合并破编译（6 个 dev 新增文件）
 
