@@ -1,0 +1,56 @@
+# CR: relaykit 迁移分支与最新 dev 的合并就绪核验
+
+采样时间：2026-12-19。分支：`feat/relaykit-migration`（worktree `/Volumes/GLOWAY/code/new-api/relaykit-migration`）。
+基线：dev `7f5a49e17`；本轮同步到的 dev：`origin/dev` `af77e5800`（比基线多 39 个提交）。
+目的：把分支同步到最新 dev，确认「文本可合并且编译、测试、门禁全绿」，把迁移从「分支内自洽」推进到「可交付」。
+
+## 一、差集与重叠面
+
+- `git diff --name-only 7f5a49e17..origin/dev` = 222 个文件；与本分支改动面（`7f5a49e17..5381fec4c`）重叠 7 个文件：`controller/relay.go`、`docs/reviews/README.md`、`go.mod`、`middleware/auth.go`、`relay/channel/claude/relay-claude.go`、`relay/common/relay_info.go`、`service/billing.go`。
+- dev 未触碰 `relaykit/` 目录（迁移新增的独立 module 全部保持本地版本）。
+- 本分支未触碰 `web/`（`git diff --name-only 7f5a49e17..5381fec4c -- web/` = 0），前端合并风险全部来自 dev 自身改动，由 dev 的既有 CI 覆盖。
+
+## 二、预检与合并
+
+- 预检：`git merge-tree --write-tree HEAD origin/dev` 退出码 0（无冲突），输出合并树 `cedf0a2b…`。
+- 实际合并：分支上 `git merge --no-edit origin/dev` 生成合并提交 `fe5e6a27f`，文本层面无冲突标记。
+
+## 三、真正的冲突：语义合并破编译（6 个 dev 新增文件）
+
+文本合并干净但**编译失败**，原因是 dev 在迁移期间新增的文件仍按**迁移前的宿主布局** import `new-api/types` 与 `new-api/dto`；迁移已把这些符号搬进 relaykit 独立 module，宿主 `types` 包现在只剩 `PriceData`/`GroupRatioInfo`、`Set`、`RWMap`、`SyntheticCompactStateScope`：
+
+| 文件 | 失效符号（迁移后只在 relaykit/types、relaykit/dto） |
+| --- | --- |
+| `service/search_billing.go` | `types.NewAPIError`、`types.NewError`、`types.ErrorCodeInvalidRequest`、`types.ErrOptionWithSkipRetry` |
+| `relay/claude_search_sidecar.go` | `types.NewAPIError`、`types.NewErrorWithStatusCode`、`types.ErrorCodeInvalidRequest`、`types.ErrorCodeDoRequestFailed`、`types.ErrOptionWithSkipRetry`；`dto.ClaudeRequest`、`dto.ClaudeMessage`、`dto.ClaudeToolChoice`、`dto.ProcessTools` |
+| `relay/claude_search_sidecar_test.go` | `types.ErrorCodeBadResponseStatusCode`、`types.NewOpenAIError`；`dto.ClaudeRequest`、`dto.ClaudeMessage` |
+| `controller/claude_search_sidecar_e2e_test.go` | `types.RelayFormatClaude`；`dto.UserSetting` |
+| `service/search_billing_test.go` | `types.ErrorCodeInvalidRequest` |
+| `relay/channel/claude/claude_web_search_usage_test.go` | `types.RelayFormat`、`types.RelayFormatClaude`、`types.RelayFormatOpenAI` |
+
+处置：按迁移的既有口径把这 6 个文件的 import 改指 `github.com/QuantumNous/new-api/relaykit/types` 与 `.../relaykit/dto`（宿主 `controller/relay.go`、`relay/common/relay_info.go` 已在合并结果里用 `hosttypes` 别名保留宿主包引用，无需改动），并对这 6 个文件跑 gofmt（`relay/claude_search_sidecar.go` 顺带补齐 dev 原文件遗留的 map 对齐）。修复提交 `e19651dd6`。
+
+补充口径：`dto.ProcessTools` 是迁移期带本地分叉的宿主扩展（现落在 `relaykit/dto`，分叉条目见 `relaykit/LOCAL_PATCHES.md` 的 dto 章节：未知工具类型不再静默丢弃），dev 侧代码按旧宿主路径引用时同样失效——这一条在合并前不可见，只有合并后的编译才能暴露，属于「迁移改了宿主包布局」的必然副作用，不是 dev 的回归。
+
+## 四、验证
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 合并后构建 | `GOWORK=off go build ./...` | exit 0 |
+| 静态检查 | `GOWORK=off go vet ./service ./relay/... ./controller ./relay/common` | exit 0 |
+| 宿主全量测试 | `GOWORK=off go test -p 2 ./... -count=1` | exit 0，71 个包 ok（迁移后新增搜索相关包，比迁移期多 1） |
+| relaykit 模块测试 | `GOWORK=off go test -C relaykit ./... -count=1` | exit 0，11 个包 ok |
+| 受影响包复跑 | `GOWORK=off go test ./service ./relay/... ./controller ./relay/common -count=1` | exit 0，42 个包 ok |
+| 5 个 relaykit 门禁 | citation `--ref 789c97019`、gate-selfcheck、dto-compat `--strict`、doc-structure、c-symbols | 全部 exit 0 |
+| Dockerfile 契约 | `node --test scripts/dockerfile-contract.test.mjs` | exit 0 |
+| 格式 | `gofmt -l`（6 个改动文件） | 无输出 |
+| LOCAL_PATCHES 计数复现 | `diff -rq /tmp/relaykit_pin/relaykit relaykit` | 新增 52、改动 34、输出 86 行，与 `relaykit/LOCAL_PATCHES.md` 记录一致 |
+
+测试与门禁在临时 worktree（`/tmp/relaykit-merge-verify`）上跑的是合并后同一棵树：修复提交后的 tree 哈希 `a89c05f0f457ffe5acb97e8f7b0641a108f29669` 与分支 worktree 上的 tree 哈希逐字节相同，即「测过的树＝交付的树」。临时 worktree 与临时分支（`tmp/merge-verify-dev`）在本轮结束前删除。
+
+## 五、结论与边界
+
+- 分支已与最新 dev 同步：合并提交 `fe5e6a27f` + 修复提交 `e19651dd6`，合并后构建、静态检查、宿主与 relaykit 全量测试、5 个门禁、Dockerfile 契约、gofmt 全绿；分叉期间 dev 引入的 6 处宿主布局失效已按迁移口径修完。
+- 边界：**未 push、未合并到 dev、未发布、未动生产**；本轮只在本地分支上做合并与验证。前端零改动，dev 自带的前端变更由 dev 的 CI 覆盖。
+- 建议的交付路径（待人执行）：push `feat/relaykit-migration` → 提 PR 到 dev → 等 `repo-gates.yml`（两前端 lint/typecheck/build/单测 + classic eslint/i18n）→ 评审 → 合并。回滚路径：revert 合并提交 `fe5e6a27f`（单点可逆，迁移提交本身未改任何既有公开行为）。
+- 官方 Claude/Gemini 端点的 200 验收仍为保留项（无资源，见 `CR-RELAYKIT-STAGE6-REALCHANNEL-2026-12-19.md` §六–§九）；阶段 7（上游重钉 `6e40d9a63`）按设计稿 D1 不在本方案内。
