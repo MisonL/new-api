@@ -399,15 +399,17 @@ python3 scripts/relaykit-c-symbols-check.py                  # ok
 ### 12.3 测试环境升级与复验
 
 - 镜像 `new-api-local:relaykit-review` 由 `scripts/build-docker-local.sh` 从分支 HEAD
-  构建（`HTTPS_PROXY=http://host.docker.internal:7890`，exit 0）。本轮共重建两次：
-  先到 `2f9a28e29`，随后在 `668605d65` 上重建（build exit 0）并用
+  构建（`HTTPS_PROXY=http://host.docker.internal:7890`，exit 0）。本轮共重建三次：
+  `2f9a28e29` → `668605d65` → **`7bc777335`**（最后一次，build exit 0），并用
   `docker compose ... up -d --no-deps --force-recreate new-api` 重建容器。
-- `docker exec relaykit-review-new-api-1 /new-api --build-info` 的 commit 与
-  `git rev-parse HEAD` 逐字相同：`668605d65d4d75b85ef01b4559a751e92a7c7143`。
-- `GET http://127.0.0.1:3003/api/status` 200、`success=true`、`version=v1.3.0`。
+- `docker exec relaykit-review-new-api-1 /new-api --build-info` 的 commit 为
+  `7bc777335a8fa970bcd199bdd3886b68860e3948`。**分支 HEAD 只比它多 1 条纯文档提交**
+  （`4ef47a420`，本文件的 §12.6 补记），二进制输入无变化——最后一次 Go 代码变更是
+  `ef022945c`（黑名单正则缓存），已在该镜像内。
+- `GET http://127.0.0.1:3003/api/status` 200、`success=true`、`version=v1.3.0`（容器重建后实测）。
 - 真实请求：`POST /v1/chat/completions`，`model=deepseek-v4.1-flash`（渠道 `review-openai`
-  映射到上游），HTTP 200，`choices[0].message.content="ok"`，`usage.total_tokens=111`
-  （重建前同一请求 `total_tokens=112`，差额在 completion/reasoning tokens，属上游抖动）。
+  映射到上游），HTTP 200，`choices[0].message.content="ok"`，`usage.total_tokens=112`
+  （重建前同一请求 `total_tokens=111`，差额在 completion/reasoning tokens，属上游抖动）。
 - 负向探针：`deepseek-v4.1-flash-high` 与 `gpt-5.1-high` 均 503「No available channel」
   ——等级后缀不参与选渠，渠道 `models` 必须显式声明带后缀的模型名（与上游一致）。
 - **R3-2 的运行时 A/B 验证**（在真实网关上跑通，验证完已把评审环境的
