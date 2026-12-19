@@ -150,6 +150,18 @@ settings.header_profile_strategy.passthrough_mode: "none" | "passthrough" | "aut
 - `auto` 里只有**无存量透传配置**的渠道从 `unknown` 起步参与判定；**有存量透传配置**的渠道固定在注入行为，阶段二也不自动降级（§7 遗留项），因此只读不写观测。
 - 只有"当前不注入动态头"的请求才产生有效观测：注入了就看不到上游对"无身份请求"的反应。
 
+**注入决策表（唯一口径，§5.1 / §5.2 / §5.4 / §7.1 共用）**（第 5 轮修订：此前该表随 §5.4 重写被删除，而多处仍引用它，导致引用落点失效）：
+
+| 档位 | 有存量透传配置 | 无存量透传配置（新建） |
+| --- | --- | --- |
+| `none` | 不注入，不校验 | 不注入，不校验 |
+| `passthrough` | 注入 + 完整性校验 | 注入 + 完整性校验 |
+| `auto`（阶段一） | **注入**（维持现状），不校验 | **不注入**（默认不带） |
+| `auto`（阶段二） | 注入（阶段二不自动降级，见 §7 遗留项） | 不注入，直到观测判定 `enforced` |
+
+"有存量透传配置"的判定：**无条件**的 `source=template` 操作，或**无条件**的、含 Codex 动态头的 `source=manual` 清单。**条件型操作不计入**（条件不满足时它本就不生效，见 §5.4 阈值段与 §5.10）。
+
+
 **状态结构**（落在渠道 `settings.responses_capability_registry.codex_header_gate`；第 4 轮修订：单一 `status/source/evidence_count` 撑不住规则——成功与拒绝要分开计数、"24h 内无拒绝"需要独立时间戳、去重需要证据标识、`probe` 与 `observed_calls` 需要并存）：
 
 ```
@@ -199,11 +211,13 @@ codex_header_gate: {
 
 **阈值与去重**（第 4 轮修订，统一口径）：
 
-- **升档**：同一 scope 内 `rejection_count ≥ 2`，且这 2 条拒绝的**去重标识不同**、时间间隔 ≥60 秒。去重标识取"本次请求的 `session-id`（或 `thread-id`）+ 请求指纹前 12 位"。第 1 条只记证据、不改状态、不改发送行为。
+- **升档**：同一 scope 内 `rejection_count ≥ 2`，且这 2 条拒绝的**去重标识不同**、时间间隔 ≥60 秒。去重标识取**客户端会话标识**：本次请求的 `session-id`（缺失时退化为 `thread-id`，两者都缺失时退化为请求指纹前 12 位）——同一会话的多次拒绝只计一条，避免单个调用方靠连发扩大透传范围。第 1 条只记证据、不改状态、不改发送行为。
 - **不采用既有的 distinct-user 阈值**（`ResponsesEncryptedReplayRejectedDistinctUserThreshold = 2`，`dto/channel_settings.go:184`）：本部署是单用户网关（日志里 userId 恒为 1），按不同用户计数会让 auto 永不触发。
 - **降档**：`not_enforced` 需要 `success_count ≥ 2`（同样按去重标识）。
 - **`enforced` 不自动降档**（第 4 轮修订：原设计的降档行不可达——一旦升为 `enforced` 就注入动态头，"不带动态头的请求成功"这类事件根本不会发生）。`enforced` 只在 24 小时到期时回 `unknown`，由下一轮观测重新判定；要立即改变只能由管理员锁定或改档。
-- **写入节流**：同一 scope 同一结论在 1 小时内不重复落库（沿用 `ResponsesEncryptedReplayAcceptedRefreshSeconds = 3600` 的做法），避免每请求一次行锁 + 整列读改写。
+- **写入节流只针对"结论未变且没有新增证据"的重复刷新**（第 5 轮修订：既有先例 `ResponsesEncryptedReplayAcceptedRefreshSeconds = 3600` 节流的是"已接受结论"的重复刷新，不是未达阈值的拒绝证据）。规则：
+  - 同一 scope、同一结论、且**没有新增去重键、没有计数变化**时，1 小时内不重复落库（沿用 3600 秒先例），避免每请求一次行锁 + 整列读改写；
+  - **新增去重键、计数变化、首次拒绝、状态变化必须立即原子落库**，不受节流限制。否则会出现"先有一条成功 → 60 秒后第一条拒绝被节流丢弃 → 后续另一条成功被判为 `not_enforced`"，违反"同窗口内存在身份拒绝不得判不校验"的约束，也让其他实例看不到那条被跳过的拒绝。
 
 **转移表**（未锁定态；`observed` 与 `probe` 各自适用，探测见 §5.6）：
 
@@ -238,7 +252,9 @@ codex_header_gate: {
 
 **输入必须按现有错误对象的实际能力定**（第 4 轮修订：原设计写 `body []byte`，但挂接点只有 `NewAPIError`——`RelayErrorHandler` 读完即关体，Responses 侧 `showBodyWhenFail=false` 时非 JSON 体只剩状态行文本）：
 
-- 判据字段：`err.GetErrorCode()`、`err.Message`、`err.Param`、原始状态码。
+- 判据字段（按真实类型取，第 5 轮修订：`NewAPIError` 本身没有 `Message` / `Param`，那是 `ToOpenAIError()` 返回的 `OpenAIError` 的字段）：
+  - `err.GetErrorCode()`、`err.StatusCode` / `err.OriginalStatusCode`、`err.Metadata`、`err.RelayError` —— 取自外层 `*types.NewAPIError`（`types/error.go:305-320`）；
+  - 脱敏后的 `Message` 与 `Param` —— 先 `err.ToOpenAIError()` 转换，再从 `OpenAIError` 上读（`types/error.go:406` 一带）。
 - **状态码取原始值**（`OriginalStatusCode` 一类字段），不能用可能被 5xx→400 重写、或被渠道 `status_code_mapping` 改写后的 `StatusCode`。
 - **白名单必须按脱敏后的文本固化**：`Message` / `Param` 已过 `common.MaskSensitiveInfo`（`sess-` / `sk-` 之类会被替换成 `***`），照原文写的规则在真实数据上永远匹配不上。
 - 拿不到可判文本（非 JSON 体且状态行无身份信息）→ 返回 `ok=false`，即"无法判定"，不改状态、不升档。
@@ -299,7 +315,12 @@ codex_header_gate: {
 
 - 参照 413 压缩恢复路径：在同一 `for {}` 循环内重建请求后 `continue` 一次。
 - 请求体只能通过 `info.UpstreamRequestGetBody()` 工厂重新取得。`managedResponsesRequestBody` 只有 `io.Reader` 与 `Close`，**不可 Seek**，不能当作可复用请求体。
-- **顺序硬约束**：`closeManagedResponsesRequestBody` 一旦调用，工厂会返回 `ErrStorageClosed`（413 先例正是先关旧体再建新体，`relay/responses_handler.go:491/541/572`）。补头重试必须**先取新体、成功后再关旧体**；取不到新体就不重试。
+- **必须先分离存储 owner 与每次 HTTP attempt 的 reader 生命周期**（第 5 轮修订：这是补头重试能否成立的前提，之前的"先取新体再关旧体"只约束了重试分支内部顺序，管不住更早发生的关闭）：
+  - 现状：普通转换路径把 `managedResponsesRequestBody`（其 `Close` 会关掉存储 owner，`relay/responses_handler.go:69-80`）直接交给 `http.NewRequestWithContext`（`relay/channel/api_request.go:702`），而 `doRequestWithClient` 在**返回响应之前**就调用 `req.Body.Close()`（`relay/channel/api_request.go:1118`）；存储一旦关闭，`UpstreamRequestGetBody()` 就返回 `ErrStorageClosed`（`common/body_storage.go:372` 与 `:530`）。
+  - 也就是说：第一次真实发送返回时工厂就已经不可用——即使命中白名单并达到升档阈值，本次补头重试仍会因取不到请求体而失败。
+  - 因此阶段二实施必须包含这一项改动：**发给 HTTP 端的是每次尝试新建的 reader**（由 `UpstreamRequestGetBody()` 产生，或对其做 `NopCloser` 包装使其 `Close` 不影响 owner），**存储 owner 只在整次请求结束时由 `defer closeManagedResponsesRequestBody` 关闭**。改动后 HTTP 客户端关闭请求体不再关闭存储。
+  - 在此基础上，补头重试仍是"先取新体、成功后再关旧体"；取不到新体就不重试。
+  - 验收必须经**普通 Responses 转换入口**与真实 HTTP 上游替身，覆盖"第一次身份拒绝 → 第二次补头成功"。
 - `buildOpenAIResponsesRequestBody` 入口会把 `info.UpstreamRequestGetBody` 置 nil（`:1083` 一带），因此补头重试不能直接复用该入口重建，需要在重建前保存工厂引用或走显式传入工厂的分支。
 - 与 413 先例的差别：413 是**重建**请求体（换内容），补头重试只改头，body 内容不变——因此复用工厂取到的原体即可，但必须重新走一遍 header override 构建。
 
@@ -452,12 +473,12 @@ Go 单测（`go test ./controller ./relay ./relay/common ./relay/channel ./servi
 6. 探测：固定 key/模板/端点/body；**不带动态头失败且命中身份拒绝白名单 + 带动态头成功** → 结论为 `enforced`；不带成功 + 带失败、或两次都失败、或失败非身份拒绝 → 一律"无法判定"、不写状态；不写消费日志、不扣额度；受冷却与限流约束；`source=probe` 不覆盖 `locked_*`。
 7. 同渠道补头重试：注入预设后重建出站并重发一次；已取消 / 已结算 / 首帧已写 / 请求体不可 rewind 四种情况均不重试；重发成功只结算一次。
 8. 观测持久化：渠道编辑保存（表单回显整份 settings）不抹掉观测与锁定；创建与复制渠道按预期清理；并发写观测不互相覆盖。
-9. 迁移：只加来源标记不改头名集合；幂等；断点续跑；中途失败回滚该批；dry-run 不写库；反向脚本可清除标记。
+9. 迁移：按头名归属拆分、不改头名集合；幂等；断点续跑；中途失败回滚该批；dry-run 不写库；恢复一律按原文快照还原（不提供反向清标记作为恢复路径）。
 10. 旧二进制兼容：带新字段的 settings 用旧解析路径读取不报错（以旧结构体反序列化断言）。
 11. 保存期校验：`auto` / `none` 不再硬错误；`passthrough` 自动补齐并回报补齐条数。
 12. 既有断言改写：按 §5.9 表格逐条更新，并保留原有覆盖意图。
 13. 混合操作拆分（§5.2 第 5 条（存量处置））：存量“手写头 + 旧 Codex 清单”混合操作迁移后被拆成 template 与 manual 两个操作；切到 `none` 后模板头不再出站、手写头仍在。
-14. 状态机边界（第 2 轮修订）：`not_enforced` 遇到第 1 条身份拒绝**不升档**（只记 pending），第 2 条才升；`enforced` 遇到成功证据**不降档**，只有“24h 窗口内无拒绝证据且成功证据 ≥2 条”才降；`locked_*` 在任何事件下不变。
+14. 状态机边界（第 5 轮修订）：`not_enforced` 遇到第 1 条身份拒绝**不升档**（只记 pending），去重后 ≥2 条才升；`enforced` **不自动降档**（注入态下拿不到降档所需的成功证据），只随 24 小时到期回 `unknown`；`locked_*` 在任何事件下不变，解锁后按证据重新判定且证据保留。
 15. 多 key 渠道（§5.4）：不参与自动升档与降档；探测接口对其禁用并返回明确提示。
 16. 探测负控（第 2 轮修订）：不带动态头得到 429/5xx/超时 + 带动态头成功 → 结论为“无法判定”，不写状态；只有命中 §5.5 身份拒绝白名单的失败才构成负控。
 17. opaque 路径（§5.7）：opaque 加密回放请求不进入观测与补头重试，其既有 4xx 重试契约不变；普通路径的 body 重开走 `info.UpstreamRequestGetBody` 工厂。
@@ -467,9 +488,9 @@ Go 单测（`go test ./controller ./relay ./relay/common ./relay/channel ./servi
 21. 迁移解析形态（§5.10 第 4 轮）：库里 `pass_headers` 的 value 分别为逗号串、字符串化 JSON、数组、`{"headers":[...]}`、`{"names":...}`、`{"header":...}` 时都能正确归一化拆分，与现有 `parseHeaderPassThroughNames` 的接受范围一致。
 22. 回滚窗口往返（§5.10 第 4 轮）：迁移 → 回滚旧镜像 → 旧编辑器保存（丢 `source`）→ 再升级，来源核对把退化成 manual 的模板操作重新标回 template，切 `none` 后模板头不再出站。
 23. 分类器接口（§5.5 第 4 轮）：以 `NewAPIError` 构造被 5xx→400 重写与渠道 `status_code_mapping` 改写过的错误，断言仍按原始状态码判定；`Message` 含 `sess-` / `sk-` 时按脱敏后文本命中；`showBodyWhenFail=false` 且无结构化字段时返回"无法判定"。
-24. 观测阈值与去重（§5.4 第 4 轮）：同一会话连续两次拒绝只记一条证据；不同会话且间隔 ≥60 秒的两条才升档；单用户部署下也能触发（不按 distinct user 计数）。
-25. `enforced` 不自动降档（§5.4 第 4 轮）：升档后即使出现成功证据也不降为 `not_enforced`；24 小时到期才回 `unknown`，并清理对应 scopes。
-26. 观测写入节流与 scopes 上限（§5.4 第 4 轮）：同 scope 同结论 1 小时内不重复落库；scopes 超过 64 条按最旧淘汰。
+24. 观测阈值与去重（§5.4 第 5 轮）：去重粒度为**客户端会话标识**——同一 `session-id`（或 `thread-id`）的多次拒绝只计一条，不同会话且间隔 ≥60 秒的两条才升档；单用户部署下也能触发（不按 distinct user 计数）。
+25. `enforced` 不自动降档（§5.4 第 5 轮）：升档后即使出现成功证据也不降为 `not_enforced`；24 小时到期才回 `unknown`；scope 的失效靠代次与到期**过滤**，不做额外删除动作。
+26. 观测写入节流与 scopes 上限（§5.4 第 5 轮）：同 scope 同结论**且无新增证据**时 1 小时内不重复落库；新增去重键 / 计数变化 / 首次拒绝 / 状态变化立即原子落库；scopes 超过 64 条按最旧淘汰。
 27. 补头重试的请求体顺序（§5.7 第 4 轮）：先取新体再关旧体，工厂在旧体关闭后不可用时不做重试；`buildOpenAIResponsesRequestBody` 把工厂置 nil 的分支不被误用；共享注入函数在选渠期与 relay 内给出相同生效值。
 28. 锁定与解锁（§5.4 第 4 轮）：锁定立即改变本次发送行为且不被证据覆盖；解锁后按证据重新得出结论，证据不被清除。
 
