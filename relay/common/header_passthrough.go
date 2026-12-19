@@ -222,6 +222,30 @@ func AttributePassThroughOperations(operations []interface{}, presetNames map[st
 	return attributed
 }
 
+// PassThroughNameCovered reports whether a header name is covered by a
+// pass_headers name list.
+//
+// A trailing wildcard entry ("x-codex-*") covers every name with that prefix,
+// mirroring how pass_headers forwards request headers: the built-in Codex preset
+// relies on that wildcard to keep working when the client adds new dynamic
+// headers.
+func PassThroughNameCovered(headerName string, names []string) bool {
+	passed := make(map[string]struct{}, len(names))
+	patterns := make([]string, 0, len(names))
+	for _, name := range names {
+		normalized := normalizeHeaderContextKey(name)
+		if normalized == "" {
+			continue
+		}
+		if isPassThroughPattern(normalized) {
+			patterns = append(patterns, passThroughPatternPrefix(normalized))
+			continue
+		}
+		passed[normalized] = struct{}{}
+	}
+	return passThroughNameMatches(normalizeHeaderContextKey(headerName), passed, patterns)
+}
+
 // cloneRawParamOperation copies a raw operation so that rewriting its source or
 // value never mutates the map it came from.
 func cloneRawParamOperation(operation map[string]interface{}) map[string]interface{} {

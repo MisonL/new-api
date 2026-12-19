@@ -410,7 +410,10 @@ func TestCollectCodexDynamicHTTPHeadersHandlesNonCanonicalNames(t *testing.T) {
 	}, collectCodexDynamicHTTPHeaders(headers))
 }
 
-func TestProcessHeaderOverride_CodexProfileRejectsUnpassedDynamicHeader(t *testing.T) {
+// auto 档不再因为"客户端的动态头没有被转发"而拒绝请求：缺覆盖不是错误，
+// 反伪造检查只管出站值是不是客户端原值（spec §5.3、§5.9）。
+// passthrough 档仍然要求完整性，见 api_request_codex_headers_test.go。
+func TestProcessHeaderOverride_CodexProfileAllowsUnpassedDynamicHeaderInAutoMode(t *testing.T) {
 	t.Parallel()
 
 	recorder := httptest.NewRecorder()
@@ -434,13 +437,12 @@ func TestProcessHeaderOverride_CodexProfileRejectsUnpassedDynamicHeader(t *testi
 	}
 
 	headers, err := processHeaderOverride(info, ctx)
-	require.Error(t, err)
-	require.Nil(t, headers)
-	require.Contains(t, err.Error(), "x-codex-turn-metadata")
+	require.NoError(t, err)
+	require.NotNil(t, headers)
 
 	audit, ok := common.GetContextKeyType[service.RuntimeHeaderPolicyAudit](ctx, constant.ContextKeyChannelHeaderPolicyAudit)
 	require.True(t, ok)
-	require.Equal(t, codexDynamicHeadersStatusRejected, audit.CodexDynamicHeadersStatus)
+	require.Equal(t, codexDynamicHeadersStatusPassed, audit.CodexDynamicHeadersStatus)
 	require.Equal(t, []string{"x-codex-turn-metadata"}, audit.CodexDynamicHeaderKeys)
 }
 

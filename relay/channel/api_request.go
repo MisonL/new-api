@@ -16,6 +16,7 @@ import (
 
 	common2 "github.com/QuantumNous/new-api/common"
 	rootconstant "github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -348,7 +349,31 @@ const (
 	codexDynamicHeadersStatusRejected = "rejected"
 )
 
+// validateCodexProfileRuntimeHeaders keeps the single runtime entry point and
+// dispatches the two independent checks by the channel's passthrough mode.
+//
+// 来源可溯（反伪造）与"要不要透传"无关：所有档都执行。完整性只在真正注入了预设、
+// 且该档位要求完整性保证时执行（spec §5.3）。
 func validateCodexProfileRuntimeHeaders(profileID string, info *common.RelayInfo, c *gin.Context, headers map[string]string) (string, []string, error) {
+	if !isCodexHeaderProfileID(profileID) {
+		return "", nil, nil
+	}
+	status, keys, err := validateCodexDynamicHeaderProvenance(profileID, info, c, headers)
+	if err != nil {
+		return status, keys, err
+	}
+	if !codexDynamicHeaderCompletenessRequired(info, c) {
+		return status, keys, nil
+	}
+	return validateCodexDynamicHeaderCompleteness(profileID, info, c, headers)
+}
+
+// validateCodexDynamicHeaderProvenance rejects an outbound dynamic header whose
+// value is neither the client's original value nor a trusted derived value.
+//
+// 这项检查防的是"网关替客户端编造 Codex 身份"，与"要不要透传"无关，因此对启用了
+// Codex 系 profile 的渠道在所有档位都执行（spec §5.3）。
+func validateCodexDynamicHeaderProvenance(profileID string, info *common.RelayInfo, c *gin.Context, headers map[string]string) (string, []string, error) {
 	if !isCodexHeaderProfileID(profileID) {
 		return "", nil, nil
 	}
@@ -358,42 +383,121 @@ func validateCodexProfileRuntimeHeaders(profileID string, info *common.RelayInfo
 
 	requestDynamicHeaders := collectCodexDynamicHTTPHeaders(c.Request.Header)
 	outboundDynamicHeaders := collectCodexDynamicRequestHeaders(headers)
-	dynamicHeaderNames := make([]string, 0, len(requestDynamicHeaders)+len(outboundDynamicHeaders))
-	seenHeaderNames := make(map[string]struct{}, len(requestDynamicHeaders)+len(outboundDynamicHeaders))
-	for headerName := range requestDynamicHeaders {
-		seenHeaderNames[headerName] = struct{}{}
-		dynamicHeaderNames = append(dynamicHeaderNames, headerName)
-	}
-	for headerName := range outboundDynamicHeaders {
-		if _, exists := seenHeaderNames[headerName]; exists {
-			continue
-		}
-		seenHeaderNames[headerName] = struct{}{}
-		dynamicHeaderNames = append(dynamicHeaderNames, headerName)
-	}
+	dynamicHeaderNames := collectCodexDynamicHeaderNameUnion(requestDynamicHeaders, outboundDynamicHeaders)
 	if len(dynamicHeaderNames) == 0 {
 		return codexDynamicHeadersStatusAbsent, nil, nil
 	}
-	sort.Strings(dynamicHeaderNames)
-	for _, headerName := range sortedHeaderNames(requestDynamicHeaders) {
-		requestValue, requested := requestDynamicHeaders[headerName]
-		passedValue, passed := getHeaderValueByNormalizedName(info.RuntimePassedRequestHeaders, headerName)
-		outboundValue, outbound := getHeaderValueByNormalizedName(headers, headerName)
-		if !requested || !passed || passedValue != requestValue || !outbound || outboundValue != requestValue {
-			return codexDynamicHeadersStatusRejected, dynamicHeaderNames, fmt.Errorf("header_profile_strategy Codex Profile 未透传真实客户端请求头: %s", headerName)
-		}
-	}
 	for _, headerName := range sortedHeaderNames(outboundDynamicHeaders) {
-		if _, requested := requestDynamicHeaders[headerName]; requested {
+		outboundValue, outbound := getHeaderValueByNormalizedName(headers, headerName)
+		if !outbound {
+			continue
+		}
+		requestValue, requested := getHeaderValueByNormalizedName(requestDynamicHeaders, headerName)
+		if requested {
+			if outboundValue != requestValue {
+				return codexDynamicHeadersStatusRejected, dynamicHeaderNames, fmt.Errorf("header_profile_strategy Codex Profile 动态请求头不是客户端原值: %s", headerName)
+			}
+			// 透传机制转发的是请求头快照。快照里的值与客户端当前值不一致时，
+			// 上游拿到的是上一轮的会话身份，这同样属于伪造，必须拦下。
+			if passedValue, passed := getHeaderValueByNormalizedName(info.RuntimePassedRequestHeaders, headerName); passed && passedValue != requestValue {
+				return codexDynamicHeadersStatusRejected, dynamicHeaderNames, fmt.Errorf("header_profile_strategy Codex Profile 动态请求头不是客户端当前值: %s", headerName)
+			}
 			continue
 		}
 		derivedValue, derived := getHeaderValueByNormalizedName(info.RuntimePassedRequestHeaders, headerName)
-		outboundValue, outbound := getHeaderValueByNormalizedName(headers, headerName)
-		if !derived || !outbound || derivedValue != outboundValue {
+		if !derived || derivedValue != outboundValue {
 			return codexDynamicHeadersStatusRejected, dynamicHeaderNames, fmt.Errorf("header_profile_strategy Codex Profile 动态请求头不是客户端透传或受信任派生值: %s", headerName)
 		}
 	}
 	return codexDynamicHeadersStatusPassed, dynamicHeaderNames, nil
+}
+
+// validateCodexDynamicHeaderCompleteness rejects a request whose dynamic headers
+// were not forwarded as-is.
+//
+// 完整性只在真正注入了预设、且该档位要求完整性保证时执行（spec §5.3）：
+// passthrough 档要求；none 档不要求；auto 档要等阶段二的观测结论为 enforced 才
+// 要求，阶段一 auto 档不执行。
+func validateCodexDynamicHeaderCompleteness(profileID string, info *common.RelayInfo, c *gin.Context, headers map[string]string) (string, []string, error) {
+	if !isCodexHeaderProfileID(profileID) {
+		return "", nil, nil
+	}
+	if info == nil || c == nil || c.Request == nil {
+		return codexDynamicHeadersStatusRejected, nil, fmt.Errorf("header_profile_strategy Codex Profile 缺少请求上下文，无法验证 x-codex-* 请求头透传")
+	}
+
+	requestDynamicHeaders := collectCodexDynamicHTTPHeaders(c.Request.Header)
+	outboundDynamicHeaders := collectCodexDynamicRequestHeaders(headers)
+	dynamicHeaderNames := collectCodexDynamicHeaderNameUnion(requestDynamicHeaders, outboundDynamicHeaders)
+	if len(dynamicHeaderNames) == 0 {
+		return codexDynamicHeadersStatusAbsent, nil, nil
+	}
+	if len(requestDynamicHeaders) == 0 {
+		return codexDynamicHeadersStatusPassed, dynamicHeaderNames, nil
+	}
+
+	covered := codexDynamicHeaderNamesCovered(info)
+	for _, headerName := range sortedHeaderNames(requestDynamicHeaders) {
+		requestValue := requestDynamicHeaders[headerName]
+		if !common.PassThroughNameCovered(headerName, covered) {
+			return codexDynamicHeadersStatusRejected, dynamicHeaderNames, fmt.Errorf("header_profile_strategy Codex Profile 未覆盖客户端动态请求头: %s", headerName)
+		}
+		passedValue, passed := getHeaderValueByNormalizedName(info.RuntimePassedRequestHeaders, headerName)
+		outboundValue, outbound := getHeaderValueByNormalizedName(headers, headerName)
+		if !passed || passedValue != requestValue || !outbound || outboundValue != requestValue {
+			return codexDynamicHeadersStatusRejected, dynamicHeaderNames, fmt.Errorf("header_profile_strategy Codex Profile 未透传真实客户端请求头: %s", headerName)
+		}
+	}
+	return codexDynamicHeadersStatusPassed, dynamicHeaderNames, nil
+}
+
+// codexDynamicHeaderCompletenessRequired reports whether this request has to
+// forward every dynamic header the client sent.
+//
+// 两个条件都要满足：本次请求确实注入了内置预设（选渠后的注入点写入），且该档位
+// 要求完整性保证（spec §5.3）。
+func codexDynamicHeaderCompletenessRequired(info *common.RelayInfo, c *gin.Context) bool {
+	if info == nil || c == nil || info.ChannelMeta == nil {
+		return false
+	}
+	injected, ok := common2.GetContextKeyType[bool](c, rootconstant.ContextKeyChannelCodexPassthroughInjected)
+	if !ok || !injected {
+		return false
+	}
+	otherSettings := info.ChannelMeta.ChannelOtherSettings
+	allowMissing := otherSettings.AllowMissingCodexDynamicRequestHeaders != nil && *otherSettings.AllowMissingCodexDynamicRequestHeaders
+	return service.EffectivePassthroughMode(otherSettings.HeaderProfileStrategy, allowMissing) == dto.HeaderProfilePassthroughModePassthrough
+}
+
+// codexDynamicHeaderNamesCovered returns the dynamic header names this channel
+// is configured to forward: the current built-in preset plus every
+// unconditional manual pass_headers list of the effective param override.
+func codexDynamicHeaderNamesCovered(info *common.RelayInfo) []string {
+	if info == nil || info.ChannelMeta == nil {
+		return nil
+	}
+	strategy := info.ChannelMeta.ChannelOtherSettings.HeaderProfileStrategy
+	return service.CodexDynamicHeaderNamesCovered(strategy, info.ChannelMeta.ParamOverride)
+}
+
+// collectCodexDynamicHeaderNames returns the union of the dynamic header names
+// the client sent and the ones the gateway sends upstream, sorted.
+func collectCodexDynamicHeaderNameUnion(requestDynamicHeaders, outboundDynamicHeaders map[string]string) []string {
+	names := make([]string, 0, len(requestDynamicHeaders)+len(outboundDynamicHeaders))
+	seen := make(map[string]struct{}, len(requestDynamicHeaders)+len(outboundDynamicHeaders))
+	for headerName := range requestDynamicHeaders {
+		seen[headerName] = struct{}{}
+		names = append(names, headerName)
+	}
+	for headerName := range outboundDynamicHeaders {
+		if _, exists := seen[headerName]; exists {
+			continue
+		}
+		seen[headerName] = struct{}{}
+		names = append(names, headerName)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func collectCodexDynamicRequestHeaders(headers map[string]string) map[string]string {
