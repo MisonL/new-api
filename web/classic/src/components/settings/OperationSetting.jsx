@@ -29,6 +29,7 @@ import SettingsMonitoring from '../../pages/Setting/Operation/SettingsMonitoring
 import SettingsCreditLimit from '../../pages/Setting/Operation/SettingsCreditLimit';
 import SettingsCheckin from '../../pages/Setting/Operation/SettingsCheckin';
 import SettingsChannelHealth from '../../pages/Setting/Operation/SettingsChannelHealth';
+import SettingsSearch from '../../pages/Setting/Operation/SettingsSearch';
 import { useTranslation } from 'react-i18next';
 import { API, showError, toBoolean } from '../../helpers';
 
@@ -178,6 +179,10 @@ const OperationSetting = () => {
         {/* 签到设置 */}
         <Card style={{ marginTop: '10px' }}>
           <SettingsCheckin options={inputs} refresh={onRefresh} />
+        </Card>
+        {/* 内置搜索设置 */}
+        <Card style={{ marginTop: '10px' }}>
+          <SettingsSearch options={inputs} refresh={onRefresh} />
         </Card>
       </Spin>
     </>
