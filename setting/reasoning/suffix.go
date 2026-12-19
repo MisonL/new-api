@@ -32,7 +32,15 @@ func TrimEffortSuffixWithSuffixes(modelName string, suffixes []string) (string, 
 	return strings.TrimSuffix(modelName, suffix), strings.TrimPrefix(suffix, "-"), true
 }
 
+// ParseOpenAIReasoningEffortFromModelSuffix 解析模型名末尾的思考等级后缀。
+// 逃生舱 global.effort_tail_model_ids 登记的真实模型 ID（如 gpt-5.5-high）
+// 不裁后缀：它们的名字本身就以等级词结尾。旧后缀解析器（ParseLegacyModelSuffix）
+// 一直遵守该逃生舱，这里此前没有遵守，Responses 方向与 OpenAI 适配器仍会裁掉
+// 后缀，两条路径口径不一致。
 func ParseOpenAIReasoningEffortFromModelSuffix(modelName string) (string, string) {
+	if model_setting.ShouldPreserveEffortTail(modelName) {
+		return "", modelName
+	}
 	baseModel, effort, ok := TrimEffortSuffixWithSuffixes(modelName, OpenAIEffortSuffixes)
 	if !ok {
 		return "", modelName

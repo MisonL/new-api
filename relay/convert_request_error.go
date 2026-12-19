@@ -14,7 +14,8 @@ import (
 // types.ErrorCodeConvertRequestFailed：
 //   - 携带 ConversionLossError 的错误先落诊断，再按 400 + SkipRetry 返回；
 //   - 客户端错误（kitreasoning.IsClientError）按 400 + SkipRetry 返回；
-//   - 其余按默认重试策略返回。
+//   - 其余按 500 返回且不重试（非客户端错误多为上游/转换内部故障，重试
+//     无意义，交给上游错误处理路径记录）。
 func newConvertRequestFailedError(c *gin.Context, info *relaycommon.RelayInfo, err error) *types.NewAPIError {
 	var loss *types.ConversionLossError
 	if errors.As(err, &loss) {

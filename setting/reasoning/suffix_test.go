@@ -1,6 +1,11 @@
 package reasoning
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/stretchr/testify/require"
+)
 
 func TestParseDeepSeekV4ThinkingSuffixUsesModelSpecificEfforts(t *testing.T) {
 	tests := []struct {
@@ -33,4 +38,21 @@ func TestParseDeepSeekV4ThinkingSuffixUsesModelSpecificEfforts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseOpenAIReasoningEffortFromModelSuffixHonorsEffortTailEscapeHatch(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	original := append([]string(nil), settings.EffortTailModelIDs...)
+	t.Cleanup(func() { settings.EffortTailModelIDs = original })
+	settings.EffortTailModelIDs = append([]string(nil), original...)
+	settings.EffortTailModelIDs = append(settings.EffortTailModelIDs, "gpt-5.5-high")
+
+	effort, baseModel := ParseOpenAIReasoningEffortFromModelSuffix("gpt-5.5-high")
+	require.Equal(t, "", effort)
+	require.Equal(t, "gpt-5.5-high", baseModel)
+
+	// 未登记进逃生舱的模型名仍按后缀解析。
+	effort, baseModel = ParseOpenAIReasoningEffortFromModelSuffix("gpt-5.6-high")
+	require.Equal(t, "high", effort)
+	require.Equal(t, "gpt-5.6", baseModel)
 }

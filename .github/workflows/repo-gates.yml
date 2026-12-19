@@ -91,6 +91,11 @@ jobs:
       # 默认值会把慢误报成失败。
       - name: go test (-race)
         run: go test -race -count=1 -timeout 20m ./service ./model ./relay ./relay/common ./relay/helper
+      # relaykit 是独立 module，宿主根目录的 ./... 覆盖不到；转换层的并发
+      # 状态机（流式状态、诊断收集器）必须单独跑竞态检测。
+      - name: go test (-race, relaykit module)
+        working-directory: relaykit
+        run: go test -race -count=1 -timeout 20m ./...
 
   frontend-checks:
     runs-on: ubuntu-latest
