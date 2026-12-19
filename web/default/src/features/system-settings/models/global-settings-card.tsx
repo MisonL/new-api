@@ -25,7 +25,17 @@ import { useUpdateOption } from '../hooks/use-update-option'
 import { ProtocolConversionPolicyEditor } from './protocol-conversion-policy-editor'
 
 const thinkingBlacklistExample = JSON.stringify(
-  ['moonshotai/kimi-k2-thinking', 'kimi-k2-thinking'],
+  [
+    'moonshotai/kimi-k2-thinking',
+    'kimi-k2-thinking',
+    're:^claude-sonnet-4-5.*',
+  ],
+  null,
+  2
+)
+
+const effortTailModelIdsExample = JSON.stringify(
+  ['gpt-5.1-codex-max', 'qwen-max'],
   null,
   2
 )
@@ -51,6 +61,7 @@ const schema = z.object({
   global: z.object({
     pass_through_request_enabled: z.boolean(),
     thinking_model_blacklist: jsonString,
+    effort_tail_model_ids: jsonString,
     chat_completions_to_responses_policy: jsonString,
     request_body_limit_policy: jsonString,
   }),
@@ -66,6 +77,7 @@ type GlobalModelSettingsFormInput = z.input<typeof schema>
 type FlatGlobalModelSettings = {
   'global.pass_through_request_enabled': boolean
   'global.thinking_model_blacklist': string
+  'global.effort_tail_model_ids': string
   'global.chat_completions_to_responses_policy': string
   'global.request_body_limit_policy': string
   'general_setting.ping_interval_enabled': boolean
@@ -79,6 +91,10 @@ const flattenGlobalValues = (
     values.global.pass_through_request_enabled,
   'global.thinking_model_blacklist': normalizeJsonText(
     values.global.thinking_model_blacklist,
+    '[]'
+  ),
+  'global.effort_tail_model_ids': normalizeJsonText(
+    values.global.effort_tail_model_ids,
     '[]'
   ),
   'global.chat_completions_to_responses_policy': normalizeJsonText(
@@ -128,6 +144,7 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
   const formatJsonField = (
     field:
       | 'global.thinking_model_blacklist'
+      | 'global.effort_tail_model_ids'
       | 'global.chat_completions_to_responses_policy'
       | 'global.request_body_limit_policy'
   ) => {
@@ -214,7 +231,7 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
                 </FormControl>
                 <FormDescription>
                   {t(
-                    'Models listed here skip automatic -thinking / -nothinking suffix adaptation.'
+                    'Models listed here skip automatic -thinking / -nothinking suffix adaptation. Prefix an entry with re: to match the full model name with a Go regular expression.'
                   )}
                 </FormDescription>
                 <div className='flex flex-wrap gap-2'>
@@ -224,6 +241,44 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
                     size='sm'
                     onClick={() =>
                       formatJsonField('global.thinking_model_blacklist')
+                    }
+                  >
+                    {t('Format JSON')}
+                  </Button>
+                </div>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='global.effort_tail_model_ids'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>
+                  {t('Models whose names end in an effort word')}
+                </FormLabel>
+                <FormControl>
+                  <Textarea
+                    rows={4}
+                    placeholder={`${t('Example:')}\n${effortTailModelIdsExample}`}
+                    {...field}
+                    onChange={(event) => field.onChange(event.target.value)}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Real model IDs that already end in an effort word (for example gpt-5.1-codex-max). The trailing word is kept as part of the model name instead of being parsed as a -low / -high / -max suffix.'
+                  )}
+                </FormDescription>
+                <div className='flex flex-wrap gap-2'>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    onClick={() =>
+                      formatJsonField('global.effort_tail_model_ids')
                     }
                   >
                     {t('Format JSON')}

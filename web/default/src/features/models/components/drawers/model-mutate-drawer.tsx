@@ -133,6 +133,7 @@ export function ModelMutateDrawer({
     const defaultModelSettings: ModelSettings = {
       'global.pass_through_request_enabled': false,
       'global.thinking_model_blacklist': '[]',
+      'global.effort_tail_model_ids': '[]',
       'global.chat_completions_to_responses_policy': '{}',
       'global.request_body_limit_policy': '{}',
       'general_setting.ping_interval_enabled': false,

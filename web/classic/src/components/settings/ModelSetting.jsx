@@ -41,6 +41,7 @@ const ModelSetting = () => {
     'claude.thinking_adapter_budget_tokens_percentage': 0.8,
     'global.pass_through_request_enabled': false,
     'global.thinking_model_blacklist': '[]',
+    'global.effort_tail_model_ids': '[]',
     'global.chat_completions_to_responses_policy': '{}',
     'global.request_body_limit_policy': '{}',
     'general_setting.ping_interval_enabled': false,
@@ -66,6 +67,7 @@ const ModelSetting = () => {
           item.key === 'claude.default_max_tokens' ||
           item.key === 'gemini.supported_imagine_models' ||
           item.key === 'global.thinking_model_blacklist' ||
+          item.key === 'global.effort_tail_model_ids' ||
           item.key === 'global.chat_completions_to_responses_policy' ||
           item.key === 'global.request_body_limit_policy'
         ) {

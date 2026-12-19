@@ -34,6 +34,10 @@ const MODELS_SECTIONS = [
               settings['global.thinking_model_blacklist'],
               '[]'
             ),
+            effort_tail_model_ids: formatJsonForEditor(
+              settings['global.effort_tail_model_ids'],
+              '[]'
+            ),
             chat_completions_to_responses_policy: formatJsonForEditor(
               settings['global.chat_completions_to_responses_policy'],
               '{}'

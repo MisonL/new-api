@@ -31,7 +31,17 @@ import { useTranslation } from 'react-i18next';
 import ProtocolConversionPolicyEditor from '../../../components/settings/ProtocolConversionPolicyEditor';
 
 const thinkingExample = JSON.stringify(
-  ['moonshotai/kimi-k2-thinking', 'kimi-k2-thinking'],
+  [
+    'moonshotai/kimi-k2-thinking',
+    'kimi-k2-thinking',
+    're:^claude-sonnet-4-5.*',
+  ],
+  null,
+  2,
+);
+
+const effortTailExample = JSON.stringify(
+  ['gpt-5.1-codex-max', 'qwen-max'],
   null,
   2,
 );
@@ -45,6 +55,7 @@ const requestBodyLimitPolicyExample = JSON.stringify(
 const defaultGlobalSettingInputs = {
   'global.pass_through_request_enabled': false,
   'global.thinking_model_blacklist': '[]',
+  'global.effort_tail_model_ids': '[]',
   'global.chat_completions_to_responses_policy': '{}',
   'global.request_body_limit_policy': '{}',
   'general_setting.ping_interval_enabled': false,
@@ -73,7 +84,10 @@ export default function SettingGlobalModel(props) {
   };
 
   const normalizeValueBeforeSave = (key, value) => {
-    if (key === 'global.thinking_model_blacklist') {
+    if (
+      key === 'global.thinking_model_blacklist' ||
+      key === 'global.effort_tail_model_ids'
+    ) {
       const text = typeof value === 'string' ? value.trim() : '';
       return text === '' ? '[]' : value;
     }
@@ -90,6 +104,7 @@ export default function SettingGlobalModel(props) {
   const validateJSONBeforeSave = (key, value) => {
     if (
       key !== 'global.thinking_model_blacklist' &&
+      key !== 'global.effort_tail_model_ids' &&
       key !== 'global.chat_completions_to_responses_policy' &&
       key !== 'global.request_body_limit_policy'
     ) {
@@ -158,7 +173,10 @@ export default function SettingGlobalModel(props) {
     for (const key of Object.keys(defaultGlobalSettingInputs)) {
       if (props.options[key] !== undefined) {
         let value = props.options[key];
-        if (key === 'global.thinking_model_blacklist') {
+        if (
+          key === 'global.thinking_model_blacklist' ||
+          key === 'global.effort_tail_model_ids'
+        ) {
           try {
             value =
               value && String(value).trim() !== ''
@@ -237,12 +255,40 @@ export default function SettingGlobalModel(props) {
                     },
                   ]}
                   extraText={t(
-                    '列出的模型会跳过-thinking/-nothinking 后缀的自动适配',
+                    '列出的模型会跳过-thinking/-nothinking 后缀的自动适配；以 re: 开头的条目按 Go 正则匹配完整模型名',
                   )}
                   onChange={(value) =>
                     setInputs({
                       ...inputs,
                       'global.thinking_model_blacklist': value,
+                    })
+                  }
+                />
+              </Col>
+            </Row>
+            <Row>
+              <Col span={24}>
+                <Form.TextArea
+                  label={t('名字以思考等级词结尾的真实模型 ID')}
+                  field={'global.effort_tail_model_ids'}
+                  placeholder={t('例如：') + '\n' + effortTailExample}
+                  rows={4}
+                  rules={[
+                    {
+                      validator: (rule, value) => {
+                        if (!value || value.trim() === '') return true;
+                        return verifyJSON(value);
+                      },
+                      message: t('不是合法的 JSON 字符串'),
+                    },
+                  ]}
+                  extraText={t(
+                    '登记的模型名末尾的 -low/-medium/-high/-max 等词按名字本身保留，不再解析为思考等级后缀',
+                  )}
+                  onChange={(value) =>
+                    setInputs({
+                      ...inputs,
+                      'global.effort_tail_model_ids': value,
                     })
                   }
                 />
