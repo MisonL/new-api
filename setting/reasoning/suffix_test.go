@@ -57,6 +57,29 @@ func TestParseOpenAIReasoningEffortFromModelSuffixHonorsEffortTailEscapeHatch(t 
 	require.Equal(t, "gpt-5.6", baseModel)
 }
 
+// 思考等级黑名单（global.thinking_model_blacklist）登记的模型名必须同时豁免
+// 等级尾缀解析：宿主填充器路径（relay/helper.ApplyReasoningModelSuffix）在
+// 解析前先查黑名单、命中就保留完整模型名；等级尾缀解析走的是另一个入口，
+// 若不查同一份黑名单，同一个模型名在两条路径上仍是两套答案——上游只认完整
+// 名字时，适配器裁出的基础名会 404。上游在两个 OpenAI 适配器落点都按
+// ShouldPreserveThinkingSuffix 置空 effort，口径与本条一致。
+func TestParseOpenAIReasoningEffortFromModelSuffixHonorsThinkingBlacklist(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	original := append([]string(nil), settings.ThinkingModelBlacklist...)
+	t.Cleanup(func() { settings.ThinkingModelBlacklist = original })
+	settings.ThinkingModelBlacklist = append([]string(nil), original...)
+	settings.ThinkingModelBlacklist = append(settings.ThinkingModelBlacklist, "gpt-5.1-high")
+
+	effort, baseModel := ParseOpenAIReasoningEffortFromModelSuffix("gpt-5.1-high")
+	require.Equal(t, "", effort)
+	require.Equal(t, "gpt-5.1-high", baseModel)
+
+	// 未登记进黑名单的模型名仍按后缀解析。
+	effort, baseModel = ParseOpenAIReasoningEffortFromModelSuffix("gpt-5.6-high")
+	require.Equal(t, "high", effort)
+	require.Equal(t, "gpt-5.6", baseModel)
+}
+
 // 宿主侧解析器必须与 kit 同口径（设计稿 §12.19 判据第 3、4 条）：
 // 词表含 -max，且只对 gpt-* / o[1-9]* 家族生效。宿主与 kit 两套答案会让
 // 同一个模型名在不同路径上被裁成不同的上游模型名。

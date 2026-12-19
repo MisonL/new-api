@@ -1,0 +1,82 @@
+package openai
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+// 思考等级黑名单（global.thinking_model_blacklist）登记的模型名，宿主填充器
+// 路径已经保留完整模型名；OpenAI 适配器的等级尾缀解析也必须保留，否则同一个
+// 模型名在两条路径上仍是两套答案——上游只认完整名字时，适配器裁出的基础名
+// 会 404。上游在 chat 与 responses 两个落点都按 ShouldPreserveThinkingSuffix
+// 置空 effort。
+func setThinkingBlacklist(t *testing.T, entries string) {
+	t.Helper()
+	previous := model_setting.GetGlobalSettings().ThinkingModelBlacklist
+	t.Cleanup(func() {
+		raw, err := common.Marshal(previous)
+		require.NoError(t, err)
+		require.NoError(t, config.GlobalConfig.Update("global", map[string]string{
+			"thinking_model_blacklist": string(raw),
+		}))
+	})
+	require.NoError(t, config.GlobalConfig.Update("global", map[string]string{
+		"thinking_model_blacklist": entries,
+	}))
+}
+
+func blacklistedEffortTailInfo(model string) *relaycommon.RelayInfo {
+	return &relaycommon.RelayInfo{
+		OriginModelName: model,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:       constant.ChannelTypeOpenAI,
+			UpstreamModelName: model,
+		},
+	}
+}
+
+func TestConvertOpenAIRequestKeepsBlacklistedEffortTailModel(t *testing.T) {
+	setThinkingBlacklist(t, `["gpt-5.1-high"]`)
+
+	info := blacklistedEffortTailInfo("gpt-5.1-high")
+	request := &dto.GeneralOpenAIRequest{
+		Model:    "gpt-5.1-high",
+		Messages: []dto.Message{{Role: "user", Content: "hi"}},
+	}
+
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(nil, info, request)
+	require.NoError(t, err)
+	got := converted.(*dto.GeneralOpenAIRequest)
+	require.Equal(t, "gpt-5.1-high", got.Model, "黑名单登记的模型名不得被裁成基础名")
+	require.Equal(t, "", got.ReasoningEffort, "保留后缀时不得注入 reasoning_effort")
+	require.Equal(t, "gpt-5.1-high", info.UpstreamModelName, "上游模型名不得被裁")
+}
+
+func TestConvertOpenAIResponsesRequestKeepsBlacklistedEffortTailModel(t *testing.T) {
+	setThinkingBlacklist(t, `["gpt-5.1-high"]`)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+	info := blacklistedEffortTailInfo("gpt-5.1-high")
+	converted, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(c, info, dto.OpenAIResponsesRequest{
+		Model: "gpt-5.1-high",
+		Input: common.RawMessage(`[{"role":"user","content":"hi"}]`),
+	})
+	require.NoError(t, err)
+	got := converted.(dto.OpenAIResponsesRequest)
+	require.Equal(t, "gpt-5.1-high", got.Model, "黑名单登记的模型名不得被裁成基础名")
+	if got.Reasoning != nil {
+		require.Equal(t, "", got.Reasoning.Effort, "保留后缀时不得注入 reasoning.effort")
+	}
+}

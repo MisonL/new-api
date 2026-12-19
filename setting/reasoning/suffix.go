@@ -37,8 +37,16 @@ func TrimEffortSuffixWithSuffixes(modelName string, suffixes []string) (string, 
 }
 
 // ParseOpenAIReasoningEffortFromModelSuffix 解析模型名末尾的思考等级后缀。
-// 逃生舱 global.effort_tail_model_ids 登记的真实模型 ID（如 gpt-5.5-high）
-// 不裁后缀：它们的名字本身就以等级词结尾。
+//
+// 两道逃生舱都要守：
+//   - global.effort_tail_model_ids 登记的真实模型 ID（如 gpt-5.5-high）不裁后缀：
+//     它们的名字本身就以等级词结尾。
+//   - global.thinking_model_blacklist 登记的模型名同样不裁后缀：宿主填充器路径
+//     （relay/helper.ApplyReasoningModelSuffix）在解析前先查这份黑名单、命中就
+//     保留完整模型名；本函数是等级尾缀的唯一解析入口，不查同一份黑名单就会让
+//     同一个模型名在两条路径上仍是两套答案（上游只认完整名字时，裁出的基础名
+//     会 404）。上游在 chat 与 responses 两个 OpenAI 适配器落点都按
+//     ShouldPreserveThinkingSuffix 置空 effort，口径与本条一致。
 //
 // 解析整体转出 kit（与 upstream/main 同形）：家族白名单只认 gpt-* / o[1-9]*，
 // 词表含 -max。宿主此前用自己的副本解析（无白名单、词表少 -max），而同仓库
@@ -46,6 +54,9 @@ func TrimEffortSuffixWithSuffixes(modelName string, suffixes []string) (string, 
 // `qwen3-32b-high` 在兼容渠道被裁成 `qwen3-32b` 并写 reasoning_effort=high，
 // 在填充器路径却保持原样，上游只认完整名字时会 404。
 func ParseOpenAIReasoningEffortFromModelSuffix(modelName string) (string, string) {
+	if model_setting.ShouldPreserveThinkingSuffix(modelName) {
+		return "", modelName
+	}
 	return kitreasoning.ParseOpenAIReasoningEffortFromModelSuffix(modelName, model_setting.ShouldPreserveEffortTail)
 }
 
