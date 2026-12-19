@@ -457,6 +457,8 @@ GOWORK=off go test ./... -count=1                                    # 宿主全
 GOWORK=off go test -C relaykit ./... -count=1                        # relaykit：12 个包 ok，0 FAIL
 GOWORK=off go test -race -count=1 -timeout 20m ./service ./model ./relay ./relay/common ./relay/helper  # 5 个包 ok
 GOWORK=off go test -race -count=1 -timeout 20m -C relaykit ./...     # 12 个包 ok
+cd web/default && bun audit --production                              # exit 0（593 个包，无漏洞）
+cd web/classic && bun audit --production                              # exit 0（661 个包，无漏洞）
 python3 scripts/relaykit-citation-check.py --ref 789c97019           # sha 47/47、裸引用 67/67（未解析 3）
 python3 scripts/relaykit-gate-selfcheck.py
 python3 scripts/relaykit-doc-structure-check.py                      # 2 个文档、0 个结构问题
@@ -464,8 +466,9 @@ python3 scripts/relaykit-c-symbols-check.py                          # C 行 8�
 bash scripts/relaykit-dto-compat.sh --strict                         # 计数与声明一致
 ```
 
-未在本机复跑的两步：`bun install --frozen-lockfile` 与 `bun audit --production`（依赖树
-未改动，本轮不重装）、`govulncheck`（见第 2 轮记录，需用与 Dockerfile 相同的工具链）。
+未在本机复跑的两步：`bun install --frozen-lockfile`（依赖树未改动——本分支相对
+dev 没有 `bun.lock`/`package.json` 差异，本机依赖已是最新）、`govulncheck`（见第 2 轮
+记录，需用与 Dockerfile 相同的工具链）。
 
 ### 12.6 本轮确认的既有状态与限制
 
