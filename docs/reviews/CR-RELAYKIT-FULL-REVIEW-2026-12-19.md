@@ -497,6 +497,17 @@ dev 没有 `bun.lock`/`package.json` 差异，本机依赖已是最新）、`gov
   `4 67`（采样点 `c5f8604f1`）；`git merge-tree --write-tree origin/dev HEAD` exit 0（见合并就绪 CR 的采样记录）。
 - **`scripts/relaykit-dto-compat.sh` 的 `LOCAL_REF`** 钉在 `c375b094b`（阶段 1 验收记录，
   仅本分支历史），合并进 dev 后该提交即成为 dev 历史的一部分，pin 解析不再依赖分支。
+- **第 1 轮遗留的 TODO-1..6 在第 3 轮复核后仍然成立**（按「无生产行为影响、属测试基建与
+  可维护性」维持遗留判定，不在本轮扩大改动面）：TODO-1 的 `skip` 计数器、TODO-2 的
+  codex folded SSE 用例 70ms/100ms 时序余量 30ms（`relay/channel/codex/folded_sse_test.go`
+  实测仍是 `codexFoldedReadTimeout = 100ms` 配 `time.Sleep(70ms)`）、TODO-3 的 golden
+  `-update` 可静默重写快照、TODO-4 的渠道类型 parity 用例仍硬编码 22 对
+  （`dto/relaykit_channel_type_parity_test.go:49-50` 实测）、TODO-6 的
+  `service/response_converter.go` 每 chunk 复制诊断。TODO-5（dto-compat 未进 CI）已
+  失效：`relaykit-gate-selfcheck.py` 内部按 `UPSTREAM_PIN` 跑 `dto-compat.sh --strict`
+  与 `doc-structure-check.py`，而 selfcheck 本身在 CI 的 `relaykit-gates` 作业里。
+  这 5 条作为明确的遗留项记账，各自有可判定的关闭条件（补门禁/补用例/改时序余量），
+  责任在本分支后续批次。
 
 ### 12.7 第 3 轮经验
 
