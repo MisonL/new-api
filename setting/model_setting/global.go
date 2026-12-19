@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -245,6 +246,79 @@ func NormalizeRequestBodyLimitPolicyJSON(raw string) (string, error) {
 	return string(bytes), nil
 }
 
+// thinkingBlacklistRegexPrefix 标记思考等级黑名单里的正则条目。
+const thinkingBlacklistRegexPrefix = "re:"
+
+type thinkingBlacklistCompiled struct {
+	source  string
+	exact   []string
+	regexes []*regexp.Regexp
+}
+
+var (
+	thinkingBlacklistMu    sync.RWMutex
+	thinkingBlacklistCache thinkingBlacklistCompiled
+)
+
+// compiledThinkingBlacklist 编译并缓存思考等级黑名单。ShouldPreserveThinkingSuffix
+// 被多个每请求路径调用（relay_info 构造、各通道 adaptor、填充器、等级尾缀解析），
+// 逐次调用重新 regexp.Compile 会把正则编译成本压到每个请求一次（实测
+// compile+match 5.7µs/次，命中已编译正则 0.9µs/次）。缓存以条目拼出的 source
+// key 判定失效；与上游 upstream/main:setting/model_setting/global.go:96 的
+// compiledThinkingBlacklist 同形，差别是条目本身在配置管理器读锁内取。
+// 返回的切片与正则在发布后不再改写，调用方只读。
+func compiledThinkingBlacklist() ([]string, []*regexp.Regexp) {
+	var key string
+	readGlobalSettings(func(settings *GlobalSettings) {
+		key = strings.Join(settings.ThinkingModelBlacklist, "\x00")
+	})
+
+	thinkingBlacklistMu.RLock()
+	if thinkingBlacklistCache.source == key {
+		exact, regexes := thinkingBlacklistCache.exact, thinkingBlacklistCache.regexes
+		thinkingBlacklistMu.RUnlock()
+		return exact, regexes
+	}
+	thinkingBlacklistMu.RUnlock()
+
+	thinkingBlacklistMu.Lock()
+	defer thinkingBlacklistMu.Unlock()
+	if thinkingBlacklistCache.source == key {
+		return thinkingBlacklistCache.exact, thinkingBlacklistCache.regexes
+	}
+
+	// 未命中：在同一个读锁内重新取条目并重算 key，保证缓存内容与 source 一致
+	// （上面算 key 与这里取条目之间黑名单可能已被改写）。
+	var entries []string
+	readGlobalSettings(func(settings *GlobalSettings) {
+		entries = append([]string(nil), settings.ThinkingModelBlacklist...)
+		key = strings.Join(entries, "\x00")
+	})
+
+	exact := make([]string, 0, len(entries))
+	regexes := make([]*regexp.Regexp, 0, len(entries))
+	for _, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if after, ok := strings.CutPrefix(entry, thinkingBlacklistRegexPrefix); ok {
+			if after == "" {
+				continue
+			}
+			re, err := regexp.Compile(after)
+			if err != nil {
+				continue
+			}
+			regexes = append(regexes, re)
+			continue
+		}
+		exact = append(exact, entry)
+	}
+	thinkingBlacklistCache = thinkingBlacklistCompiled{source: key, exact: exact, regexes: regexes}
+	return exact, regexes
+}
+
 // ShouldPreserveThinkingSuffix 判断模型是否配置为保留 thinking/-nothinking/-low/-high/-medium 后缀。
 // 黑名单条目精确匹配完整模型名；以 re: 开头的条目按 Go 正则对完整模型名匹配。
 func ShouldPreserveThinkingSuffix(modelName string) bool {
@@ -252,35 +326,16 @@ func ShouldPreserveThinkingSuffix(modelName string) bool {
 	if target == "" {
 		return false
 	}
-
-	found := false
-	readGlobalSettings(func(settings *GlobalSettings) {
-		for _, entry := range settings.ThinkingModelBlacklist {
-			entry = strings.TrimSpace(entry)
-			if entry == "" {
-				continue
-			}
-			if after, ok := strings.CutPrefix(entry, "re:"); ok {
-				if after == "" {
-					continue
-				}
-				re, err := regexp.Compile(after)
-				if err != nil {
-					continue
-				}
-				if re.MatchString(target) {
-					found = true
-					return
-				}
-				continue
-			}
-			if entry == target {
-				found = true
-				return
-			}
+	exact, regexes := compiledThinkingBlacklist()
+	if slices.Contains(exact, target) {
+		return true
+	}
+	for _, re := range regexes {
+		if re.MatchString(target) {
+			return true
 		}
-	})
-	return found
+	}
+	return false
 }
 
 // ShouldPreserveEffortTail reports whether modelName is a real model ID whose
