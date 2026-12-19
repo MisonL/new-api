@@ -254,15 +254,22 @@ func ShouldInjectCodexPassthrough(strategy *dto.HeaderProfileStrategy, hasExisti
 // Manual operations are never removed or rewritten here; splitting a mixed
 // stored operation into its template and manual parts is the migration's job.
 func BuildEffectiveParamOverride(strategy *dto.HeaderProfileStrategy, injectPreset bool, base map[string]interface{}) map[string]interface{} {
-	if base == nil {
-		return nil
-	}
 	if !StrategyHasCodexProfile(strategy) {
 		return base
 	}
-	rawOperations, ok := rawOperationsList(base)
-	if !ok {
-		return base
+	rawOperations, hasOperations := rawOperationsList(base)
+	if !hasOperations {
+		if base != nil {
+			if value, exists := base["operations"]; exists && value != nil {
+				// operations 存在但不是可识别的列表形态：既有解析器会整体判失败，
+				// 这里不替它重写，原样返回。
+				return base
+			}
+		}
+		if !injectPreset {
+			return base
+		}
+		rawOperations = nil
 	}
 
 	templateOps := make([]interface{}, 0, 1)
@@ -287,7 +294,7 @@ func BuildEffectiveParamOverride(strategy *dto.HeaderProfileStrategy, injectPres
 	}
 	operations := append(templateOps, keptOps...)
 
-	effective := make(map[string]interface{}, len(base))
+	effective := make(map[string]interface{}, len(base)+1)
 	for key, value := range base {
 		effective[key] = value
 	}

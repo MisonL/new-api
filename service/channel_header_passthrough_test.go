@@ -288,3 +288,23 @@ func TestNonCodexProfileChannelIsLeftUntouched(t *testing.T) {
 		"非 Codex 渠道的 param_override 必须原样返回")
 	require.Equal(t, withTemplateMark, BuildEffectiveParamOverride(strategy, false, withTemplateMark))
 }
+
+// 没有任何 operations 的 Codex 渠道（GetParamOverride 返回空 map）在
+// passthrough 档也必须注入当前预设；不注入的档位原样返回，避免凭空多出空数组键。
+func TestBuildEffectiveParamOverrideInjectsWhenNoStoredOperations(t *testing.T) {
+	empty := map[string]interface{}{}
+	injected := BuildEffectiveParamOverride(codexPassthroughStrategy(), true, empty)
+	ops := mustParseOperations(t, injected)
+	require.Len(t, ops, 1)
+	require.True(t, ops[0].IsTemplateSourced())
+	require.Equal(t, lowerAll(CodexPassthroughPresetHeaders("codex-cli")), operationNames(t, ops, 0))
+
+	untouched := BuildEffectiveParamOverride(codexPassthroughStrategy(), false, empty)
+	require.Len(t, untouched, 0, "不注入时不得凭空写入 operations 键")
+}
+
+// operations 形态非法时原样返回，交由既有解析失败路径处理，不静默改写。
+func TestBuildEffectiveParamOverrideLeavesMalformedOperationsUntouched(t *testing.T) {
+	malformed := map[string]interface{}{"operations": "not-a-list"}
+	require.Equal(t, malformed, BuildEffectiveParamOverride(codexPassthroughStrategy(), true, malformed))
+}
