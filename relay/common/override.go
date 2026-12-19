@@ -56,6 +56,14 @@ type ConditionOperation struct {
 	PassMissingKey bool        `json:"pass_missing_key"` // 未获取到json key时的行为
 }
 
+// ParamOperationSource marks where a pass_headers operation came from. The
+// header passthrough mode may only rewrite operations the profile generated;
+// an operation the operator wrote by hand must keep working untouched.
+const (
+	ParamOperationSourceTemplate = "template"
+	ParamOperationSourceManual   = "manual"
+)
+
 type ParamOperation struct {
 	Path       string               `json:"path"`
 	Mode       string               `json:"mode"` // delete, set, move, copy, prepend, append, trim_prefix, trim_suffix, ensure_prefix, ensure_suffix, trim_space, to_lower, to_upper, replace, regex_replace, return_error, prune_objects, set_header, delete_header, copy_header, move_header, pass_headers, sync_fields
@@ -65,6 +73,24 @@ type ParamOperation struct {
 	To         string               `json:"to,omitempty"`
 	Conditions []ConditionOperation `json:"conditions,omitempty"` // 条件列表
 	Logic      string               `json:"logic,omitempty"`      // AND, OR (默认OR)
+	// Source 标记 pass_headers 操作的来源。缺省视为 manual（管理员手写），
+	// 只有显式标成 template 的操作才会被透传模式摘除或替换。
+	Source string `json:"source,omitempty"`
+}
+
+// IsTemplateSourced reports whether the operation was generated from a header
+// profile preset rather than written by an operator.
+func (op ParamOperation) IsTemplateSourced() bool {
+	return strings.EqualFold(strings.TrimSpace(op.Source), ParamOperationSourceTemplate)
+}
+
+// EffectiveSource normalizes the empty value to manual so callers never have to
+// repeat the default.
+func (op ParamOperation) EffectiveSource() string {
+	if op.IsTemplateSourced() {
+		return ParamOperationSourceTemplate
+	}
+	return ParamOperationSourceManual
 }
 
 type ParamOverrideReturnError struct {
@@ -144,7 +170,7 @@ func ApplyParamOverride(jsonData []byte, paramOverride map[string]interface{}, c
 	auditRecorder := getParamOverrideAuditRecorder(conditionContext)
 
 	// 尝试断言为操作格式
-	if operations, ok := tryParseOperations(paramOverride); ok {
+	if operations, ok := ParseParamOperations(paramOverride); ok {
 		legacyOverride := buildLegacyParamOverride(paramOverride)
 		workingJSON := jsonData
 		var err error
@@ -252,7 +278,7 @@ func validateHeaderOnlyParamOverride(paramOverride map[string]interface{}, subje
 	if len(paramOverride) == 0 {
 		return nil
 	}
-	operations, ok := tryParseOperations(paramOverride)
+	operations, ok := ParseParamOperations(paramOverride)
 	if !ok || len(buildLegacyParamOverride(paramOverride)) > 0 {
 		return fmt.Errorf("%s requires header-only param override operations", subject)
 	}
@@ -280,7 +306,7 @@ func validateBytePreservingParamOverride(paramOverride map[string]interface{}, s
 	if len(paramOverride) == 0 {
 		return nil
 	}
-	operations, ok := tryParseOperations(paramOverride)
+	operations, ok := ParseParamOperations(paramOverride)
 	if !ok || len(buildLegacyParamOverride(paramOverride)) > 0 {
 		return fmt.Errorf("%s requires header-only param override operations", subject)
 	}
@@ -359,7 +385,7 @@ func shouldEnableParamOverrideAudit(paramOverride map[string]interface{}) bool {
 	if len(paramOverride) == 0 {
 		return false
 	}
-	if operations, ok := tryParseOperations(paramOverride); ok {
+	if operations, ok := ParseParamOperations(paramOverride); ok {
 		for _, operation := range operations {
 			if shouldAuditParamPath(strings.TrimSpace(operation.Path)) ||
 				shouldAuditParamPath(strings.TrimSpace(operation.From)) ||
@@ -650,7 +676,7 @@ func MissingCodexDynamicRequestHeaders(profileID string, paramOverride map[strin
 
 	passed := make(map[string]struct{})
 	var patterns []string
-	if operations, ok := tryParseOperations(paramOverride); ok {
+	if operations, ok := ParseParamOperations(paramOverride); ok {
 		for _, operation := range operations {
 			if !strings.EqualFold(strings.TrimSpace(operation.Mode), "pass_headers") || len(operation.Conditions) > 0 {
 				continue
@@ -696,7 +722,7 @@ func HasCodexDynamicHeader(requestHeaders map[string]string) bool {
 	return false
 }
 
-func tryParseOperations(paramOverride map[string]interface{}) ([]ParamOperation, bool) {
+func ParseParamOperations(paramOverride map[string]interface{}) ([]ParamOperation, bool) {
 	// 检查是否包含 "operations" 字段
 	opsValue, exists := paramOverride["operations"]
 	if !exists {
@@ -746,6 +772,9 @@ func tryParseOperations(paramOverride map[string]interface{}) ([]ParamOperation,
 		}
 		if to, ok := opMap["to"].(string); ok {
 			operation.To = to
+		}
+		if source, ok := opMap["source"].(string); ok {
+			operation.Source = source
 		}
 		if logic, ok := opMap["logic"].(string); ok {
 			operation.Logic = logic

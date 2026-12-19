@@ -51,11 +51,48 @@ type HeaderProfileVersionMeta struct {
 	Platform      string `json:"platform,omitempty"`
 }
 
+// HeaderProfilePassthroughMode decides what the channel does with the real
+// client's Codex dynamic request headers (session id, thread id, turn metadata,
+// window id and every x-codex-* header) when a header identity profile is in
+// use. It is deliberately separate from the profile itself: choosing a profile
+// fixes the client identity, and this mode decides whether the incoming dynamic
+// headers are forwarded alongside it.
+type HeaderProfilePassthroughMode string
+
+const (
+	// HeaderProfilePassthroughModeNone sends only the profile's static headers.
+	HeaderProfilePassthroughModeNone HeaderProfilePassthroughMode = "none"
+	// HeaderProfilePassthroughModePassthrough always forwards the preset dynamic
+	// headers and requires them to reach the upstream intact.
+	HeaderProfilePassthroughModePassthrough HeaderProfilePassthroughMode = "passthrough"
+	// HeaderProfilePassthroughModeAuto keeps the channel's existing behaviour:
+	// a channel that already had a forwarding configuration keeps forwarding, a
+	// channel without one does not. Rows stored before this field existed carry
+	// the empty string, which GetPassthroughMode resolves to auto.
+	HeaderProfilePassthroughModeAuto HeaderProfilePassthroughMode = "auto"
+)
+
 type HeaderProfileStrategy struct {
-	Enabled            bool              `json:"enabled,omitempty"`
-	Mode               HeaderProfileMode `json:"mode,omitempty"`
-	SelectedProfileIDs []string          `json:"selected_profile_ids,omitempty"`
-	Profiles           []HeaderProfile   `json:"profiles,omitempty"`
+	Enabled            bool                         `json:"enabled,omitempty"`
+	Mode               HeaderProfileMode            `json:"mode,omitempty"`
+	PassthroughMode    HeaderProfilePassthroughMode `json:"passthrough_mode,omitempty"`
+	SelectedProfileIDs []string                     `json:"selected_profile_ids,omitempty"`
+	Profiles           []HeaderProfile              `json:"profiles,omitempty"`
+}
+
+// GetPassthroughMode returns the effective mode. A nil strategy, an unset value
+// and an unrecognized value all resolve to auto: an upgrade must not silently
+// switch every existing Codex channel from forwarding to not forwarding.
+func (s *HeaderProfileStrategy) GetPassthroughMode() HeaderProfilePassthroughMode {
+	if s == nil {
+		return HeaderProfilePassthroughModeAuto
+	}
+	switch s.PassthroughMode {
+	case HeaderProfilePassthroughModeNone, HeaderProfilePassthroughModePassthrough:
+		return s.PassthroughMode
+	default:
+		return HeaderProfilePassthroughModeAuto
+	}
 }
 
 const (
