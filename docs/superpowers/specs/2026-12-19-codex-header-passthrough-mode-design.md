@@ -17,10 +17,10 @@
 
 - 后端预设清单（`setting/operation_setting/channel_affinity_setting.go:47`）已含 `X-Codex-Exclude`、`X-Codex-Exclude-Stream-Fields` 与 `X-Codex-*` 通配。
 - 前端内置清单（`web/default/src/features/channels/lib/header-profile-utils.ts:78` 的 `CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS`）**仍是旧版**，缺上述三项。
-- 前端保存渠道时无条件把这份旧清单并入 `param_override`（同文件 `:692`，经 `channel-mutate-drawer.tsx` 调用；classic 侧同构于 `headerProfile.helpers.js:542-562`）。
+- 前端保存渠道时会把这份旧清单**并集去重**后写进 `param_override`（同文件 `:692` 起，经 `channel-mutate-drawer.tsx` 调用；classic 侧同构于 `headerProfile.helpers.js:542-562`）。合并是取并集（`:605-615`），因此**已存在的新条目不会被删除**；问题是旧常量里没有那三项，**无法为尚未补齐的渠道加上它们**。
 - 运行期预检按**后端**预设判定"客户端发了 `x-codex-exclude` 而渠道没覆盖" → 跳过渠道。
 
-即：运行时要求按新预设，配置来源却每次被前端按旧清单覆盖，二者永不相交。生产上 189 / 213 / 180 的 `param_override` 里存的就是这份旧清单。
+即：运行时按新预设要求覆盖全部动态头，而配置来源由前端按旧常量生成、永远补不上那三项，二者永不相交。生产上 189 / 213 / 180 的 `param_override` 里存的就是这份旧清单（缺 `X-Codex-Exclude`、`X-Codex-Exclude-Stream-Fields`、`X-Codex-*`）。
 
 因此本次要解决的是三件事：**把语义拆开**（用模板身份与透传动态头成为两个独立可选项）、**消除"前端写快照 + 后端按预设判定"的错配**、**让自动判定不会在证据不足时扩大透传范围**。
 
@@ -71,7 +71,7 @@
 
 ### 方案 B（未采纳）：保留落库快照，靠迁移补齐清单
 
-**不采纳理由**：前端每次保存都会把旧清单写回，迁移补一次很快又被覆盖；根因（配置来源与运行时判定各用一套清单）原样保留。
+**不采纳理由**：前端内置常量仍是旧清单，会继续为未补齐的渠道生成旧形态；而根因（配置来源与运行时判定各用一套清单）在方案 B 下原样保留——只要前端常量与后端预设是两份东西，下一次新增头就会重演本次事故。
 
 ### 方案 C（未采纳）：拆成"是否透传" + "缺头时是否跳过渠道"两个独立开关
 
@@ -125,7 +125,7 @@ settings.header_profile_strategy.passthrough_mode: "none" | "passthrough" | "aut
 4. **注入点位置**（第 3 轮修订）：`middleware/distributor.go:957` 那一处早于凭据落定（`ContextKeyChannelKey` 在 `:1068`、`ChannelBaseUrl` 在 `:1080`），在该点算不出配置代次；`:953` 的 affinity 模板合并也在其前，其产出的预设清单会以 manual 身份进入。因此注入点必须**后移到凭据与 base_url 确定之后**，并把 affinity 模板产出的预设清单归类为 `source=template`（它本就是模板来源）。
 4. 存量处置（一次性迁移，见 §5.10）：**按头名归属拆分**存量渠道中的无条件 `pass_headers` 操作——把属于模板预设的头名拆成独立的 `source=template` 操作，管理员手写的头名留在原 `source=manual` 操作里。拆分只重组操作、不增删任何头名，因此可逆。
    - 必须拆分而不是整操作判定的原因：旧前端会把预设清单**并进已有的无条件操作**（`web/default/.../header-profile-utils.ts:640-675` 的合并分支、`classic/.../headerProfile.helpers.js:659` 同构）。于是存量里存在"手写 `X-Custom-Trace` + 旧 Codex 清单"这种**混合操作**；按整操作判定它是 `manual`，`none` 档下模板头仍会被透传，核心目标在这个真实输入上直接失效。操作级来源标记无法同时表达"保留手写头"与"关掉模板头"，所以必须拆到头级归属。
-   - 判定要按**归一化后的头名集合**做，不能按字符串原样比：`pass_headers` 的 value 有四种写法（数组、`{names}`、`{header}`、逗号分隔字符串，见 `relay/common/override.go:1499` 与 `controller/channel_header_profile_validation.go:205` 一带），头名大小写不敏感，`Session_id` 与 `Session-Id` 是两个不同头名，classic 还会额外写一条 `copy_header X-Client-Request-Id → Session_id`。
+   - 判定要按**归一化后的头名集合**做，不能按字符串原样比；头名大小写不敏感，`Session_id` 与 `Session-Id` 视为两个不同头名。取值形式**以现有解析器接受的全部输入为准，不得另写一份更窄的清单**：`parseHeaderPassThroughNames`（`relay/common/override.go:1640-1700` 一带）接受逗号分隔字符串、字符串化的 JSON 数组与对象（递归解析）、数组，以及对象形式且键为 `headers` / `names` / `header` 的三种（可并存）。迁移与运行时判定都必须复用该解析器，否则遇到库里已存在的合法形态会漏判、误归类或直接中止。
    - 迁移对每个渠道输出两份清单：**已归入 template 的头**与**未匹配、仍留在 manual 的头**。后者包括上述 `copy_header` 变体和任何不在预设集合内的自定义头——它们本就该始终生效，列出来只是让管理员确认。
 5. 兜底：管理员手写的头名若恰好与预设同名，迁移无法区分。处置：迁移只做一次性拆分，拆分结果在渠道页可见、可人工纠正（把某个头在 `template` 与 `manual` 之间移动），并把"同名归属误判"记为一条 P2 遗留项（§7）。
 
@@ -146,7 +146,13 @@ settings.header_profile_strategy.passthrough_mode: "none" | "passthrough" | "aut
 
 **先说清观测的前提**：只有"当前不注入动态头"的渠道，观测才有信息量——注入了动态头就看不到上游对"无身份请求"的反应。因此本节的状态机只描述**处于不带状态**的渠道（即 `auto` 且无存量透传配置的新建渠道，或管理员显式切到 `none` 后又被纳入观测的渠道）。处于注入状态的渠道（存量渠道在阶段一、显式 `passthrough` 档）不参与自动升降档。
 
-**存量与新建的判定**（"是否有存量透传配置"）：迁移按头名归属拆分后，该渠道存在 `source=template` 操作，或管理员手写过含 Codex 动态头的清单，即为"有存量透传配置"。判定按归一化头名集合做（§5.2 第 4 点）。
+**存量与新建的判定**（"是否有存量透传配置"）：迁移按头名归属拆分后，该渠道存在**无条件**的 `source=template` 操作，或存在**无条件**的、含 Codex 动态头的 `source=manual` 清单，即为"有存量透传配置"。判定按归一化头名集合做（§5.2 第 4 点）。
+
+**条件型操作不计入该判据**（第 4 轮修订）：`applyOperations` 对带 `conditions` / `when` 的操作逐请求求值，条件不满足就跳过（`relay/common/override.go:943-958`）。若把"手写过一条**条件型** `pass_headers`（例如条件为 `metadata.send_identity=true`）"当成有存量透传配置，就会对该渠道无条件注入整份预设——条件控制被绕过，不匹配条件的请求也会向上游发送会话、窗口等动态头。因此：
+
+- 只有**无条件**的 template 操作或**无条件**的 manual 动态头清单能启用阶段一的自动注入；
+- 条件型操作始终按自身条件逐请求求值，既不受模式控制，也不参与存量判定；
+- 验收需覆盖"条件命中"与"条件不命中"两条真实入口。
 
 **注入决策（§5.2 决策表的完整形式）**：
 
@@ -320,7 +326,7 @@ codex_header_gate: {
 `dto.HeaderProfile.PassthroughRequired`：
 
 - 字段保留（存量快照兼容），语义从“使用该 profile 必须透传”改为“该 profile 建议透传”。
-- 不再作为保存期硬校验、运行期预检或运行期完整性校验的依据。
+- **仅对 Codex 系 profile（`codex-cli` / `codex-desktop`）** 不再作为保存期硬校验、运行期预检或运行期完整性校验的依据（第 4 轮修订）。非 Codex 的自定义 profile 若标了 `PassthroughRequired=true`，`collectRequiredHeaderProfilePassthroughHeaders` → `requireParamOverridePassHeaders` 的保存期强制清单契约**保持不变**（`controller/channel_header_profile_validation.go:76-92`）。
 - UI 用它给新建渠道填默认模式建议（`codex-cli` / `codex-desktop` 建议 `auto`，其余模板不变），用户可改。
 
 #### 保存期校验改写
@@ -366,7 +372,7 @@ codex_header_gate: {
   - 只有 manual 部分 → 保持缺省（即 `manual`）；
   - 条件型操作（带 `conditions` / `when`）不参与拆分，保持 `manual` 且不受模式控制；
   - `keep_origin` 等非来源字段原样复制到拆出的两个操作上。
-  - 头名归一化按 §5.2 第 4 点：展开数组 / `{names}` / `{header}` / 逗号串四种写法，大小写不敏感，`Session_id` 与 `Session-Id` 视为两个不同头名。
+  - 头名归一化按 §5.2 第 4 点：**复用 `parseHeaderPassThroughNames`**，覆盖逗号串、字符串化 JSON 数组/对象、数组，以及对象键 `headers` / `names` / `header` 的全部形态；大小写不敏感，`Session_id` 与 `Session-Id` 视为两个不同头名。
   - **通配条目按字面归属、不展开**：`X-Codex-*` 本身就是内置预设的一项（`channel_affinity_setting.go:63`），因此库里已有的 `X-Codex-*` 归入 template；管理员手写的其它通配（如 `X-Custom-*`）不在预设集合内，保持 manual。拆分时通配条目整体移动，不做展开匹配。
   - 迁移对每个渠道输出两份清单：**已归入 template 的头**与**未匹配、仍留在 manual 的头**（后者含 `copy_header` 变体与任何自定义头，它们本就该始终生效，列出来供管理员确认）。
 - 恢复方式：反向拆分（把 template 与 manual 合并回一条）不是字节级可逆，因此迁移前必须把原始 `param_override` 文本快照落盘（按渠道 id 归档），回滚时按快照原样还原。
@@ -378,7 +384,7 @@ codex_header_gate: {
 
 - 旧二进制不认识 `passthrough_mode` 与 `codex_header_gate`：`common.UnmarshalJsonStr` 基于 jsonv2 且全仓未启用 `DisallowUnknownFields`（已核对 `common/json.go` 与全仓 grep），所以旧版读取新字段不报错。
 - **但"读得到"不等于"能用"**：新版允许 `none` / `auto` 渠道不再落库 `pass_headers`，而旧版的选渠预检与运行期校验仍要求"客户端发了动态头就必须原样透传"（`controller/relay.go:2160`、`relay/channel/api_request.go:378`）。因此这类渠道在旧镜像下会被预检跳过、或被运行期校验拒绝，出现可用性回归。
-- 因此**切回旧镜像前必须先执行一次配置回填**：把新版改为运行时注入的预设清单写回这些渠道的 `param_override`（等价于旧版的期望配置），回填完成并核对条数后才能切换镜像。回填脚本与来源标记拆分互为逆操作，可重复执行。
+- 因此**切回旧镜像前必须先执行一次配置回填**：把新版改为运行时注入的预设清单写回这些渠道的 `param_override`（等价于旧版的期望配置），回填完成并核对条数后才能切换镜像。注意**回填是面向旧二进制的兼容转换，不是迁移的逆操作**，两者不能混为一谈（见下方恢复方式）。
 - **前端随镜像嵌入，回滚镜像即回滚前端**（第 3 轮修订：`main.go:45/51` 的 `go:embed all:web/*/dist` 与 `Dockerfile` 把 dist 拷进镜像）。切回旧镜像后旧前端会重新生效，而旧前端每次保存渠道都会把过时清单并入 `param_override` 的**第一个无条件 `pass_headers` 操作**（`web/default/.../header-profile-utils.ts:619-679` 一带）。因此：
   - **回填范围必须覆盖全部 Codex 渠道**（含 189 / 213 / 180 这类已存旧清单的），不能只覆盖"新版 `none`/`auto` 且无 `pass_headers`"的那些；
   - **回填内容必须是当前后端预设**（含 `X-Codex-Exclude`、`X-Codex-Exclude-Stream-Fields`、`X-Codex-*` 通配），否则旧镜像的预检仍会判缺失并跳过渠道；
@@ -386,8 +392,13 @@ codex_header_gate: {
 - **`source=template` 的操作必须排在 `source=manual` 之前**（第 3 轮修订）：旧前端只并入**第一个**无条件 `pass_headers` 操作。template 在前时，旧清单被并进 template 操作（升级后 `none` 仍可摘除）；manual 在前时，旧清单被并进 manual 操作（`none` 关不掉，且迁移 marker 已完成不会重新拆分）。这是硬性契约，不只是实现细节。
 - 回滚验收还要用旧路由与旧出站校验入口跑一遍"新版 `none`/`auto` 且无 `pass_headers`"的渠道，确认回填后旧镜像能正常服务这类渠道。
 - 回滚后 `source` 标记的存活范围要分清：旧后端对 `param_override` 是 `*string` 原样存取（`model/channel.go:51` 与 Update 路径），**不会**删 `source`；但旧前端的结构化参数覆盖编辑器仍会删——因此"回滚后 source 存活"只在后端成立。
+- **回滚窗口内丢失的来源标记必须有恢复路径**（第 4 轮修订）：上面的顺序是真实可达的——迁移完成 → 回滚旧镜像 → 管理员用旧版结构化编辑器保存渠道（`param-override-editor-dialog.tsx:777` 与 `ParamOverrideEditorModal.jsx:1413` 按白名单重建操作，会删掉 `source`）→ 再升级。此时原 template 操作退化成缺省 manual，而 marker 已完成、迁移不会重跑，`none` 档就再也关不掉这些头。因此必须规定：
+  - 升级时执行一次**来源核对**：扫描"marker 已完成、但存在无 `source` 标记且头名集合与当前内置预设等值或为其子集的无条件 `pass_headers` 操作"的渠道，重新按 §5.10 的拆分规则标注，并输出核对清单；
+  - 管理端提供"重新核对来源"的手动入口，用于覆盖核对规则覆盖不到的情况；
+  - 验收必须包含完整往返顺序：迁移 → 回滚 → 旧编辑器保存 → 再升级 → 切 `none` 后检查真实出站头。
 - 但旧版**写回** `settings` 时会按结构体重新序列化整个对象（`controller/channel.go:608-650` 一带），未知字段会被丢弃 → 回滚后再升级，`passthrough_mode` 回落为 `auto`（等价默认），`codex_header_gate` 回落为 `unknown`。这属于可接受的降级，但必须在发版说明里写明。
-- 迁移只加来源标记，因此回滚旧镜像不需要逆向脚本；若要恢复标记前的状态，提供一个按 marker 反向标记的脚本（同样只删 `source` 字段）。
+- **恢复方式只有一种**：迁移前的原始 `param_override` 文本快照按渠道 id 落盘，恢复时按快照原样写回。**不要用"删除 `source` 字段"充当恢复**——混合操作被拆成两条后，删标记既恢复不了原来那一条操作，也恢复不了原文与原有相对结构（第 4 轮修订：此前文档同时写了两种不等价的恢复口径）。
+- 面向旧二进制的**回填**单独定义为兼容转换，与恢复互不替代：回填改变的是头名集合（补当前预设），恢复改变的是整条操作的原文。
 
 **灰度与止血**：
 
@@ -445,6 +456,9 @@ Go 单测（`go test ./controller ./relay ./relay/common ./relay/channel ./servi
 17. opaque 路径（§5.7）：opaque 加密回放请求不进入观测与补头重试，其既有 4xx 重试契约不变；普通路径的 body 重开走 `info.UpstreamRequestGetBody` 工厂。
 18. 反伪造覆盖范围（§5.3）：固定伪造 `Session_id` / `Thread-Id` / `X-Client-Request-Id` 在三种模式下都被拒（不只 `x-codex-*`）；受信派生值仍然放行。
 19. 回滚（§5.10）：回填脚本把运行时注入的预设清单写回 `param_override`；回填后用旧路由与旧出站校验入口验证“新版 `none`/`auto` 且无 `pass_headers`”的渠道可正常服务。
+20. 条件型 manual 清单不计入存量判据（§5.4 第 4 轮）：渠道仅有条件型 `pass_headers`（含 `conditions` 或 `when`）时不被判为"有存量透传配置"；条件命中走透传、条件不命中不注入预设，两条入口都断言真实出站头。
+21. 迁移解析形态（§5.10 第 4 轮）：库里 `pass_headers` 的 value 分别为逗号串、字符串化 JSON、数组、`{"headers":[...]}`、`{"names":...}`、`{"header":...}` 时都能正确归一化拆分，与现有 `parseHeaderPassThroughNames` 的接受范围一致。
+22. 回滚窗口往返（§5.10 第 4 轮）：迁移 → 回滚旧镜像 → 旧编辑器保存（丢 `source`）→ 再升级，来源核对把退化成 manual 的模板操作重新标回 template，切 `none` 后模板头不再出站。
 
 前端测试：`web/default` 的 `channel-form.test.ts` 与 `web/classic` 的 `headerProfile.helpers.test.js` 补三档序列化、来源标记、旧数据兼容、**保存后不抹掉服务端观测**（评审指出这一条原设计完全没覆盖）。
 
@@ -458,7 +472,7 @@ CI 门禁沿用 `.github/workflows/repo-gates.yml`。
 | `auto` 未知态的默认动作 | 存量渠道（已有透传配置）按现状发送；无透传配置的渠道按"不带"发送 | 决定发版是否改变存量行为 |
 | 相反证据取舍 | 取 `enforced`（§5.4） | 决定可用性与隐私的偏重 |
 | 全局止血开关默认值 | 随版本默认开启 `auto` 判定，但保留一键关闭 | 决定发版后的可回退性 |
-| 观测作用域粒度 | §5.4 的四元键 | 决定模型/模板/凭据变化时的失效规则 |
+| 观测作用域粒度 | §5.4 的六元键（channel_id、model、transport、profile_base_id、client_kind、upstream_generation） | 决定模型/模板/凭据变化时的失效规则 |
 | 来源标记误判（手写清单恰好等于预设） | 先只做一次性迁移 + UI 可人工纠正 | 遗留 P2，见 §5.2 第 5 点 |
 | 混合操作（手写头 + 模板头混在一个操作） | 迁移时按头名归属拆成 template 与 manual 两个操作 | 决定 `none` 档能否真正关掉模板头 |
 | 多 key 渠道的自动判定 | 禁止自动升/降档，只允许显式模式或人工锁定 | 决定 auto 的适用范围 |
