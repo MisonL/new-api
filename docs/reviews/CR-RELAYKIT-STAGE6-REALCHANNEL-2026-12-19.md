@@ -91,7 +91,7 @@
 
 ## 七、结论
 
-阶段 6 的「未连真实渠道」边界按当前环境能力收口：Chat→Claude 转换载荷在真实 Anthropic 协议端点（DeepSeek via tokenrouter #252）上 11 例接受性验收通过，覆盖 P-4.29–P-4.33、P-4.39 的关键载荷；P-4.40 在真实镜像上完成线上可观测验证；另修掉镜像构建缺口 `9aff3af52`。Claude 模型侧 200 验收、3 个 502 渠道与 Gemini 真实渠道因环境缺失（账户余额、渠道可达性、无 Gemini 渠道）登记为保留项。§八按「映射模型 id」补做了两个方向的真实方言端点验收，官方 Anthropic/Gemini API 语义仍是保留项。
+阶段 6 的「未连真实渠道」边界按当前环境能力收口：Chat→Claude 转换载荷在真实 Anthropic 协议端点（DeepSeek via tokenrouter #252）上 11 例接受性验收通过，覆盖 P-4.29–P-4.33、P-4.39 的关键载荷；P-4.40 在真实镜像上完成线上可观测验证；另修掉镜像构建缺口 `9aff3af52`。Claude 模型侧 200 验收、3 个 502 渠道与 Gemini 真实渠道因环境缺失（账户余额、渠道可达性、无 Gemini 渠道）登记为保留项。§八按「映射模型 id」补做了两个方向的真实方言端点验收，§九把 Chat/Claude/Gemini/Responses 四种入站协议在真实上游补全（23 例 200、2 例按设计被能力闸门拒），官方 Anthropic/Gemini API 语义仍是保留项。
 
 ## 八、映射模型 id 的补做验收（Claude 与 Gemini 两方向，2026-12-19）
 
@@ -122,3 +122,37 @@
 顺带观测：Responses 入站（`/v1/responses`）打这两个渠道被宿主协议能力闸门 503 拒绝（`responses protocol unsupported by channel type: channel #241 (type 14) ... no responses-to-chat conversion rule applies`），未进入转换层，与既有能力闸门口径一致。
 
 **这条证据的边界（必须写清）**：magpie 的 `qoder/ultimate` 是**第三方对 Anthropic/Gemini 方言的实现**——它自己再把 Anthropic 请求转成 OpenAI Chat 发给 qoder。所以本轮证明的是「网关发出的 Anthropic/Gemini 方言载荷被独立实现接受并走通端到端（含 `model_mapping`、type 14 与 type 24 两条 relay 路径）」，**不等于 api.anthropic.com / generativelanguage.googleapis.com 官方校验通过**；`strict`、`web_search_20250305` 这类字段在 magpie 侧被吸收而非按 Anthropic 语义校验。官方端点的 200 验收仍登记为保留项，需要 Claude/Gemini 侧有额度的渠道才能补做。
+
+## 九、入站协议矩阵补全（Claude / Gemini / Responses 入站 → 真实上游）
+
+前八节只覆盖 Chat 入站。§八 的映射通道还在，就把其余入站协议也打到真实上游。验证库里并排三个渠道，全部指向本机 magpie 的 `qoder/ultimate`（渠道 `model_mapping` 映射）：
+
+| 渠道 | 类型 | 上游方言 | 模型 |
+| --- | --- | --- | --- |
+| 241 magpie-local | 14 | Anthropic `/v1/messages` | claude-sonnet-4.6 |
+| 264 magpie-gemini-verify | 24 | Gemini `/v1beta/models/{model}:generateContent` | gemini-2.5-flash、claude-sonnet-4.6 |
+| 265 magpie-openai-verify | 1 | OpenAI `/v1/chat/completions` 与 `/v1/responses` | claude-sonnet-4.6、gemini-2.5-flash、deepseek-v4.1-flash |
+
+每次只启用一组（其余 `status=2`），改 ability 后重启容器（`CHANNEL_CACHE_SYNC_ENABLED=false`，SQL 改动不自动同步）。镜像与 §一至§八 同一套（`new-api-local:relaykit-verify`，commit `9aff3af52`）。
+
+| 组 | 入站 | 上游 | 用例 | 结果 |
+| --- | --- | --- | --- | --- |
+| A | Claude `/v1/messages` | 14（Anthropic 原生） | A1 基础、A2 流式、A3 `tool_choice={"type":"tool"}`、A4 `tool_result` 历史、A5 `system`、A6 带 signature 的 thinking 历史 | 6/6（A1/A5/A6 返回 `stop_reason=end_turn`，A3 返回 `tool_use` 且 `input={"city":"杭州","unit":"c"}`） |
+| A | Gemini `/v1beta/...:generateContent` | 24（Gemini 原生） | B1 基础、B2 `:streamGenerateContent?alt=sse`、B3 functionCall+functionResponse 历史、B4 `systemInstruction`+`maxOutputTokens` | 4/4（B2 帧内 `modelVersion=qoder/ultimate`、尾帧 `finishReason=STOP` 带 `usageMetadata`） |
+| B | Claude `/v1/messages` | 1（OpenAI，Claude→OpenAI 转换） | C1 基础、C2 流式、C3 tools+tool_choice、C4 tool_result 历史 | 4/4（响应仍是 Claude 形态：`type=message`、`stop_reason=end_turn`、`tool_use` 块） |
+| B | Gemini `/v1beta/...` | 1（OpenAI，Gemini→OpenAI 转换） | D1 基础、D2 流式、D3 function 历史 | 3/3（响应仍是 Gemini 形态：`candidates[].content.parts[].text`、`finishReason=STOP`） |
+| B | Responses `/v1/responses` | 1 | E1 基础、E2 流式、E3 tools | 3/3（E1 `object=response` 且 output 有文本；E2 事件序列 `response.created → response.output_text.delta → …done`；E3 `output` 含 `function_call`） |
+| C | Chat `/v1/chat/completions` | 1（OpenAI 原生） | F1 基础、F2 流式、F3 tools+required、F4 `response_format` json_schema | 4/4（F4 返回 `{"name":"张三"}`） |
+| C | Claude `/v1/messages` | 24（Claude→OpenAI→Gemini） | F5 基础 | 1/1 |
+| C | Gemini `/v1beta/...` | 14 | F6 | 预期拒绝：503 `endpoint protocol unsupported: the native Claude Messages protocol does not support the Gemini native endpoint` |
+| C | Responses `/v1/responses` | 24 | F7 | 预期拒绝：503 `responses protocol unsupported by channel type: channel #264 (type 24) ... no responses-to-chat conversion rule applies` |
+
+合计 25 例：23 例 200，2 例为宿主能力闸门按设计拒绝（F6/F7），无转换层误拒、无 5xx 非预期错误。验证库 logs 核对：`type=2` 成功日志 45 条（含 §八 与前几轮重跑），`type=5` 仅 2 条，正是 F6/F7 的闸门拒绝。
+
+三点结论：
+
+1. **入站方向全覆盖**：Chat / Claude / Gemini / Responses 四种入站协议各自至少一条真实上游链路 200 通过，且跨协议转换（Claude→OpenAI、Gemini→OpenAI、Claude→OpenAI→Gemini）在响应方向把上游方言正确还原为入站方言（Claude 入站拿到 `type=message`/`stop_reason`，Gemini 入站拿到 `candidates`/`finishReason`）。这是前面各阶段只在离线测试与 golden 里钉过的行为。
+2. **闸门不对称是既有设计**：Claude 入站可以打到 Gemini 渠道（F5 通），Gemini 入站不能打 Claude 渠道（F6 拒）；Responses 入站只认原生 Responses 渠道（F7 与 §八 一致）。两条 503 都发生在选渠/派发阶段、带明确 `type=5` 日志，不是 relaykit 转换失败，也不属于本次迁移引入的行为变化。
+3. **证据边界**：上游仍是本机 magpie 的第三方方言实现（内部再转 OpenAI Chat 发给 qoder），`strict`、`web_search_20250305`、thinking `signature` 这类 Anthropic 专有字段由 magpie 吸收，不等于 api.anthropic.com / Gemini 官方校验通过。官方端点 200 验收仍是保留项。
+
+补充过程（不算缺陷，记录以免重复踩）：B2/D2 首轮 FAIL 是驱动脚本自己的 SSE 解析没覆盖 `candidates` 形态、E2 首轮直接抛 `AttributeError`（Responses 的 `delta` 是字符串而非对象）；两处脚本修正后重跑全绿。改 ability 时 `docker exec psql` 必须带 `-i`，否则 heredoc 不进去、SQL 静默不执行（表现为 503 `No available channel`）。
