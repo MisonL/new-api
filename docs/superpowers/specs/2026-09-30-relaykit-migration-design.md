@@ -893,7 +893,7 @@ cd relaykit && GOWORK=off go test ./relayconvert -run TestGolden -count=1
 **dto 兼容性七组比较**（阶段 2 前必跑，上游 relaykit 每次变动后重跑；工具实际打印 7 组、`--strict` gate 7 个计数——「七组」以工具输出为准，组数与分节名见下）：
 
 ```bash
-KIT_REF=789c97019 scripts/relaykit-dto-compat.sh --strict   # relaykit 侧须钉文档锚点；不钉时默认取会漂移的 upstream/main（第 40 轮实测已漂到 04c597bf6，计数变 (35,6,7,…)、strict 全红）
+KIT_REF=789c97019 scripts/relaykit-dto-compat.sh --strict   # 显式钉文档锚点；不钉时脚本自 8590104f8 起默认取 relaykit/VERSION 的钉点（此前默认会漂移的 upstream/main，第 40 轮实测已漂到 04c597bf6，计数变 (35,6,7,…)、strict 全红）
 # 计数: fieldSet=33 tag=5 type=7 embed=0 order=4 sig=12 equiv=20
 # （2026-11-07 重录；order 与 equiv 是第 30/31 轮补入 gate 的两个维度；type 6→7、equiv 21→20 是第 57 轮的同一次变动，见 12.0.8）
 ```
@@ -1338,7 +1338,7 @@ relaykit/dto 有、本地 dto 无：`alpha_search_request.go`、`billing_usage.g
 本节与 12.0.5 的全部数字，已固化为可重跑的工具：
 
 - `tools/relaykit-dto-compat/`（独立 Go module，含单元测试，不进根 module 的 `./...` 构建）
-- `scripts/relaykit-dto-compat.sh`（从 git 拉两侧源码——本地取 `HEAD`、relaykit 侧默认 `KIT_REF=upstream/main`；**核对本表基线须显式 `KIT_REF=789c97019`**，否则上游一漂移即假红——第 40 轮实测——再调用上述工具）
+- `scripts/relaykit-dto-compat.sh`（从 git 拉两侧源码——本地取 `HEAD`、relaykit 侧默认取 `relaykit/VERSION` 的钉点，`KIT_REF` 可显式覆盖；该默认于 `8590104f8` 从会漂移的 `upstream/main` 改为钉点——此前核对本表基线须显式 `KIT_REF=789c97019`，否则上游一漂移即假红——第 40 轮实测——再调用上述工具）
 
 ```bash
 KIT_REF=789c97019 scripts/relaykit-dto-compat.sh            # 人读报告（钉文档锚点）

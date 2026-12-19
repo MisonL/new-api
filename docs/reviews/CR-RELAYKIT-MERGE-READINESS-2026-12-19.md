@@ -18,6 +18,7 @@
 - 二次追平（同日，并行会话仍在推进 dev）：本地 `dev` 新增 6 条 `docs(spec)` 提交（把 `a6e548e12` 的 Codex 头透传设计稿扩到 358+/134−），`origin/dev` 另有 2 条提交（新增/修订 `docs/reviews/CR-PROD-UPGRADE-V1.3.0-2026-12-19.md`）。分别以 `d6f6ea5a9`、`15e98c324` 合入，两次 `git diff HEAD^1 HEAD --stat` 都只含上述文档文件，无代码变化；合入后 `dev` 与 `origin/dev` 均为 HEAD 祖先，合并后 `GOWORK=off go build ./...` 再次 exit 0。
 - 三次追平（并行会话把同一批 spec 提交**改写**了：标题相同、SHA 全变，`d95d59fec` 不再是 `dev` 的祖先）。此时 `git merge-tree --write-tree HEAD origin/dev` 退出码 1，冲突仅 `docs/superpowers/specs/2026-12-19-codex-header-passthrough-mode-design.md` 一个文档文件——同一份设计稿的改写版本 vs 分支上已并入的旧版本。处置：`git merge --no-ff dev` 后 `git restore --source=MERGE_HEAD --worktree -- <该文件>` 取 dev 版本（该文件在本分支从未被自有提交改动，只由合并带入），`git add` 后 `git commit --no-edit` 生成合并提交 `354b2ebaa`；解决后 `git diff dev -- <该文件>` 为 0 行差异，`git merge-tree --write-tree HEAD origin/dev` 退出码回到 0，`GOWORK=off go build ./...` exit 0。
 - **结论：与 dev 的可合并性要在提 PR 前用 `git merge-tree --write-tree HEAD origin/dev` 再预检一次**——dev 在持续移动，本节的「已同步」是 2026-12-19 15:2x 采样时刻的状态；分支相对 `origin/dev` 领先 42 个提交（36 自有与合并 + 6 条随 dev 带入）。
+  2026-12-19 22:4x 复核：`git rev-list --left-right --count origin/dev...HEAD` = `4 50`，即 origin/dev 另有 4 个提交不在本分支、分支领先 50 个提交；`git merge-base --is-ancestor origin/dev HEAD` 退非 0，`git merge-tree --write-tree origin/dev HEAD` 仍 exit 0（可合并性未变）。
 
 ## 三、真正的冲突：语义合并破编译（6 个 dev 新增文件）
 
@@ -49,7 +50,7 @@
 | 5 个 relaykit 门禁 | citation `--ref 789c97019`、gate-selfcheck、dto-compat `--strict`、doc-structure、c-symbols | 全部 exit 0 |
 | Dockerfile 契约 | `node --test scripts/dockerfile-contract.test.mjs` | exit 0 |
 | 格式 | `gofmt -l`（6 个改动文件） | 无输出 |
-| LOCAL_PATCHES 计数复现 | `diff -rq /tmp/relaykit_pin/relaykit relaykit` | 新增 52、改动 34、输出 86 行，与 `relaykit/LOCAL_PATCHES.md` 记录一致 |
+| LOCAL_PATCHES 计数复现 | `diff -rq /tmp/relaykit_pin/relaykit relaykit` | 采样时点为新增 52、改动 34、输出 86 行，与当时 `relaykit/LOCAL_PATCHES.md` 记录一致；2026-12-19 复核随 `P-4.41` 等提交刷新为新增 56、改动 45、输出 101 行，台账第一节已同步 |
 
 测试与门禁在临时 worktree（`/tmp/relaykit-merge-verify`）上跑的是合并后同一棵树：修复提交后的 tree 哈希 `a89c05f0f457ffe5acb97e8f7b0641a108f29669` 与分支 worktree 上的 tree 哈希逐字节相同，即「测过的树＝交付的树」。临时 worktree 与临时分支（`tmp/merge-verify-dev`）已清理：先删掉为编译复制进去的未跟踪 `web/classic/dist`、`web/default/dist`，再 `git worktree remove`（不带 `--force`）与 `git branch -D`；`git worktree list` 只剩主检出、`ai-tools-search` 与本 worktree。
 

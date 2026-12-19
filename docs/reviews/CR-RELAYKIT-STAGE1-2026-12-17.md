@@ -52,10 +52,11 @@ DebugEnabled 1 处）。与钉点的差异是本地声明集合是上游的超�
 ### 4. 宿主侧改动
 
 - 删除迁出的 9 个文件（`types/` 下 6 个非测试 + 3 个测试），宿主 `types/` 剩 4 个非测试文件。
-- 269 个宿主文件改写 import：258 个只引用迁出符号（改指 `relaykit/types`），
-  11 个同时引用保留符号（拆成 `hosttypes "…/new-api/types"` 与 `…/relaykit/types` 两个 import），
-  其中 `relay/relay_task.go` 经编译核对其保留符号引用仅在注释里，回退为单 import。
-- 逐文件核对：258 个纯迁出文件的 `git diff --unified=0` 中除 import 行外无任何改动行。
+- 269 个宿主文件改写 import：259 个只引用迁出符号（改指 `relaykit/types`），
+  10 个同时引用保留符号（拆成 `hosttypes "…/new-api/types"` 与 `…/relaykit/types` 两个 import），
+  其中 `relay/relay_task.go` 经编译核对其保留符号引用仅在注释里，回退为单 import，
+  已计入「只引用迁出符号」一档。
+- 逐文件核对：259 个纯迁出文件的 `git diff --unified=0` 中除 import 行外无任何改动行。
 - `constant/endpoint_type.go`、`constant/finish_reason.go` 照抄上游别名转发（前者类型别名 +
   常量别名并新增 `EndpointTypeOpenAIAlphaSearch`，后者变量别名）。
 - `common/json.go` 新增 `hostJSONCodec` 并在 `init()` 中 `kitutil.SetCodec(hostJSONCodec{})`，

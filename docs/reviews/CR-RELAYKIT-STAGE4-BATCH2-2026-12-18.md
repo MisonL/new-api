@@ -76,7 +76,9 @@
 | P-4.18 | Claude→Chat 请求 | 工具列表解析失败显式报错 |
 | P-4.19 | oai→Claude 响应 | 流式首帧 usage 不预填估算输入 |
 
-新钩子说明：设计稿 §4.2 写「本迁移共新增 2 个钩子」；实际新增 3 个。
+新钩子说明：设计稿 §4.2 写「本迁移共新增 2 个钩子」；批 1 已新增 3 个
+（`RetainEmptyReasoning`、`RetainReasoningInClaudeResponse`、`IsDeepSeekModel`），
+本批再加 `ExtractThinkTaggedHistory`，合计 4 个。
 第三个 `ExtractThinkTaggedHistory` 是必须的：宿主基线里 think 标签历史的门控是
 `hasDeepSeekModelName(model, info)`（请求名/origin/上游名任一命中），而 opaque
 thinking signature 的豁免是单名 `IsDeepSeekModelName(claudeRequest.Model)`。

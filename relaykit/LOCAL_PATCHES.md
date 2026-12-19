@@ -42,6 +42,7 @@ Only in relaykit/dto: openai_message_test.go
 Files relaykit/dto/openai_request.go and relaykit/dto/openai_request.go differ
 Only in relaykit/dto: openai_request_compaction_test.go
 Only in relaykit/dto: openai_request_strict_test.go
+Files relaykit/dto/openai_request_zero_value_test.go and relaykit/dto/openai_request_zero_value_test.go differ
 Files relaykit/dto/openai_response.go and relaykit/dto/openai_response.go differ
 Only in relaykit/dto: openai_response_test.go
 Files relaykit/dto/openai_responses_compaction_request.go and relaykit/dto/openai_responses_compaction_request.go differ
@@ -55,6 +56,7 @@ Only in relaykit/dto: tool_name.go
 Only in relaykit/dto: tool_name_test.go
 Files relaykit/dto/user_settings.go and relaykit/dto/user_settings.go differ
 Files relaykit/relayconvert/convmeta/options.go and relaykit/relayconvert/convmeta/options.go differ
+Only in relaykit/relayconvert: gemini_usage_test.go
 Files relaykit/relayconvert/golden_test.go and relaykit/relayconvert/golden_test.go differ
 Only in relaykit/relayconvert/internal/claude_messages: request_strict_test.go
 Only in relaykit/relayconvert/internal/claude_messages: think_tags.go
@@ -62,6 +64,8 @@ Only in relaykit/relayconvert/internal/claude_messages: thinking_blocks_test.go
 Files relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go and relaykit/relayconvert/internal/claude_messages/to_oai_chat_req.go differ
 Files relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go and relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go differ
 Files relaykit/relayconvert/internal/claude_messages/to_oai_responses_req.go and relaykit/relayconvert/internal/claude_messages/to_oai_responses_req.go differ
+Only in relaykit/relayconvert/internal/claude_messages: tool_use_arguments_test.go
+Only in relaykit/relayconvert/internal/gemini_chat: response_strictness_test.go
 Files relaykit/relayconvert/internal/gemini_chat/to_oai_chat_req.go and relaykit/relayconvert/internal/gemini_chat/to_oai_chat_req.go differ
 Only in relaykit/relayconvert/internal/gemini_chat: to_oai_chat_req_media.go
 Files relaykit/relayconvert/internal/gemini_chat/to_oai_chat_resp.go and relaykit/relayconvert/internal/gemini_chat/to_oai_chat_resp.go differ
@@ -90,6 +94,7 @@ Only in relaykit/relayconvert/internal/toolconv: claude_attach_websearch_test.go
 Files relaykit/relayconvert/internal/toolconv/decode.go and relaykit/relayconvert/internal/toolconv/decode.go differ
 Files relaykit/relayconvert/internal/toolconv/encode.go and relaykit/relayconvert/internal/toolconv/encode.go differ
 Only in relaykit/relayconvert/internal/toolconv: gemini_attach_strict_test.go
+Only in relaykit/relayconvert/internal/toolconv: strict_declarations_test.go
 Files relaykit/relayconvert/kitutil/json.go and relaykit/relayconvert/kitutil/json.go differ
 Files relaykit/relayconvert/kitutil/mask.go and relaykit/relayconvert/kitutil/mask.go differ
 Files relaykit/relayconvert/request_registry_test.go and relaykit/relayconvert/request_registry_test.go differ
@@ -97,19 +102,29 @@ Files relaykit/relayconvert/response_registry.go and relaykit/relayconvert/respo
 Files relaykit/relayconvert/testdata/golden/request/openai_to_claude.golden.json and relaykit/relayconvert/testdata/golden/request/openai_to_claude.golden.json differ
 Only in relaykit/relayconvert/testdata/golden/response: openai_to_claude_deepseek.golden.json
 Only in relaykit/relayconvert/testdata/golden/response: openai_to_claude_reasoning_suppressed.golden.json
+Files relaykit/relayconvert/testdata/golden/stream/claude_to_openai.golden.json and relaykit/relayconvert/testdata/golden/stream/claude_to_openai.golden.json differ
+Files relaykit/relayconvert/testdata/golden/stream/claude_to_openai_responses.golden.json and relaykit/relayconvert/testdata/golden/stream/claude_to_openai_responses.golden.json differ
+Files relaykit/relayconvert/testdata/golden/stream/gemini_to_openai.golden.json and relaykit/relayconvert/testdata/golden/stream/gemini_to_openai.golden.json differ
+Files relaykit/relayconvert/testdata/golden/stream/gemini_to_openai_responses.golden.json and relaykit/relayconvert/testdata/golden/stream/gemini_to_openai_responses.golden.json differ
+Files relaykit/relayconvert/testdata/golden/stream/openai_responses_to_claude.golden.json and relaykit/relayconvert/testdata/golden/stream/openai_responses_to_claude.golden.json differ
+Files relaykit/relayconvert/testdata/golden/stream/openai_responses_to_gemini.golden.json and relaykit/relayconvert/testdata/golden/stream/openai_responses_to_gemini.golden.json differ
+Files relaykit/relayconvert/testdata/golden/stream/openai_responses_to_openai.golden.json and relaykit/relayconvert/testdata/golden/stream/openai_responses_to_openai.golden.json differ
+Files relaykit/relayconvert/testdata/golden/stream/openai_to_claude.golden.json and relaykit/relayconvert/testdata/golden/stream/openai_to_claude.golden.json differ
 Only in relaykit/relayconvert/testdata/golden/stream: openai_to_claude_deepseek.golden.json
 Only in relaykit/relayconvert/testdata/golden/stream: openai_to_claude_reasoning_suppressed.golden.json
+Files relaykit/relayconvert/testdata/golden/stream/openai_to_gemini.golden.json and relaykit/relayconvert/testdata/golden/stream/openai_to_gemini.golden.json differ
+Files relaykit/relayconvert/testdata/golden/stream/openai_to_openai_responses.golden.json and relaykit/relayconvert/testdata/golden/stream/openai_to_openai_responses.golden.json differ
 Only in relaykit/types: claude_error_code_test.go
 Files relaykit/types/error.go and relaykit/types/error.go differ
 Only in relaykit/types: error_test.go
 Only in relaykit/types: error_type_vocabulary_test.go
 ```
 
-计数口径：新增 52 个文件（根目录 2 + `dto` 25 + `relayconvert` 22 + `types` 3）、
-改动 34 个文件。
+计数口径（采样提交 `8590104f8`）：新增 56 个文件（根目录 2 + `dto` 25 +
+`relayconvert` 26 + `types` 3）、改动 45 个文件；机械对比输出 101 行。
 `dto` 的 25 个新增文件里，10 个是宿主 `dto/` 平移过来的本地独有协议文件、
 1 个是新写的 `channel_type_codes.go`、14 个是平移过来的本地测试。
-`relayconvert` 的 22 个新增文件是阶段 4/6 的转换补丁与验收用例（见第四节）：
+`relayconvert` 的 26 个新增文件是阶段 4/6 的转换补丁与验收用例（见第四节）：
 `claude_messages/think_tags.go`、`claude_messages/thinking_blocks_test.go`、
 `claude_messages/request_strict_test.go`、`gemini_chat/to_oai_chat_req_media.go`、
 `oai_chat/think_tags_resp.go`、`oai_chat/to_claude_messages_req_media.go`、
@@ -124,8 +139,25 @@ Only in relaykit/types: error_type_vocabulary_test.go
 阶段 6 评审新增 `oai_chat/to_gemini_chat_req_test.go` 与
 `toolconv/gemini_attach_strict_test.go`（P-4.34–P-4.38 用例）；
 Claude 方向与测试有效性复评新增 `oai_chat/to_claude_messages_req_branches_test.go`
-（P-4.29 严格分支表）与 `toolconv/claude_attach_websearch_test.go`（P-4.39 用例）。
+（P-4.29 严格分支表）与 `toolconv/claude_attach_websearch_test.go`（P-4.39 用例）；
+全维度评审新增 `relayconvert/gemini_usage_test.go`、
+`internal/claude_messages/tool_use_arguments_test.go`、
+`internal/gemini_chat/response_strictness_test.go`、
+`internal/toolconv/strict_declarations_test.go`（P-4.41 用例）。
 `kitutil/json.go`、`kitutil/mask.go`、`types/error.go` 属阶段 1 的既有分叉。
+
+已分叉但非新增的文件同样要在本台账登记，否则跟进上游时定位不到冲突 hunk：
+
+- `relaykit/dto/openai_request_zero_value_test.go`：钉点已有同名文件，本地改为走宿主
+  `common.Marshal`/`common.Unmarshal` 跑显式零值往返（P-4.41 用例；该文件是宿主
+  `dto` 迁入时一并改写的测试，判定条件从标准库 codec 换成宿主 codec）。
+- `relaykit/relayconvert/testdata/golden/stream/` 下 10 个流式快照
+  （`claude_to_openai`、`claude_to_openai_responses`、`gemini_to_openai`、
+  `gemini_to_openai_responses`、`openai_responses_to_claude`、
+  `openai_responses_to_gemini`、`openai_responses_to_openai_responses`、
+  `openai_to_claude`、`openai_to_gemini`、`openai_to_openai_responses`）：
+  P-4.41 去掉 Gemini 方向凭空捏造的 usage 后重录，快照差异只此一处；
+  跟进上游重录前先确认差异仍只有 usage 字段。
 
 ### P-1.1 `relaykit/relayconvert/kitutil/mask.go`：脱敏实现替换为本地加强版
 
@@ -221,8 +253,11 @@ Claude 方向与测试有效性复评新增 `oai_chat/to_claude_messages_req_bra
 - `constant/endpoint_type.go`、`constant/finish_reason.go`：照抄上游别名转发
   （前者类型别名 + 常量别名并新增 `EndpointTypeOpenAIAlphaSearch`，后者变量别名）。
   除此之外宿主包不做别名转发，`types` 的 6 个迁出文件按上游做法直接改 import
-  （本次改写 269 个宿主文件：258 个纯迁出符号、11 个同时用到保留符号的文件拆成
-  `hosttypes` + `relaykit/types` 两个 import、2 个单行 import 文件）。
+  （本次改写 269 个宿主文件：259 个纯迁出符号、10 个同时用到保留符号的文件拆成
+  `hosttypes` + `relaykit/types` 两个 import；纯迁出里有 2 个是单行
+  `import "…/relaykit/types"` 写法：`dto/realtime.go`、
+  `relay/channel/openai/relay_responses_compact_error.go`；`relay/relay_task.go`
+  的保留符号引用仅在注释里，已回退为单 import，计入纯迁出一档）。
 
 ## 二、阶段 2 落地的 `relaykit/dto` 分叉
 
@@ -232,7 +267,9 @@ Claude 方向与测试有效性复评新增 `oai_chat/to_claude_messages_req_bra
 
 - 类型：钉点 156 → 本地 195，钉点独有 0 个。
 - 函数/方法名：钉点 142 → 本地 295，钉点独有 0 个。
-- 包级常量名：钉点 62 → 本地 164，钉点独有 0 个。
+- 包级常量名：钉点 79 → 本地 185，钉点独有 0 个（`go/ast` 统计非测试文件包级
+  `const` 名；2026-12-19 复核重跑，原写 62→164 只有剔除两侧 `realtime.go`、
+  `notify.go` 才接近成立且仍差 1，超集结论不变）。
 - 148 个共有结构体：钉点有、本地缺的字段 0 个。
 
 即本地 `relaykit/dto` 是钉点 `relaykit/dto` 的符号超集，重钉时只需按下面
@@ -491,7 +528,8 @@ nil 语义的验证条件（改动清单第 9 行）。批 3 的 P-4.20–P-4.28
   - `ExtractThinkTaggedHistory func(modelName string) bool`：nil = 从不拆 think 标签历史。
     判定面比 `IsDeepSeekModel` 宽（宿主实际接线为请求名/origin 名/上游名任一命中），
     与 opaque signature 豁免的单名判定面不同，故独立成钩子（设计稿原写「共 2 个钩子」，
-    实际为 3 个；原因与宿主接线见 P-4.13）。
+    实际为 4 个：批 1 落 `RetainEmptyReasoning`/`RetainReasoningInClaudeResponse`/
+    `IsDeepSeekModel` 三个，批 2 再加 `ExtractThinkTaggedHistory`；原因与宿主接线见 P-4.13）。
 - 新增 nil 安全方法：`ShouldRetainEmptyReasoning`、`ShouldRetainReasoningInClaudeResponse`、
   `IsDeepSeekModelName`，指针接收者带 nil 接收者检查，供内部包直接调用。
 - 宿主接线：`IsDeepSeekModel` 传宿主映射后的上游模型名判定（relaykit 只有
@@ -1173,7 +1211,7 @@ fail-closed 行为与 thinking 历史回传会随删除一起消失。裁定与�
 | 10 | schema 归一化改回本地严格语义（补 error 返回与 `type` 非 string 校验） | `relayconvert/internal/shared/claude/schema.go` | 4 | 已落地（见 P-4.4） |
 | 11 | 媒体分派补齐（`ContentTypeFile` 独立 case、`text/*`、不支持 MIME 报错、`ToFileSource()==nil` 报错、MIME 归一化） | `relayconvert/internal/oai_chat/to_claude_messages_req.go` | 4 | 已落地（见 P-4.5） |
 | 12 | finish_reason 严格语义注入 | 定案 B：`relaykit/reasonmap` 零改动 | 4 | 不适用 |
-| 13 | 共享助手 `stopReasonOpenAI2ClaudeStrict` + `openAIFinishReasonToGemini` 迁出 | `service/finish_reason_strict.go`（含 4 个 Normalize* 包装） | 4 | 已落地（批 2） |
+| 13 | 共享助手 `stopReasonOpenAI2ClaudeStrict` + `openAIFinishReasonToGemini` 迁出 | `service/finish_reason_strict.go`（含 5 个 Normalize* 包装） | 4 | 已落地（批 2） |
 | 14 | 填充器 A1–A5 移植 + A6 保持本地实现 | 宿主侧文件（见下 A1–A6 逐项） | 4 | 已落地（批 2） |
 | 15 | `HasChannelMeta` | `convmeta.Meta` 接口方法，已在阶段 3 的 13 个方法之内 | 3 | 已核查，无需动作 |
 
@@ -1181,8 +1219,8 @@ fail-closed 行为与 thinking 历史回传会随删除一起消失。裁定与�
 
 | 项 | 内容 | 落点 | 状态 |
 |---|---|---|---|
-| A1 | 思考等级后缀解析 `ParseLegacyModelSuffix`（加性补齐，含私有助手 `splitModelNamespace`） | `setting/reasoning/suffix.go`（`ParseLegacyModelSuffix`、`ParseRawThinkingSuffix`、`splitModelNamespace`） | 已落地（批 2） |
-| A2 | 宿主填充器 `relay/helper/reasoning_suffix.go` 保留 | `relay/helper/reasoning_suffix.go`（`ApplyReasoningModelSuffix`，含 `ShouldPreserveThinkingSuffix`/`ShouldPreserveEffortTail` 判定） | 已落地（批 2） |
+| A1 | 思考等级后缀解析 `ParseLegacyModelSuffix`（加性补齐，含私有助手 `splitModelNamespace`） | `setting/reasoning/suffix.go`（`ParseLegacyModelSuffix`、`ParseDeepSeekV4ThinkingSuffix`、`ParseOpenAIReasoningEffortFromModelSuffix`、`TrimEffortSuffixWithSuffixes`、私有 `splitModelNamespace`） | 已落地（批 2） |
+| A2 | 宿主填充器 `relay/helper/reasoning_suffix.go` 保留 | `relay/helper/reasoning_suffix.go`（`ApplyReasoningModelSuffix`；内部只调用 `convmeta.Options.ShouldPreserveThinkingSuffix`，判定函数本体在 `setting/model_setting/global.go`：`ShouldPreserveThinkingSuffix`/`ShouldPreserveEffortTail`） | 已落地（批 2） |
 | A3 | `ParseClaudeModelSuffix`/`ParseGeminiModelSuffix`/`ParseEffort` 经 `kitreasoning` 调用 | `setting/reasoning/suffix.go` | 已落地（批 2） |
 | A4 | `model_setting.ShouldPreserveEffortTail` 与 `convmeta.Options.PreserveEffortTail` 接线 | `setting/model_setting/global.go:ShouldPreserveEffortTail` + `relay_info.go` 的 `ConvOptions()` 快照接线 | 已落地（批 2） |
 | A5 | 请求改写入口 `relay/helper/model_modifier.go` 保留 | `relay/helper/model_modifier.go` | 已落地（批 2） |

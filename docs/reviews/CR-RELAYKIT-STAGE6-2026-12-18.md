@@ -11,7 +11,10 @@
 | `relay/channel/claude/relay-claude.go` | `RequestOpenAI2ClaudeMessage` 主体（530 行）+ 11 个只服务它的助手（`buildClaudeMediaMessageFromFile`、`resolveClaudeFileMimeType`、`normalizeClaudeMimeType`、`buildClaudeMediaMessageFromSource`、`hasNonEmptyToolCalls`、`claudeUserContentBlocks`、`normalizeClaudeInputSchema`、`countTopLevelKey`、`injectSchemaObjectType`、`claudeOutputFormatFromResponseFormat`、`mergeClaudeOutputConfig`，共 335 行）+ 文件尾的 `mapToolChoice`（62 行）+ `WebSearchMaxUses*` 常量（5 行）+ 6 个不再使用的 import | −939 |
 | `relay/channel/gemini/relay-gemini.go` | `CovertOpenAI2Gemini` 主体（567 行）+ 随之失去调用者的 `hasFunctionCallContent`（22 行）、`getSupportedMimeTypesList` 与 `geminiSupportedMimeTypes`（31 行）；另删除阶段 4 起就已无调用者的 `getResponseToolCall`（5 行）与 `openAIFunctionArgumentsToGemini`（16 行），以及 `lo` import | −642 |
 
-行为面核对（`git grep -n '<name>' -- '*.go'`，全部 0 命中）：
+行为面核对（`git grep -n '<name>' -- '*.go'`，符号面 0 命中）：
+2026-12-19 复核：`CovertOpenAI2Gemini` 在 `relay/channel/gemini/stage6_parity_test.go:15`
+与 `relaykit/relayconvert/internal/oai_chat/to_gemini_chat_req_test.go:15` 各有 1 处
+注释里的历史提及（`6c0f01609` 引入），定义与调用点均为 0，其余 6 个名字全文 0 命中。
 
 - 7 个真删名：`RequestOpenAI2ClaudeMessage`、`CovertOpenAI2Gemini`、
   `StreamResponseOpenAI2ClaudeWithError`、`ResponseOpenAI2ClaudeWithError`、
