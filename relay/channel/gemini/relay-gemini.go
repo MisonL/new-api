@@ -111,6 +111,13 @@ func clampThinkingBudgetByEffort(modelName string, effort string) int {
 
 func ThinkingAdaptor(geminiRequest *dto.GeminiChatRequest, info *relaycommon.RelayInfo, oaiRequest ...dto.GeneralOpenAIRequest) {
 	if model_setting.GeminiSettingsSnapshot().ThinkingAdapterEnabled {
+		// 思考等级黑名单命中的模型名是真实模型 ID：填充器（ApplyReasoningModelSuffix）
+		// 与 GetRequestURL 都按 ShouldPreserveThinkingSuffix 跳过，这里同样不把
+		// 后缀当作等级/思考后缀注入 thinkingConfig。
+		if model_setting.ShouldPreserveThinkingSuffix(info.OriginModelName) ||
+			model_setting.ShouldPreserveThinkingSuffix(info.UpstreamModelName) {
+			return
+		}
 		modelName := info.UpstreamModelName
 		isNew25Pro := strings.HasPrefix(modelName, "gemini-2.5-pro") &&
 			!strings.HasPrefix(modelName, "gemini-2.5-pro-preview-05-06") &&
