@@ -24,6 +24,7 @@
   2026-12-20 第 3 轮收口复核（采样点：分支 HEAD `c5f8604f1`）：`git rev-list --left-right --count origin/dev...HEAD` = `4 67`，即 origin/dev 另有 4 个提交不在本分支、分支领先 67 个提交。该数字随分支新增提交同步 +1，合并前以实测为准。
   2026-12-20 第 4 轮独立复评后收口复核（采样点：分支 HEAD `8ef97c18c`）：`git rev-list --left-right --count origin/dev...HEAD` = `4 78`，即 origin/dev 另有 4 个提交不在本分支、分支领先 78 个提交；`git merge-base --is-ancestor origin/dev HEAD` 退非 0，`git merge-tree --write-tree origin/dev HEAD` 仍 exit 0（输出合并树 `098349732…`），可合并性未变。
   2026-12-20 第 5 轮独立复评修复后收口复核（采样点：分支 HEAD `6837e90f3`）：`git rev-list --left-right --count origin/dev...HEAD` = `15 81`，即 origin/dev 另有 15 个提交不在本分支（两次采样之间 dev 前进 11 个：PR #32 内置搜索阶段 5 收尾与 PR #33 classic 搜索设置页，含其文档提交）、分支领先 81 个提交；`git merge-base --is-ancestor origin/dev HEAD` 退非 0，`git merge-tree --write-tree origin/dev HEAD` 仍 exit 0（合并树 `4f1efe141…`），文本合并仍干净。新增的 dev Go 文件（`service/search/*`、`setting/operation_setting/search.go`）只 import `common`、`service`、`setting/config`、`setting/operation_setting`，不含迁移走的 `types`/`dto` 符号——§三 的 6 文件语义冲突类不扩大；但合并后的构建与全量测试仍需在真正合并时按 §四 重跑一遍（本节数字都是采样点状态）。
+  2026-12-20 第 8 轮文字收口核验后复核（采样点：分支 HEAD `c936a0fe6`）：`git rev-list --left-right --count origin/dev...HEAD` = `15 86`，即 origin/dev 另有 15 个提交不在本分支、分支领先 86 个提交；`git merge-base --is-ancestor origin/dev HEAD` 退非 0，`git merge-tree --write-tree origin/dev HEAD` 仍 exit 0（合并树随 dev 移动，采样各时刻的值见各自条目）；期间 origin/dev 停留在 `7835df04d`，未再前进。
   注：merge-tree 哈希随 `origin/dev` 移动而整体变化（上一条的 `098349732…`、第 3 轮系列的 `8e91aceaf…` 等都是各自采样时刻的值，不是可复用常量）。
 
 ## 三、真正的冲突：语义合并破编译（6 个 dev 新增文件）
