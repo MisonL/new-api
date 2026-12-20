@@ -31,6 +31,13 @@
 | `billing_tool_name` | web_search | 搜索费的价格键（工具定价） |
 | `unmatched_tool_policy` | reject | 未命中边车时的内置工具处理：reject/strip |
 
+### 1.1 客户端形态
+
+- **Claude Code（默认）**：`/v1/messages` 边车——单个 `web_search*` 工具、`tool_choice` 指向该工具、单条 user 消息以 `Perform a web search for the query:` 开头；三条全中由网关本地应答。
+- **Claude Code（CCR）**：`/v1/code/sessions/{id}/worker/web-search|fetch` 显式端点。
+- **dsh**：内置 web 搜索（`dsh-web-search-deepseek`）与边车同形，但**不发 `tool_choice`**（缺省 `tool_choice` + 同一条固定前缀即视为边车形态；缺省 `tool_choice` 而消息不匹配的请求仍按原样透传）。把它的 endpoint 指向本网关的 `/v1/messages`，即可复用同一批搜索后端，不消耗上游模型 token；模型名仍走网关渠道路由。
+- **Codex / Kimi / 通用客户端**：分别走 `/v1/alpha/search`、`/coding/v1/search|fetch`、`/v1/search*`（通道 A/D）。
+
 ## 2. SearXNG 三态编排
 
 `providers.searxng.searxng_mode` 三态严格互斥，任一态都不向其他态回落：

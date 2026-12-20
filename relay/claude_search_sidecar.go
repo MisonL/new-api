@@ -5,8 +5,13 @@
 // 正文为 "Perform a web search for the query: <q>"。识别三条全中后由网关
 // 本地执行搜索并按 Anthropic SSE 事件序列应答，不发上游。
 //
+// dsh 的内置 web 搜索（dsh-web-search-deepseek）发同一条固定前缀与单个
+// web_search 工具，但不带 tool_choice；缺省 tool_choice 且消息命中时按边车
+// 形态处理，让 dsh 把上游地址指向本网关即可复用同一批后端。缺省 tool_choice
+// 而消息不匹配的请求保持原透传，不改按 unmatched_tool_policy 处理。
+//
 // 识别只依赖请求形状，不依赖 system 提示词（客户端会改措辞，且 system 串
-// 已随版本漂移）。1、2 命中而 3 不中时：目标渠道适配器原样保留 Anthropic
+// 已随版本漂移）。工具命中而消息不匹配时：目标渠道适配器原样保留 Anthropic
 // 工具的（Anthropic/AWS/Vertex）按基线透传；其余渠道按 unmatched_tool_policy
 // 处理（reject 默认 400，strip 剥离后透传）。
 //
@@ -90,7 +95,7 @@ func TryHandleClaudeSearchSidecar(c *gin.Context, info *relaycommon.RelayInfo) (
 			return false, nil
 		}
 		return true, types.NewErrorWithStatusCode(
-			errors.New("内置 web_search 工具只支持边车形态：请求须只含单个 web_search 工具、tool_choice 指向该工具，且消息为单条 \"Perform a web search for the query: ...\"；如需在普通对话中搜索请改用 /v1/search 端点，或把 unmatched_tool_policy 设为 strip"),
+			errors.New("内置 web_search 工具只支持边车形态：请求须只含单个 web_search 工具，消息为单条 \"Perform a web search for the query: ...\"，且 tool_choice 缺省或指向该工具；如需在普通对话中搜索请改用 /v1/search 端点，或把 unmatched_tool_policy 设为 strip"),
 			types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	return false, nil
@@ -113,19 +118,36 @@ func matchClaudeSearchSidecar(req *dto.ClaudeRequest) (claudeSidecarMatch, strin
 	if !strings.HasPrefix(tool.Type, claudeSidecarToolPrefix) {
 		return claudeSidecarNoMatch, ""
 	}
-	choice, err := common.Any2Type[dto.ClaudeToolChoice](req.ToolChoice)
-	if err != nil || choice.Type != "tool" || choice.Name != tool.Name {
-		return claudeSidecarNoMatch, ""
+	// tool_choice：Claude Code 显式给 type=tool + name；dsh 的内置 web 搜索
+	// （dsh-web-search-deepseek）不带 tool_choice，其余两条与边车一致。缺省
+	// tool_choice 只在消息条件也命中时才按边车处理；消息不匹配时仍按非边车
+	// 放行，避免把普通请求（带 web_search 工具但没写 tool_choice）由透传改成
+	// 按 unmatched_tool_policy 处理。
+	choicePresent := req.ToolChoice != nil
+	if choicePresent {
+		choice, err := common.Any2Type[dto.ClaudeToolChoice](req.ToolChoice)
+		if err != nil || choice.Type != "tool" || choice.Name != tool.Name {
+			return claudeSidecarNoMatch, ""
+		}
 	}
 	if len(req.Messages) != 1 || req.Messages[0].Role != "user" {
+		if !choicePresent {
+			return claudeSidecarNoMatch, ""
+		}
 		return claudeSidecarPartialMatch, ""
 	}
 	text := claudeSidecarMessageText(&req.Messages[0])
 	if !strings.HasPrefix(text, claudeSidecarQueryPrefix) {
+		if !choicePresent {
+			return claudeSidecarNoMatch, ""
+		}
 		return claudeSidecarPartialMatch, ""
 	}
 	query := strings.TrimSpace(text[len(claudeSidecarQueryPrefix):])
 	if query == "" {
+		if !choicePresent {
+			return claudeSidecarNoMatch, ""
+		}
 		return claudeSidecarPartialMatch, ""
 	}
 	return claudeSidecarFullMatch, query
@@ -282,10 +304,10 @@ func claudeSidecarResultBlocks(results []search.Result) []map[string]any {
 // claudeSidecarMessageJSON 生成非流式等价单条 message（与流式事件内容一致）。
 func claudeSidecarMessageJSON(messageID, model, toolUseID, toolName, query string, results []search.Result) map[string]any {
 	return map[string]any{
-		"id":      messageID,
-		"type":    "message",
-		"role":    "assistant",
-		"model":   model,
+		"id":    messageID,
+		"type":  "message",
+		"role":  "assistant",
+		"model": model,
 		"content": []any{
 			map[string]any{
 				"type":  "server_tool_use",
