@@ -389,8 +389,8 @@ python3 scripts/relaykit-c-symbols-check.py                  # ok
 | --- | --- | --- | --- | --- |
 | R3-1 | P2 | 宿主的 `ParseOpenAIReasoningEffortFromModelSuffix` 用本地副本解析（词表缺 `-max`、无家族白名单），而同仓库填充器路径走 kit 白名单解析——`qwen3-32b-high` 在兼容渠道被裁成 `qwen3-32b` 并写 `reasoning_effort=high`，在填充器路径保持原样。设计稿 §12.19 判据 ③④ 明确要 `gpt-*-max` 被裁、非 gpt/o 家族不裁 | 读码对照 kit 解析器；新增断言先红（`gpt-5.1-max` 的 effort 为空） | `e7ab48466`：解析整体转出 kit（`kitreasoning` 解析器 + `ShouldPreserveEffortTail` 逃生舱），`OpenAIEffortSuffixes` 改与 kit 同源 |
 | R3-2 | P2 | 思考等级黑名单（`global.thinking_model_blacklist`）只在填充器路径生效：`relay/helper.ApplyReasoningModelSuffix` 解析前先查黑名单、命中保留完整模型名；而 OpenAI 适配器 chat/responses 两个等级尾缀落点只查 `effort_tail_model_ids`。实测黑名单登记 `gpt-5.1-high` 后，填充器保留完整名、适配器裁成 `gpt-5.1` 并写 `reasoning_effort=high`——同一个模型名两套答案；上游在 `upstream/main:relay/channel/openai/adaptor.go:264`、`:682` 两处都按 `ShouldPreserveThinkingSuffix` 置空 effort | 探针实测两条路径（填充器保留，适配器裁掉）；3 条新用例先红（effort 实测 `"high"`、模型名实测 `gpt-5.1`）、修后全绿；反变异：把适配器两处调用改指 kit 解析器（绕过宿主入口）后适配器 2 条变红、解析器 1 条仍绿 | `13a20c3c7`：在宿主的等级尾缀解析入口补同一份黑名单判定，四个直调点（OpenAI 适配器 chat/responses、`responses_handler`、`responses_reasoning_context`）一次性同口径 |
-| R3-3 | P2 | 同 R3-2 的缺陷类在另两条路径：DeepSeek 适配器三处（OpenAI/Claude/Responses 三协议）与 xAI 适配器 grok-3-mini 的 `-high`/`-low` 裁剪，都不查思考等级黑名单。上游两处都有：`upstream/main:relay/channel/deepseek/adaptor.go:249`、`upstream/main:relay/channel/xai/adaptor.go:85` | 4 条新用例先红（DeepSeek 三协议模型名被裁成 `deepseek-v4-flash`、xAI `grok-3-mini-high` 被裁成 `grok-3-mini`）、各带 1 条未登记对照用例 | `4afd2c08e`：DeepSeek 三处与 xAI 一处补 `ShouldPreserveThinkingSuffix` 判定，黑名单语义在全部等级尾缀路径一致 |
-| R3-4 | P2 | 复制渠道只校验 channel setting：`f87ddc658` 让复制路径走 `clone.ValidateSettings()`（与上游 CopyChannel 同形），但上游的 `ValidateSettings` 还覆盖 `other_settings`（`tool_loss_policy` 等），宿主把 `other_settings` 校验拆在控制器层的 `validateChannelOtherSettings` / `validateChannelParamOverride` 里，复制路径漏了这两步——脏行仍会被复制一份出来 | 4 条新用例先红（非法 `tool_loss_policy`、无法解析的 `other_settings`、无法解析的 `param_override` 改前复制成功）、1 条合法对照 | `668605d65`：复制路径补上两处校验；把 `validateChannelOtherSettings` 拆成纯校验（`validateChannelOtherSettingsContent`，不归一化）与归一化两段，复制路径只借纯校验以保证复制结果与源渠道逐字段一致 |
+| R3-3 | P2 | 同 R3-2 的缺陷类在另两条路径：DeepSeek 适配器三处（OpenAI/Claude/Responses 三协议）与 xAI 适配器 grok-3-mini 的 `-high`/`-low` 裁剪，都不查思考等级黑名单。上游两处都有：`upstream/main:relay/channel/deepseek/adaptor.go:249`、`upstream/main:relay/channel/xai/adaptor.go:85` | 4 条新用例先红（DeepSeek 三协议模型名被裁成 `deepseek-v4-flash`、xAI `grok-3-mini-high` 被裁成 `grok-3-mini`）、各带 1 条未登记对照用例 | `4afd2c08e`：DeepSeek 三处与 xAI 一处补 `ShouldPreserveThinkingSuffix` 判定，黑名单语义在全部等级尾缀路径一致（第 4 轮订正：当时漏了 gemini `ThinkingAdaptor`，见 §13.2 F-2） |
+| R3-4 | P2 | 复制渠道只校验 channel setting：`f87ddc658` 让复制路径走 `clone.ValidateSettings()`（与上游 CopyChannel 同形），但上游的 `ValidateSettings` 还覆盖 `other_settings`（`tool_loss_policy` 等），宿主把 `other_settings` 校验拆在控制器层的 `validateChannelOtherSettings` / `validateChannelParamOverride` 里，复制路径漏了这两步——脏行仍会被复制一份出来 | 4 条新用例先红（非法 `tool_loss_policy`、无法解析的 `other_settings`、无法解析的 `param_override` 改前复制成功）、1 条合法对照 | `668605d65`：复制路径补上两处校验；把 `validateChannelOtherSettings` 拆成纯校验（`validateChannelOtherSettingsContent`，不归一化）与归一化两段，复制路径只借纯校验以保证复制结果与源渠道逐字段一致（第 4 轮订正：当时只拆了 3 个判定，`validateChannel` 其余检查仍被绕过，见 §13.2 F-1） |
 | R3-5 | P3 | `TestCopyChannelPreservesRuntimeConfiguration` 的夹具选了 Codex Profile 却只在 `param_override` 透传 `User-Agent`/`Originator`——按 `validateHeaderProfilePassthrough` 的 Codex 门禁（origin/dev 即存在），这份配置在新建/更新路径上本就会被拒，只是复制路径此前不校验才一直绿 | 改 R3-4 的修复让复制路径校验 `other_settings` 后该用例变红；确认门禁在 origin/dev 已存在 | `668605d65` 内订正夹具：补 `x-codex-session-id`，测试意图（复制保留全部运行期配置）不变 |
 | R3-6 | P3 | 迁移 import 改写留下的 28 处 gofmt 漂移 | `gofmt -l` | `abffea7a5` |
 | R3-7 | P3 | 第 1 轮 CR 与 `relaykit/LOCAL_PATCHES.md` 对 10 个重录 golden 快照的差异描述不准确（「差异只有 usage 由估计值变 null」） | 逐份 diff 钉点：10 份都删掉顶层 `usage` 键（比较器只读 `events`），`events` 内容里只有 `gemini_to_openai` 一份变了（首帧 `usage` 由全 0 对象变 `null`） | `2f9a28e29` 订正两处表述 |
@@ -481,12 +481,14 @@ dev 没有 `bun.lock`/`package.json` 差异，本机依赖已是最新）、`gov
 
 ### 12.6 本轮确认的既有状态与限制
 
-- **`ShouldPreserveThinkingSuffix` 的黑名单判定只在填充器与两处适配器生效**，不覆盖
-  `setting/reasoning.TrimEffortSuffix`（gemini/vertex 走 `reasoning.TrimEffortSuffix(info.UpstreamModelName)`，
-  已由调用点的 `!ShouldPreserveThinkingSuffix(info.OriginModelName)` 守）。gemini 的
-  `ThinkingAdaptor`（`relay/channel/gemini/relay-gemini.go`）与 OpenAI 适配器的
-  `senseNovaDeepSeekV4VariantFor` 都是宿主本地函数，上游无对应物，只做变体识别或
-  注入 thinkingConfig、不改模型名，本轮不动。
+- **`ShouldPreserveThinkingSuffix` 的黑名单判定覆盖面（第 3 轮收口时点的状态）**：填充器
+  `relay/helper.ApplyReasoningModelSuffix`、等级尾缀解析入口
+  `setting/reasoning.ParseOpenAIReasoningEffortFromModelSuffix`（经它解析的
+  `ParseLegacyModelSuffix` 同口径）、DeepSeek 适配器三处与 xAI 适配器 grok-3-mini
+  一处都查黑名单；`setting/reasoning.TrimEffortSuffix` 本身不查，但调用点
+  （gemini `GetRequestURL`、vertex）在调用前已查。第 4 轮补齐了 gemini
+  `ThinkingAdaptor` 的入口判定（见 §13.2）；OpenAI 适配器的
+  `senseNovaDeepSeekV4VariantFor` 仍只做变体识别、不改模型名，登记为残留观察项。
 - **`global.thinking_model_blacklist` 的默认值不含 gpt/o 家族尾缀**（只含
   `moonshotai/kimi-k2-thinking`、`kimi-k2-thinking`），R3-2/R3-3 只在运营显式登记
   `gpt-5.1-high` 一类名字时才触发；`effort_tail_model_ids` 才是设计上管「真实模型名以
@@ -529,7 +531,8 @@ dev 没有 `bun.lock`/`package.json` 差异，本机依赖已是最新）、`gov
 ### 12.8 独立复评结果与处置
 
 第 3 轮另起一路独立复评（独立会话，不带本会话的推理过程），范围
-`3dde68756..2f9a28e29`（5 个提交），方法是逐提交读码到行 + 反向变异（改生产代码 →
+`3dde68756..2f9a28e29`（`git log` 区间语义 4 个提交：`e7ab48466`、`abffea7a5`、
+`f87ddc658`、`2f9a28e29`；含边界 `3dde68756` 时按 5 个算），方法是逐提交读码到行 + 反向变异（改生产代码 →
 确认测试变红 → 逐字节恢复）+ 上游 `upstream/main` 对照 + kit 探针实测。结论：
 **无 P0、无 P1**；2 条 P2、3 条 P3、2 条观察项。评审者共做 5 处反向变异，全部先红
 后绿并逐字节恢复（md5 与 HEAD 一致，工作区无残留）。
@@ -550,4 +553,122 @@ dev 没有 `bun.lock`/`package.json` 差异，本机依赖已是最新）、`gov
 实测到并修掉，评审者的结论与本会话的独立结论一致——两条是独立同现，不是采纳
 评审者报告的结果。评审者另建议把「与新建/更新对齐」收窄为「与新建/更新的 `setting`
 列校验对齐」；该措辞已在 §12.2 R3-4 里按实际覆盖面写明（复制路径现已补上
-`other_settings` 与 `param_override` 两列，「同一套校验」在合并前成立）。
+`other_settings` 与 `param_override` 两列；第 4 轮复评发现保存路径还有 5 类
+`other_settings` 判定与 `validateChannel` 的其余检查未进复制路径，已改为整条复用
+`validateChannelContent`，见 §13.2 F-1）。
+
+## 13. 第 4 轮：第 3 轮修复的独立复评
+
+### 13.1 本轮动机与编排
+
+第 3 轮独立复评的范围是 `3dde68756..2f9a28e29`，不含其后为处置 F-1/F-2 提交的 4 个
+代码修复（`13a20c3c7`、`4afd2c08e`、`668605d65`、`ef022945c`）。按「修完要找原来的
+评审者，或者另一名独立评审者复评，不复评不算清零」，本轮另起一路独立复评（新上下文
+评审者，brief 只给当前状态与判据、不带本会话结论），范围 `2f9a28e29..HEAD`（14 个
+提交：4 个代码修复 + 10 个文档/记录提交），方法同样是逐提交读码到行 + 反向变异（改
+生产代码 → 确认变红 → 逐字节恢复，md5 与 HEAD 一致）+ `upstream/main` 对照 + 定点
+包测试。评审者两次因 API 渠道中断（ECONNREFUSED、http2 GOAWAY），每次续跑前先确认
+工作区干净（`git status --porcelain` 为空、无残留变异编辑），从断点续跑后完成。
+评审者共做 7 处反向变异，全部先红后绿并逐字节恢复；另用 `-overlay` 探针文件（放在
+`/tmp`，不改工作区）实测复现 F-1 的 5+2 类场景。
+
+### 13.2 评审者结论与本会话独立复核
+
+结论：**无 P0、无 P1**；2 条 P2、3 条 P3、3 条观察项。评审者对 4 个代码修复本身
+（黑名单接入、正则缓存、复制路径补校验）判定方向正确，无回归、无并发/锁序问题、
+`nil` 边界无误；默认配置下无可观察行为变化（默认黑名单两条都不命中这些路径；唯一
+可观察差异是 `ShouldPreserveThinkingSuffix` 每次调用多一次 `strings.Join` 分配与一次
+`RLock`，量级 < 1µs）。
+
+**评审者结论不直接采信**：下表每条都经本会话独立复核（读码到行、探针实测或
+`git`/`md5` 对照）。
+
+| 编号 | 级别 | 评审者结论 | 本会话独立复核 | 处置 |
+| --- | --- | --- | --- | --- |
+| F-1 | P2 | 复制路径 `other_settings` 校验只补了 3 条：保存路径其余 5 条判定（`header_policy_mode`、`ua_strategy`、`request_body_limit`、OpenAI 专有的 responses compact 两条）与 `validateChannel` 的其余检查（`max_concurrency`、`model_mapping`、VertexAI 部署地区、Codex key）仍被复制路径绕过，与 `668605d65` 注释及 §12.8「同一套校验」断言不符 | 一致：9 条新用例（对应上述 9 类脏行）先红——9/9 改前复制成功、改后全部被拒；每条子用例先对同形状渠道调用 `validateChannel` 证明保存路径确实拒绝该输入（对照），再走 `CopyChannel` | 已修：抽出 `validateChannelContent(channel, isAdd)`（`validateChannel` 的全部无副作用判定，不写回任何字段），`validateChannel` 改为先过 content 再写回校验期归一化；复制路径整条复用 `validateChannelContent(&clone, false)`。`validateChannelOtherSettingsContent` 改签名为带 `channelType` 并补 5 条判定（OpenAI 两条按渠道类型生效，与 `validateChannelOtherSettings` 的归一化分支同口径）；拆出 `validateRequestBodyLimitForChannelSettings`；订正「不做任何归一化改写」注释（`validateHeaderProfileStrategy` 会就地规整入参 `settings` 的内存副本，复制路径不写回 channel、被复制行逐字段一致） |
+| F-2 | P2 | Gemini `ThinkingAdaptor`（`relay/channel/gemini/relay-gemini.go:112`，仅在 `gemini.thinking_adapter_enabled=true` 且请求无 `ThinkingConfig` 时进入）仍按黑名单外的后缀改写请求：命中黑名单的模型名会被当作等级/思考后缀注入 `thinkingConfig` 并设置 `info.ReasoningEffort`——与 R3-2/R3-3「黑名单语义在全部等级尾缀路径一致」不符 | 一致：读码到行；新用例先红（黑名单 `gemini-2.5-flash-high` 实测被注入 `ThinkingLevel:"high"`、`info.ReasoningEffort` 被设置）；该函数在 origin/dev 已存在（既有分叉，非本轮引入），上游无对应物 | 已修：入口按 `ShouldPreserveThinkingSuffix(info.OriginModelName) || ShouldPreserveThinkingSuffix(info.UpstreamModelName)` 短路返回 + 2 条用例（黑名单跳过 + 未登记对照仍注入）。评审者观察到的同族 4 处只查 `OriginModelName` 的判定一并收口（§13.3） |
+| F-3 | P3 | `setting/reasoning/suffix.go` 注释称 `ParseOpenAIReasoningEffortFromModelSuffix` 是「等级尾缀的唯一解析入口」，但 `ParseLegacyModelSuffix` 的默认分支直连 `kitreasoning.ParseOpenAIReasoningEffortFromModelSuffix(bare, ShouldPreserveEffortTail)`，绕开本函数的黑名单判定（当前唯一调用方在调用前已查黑名单，无行为缺陷，属结构风险）；上游同形实现调的是宿主包装函数 `ParseOpenAIReasoningEffortFromModelSuffix(bare)` | 一致：`upstream/main:setting/reasoning/suffix.go` 的 `ParseLegacyModelSuffix` 调宿主包装函数；改前新用例红（`ParseLegacyModelSuffix("gpt-5.1-high")` 返回 found=true、base=`gpt-5.1`） | 已修：`ParseLegacyModelSuffix` 改调本文件的 `ParseOpenAIReasoningEffortFromModelSuffix(bare)`（与上游同形），注释改为准确表述；加用例 `TestParseLegacyModelSuffixHonorsThinkingBlacklist`（黑名单命中不解析 + 未登记对照仍解析） |
+| F-4 | P3 | 合并就绪 CR 第 23 行采样点 `4afd2c08e` 的 merge-tree 哈希写成 `146d93db9…`，实测 `146d93db9…` 是上一采样点 `2f9a28e29` 的合并树；`4afd2c08e` 的合并树是 `8e91aceaf1ab2259cd837c61de49522234717b54` | 一致：`git merge-tree --write-tree origin/dev 2f9a28e29` = `146d93db9…`，`… 4afd2c08e` = `8e91aceaf…`，`… HEAD` = `6dfb2828…` | 已改：该行哈希改为 `8e91aceaf…` |
+| F-5 | P3 | CR 两处断言与事实不符：§12.6「黑名单判定只在填充器与两处适配器生效」在 `13a20c3c7`/`4afd2c08e` 后已过时；§12.8「范围 `3dde68756..2f9a28e29`（5 个提交）」按 git 区间语义为 4 个提交（含边界 `3dde68756` 才是 5 个） | 一致：`git log --oneline 3dde68756..2f9a28e29` 为 4 条；提交时间序对照确认覆盖清单过时 | 已改：§12.6 该条重写为当前覆盖面与残留观察项；§12.8 写明「区间语义 4 个、含边界 5 个」；§12.2 R3-3/R3-4 两行与 §12.8 收尾句加第 4 轮订正指引 |
+
+### 13.3 同族残留的收口（评审者观察项）
+
+评审者另列 3 条「其他观察（未计 finding）」。其中第一条与本轮 F-2 属同一缺陷类、
+且上游有两个名字判定的对照，本轮一并收口：
+
+- **4 处后缀裁剪只查 `info.OriginModelName`、不查 `info.UpstreamModelName`**：
+  `relay/channel/openai/adaptor.go` 的 OpenRouter `-thinking` 裁剪（上游
+  `upstream/main:relay/channel/openai/adaptor.go:264` 用 `OriginModelName ||
+  UpstreamModelName`）、`relay/channel/gemini/adaptor.go` 的 `GetRequestURL`、
+  `relay/channel/vertex/adaptor.go` 的 `GetRequestURL`、`relay/channel/volcengine/adaptor.go`
+  的 `ConvertOpenAIRequest`（上游 `upstream/main:relay/channel/volcengine/adaptor.go:310-311`
+  同时查两个名字）。模型映射把别名指到黑名单模型名时，这 4 处仍会裁掉后缀/注入
+  thinking。虽属既有分叉，但与本轮 F-2 同输出口径，本轮 4 处各补
+  `ShouldPreserveThinkingSuffix(info.UpstreamModelName)` 判定 + 4 条新用例（先红后绿，
+  带对照断言）。
+
+其余两条观察项的裁定（不修，登记）：
+
+- `senseNovaDeepSeekV4VariantFor`（`relay/channel/openai/adaptor.go:104`）调
+  `ParseDeepSeekV4ThinkingSuffix` 只做变体识别、不改模型名与后缀——登记为残留观察项。
+- `deepSeekSuffixAllowed` 命中时直接 return，不复制上游 `deepSeekThinking` 的 `!ok`
+  分支里 `info.SetReasoningEffort(request.Reasoning.Effort)` 赋值：宿主对任何非后缀
+  DeepSeek 模型名走的就是同一早退路径（既有行为），responses 路径的
+  `info.ReasoningEffort` 已在 `relay/responses_handler.go` 设置。
+- `compiledThinkingBlacklist` 以 `strings.Join(entries, "\x00")` 做缓存 key，条目含
+  NUL 字符理论上可碰撞——与上游同形，可忽略。
+
+### 13.4 验证记录
+
+先红后绿的新用例（改前全部实测失败、改后全部通过）：
+
+```
+controller    TestCopyChannelRejectsRowsThatSavePathRejects（9 个子用例；改前 9/9 复制成功，改后全部被拒）
+gemini        TestThinkingAdaptorSkipsBlacklistedEffortSuffixModel（改前注入 ThinkingLevel=high）
+gemini        TestThinkingAdaptorStillAppliesUnlistedEffortSuffixModel（对照）
+gemini        TestGenerateContentURLKeepsBlacklistedUpstreamModels
+reasoning     TestParseLegacyModelSuffixHonorsThinkingBlacklist（改前 found=true/base=gpt-5.1）
+openai        TestConvertOpenAIRequestKeepsBlacklistedOpenRouterThinkingModel
+vertex        TestVertexGetRequestURLKeepsBlacklistedUpstreamModel
+volcengine    TestConvertOpenAIRequestKeepsBlacklistedUpstreamThinkingModel
+```
+
+定点包（12 个包，exit 0）：
+
+```
+GOWORK=off go test ./controller ./setting/reasoning ./relay/channel/gemini ./relay/channel/openai \
+  ./relay/channel/deepseek ./relay/channel/xai ./relay/channel/vertex ./relay/channel/volcengine \
+  ./setting/model_setting ./relay/helper ./relay/common ./relay -count=1
+```
+
+宿主全量（exit 0）：
+
+```
+GOWORK=off go build ./...
+GOWORK=off go vet ./...
+GOWORK=off go test ./... -count=1                       # 72 个包 ok，0 FAIL
+GOWORK=off go test -race -count=1 -timeout 20m ./service ./model ./relay ./relay/common ./relay/helper   # 5 包 ok
+GOWORK=off go test -C relaykit ./... -count=1           # kit 全量
+GOWORK=off go test -race -count=1 -timeout 20m -C relaykit ./...
+```
+
+5 个 relaykit 门禁（exit 0）：citation-check（`--ref 789c97019`）、doc-structure-check、
+c-symbols-check、dto-compat `--strict`、gate-selfcheck。
+
+前端面本轮无改动，仍跑了两个前端的门禁确认无漂移（exit 均为 0）：
+
+```
+web/default  lint / typecheck / format:check / test(352 pass) / build / audit(593 pkgs)
+web/classic  lint / test(260 pass) / test:node(192 pass) / build / i18n:coverage / i18n:complete / audit(661 pkgs)
+```
+
+### 13.5 第 4 轮经验
+
+- **跨路径的「逃逸舱」语义要按调用面枚举收口，而不是按提交逐个补**：思考等级黑名单
+  的覆盖面连续三轮被独立评审逐点打回（R3-2/R3-3 → F-2 → 4 处 Origin/Upstream
+  残留）。下结论「全部路径一致」之前，先把「所有解析/裁剪后缀的调用点 × 两个模型名
+  （OriginModelName / UpstreamModelName）」列成矩阵逐格打勾，再用 grep 验证。
+- **注释里的全称量词是评审最容易命中的点**：「唯一解析入口」「不做任何归一化改写」
+  「同一套校验」「只在……生效」这类话，要么改成可核对的清单，要么用实现保证它成立。
+- **复评范围要覆盖修复提交本身**：第 3 轮复评范围停在 `2f9a28e29`，修复提交
+  （`13a20c3c7` 等）落在范围外，不得不用第 4 轮补——后续每轮修完即复评，范围到 HEAD。
