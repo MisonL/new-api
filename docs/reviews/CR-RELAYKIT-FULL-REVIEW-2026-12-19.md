@@ -564,8 +564,10 @@ dev 没有 `bun.lock`/`package.json` 差异，本机依赖已是最新）、`gov
 第 3 轮独立复评的范围是 `3dde68756..2f9a28e29`，不含其后为处置 F-1/F-2 提交的 4 个
 代码修复（`13a20c3c7`、`4afd2c08e`、`668605d65`、`ef022945c`）。按「修完要找原来的
 评审者，或者另一名独立评审者复评，不复评不算清零」，本轮另起一路独立复评（新上下文
-评审者，brief 只给当前状态与判据、不带本会话结论），范围 `2f9a28e29..HEAD`（14 个
-提交：4 个代码修复 + 10 个文档/记录提交），方法同样是逐提交读码到行 + 反向变异（改
+评审者，brief 只给当前状态与判据、不带本会话结论），范围 `2f9a28e29..HEAD`（写作时
+HEAD=`12cda51e1`，共 18 个提交：8 个代码修复 + 10 个文档/记录提交；**订正**：原文写
+「14 个提交」，14 实为 HEAD=`0c1271685` 时的计数，与 F-5 同一错误类），方法同样是
+逐提交读码到行 + 反向变异（改
 生产代码 → 确认变红 → 逐字节恢复，md5 与 HEAD 一致）+ `upstream/main` 对照 + 定点
 包测试。评审者两次因 API 渠道中断（ECONNREFUSED、http2 GOAWAY），每次续跑前先确认
 工作区干净（`git status --porcelain` 为空、无残留变异编辑），从断点续跑后完成。
@@ -588,7 +590,7 @@ dev 没有 `bun.lock`/`package.json` 差异，本机依赖已是最新）、`gov
 | F-1 | P2 | 复制路径 `other_settings` 校验只补了 3 条：保存路径其余 5 条判定（`header_policy_mode`、`ua_strategy`、`request_body_limit`、OpenAI 专有的 responses compact 两条）与 `validateChannel` 的其余检查（`max_concurrency`、`model_mapping`、VertexAI 部署地区、Codex key）仍被复制路径绕过，与 `668605d65` 注释及 §12.8「同一套校验」断言不符 | 一致：9 条新用例（对应上述 9 类脏行）先红——9/9 改前复制成功、改后全部被拒；每条子用例先对同形状渠道调用 `validateChannel` 证明保存路径确实拒绝该输入（对照），再走 `CopyChannel` | 已修：抽出 `validateChannelContent(channel, isAdd)`（`validateChannel` 的全部无副作用判定，不写回任何字段），`validateChannel` 改为先过 content 再写回校验期归一化；复制路径整条复用 `validateChannelContent(&clone, false)`。`validateChannelOtherSettingsContent` 改签名为带 `channelType` 并补 5 条判定（OpenAI 两条按渠道类型生效，与 `validateChannelOtherSettings` 的归一化分支同口径）；拆出 `validateRequestBodyLimitForChannelSettings`；订正「不做任何归一化改写」注释（`validateHeaderProfileStrategy` 会就地规整入参 `settings` 的内存副本，复制路径不写回 channel、被复制行逐字段一致） |
 | F-2 | P2 | Gemini `ThinkingAdaptor`（`relay/channel/gemini/relay-gemini.go:112`，仅在 `gemini.thinking_adapter_enabled=true` 且请求无 `ThinkingConfig` 时进入）仍按黑名单外的后缀改写请求：命中黑名单的模型名会被当作等级/思考后缀注入 `thinkingConfig` 并设置 `info.ReasoningEffort`——与 R3-2/R3-3「黑名单语义在全部等级尾缀路径一致」不符 | 一致：读码到行；新用例先红（黑名单 `gemini-2.5-flash-high` 实测被注入 `ThinkingLevel:"high"`、`info.ReasoningEffort` 被设置）；该函数在 origin/dev 已存在（既有分叉，非本轮引入），上游无对应物 | 已修：入口按 `ShouldPreserveThinkingSuffix(info.OriginModelName) || ShouldPreserveThinkingSuffix(info.UpstreamModelName)` 短路返回 + 2 条用例（黑名单跳过 + 未登记对照仍注入）。评审者观察到的同族 4 处只查 `OriginModelName` 的判定一并收口（§13.3） |
 | F-3 | P3 | `setting/reasoning/suffix.go` 注释称 `ParseOpenAIReasoningEffortFromModelSuffix` 是「等级尾缀的唯一解析入口」，但 `ParseLegacyModelSuffix` 的默认分支直连 `kitreasoning.ParseOpenAIReasoningEffortFromModelSuffix(bare, ShouldPreserveEffortTail)`，绕开本函数的黑名单判定（当前唯一调用方在调用前已查黑名单，无行为缺陷，属结构风险）；上游同形实现调的是宿主包装函数 `ParseOpenAIReasoningEffortFromModelSuffix(bare)` | 一致：`upstream/main:setting/reasoning/suffix.go` 的 `ParseLegacyModelSuffix` 调宿主包装函数；改前新用例红（`ParseLegacyModelSuffix("gpt-5.1-high")` 返回 found=true、base=`gpt-5.1`） | 已修：`ParseLegacyModelSuffix` 改调本文件的 `ParseOpenAIReasoningEffortFromModelSuffix(bare)`（与上游同形），注释改为准确表述；加用例 `TestParseLegacyModelSuffixHonorsThinkingBlacklist`（黑名单命中不解析 + 未登记对照仍解析） |
-| F-4 | P3 | 合并就绪 CR 第 23 行采样点 `4afd2c08e` 的 merge-tree 哈希写成 `146d93db9…`，实测 `146d93db9…` 是上一采样点 `2f9a28e29` 的合并树；`4afd2c08e` 的合并树是 `8e91aceaf1ab2259cd837c61de49522234717b54` | 一致：`git merge-tree --write-tree origin/dev 2f9a28e29` = `146d93db9…`，`… 4afd2c08e` = `8e91aceaf…`，`… HEAD` = `6dfb2828…` | 已改：该行哈希改为 `8e91aceaf…` |
+| F-4 | P3 | 合并就绪 CR 第 23 行采样点 `4afd2c08e` 的 merge-tree 哈希写成 `146d93db9…`，实测 `146d93db9…` 是上一采样点 `2f9a28e29` 的合并树；`4afd2c08e` 的合并树是 `8e91aceaf1ab2259cd837c61de49522234717b54` | 一致：`git merge-tree --write-tree origin/dev 2f9a28e29` = `146d93db9…`，`… 4afd2c08e` = `8e91aceaf…`，`… HEAD`（**订正：当时 HEAD=`12cda51e1`，未钉采样点**）= `6dfb2828…` | 已改：该行哈希改为 `8e91aceaf…` |
 | F-5 | P3 | CR 两处断言与事实不符：§12.6「黑名单判定只在填充器与两处适配器生效」在 `13a20c3c7`/`4afd2c08e` 后已过时；§12.8「范围 `3dde68756..2f9a28e29`（5 个提交）」按 git 区间语义为 4 个提交（含边界 `3dde68756` 才是 5 个） | 一致：`git log --oneline 3dde68756..2f9a28e29` 为 4 条；提交时间序对照确认覆盖清单过时 | 已改：§12.6 该条重写为当前覆盖面与残留观察项；§12.8 写明「区间语义 4 个、含边界 5 个」；§12.2 R3-3/R3-4 两行与 §12.8 收尾句加第 4 轮订正指引 |
 
 ### 13.3 同族残留的收口（评审者观察项）
@@ -605,7 +607,10 @@ dev 没有 `bun.lock`/`package.json` 差异，本机依赖已是最新）、`gov
   同时查两个名字）。模型映射把别名指到黑名单模型名时，这 4 处仍会裁掉后缀/注入
   thinking。虽属既有分叉，但与本轮 F-2 同输出口径，本轮 4 处各补
   `ShouldPreserveThinkingSuffix(info.UpstreamModelName)` 判定 + 4 条新用例（先红后绿，
-  带对照断言）。
+  带对照断言）。**订正（第 5 轮复评）：`12cda51e1` 提交信息写「4 条新用例」，该提交
+  实际新增 3 个测试函数（openai / vertex / volcengine 各一）；gemini 的 1 条在
+  `af8b1fe2c` 里，§13.2 F-2 行的「2 条用例」与本条「4 条」两处口径各按所在提交计，
+  并非矛盾，但「4 处各补一条新用例」的说法以 3 为准。**
 
 其余两条观察项的裁定（不修，登记）：
 
@@ -620,7 +625,8 @@ dev 没有 `bun.lock`/`package.json` 差异，本机依赖已是最新）、`gov
 
 ### 13.4 验证记录
 
-先红后绿的新用例（改前全部实测失败、改后全部通过）：
+先红后绿的新用例（**订正：改前实测失败的是判定用例；带「对照」标记的用例改前即通过，
+其目的就是钉住未登记模型仍裁剪/仍注入的既有行为**，改后全部通过）：
 
 ```
 controller    TestCopyChannelRejectsRowsThatSavePathRejects（9 个子用例；改前 9/9 复制成功，改后全部被拒）
@@ -722,3 +728,96 @@ git rev-parse HEAD
 `host=... dbname=...` key=value 形式会被当成 MySQL DSN，启动即
 `invalid DSN: missing the slash separating the database name` 并重启循环。
 重建环境时 DSN 必须写成 `postgres://user:pass@host:port/db?sslmode=disable`。
+
+## 14. 第 5 轮：第 4 轮修复批次的独立复评
+
+### 14.1 编排与评审者结论
+
+第 4 轮的修复提交（`d2c4d93bb`、`dd5dce83d`、`af8b1fe2c`、`12cda51e1` 与两个文档
+提交）落在上一轮复评范围之外，按同一门槛另起第 5 轮独立复评：新上下文评审者
+（brief 只给区间 `2f9a28e29..HEAD`、判据与只读约束，不带本会话任何结论），评审起点
+HEAD=`0793b3fef`；评审期间分支前进到 `b09e4e5a5`（纯文档 CR §13.6，无 Go 变更，
+Go 验证对新 HEAD 同样成立）。
+
+评审者结论：**无 P0、无 P1；1 条 P2、6 条 P3 与 2 条观察项**。4 个代码修复被逐条
+反向验证为真实修好（8 处 overlay 变异全部先红后绿，含用 `d2c4d93bb^` 复现「改前
+9/9 脏行可复制」）；§13.4 列出的验证声明被抽样复跑，72 包全量、12 定点包、
+relaykit 模块、5 个门禁、merge-tree 哈希与上游行号引用均对上。**P2 推翻了
+`dd5dce83d` 提交信息里「无行为缺陷，属结构风险收口」的定性**——见 §14.2。
+
+### 14.2 R5-1（P2）：黑名单名字形式分叉——复核与修复
+
+**现象**（评审者实测，本会话独立复核一致）：黑名单登记裸名 `gpt-5.1-high`、请求
+`openai/gpt-5.1-high` 时，填充器路径经 `ParseLegacyModelSuffix` 先拆命名空间、按
+裸名查黑名单而**保留**完整名；OpenAI chat（`relay/channel/openai/adaptor.go:749`，
+`HasPrefix "o"` 让 `openai/…` 进入该分支）与 responses（`:1033`）适配器按**完整名**
+查黑名单，不命中，仍裁成 `openai/gpt-5.1` 并注入 `reasoning_effort=high`——同一个
+模型名两条路径两套答案，黑名单意图被静默推翻。改前（`dd5dce83d^`）两条路径一致
+裁剪；黑名单是本仓功能，上游无对应物，故该分叉是本提交新引入。
+
+**根因**：`ShouldPreserveThinkingSuffix` 只精确匹配完整名（正则也只对完整名），而
+同族的 `ShouldPreserveEffortTail` 文档化语义是「匹配完整名与去命名空间的裸名」。
+填充器链路恰好把裸名喂给了黑名单检查，适配器链路喂的是完整名。
+
+**修复**（`6837e90f3`）：`ShouldPreserveThinkingSuffix` 与
+`ShouldPreserveEffortTail` 对齐——精确条目与 `re:` 正则条目都同时匹配完整名与
+去命名空间的裸名。所有调用点（填充器、宿主包装 `ParseOpenAIReasoningEffortFromModelSuffix`、
+各通道适配器的 `Origin||Upstream` 判定）随同一实现收口，不再需要在每个落点各查
+一种名字形式。方向选择的依据：黑名单的目的是「真实模型 ID 不被当作后缀拆分」，
+用户登记裸 ID 时必须对带命名空间的同一模型生效，否则上游只认完整名时仍是 404；
+两形式匹配是纯扩大的安全方向（只会多保留、不会多裁剪）。
+
+**测试**（5 条先红后绿，改前分别红在「裸名条目未命中」「正则未覆盖裸名」
+「适配器仍裁剪并注入 effort」三类断言上）：
+
+```
+model_setting  TestShouldPreserveThinkingSuffixMatchesBareEntryForNamespacedModel（红）
+model_setting  TestShouldPreserveThinkingSuffixRegexMatchesBareFormForNamespacedModel（红）
+reasoning      TestParseOpenAIReasoningEffortFromModelSuffixHonorsThinkingBlacklistForNamespacedModel（红）
+openai         TestConvertOpenAIRequestKeepsBlacklistedEffortTailModelForNamespacedModel（红）
+openai         TestConvertOpenAIResponsesRequestKeepsBlacklistedEffortTailModelForNamespacedModel（红）
+reasoning      TestParseLegacyModelSuffixHonorsThinkingBlacklistForNamespacedModel（改前即绿，钉住填充器侧行为）
+```
+
+### 14.3 第 5 轮 P3 清单与处置
+
+| 编号 | 级别 | 内容 | 处置 |
+| --- | --- | --- | --- |
+| R5-2 | P3 | §13.1「范围 14 个提交」计数失真（写作时实为 18，14 是 HEAD=`0c1271685` 的计数）；§13.2 F-4 复核单元格的 `6dfb2828…` 未钉采样 HEAD | 已订正：§13.1 改写为 18（8 code + 10 docs，采样 HEAD=`12cda51e1`）并标注订正来源；F-4 单元格补「当时 HEAD=`12cda51e1`」 |
+| R5-3 | P3 | §13.4 标题「改前全部实测失败」与表内「对照」用例矛盾（对照用例改前 PASS，已复现） | 已订正：标题改为「改前实测失败的是判定用例；对照用例改前即通过」 |
+| R5-4 | P3 | gemini `ThinkingAdaptor` 守卫的 `UpstreamModelName` 臂无用例钉住（只留 Origin 臂的变异全绿） | 已补 `TestThinkingAdaptorSkipsBlacklistedUpstreamModelWithUnlistedOrigin`（Origin=别名、Upstream=黑名单名 → 必须跳过）；overlay 变异实测：去掉整条守卫与该臂分别红，且只红在预期的用例上 |
+| R5-5 | P3 | `12cda51e1` 提交信息「新用例 4 条」实为 3 个测试函数；§13.3 口径与本条不一致 | 提交信息不可改写（不改历史）；§13.3 加订正说明，两处结论均以「3 个测试函数 + gemini 1 条在 `af8b1fe2c`」为准 |
+| R5-6 | P3 | 保存路径重复校验：`validateChannel` 先 `validateChannelContent` 再 `validateChannelOtherSettings`，other_settings 内容校验与 header_override/param_override 各跑两遍 | 登记不修：仅管理员端点、无正确性影响；合并该链路会改动保存路径的归一化写回时序，超出本轮边界 |
+| R5-7 | P3 | 复制路径新用例覆盖 9 类脏行，但同批新纳入的 `header_override` 模板与渠道类型合法性无对应用例 | 已补两个子用例（`header_override` 非法字符串表、未登记渠道类型 999），复制路径用例现为 11 类 |
+| R5-8 | 观察 | 非 OpenAI 渠道的越界 responses compact 辅助字段：保存路径归一化时清掉、复制路径按「逐字段一致」原样保留 | 登记：与「复制=原样保留源行」的语义自洽，不修 |
+| R5-9 | 观察 | `openai/adaptor.go:749`、`:1033` 经 wrapper 只查被解析名（完整名），上游同点查 `Origin||Upstream` | R5-1 修复后该矩阵闭合：wrapper 按完整名+裸名两形式判定，填充器另覆盖 Origin 维度，已不可构造「一留一裁」的有害分叉；登记，不再逐点补查 |
+
+### 14.4 第 5 轮验证记录
+
+先红后绿：§14.2 的 5 条用例（`/tmp/r5-p2-red.log` 记录改前红、改后全绿）；R5-4 的
+守卫臂变异与 R5-7 的两类新子用例单独实测。
+
+```
+GOWORK=off go build ./...                                              exit 0
+GOWORK=off go vet ./setting/... ./relay/channel/openai ./relay/channel/gemini ./controller   exit 0
+gofmt -l（改动文件）                                                   无输出
+GOWORK=off go test ./... -count=1                                       exit 0，72 包 ok，0 FAIL（/tmp/r5-full-host.log）
+GOWORK=off go test -race -count=1 -timeout 20m \
+  ./setting/model_setting ./setting/reasoning ./relay/channel/openai \
+  ./relay/channel/gemini ./controller                                   exit 0，5 包 ok（/tmp/r5-race.log）
+GOWORK=off go test -C relaykit ./... -count=1                           exit 0，12 包 ok（/tmp/r5-kit.log）
+```
+
+前端面本轮零改动（改动全部在 host Go 侧），未重跑前端门禁。
+
+### 14.5 第 5 轮经验
+
+- **「同形」不等于「同语义」**：`dd5dce83d` 以「与上游同形」为由把调用改道宿主包装，
+  但上游那个包装函数没有黑名单判定、本仓的包装函数有——结构同形掩盖了行为差异。
+  移植/对齐上游结构时必须同时核对被调函数**内部**的判定集合，而不只是调用形状。
+- **两种名字形式（完整名 / 裸名）要和两种模型名（Origin / Upstream）分开建矩阵**：
+  前四轮的矩阵只覆盖了 Origin/Upstream 这一维，命名空间维度是这次才补上的。
+  同一模型的所有名字形式 × 所有后缀解析/裁剪调用点，应一次性列全。
+- **逃生舱语义要写在同一个函数里对照**：`ShouldPreserveEffortTail` 早已文档化
+  「完整名 + 裸名」，`ShouldPreserveThinkingSuffix` 却只匹配完整名，并排放着就是
+  诱导下一个人做错选择。本轮把两者对齐后，这两个 `Should*` 的语义才真正一致。
