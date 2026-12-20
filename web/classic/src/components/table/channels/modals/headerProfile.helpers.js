@@ -25,8 +25,6 @@ import {
   NPM_VERSION_LATEST_ALIAS,
   normalizeAiCodingCliPlatform,
 } from './headerProfile.constants.js';
-import { CODEX_CLI_HEADER_PASSTHROUGH_HEADERS } from '../../../../constants/channel-affinity-template.constants.js';
-
 const STRATEGIES = new Set(['fixed', 'round_robin', 'random']);
 const FALLBACK_CATEGORY = 'custom';
 const FALLBACK_SCOPE = 'user';
@@ -271,6 +269,48 @@ export function normalizeHeaderProfileStrategy(strategy) {
   return STRATEGIES.has(strategy) ? strategy : 'fixed';
 }
 
+const PASSTHROUGH_MODES = new Set(['none', 'passthrough', 'auto']);
+
+export function normalizeHeaderProfilePassthroughMode(mode) {
+  return PASSTHROUGH_MODES.has(mode) ? mode : 'auto';
+}
+
+export function applyHeaderProfileStrategyPatch(
+  strategy,
+  patch = {},
+  selectableProfiles = [],
+) {
+  const current = strategy || {};
+  const nextMode = normalizeHeaderProfileStrategy(
+    patch.mode !== undefined ? patch.mode : current.mode,
+  );
+  const rawSelectedIds =
+    patch.selectedProfileIds !== undefined
+      ? patch.selectedProfileIds
+      : current.selectedProfileIds || current.selected_profile_ids || [];
+  const currentSelectedIds = normalizeSelectedProfileIds(rawSelectedIds);
+  const selectedProfileIds =
+    nextMode === 'fixed' ? currentSelectedIds.slice(0, 1) : currentSelectedIds;
+  const nextProfiles =
+    patch.profiles !== undefined ? patch.profiles : current.profiles || [];
+  const nextSelectedItems = buildSelectedProfileItems(
+    selectedProfileIds,
+    selectableProfiles,
+    nextProfiles,
+  ).filter((profile) => !profile.missing);
+  return {
+    enabled:
+      patch.enabled !== undefined ? patch.enabled : current.enabled === true,
+    mode: nextMode,
+    passthroughMode:
+      patch.passthroughMode !== undefined
+        ? patch.passthroughMode
+        : current.passthroughMode,
+    selectedProfileIds,
+    profiles: nextSelectedItems,
+  };
+}
+
 export function buildProfileItems(profiles = []) {
   return Array.from(buildProfileMap(profiles).values());
 }
@@ -452,6 +492,11 @@ export function getHeaderProfileStrategyFromSettings(settingsText) {
   return {
     enabled: rawStrategy.enabled === true,
     mode: normalizeHeaderProfileStrategy(rawStrategy.mode),
+    passthroughMode: normalizeHeaderProfilePassthroughMode(
+      rawStrategy.passthrough_mode !== undefined
+        ? rawStrategy.passthrough_mode
+        : rawStrategy.passthroughMode,
+    ),
     selectedProfileIds: normalizeSelectedProfileIds(
       rawStrategy.selected_profile_ids || rawStrategy.selectedProfileIds,
     ),
@@ -498,6 +543,11 @@ export function buildHeaderProfileStrategySettings(settingsText, strategy) {
   nextSettings.header_profile_strategy = {
     enabled: strategy.enabled === true,
     mode: normalizeHeaderProfileStrategy(strategy.mode),
+    passthrough_mode: normalizeHeaderProfilePassthroughMode(
+      strategy.passthroughMode !== undefined
+        ? strategy.passthroughMode
+        : strategy.passthrough_mode,
+    ),
     selected_profile_ids: normalizeSelectedProfileIds(
       strategy.selectedProfileIds || strategy.selected_profile_ids,
     ),
@@ -544,9 +594,7 @@ function collectRequiredPassthroughHeaders(selectedProfiles = []) {
   selectedProfiles.forEach((profile) => {
     const profileId = getBaseProfileIdFromProfileId(profile?.id);
     if (profileId === 'codex-cli' || profileId === 'codex-desktop') {
-      CODEX_CLI_HEADER_PASSTHROUGH_HEADERS.forEach((header) => {
-        if (header) headers.add(header);
-      });
+      // Codex 动态头由运行时按 passthrough_mode 注入，前端不再写回清单。
       return;
     }
     if (profile?.passthroughRequired !== true) {

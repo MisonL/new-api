@@ -24,6 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  applyHeaderProfileStrategyPatch,
   applyHeaderProfileStrategyToChannelInputs,
   buildHeaderProfilePreviewText,
   buildHeaderProfileStrategySettings,
@@ -33,6 +34,7 @@ import {
   createLegacyHeaderProfileDraft,
   disableEmptyHeaderProfileStrategy,
   getHeaderProfileStrategyFromSettings,
+  normalizeHeaderProfilePassthroughMode,
   mergeChannelSubmitFormValues,
   normalizeHeaderProfileStrategy,
   removeEquivalentVersionedProfileIds,
@@ -802,6 +804,7 @@ test('param override template payloads can replace rule template JSON', () => {
     operations: [
       {
         mode: 'pass_headers',
+        source: 'template',
         value: [
           'Originator',
           'Session_id',
@@ -864,6 +867,7 @@ test('channel affinity exposes OpenAI SDK metadata as a high-value preset', () =
     PARAM_OVERRIDE_TEMPLATES.openaiSdkHeaders.payload.operations[0],
     {
       mode: 'pass_headers',
+      source: 'template',
       value: [
         'OpenAI-Organization',
         'OpenAI-Project',
@@ -903,6 +907,7 @@ test('param override template append preserves existing operations order', () =>
     },
     {
       mode: 'pass_headers',
+      source: 'template',
       value: ['X-Goog-Api-Client'],
       keep_origin: true,
     },
@@ -1348,6 +1353,7 @@ test('getHeaderProfileStrategyFromSettings reads strategy from settings json', (
     {
       enabled: true,
       mode: 'random',
+      passthroughMode: 'auto',
       selectedProfileIds: ['a', 'b'],
       profiles: [
         {
@@ -1391,6 +1397,7 @@ test('buildHeaderProfileStrategySettings writes and removes header_profile_strat
     header_profile_strategy: {
       enabled: true,
       mode: 'round_robin',
+      passthrough_mode: 'auto',
       selected_profile_ids: ['profile-a', 'profile-b'],
       profiles: [
         {
@@ -1555,7 +1562,7 @@ test('buildHeaderProfileStrategySettings writes latest metadata for all AI CLI p
   );
 });
 
-test('applyHeaderProfileStrategyToChannelInputs automatically adds Codex pass_headers when applying Codex template', () => {
+test('applyHeaderProfileStrategyToChannelInputs stops adding Codex pass_headers in auto mode', () => {
   const result = applyHeaderProfileStrategyToChannelInputs({
     inputs: {
       settings: '{}',
@@ -1578,11 +1585,6 @@ test('applyHeaderProfileStrategyToChannelInputs automatically adds Codex pass_he
     'codex-cli',
   ]);
   assert.deepEqual(paramOverride.operations, [
-    {
-      mode: 'pass_headers',
-      value: [...CODEX_CLI_HEADER_PASSTHROUGH_HEADERS],
-      keep_origin: true,
-    },
     {
       mode: 'trim_prefix',
       path: 'model',
@@ -2025,12 +2027,13 @@ test('applyHeaderProfileStrategyToChannelInputs persists latest snapshots for al
   );
 });
 
-test('applyHeaderProfileStrategyToChannelInputs adds Codex dynamic pass_headers to built-in CLI templates', () => {
+test('applyHeaderProfileStrategyToChannelInputs keeps Codex dynamic headers out of built-in CLI templates', () => {
+  const original =
+    '{"operations":[{"mode":"pass_headers","value":["User-Agent","Originator"],"keep_origin":true}]}';
   const result = applyHeaderProfileStrategyToChannelInputs({
     inputs: {
       settings: '{}',
-      param_override:
-        '{"operations":[{"mode":"pass_headers","value":["User-Agent","Originator"],"keep_origin":true}]}',
+      param_override: original,
     },
     strategy: {
       enabled: true,
@@ -2053,7 +2056,7 @@ test('applyHeaderProfileStrategyToChannelInputs adds Codex dynamic pass_headers 
     operations: [
       {
         mode: 'pass_headers',
-        value: ['User-Agent', ...CODEX_CLI_HEADER_PASSTHROUGH_HEADERS],
+        value: ['User-Agent', 'Originator'],
         keep_origin: true,
       },
     ],
@@ -2197,7 +2200,7 @@ test('applyHeaderProfileStrategyToChannelInputs keeps conditional pass_headers s
   });
 });
 
-test('applyHeaderProfileStrategyToChannelInputs backfills Codex pass_headers for legacy strategy on submit', () => {
+test('applyHeaderProfileStrategyToChannelInputs no longer backfills Codex pass_headers for legacy strategy on submit', () => {
   const strategy = {
     enabled: true,
     mode: 'round_robin',
@@ -2235,18 +2238,10 @@ test('applyHeaderProfileStrategyToChannelInputs backfills Codex pass_headers for
     snapshotProfiles: strategy.profiles,
   });
 
-  assert.deepEqual(JSON.parse(result.param_override), {
-    operations: [
-      {
-        mode: 'pass_headers',
-        value: [...CODEX_CLI_HEADER_PASSTHROUGH_HEADERS],
-        keep_origin: true,
-      },
-    ],
-  });
+  assert.equal(result.param_override, '');
 });
 
-test('applyHeaderProfileStrategyToChannelInputs backfills legacy Codex builtin snapshot without passthrough flag', () => {
+test('applyHeaderProfileStrategyToChannelInputs no longer backfills legacy Codex builtin snapshot without passthrough flag', () => {
   const strategy = {
     enabled: true,
     mode: 'fixed',
@@ -2274,15 +2269,7 @@ test('applyHeaderProfileStrategyToChannelInputs backfills legacy Codex builtin s
     snapshotProfiles: strategy.profiles,
   });
 
-  assert.deepEqual(JSON.parse(result.param_override), {
-    operations: [
-      {
-        mode: 'pass_headers',
-        value: [...CODEX_CLI_HEADER_PASSTHROUGH_HEADERS],
-        keep_origin: true,
-      },
-    ],
-  });
+  assert.equal(result.param_override, '');
 });
 
 test('applyHeaderProfileStrategyToChannelInputs does not add Gemini pass_headers when applying Gemini template', () => {
@@ -2849,4 +2836,132 @@ test('validateHeaderProfileDraft rejects duplicate names against existing profil
       },
     },
   );
+});
+
+test('passthrough_mode survives strategy object rebuild when untouched', () => {
+  const saved = getHeaderProfileStrategyFromSettings(
+    JSON.stringify({
+      header_profile_strategy: {
+        enabled: true,
+        mode: 'fixed',
+        passthrough_mode: 'none',
+        selected_profile_ids: ['codex-cli'],
+        profiles: [],
+      },
+    }),
+  );
+  assert.equal(saved?.passthroughMode, 'none');
+  assert.equal(
+    normalizeHeaderProfilePassthroughMode('passthrough'),
+    'passthrough',
+  );
+  assert.equal(normalizeHeaderProfilePassthroughMode('bad'), 'auto');
+  assert.equal(normalizeHeaderProfilePassthroughMode(undefined), 'auto');
+
+  const rebuilt = applyHeaderProfileStrategyPatch(saved, { enabled: true }, []);
+  assert.equal(rebuilt.passthroughMode, 'none');
+  const switched = applyHeaderProfileStrategyPatch(
+    saved,
+    { passthroughMode: 'passthrough' },
+    [],
+  );
+  assert.equal(switched.passthroughMode, 'passthrough');
+
+  const settings = buildHeaderProfileStrategySettings('{}', rebuilt);
+  assert.equal(
+    JSON.parse(settings).header_profile_strategy.passthrough_mode,
+    'none',
+  );
+});
+
+test('codex profile selection no longer writes preset into param_override', () => {
+  const original =
+    '{"operations":[{"mode":"trim_prefix","path":"model","value":"openai/"}]}';
+  const result = applyHeaderProfileStrategyToChannelInputs({
+    inputs: { settings: '{}', param_override: original },
+    strategy: {
+      enabled: true,
+      mode: 'fixed',
+      selectedProfileIds: ['codex-cli'],
+    },
+    headerProfiles: [],
+    snapshotProfiles: [],
+  });
+  assert.equal(result.param_override, original);
+  assert.equal(
+    JSON.parse(result.settings).header_profile_strategy.passthrough_mode,
+    'auto',
+  );
+});
+
+test('passthroughRequired custom profile still writes its own headers', () => {
+  const customProfile = {
+    id: 'acme-gateway',
+    name: 'Acme Gateway',
+    headers: { 'X-Acme-Session': '1', 'X-Acme-Tenant': '2' },
+    passthroughRequired: true,
+  };
+  const result = applyHeaderProfileStrategyToChannelInputs({
+    inputs: { settings: '{}', param_override: '' },
+    strategy: {
+      enabled: true,
+      mode: 'fixed',
+      selectedProfileIds: [customProfile.id],
+    },
+    headerProfiles: [customProfile],
+    snapshotProfiles: [],
+  });
+  assert.deepEqual(JSON.parse(result.param_override).operations, [
+    {
+      mode: 'pass_headers',
+      value: ['X-Acme-Session', 'X-Acme-Tenant'],
+      keep_origin: true,
+    },
+  ]);
+});
+
+test('param override preset templates mark pass_headers operations as template sourced', () => {
+  for (const key of [
+    'codexCliHeaders',
+    'codexHeaders',
+    'claudeHeaders',
+    'openaiSdkHeaders',
+    'geminiHeaders',
+    'qwenCodeHeaders',
+    'droidHeaders',
+  ]) {
+    const operations = PARAM_OVERRIDE_TEMPLATES[key].payload.operations;
+    const passHeadersOperations = operations.filter(
+      (operation) => operation.mode === 'pass_headers',
+    );
+    assert.ok(passHeadersOperations.length > 0, key);
+    for (const operation of passHeadersOperations) {
+      assert.equal(operation.source, 'template', key);
+    }
+  }
+});
+
+test('classic param override editor preserves source field through normalize and build', () => {
+  const source = fs.readFileSync(
+    path.join(currentDir, 'ParamOverrideEditorModal.jsx'),
+    'utf8',
+  );
+  assert.match(source, /source:\s*typeof operation\.source === 'string'/);
+  assert.match(
+    source,
+    /if \(sourceValue\) \{\s*payload\.source = sourceValue;/,
+  );
+  assert.match(source, /source:\s*source\.source,/);
+  assert.match(source, /source:\s*'template',/);
+});
+
+test('classic strategy editor exposes three passthrough modes for Codex profiles', () => {
+  const source = fs.readFileSync(
+    path.join(currentDir, 'HeaderProfileStrategySection.jsx'),
+    'utf8',
+  );
+  assert.match(source, /onPassthroughModeChange/);
+  assert.match(source, /value: 'none'/);
+  assert.match(source, /value: 'passthrough'/);
+  assert.match(source, /value: 'auto'/);
 });

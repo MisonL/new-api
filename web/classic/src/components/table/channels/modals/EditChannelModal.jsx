@@ -114,6 +114,7 @@ import {
   createLegacyHeaderProfileDraft,
   disableEmptyHeaderProfileStrategy,
   getHeaderProfileStrategyFromSettings,
+  applyHeaderProfileStrategyPatch,
   mergeChannelSubmitFormValues,
   removeEquivalentVersionedProfileIds,
   replaceSelectedProfilePreservingOrder,
@@ -1067,24 +1068,33 @@ const EditChannelModal = (props) => {
   };
 
   const handleHeaderProfileModeChange = (mode) => {
-    const nextMode = mode || 'fixed';
-    const nextSelectedProfileIds =
-      nextMode === 'fixed'
-        ? headerProfileStrategy.selectedProfileIds.slice(0, 1)
-        : headerProfileStrategy.selectedProfileIds;
-    applyHeaderProfileStrategy({
-      enabled: true,
-      mode: nextMode,
-      selectedProfileIds: nextSelectedProfileIds,
-    });
+    applyHeaderProfileStrategy(
+      applyHeaderProfileStrategyPatch(
+        headerProfileStrategy,
+        { enabled: true, mode: mode || 'fixed' },
+        headerProfiles,
+      ),
+    );
+  };
+
+  const handleHeaderProfilePassthroughModeChange = (passthroughMode) => {
+    applyHeaderProfileStrategy(
+      applyHeaderProfileStrategyPatch(
+        headerProfileStrategy,
+        { passthroughMode },
+        headerProfiles,
+      ),
+    );
   };
 
   const handleHeaderProfileEnabledChange = (enabled) => {
-    applyHeaderProfileStrategy({
-      enabled,
-      mode: headerProfileStrategy.mode,
-      selectedProfileIds: headerProfileStrategy.selectedProfileIds,
-    });
+    applyHeaderProfileStrategy(
+      applyHeaderProfileStrategyPatch(
+        headerProfileStrategy,
+        { enabled },
+        headerProfiles,
+      ),
+    );
   };
 
   const handleToggleHeaderProfile = (profileId, profile, options = {}) => {
@@ -1123,12 +1133,17 @@ const EditChannelModal = (props) => {
       const selectedProfiles = nextSelectedProfileIds
         .map((id) => selectedProfileSnapshotMap.get(id))
         .filter(Boolean);
-      applyHeaderProfileStrategy({
-        enabled: true,
-        mode: headerProfileStrategy.mode,
-        selectedProfileIds: nextSelectedProfileIds,
-        profiles: selectedProfiles,
-      });
+      applyHeaderProfileStrategy(
+        applyHeaderProfileStrategyPatch(
+          headerProfileStrategy,
+          {
+            enabled: true,
+            selectedProfileIds: nextSelectedProfileIds,
+            profiles: selectedProfiles,
+          },
+          headerProfiles,
+        ),
+      );
       return;
     }
     const shouldReplace = options?.replace === true;
@@ -1165,22 +1180,29 @@ const EditChannelModal = (props) => {
     const selectedProfiles = nextSelectedProfileIds
       .map((id) => selectedProfileSnapshotMap.get(id))
       .filter(Boolean);
-    applyHeaderProfileStrategy({
-      enabled: true,
-      mode: headerProfileStrategy.mode,
-      selectedProfileIds: nextSelectedProfileIds,
-      profiles: selectedProfiles,
-    });
+    applyHeaderProfileStrategy(
+      applyHeaderProfileStrategyPatch(
+        headerProfileStrategy,
+        {
+          enabled: true,
+          selectedProfileIds: nextSelectedProfileIds,
+          profiles: selectedProfiles,
+        },
+        headerProfiles,
+      ),
+    );
   };
 
   const handleRemoveSelectedHeaderProfile = (profileId) => {
     const nextSelectedProfileIds =
       headerProfileStrategy.selectedProfileIds.filter((id) => id !== profileId);
-    applyHeaderProfileStrategy({
-      enabled: true,
-      mode: headerProfileStrategy.mode,
-      selectedProfileIds: nextSelectedProfileIds,
-    });
+    applyHeaderProfileStrategy(
+      applyHeaderProfileStrategyPatch(
+        headerProfileStrategy,
+        { enabled: true, selectedProfileIds: nextSelectedProfileIds },
+        headerProfiles,
+      ),
+    );
   };
 
   const handleClearSelectedHeaderProfiles = () => {
@@ -1210,16 +1232,21 @@ const EditChannelModal = (props) => {
     if (headerProfileStrategy.mode !== 'round_robin') {
       return;
     }
-    applyHeaderProfileStrategy({
-      enabled: true,
-      mode: headerProfileStrategy.mode,
-      selectedProfileIds: reorderSelectedProfileIds(
-        headerProfileStrategy.selectedProfileIds,
-        sourceId,
-        targetId,
-        position,
+    applyHeaderProfileStrategy(
+      applyHeaderProfileStrategyPatch(
+        headerProfileStrategy,
+        {
+          enabled: true,
+          selectedProfileIds: reorderSelectedProfileIds(
+            headerProfileStrategy.selectedProfileIds,
+            sourceId,
+            targetId,
+            position,
+          ),
+        },
+        headerProfiles,
       ),
-    });
+    );
   };
 
   const openHeaderProfileEditor = (profile = null) => {
@@ -1315,11 +1342,16 @@ const EditChannelModal = (props) => {
               headerProfileStrategy.selectedProfileIds.filter(
                 (id) => id !== profile.id,
               );
-            applyHeaderProfileStrategy({
-              enabled: headerProfileStrategy.enabled,
-              mode: headerProfileStrategy.mode,
-              selectedProfileIds: nextSelectedProfileIds,
-            });
+            applyHeaderProfileStrategy(
+              applyHeaderProfileStrategyPatch(
+                headerProfileStrategy,
+                {
+                  enabled: headerProfileStrategy.enabled,
+                  selectedProfileIds: nextSelectedProfileIds,
+                },
+                headerProfiles,
+              ),
+            );
           }
           await fetchHeaderProfiles();
         } catch (error) {
@@ -3920,6 +3952,9 @@ const EditChannelModal = (props) => {
                           }
                           onEnabledChange={handleHeaderProfileEnabledChange}
                           onModeChange={handleHeaderProfileModeChange}
+                          onPassthroughModeChange={
+                            handleHeaderProfilePassthroughModeChange
+                          }
                           onToggleSelect={handleToggleHeaderProfile}
                           onRemoveSelected={handleRemoveSelectedHeaderProfile}
                           onClearSelected={handleClearSelectedHeaderProfiles}

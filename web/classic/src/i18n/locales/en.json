@@ -5502,6 +5502,13 @@
     "已清除加密推理回放观测": "Encrypted reasoning replay observation cleared",
     "最近 24 小时路由跳过次数（本实例）": "Routing skips in the last 24 hours (this instance)",
     "最近 24 小时没有路由跳过记录": "No routing skips recorded in the last 24 hours",
-    "无法生成安全密钥: ": "Unable to generate a secure key: "
+    "无法生成安全密钥: ": "Unable to generate a secure key: ",
+    "Codex 动态请求头透传": "Codex dynamic header passthrough",
+    "自动": "Auto",
+    "只用模板值": "Template values only",
+    "透传": "Pass through",
+    "只用模板值：不透传客户端的 Codex 动态请求头。": "Template values only: client Codex dynamic headers are not passed through.",
+    "透传：原样转发客户端的 Codex 动态请求头，且必须全部覆盖。": "Pass through: client Codex dynamic headers are forwarded as-is and must all be covered.",
+    "自动：仅当渠道已有透传配置时才启用透传。": "Auto: passthrough applies only when the channel already has passthrough configuration."
   }
 }

@@ -5572,6 +5572,13 @@
     "已清除加密推理回放观测": "Observation de relecture de raisonnement chiffré effacée",
     "最近 24 小时路由跳过次数（本实例）": "Sauts de routage des dernières 24 heures (cette instance)",
     "最近 24 小时没有路由跳过记录": "Aucun saut de routage enregistré ces dernières 24 heures",
-    "无法生成安全密钥: ": "Impossible de generer une cle securisee: "
+    "无法生成安全密钥: ": "Impossible de generer une cle securisee: ",
+    "Codex 动态请求头透传": "Passthrough des en-têtes dynamiques Codex",
+    "自动": "Auto",
+    "只用模板值": "Valeurs du modèle uniquement",
+    "透传": "Transmettre",
+    "只用模板值：不透传客户端的 Codex 动态请求头。": "Valeurs du modèle uniquement : les en-têtes dynamiques Codex du client ne sont pas transmis.",
+    "透传：原样转发客户端的 Codex 动态请求头，且必须全部覆盖。": "Transmettre : les en-têtes dynamiques Codex du client sont transmis tels quels et doivent tous être couverts.",
+    "自动：仅当渠道已有透传配置时才启用透传。": "Auto : la transmission ne s'applique que si le canal possède déjà une configuration de transmission."
   }
 }

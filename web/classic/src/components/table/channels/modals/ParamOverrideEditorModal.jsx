@@ -357,6 +357,7 @@ const HEADER_PASSTHROUGH_TEMPLATE = {
     {
       description: 'Pass through common tracing headers to upstream.',
       mode: 'pass_headers',
+      source: 'template',
       value: ['X-Request-Id', 'X-Trace-Id', 'X-Correlation-Id', 'Traceparent'],
       keep_origin: true,
     },
@@ -369,6 +370,7 @@ const OPENAI_SDK_HEADER_PASSTHROUGH_TEMPLATE = {
       description:
         'Pass through OpenAI SDK organization, project and Stainless metadata headers.',
       mode: 'pass_headers',
+      source: 'template',
       value: [
         'OpenAI-Organization',
         'OpenAI-Project',
@@ -392,6 +394,7 @@ const ANTHROPIC_RUNTIME_HEADER_PASSTHROUGH_TEMPLATE = {
       description:
         'Pass through Anthropic runtime beta/version headers from the original client request.',
       mode: 'pass_headers',
+      source: 'template',
       value: [
         'Anthropic-Beta',
         'Anthropic-Version',
@@ -1421,6 +1424,7 @@ const normalizeOperation = (operation = {}) => ({
   from: typeof operation.from === 'string' ? operation.from : '',
   to: typeof operation.to === 'string' ? operation.to : '',
   logic: String(operation.logic || 'OR').toUpperCase() === 'AND' ? 'AND' : 'OR',
+  source: typeof operation.source === 'string' ? operation.source.trim() : '',
   conditions: normalizeConditionList(operation.conditions),
 });
 
@@ -1903,6 +1907,10 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
         const payload = { mode };
         if (descriptionValue) {
           payload.description = descriptionValue;
+        }
+        const sourceValue = String(operation.source || '').trim();
+        if (sourceValue) {
+          payload.source = sourceValue;
         }
         if (meta.path) {
           payload.path = pathValue;
@@ -2489,6 +2497,7 @@ const ParamOverrideEditorModal = ({ visible, value, onSave, onCancel }) => {
         from: source.from,
         to: source.to,
         logic: source.logic,
+        source: source.source,
         conditions: (source.conditions || []).map((condition) => ({
           path: condition.path,
           mode: condition.mode,

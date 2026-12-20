@@ -21,6 +21,7 @@ const buildPassHeadersTemplate = (headers) => ({
   operations: [
     {
       mode: 'pass_headers',
+      source: 'template',
       value: [...headers],
       keep_origin: true,
     },
@@ -38,6 +39,7 @@ const buildCodexHeaderPassthroughTemplate = (headers) => ({
   operations: [
     {
       mode: 'pass_headers',
+      source: 'template',
       value: [...headers],
       keep_origin: true,
     },

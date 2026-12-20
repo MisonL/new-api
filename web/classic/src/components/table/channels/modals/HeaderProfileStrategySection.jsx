@@ -57,6 +57,7 @@ const HeaderProfileStrategySection = ({
   onRequireCodexIdentityChange,
   onEnabledChange,
   onModeChange,
+  onPassthroughModeChange,
   onToggleSelect,
   onRemoveSelected,
   onClearSelected,
@@ -104,6 +105,25 @@ const HeaderProfileStrategySection = ({
     ],
     [t],
   );
+  const passthroughModeOptions = useMemo(
+    () => [
+      { label: t('自动'), value: 'auto' },
+      { label: t('只用模板值'), value: 'none' },
+      { label: t('透传'), value: 'passthrough' },
+    ],
+    [t],
+  );
+  const passthroughMode = ['none', 'passthrough', 'auto'].includes(
+    strategy?.passthroughMode,
+  )
+    ? strategy.passthroughMode
+    : 'auto';
+  const passthroughModeHintText =
+    passthroughMode === 'none'
+      ? t('只用模板值：不透传客户端的 Codex 动态请求头。')
+      : passthroughMode === 'passthrough'
+        ? t('透传：原样转发客户端的 Codex 动态请求头，且必须全部覆盖。')
+        : t('自动：仅当渠道已有透传配置时才启用透传。');
   const selectionHint = !strategy.enabled
     ? t('未启用模板，不会修改固定请求头')
     : strategy.mode === 'fixed'
@@ -559,37 +579,72 @@ const HeaderProfileStrategySection = ({
           </div>
         </div>
         {codexProfileSelected ? (
-          <div
-            className='mt-2 pt-2 flex items-center justify-between gap-3 flex-wrap'
-            style={{ borderTop: '1px solid var(--semi-color-border)' }}
-          >
-            <div className='min-w-0 flex-1'>
-              <div className='flex items-center gap-1.5 flex-wrap min-w-0'>
-                <Text strong size='small'>
-                  {t('要求 Codex 身份校验')}
+          <>
+            <div
+              className='mt-2 pt-2 flex items-center justify-between gap-3 flex-wrap'
+              style={{ borderTop: '1px solid var(--semi-color-border)' }}
+            >
+              <div className='min-w-0 flex-1'>
+                <div className='flex items-center gap-1.5 flex-wrap min-w-0'>
+                  <Text strong size='small'>
+                    {t('Codex 动态请求头透传')}
+                  </Text>
+                  <Tag
+                    color={passthroughMode === 'auto' ? 'grey' : 'blue'}
+                    size='small'
+                  >
+                    {
+                      passthroughModeOptions.find(
+                        (item) => item.value === passthroughMode,
+                      )?.label
+                    }
+                  </Tag>
+                </div>
+                <Text type='tertiary' size='small' className='block mt-1'>
+                  {passthroughModeHintText}
                 </Text>
-                <Tag
-                  color={requireCodexIdentity ? 'orange' : 'grey'}
-                  size='small'
-                >
-                  {requireCodexIdentity
-                    ? t('仅 Codex 客户端')
-                    : t('任意客户端')}
-                </Tag>
               </div>
-              <Text type='tertiary' size='small' className='block mt-1'>
-                {t(
-                  '关闭时不限制接入使用的 agent；仅当上游要求 x-codex-* 身份头时开启',
-                )}
-              </Text>
+              <Select
+                size='small'
+                style={{ minWidth: 128 }}
+                value={passthroughMode}
+                optionList={passthroughModeOptions}
+                onChange={(value) => onPassthroughModeChange?.(value || 'auto')}
+                aria-label={t('Codex 动态请求头透传')}
+              />
             </div>
-            <Switch
-              size='small'
-              checked={requireCodexIdentity}
-              onChange={(checked) => onRequireCodexIdentityChange?.(checked)}
-              aria-label={t('要求 Codex 身份校验')}
-            />
-          </div>
+            <div
+              className='mt-2 pt-2 flex items-center justify-between gap-3 flex-wrap'
+              style={{ borderTop: '1px solid var(--semi-color-border)' }}
+            >
+              <div className='min-w-0 flex-1'>
+                <div className='flex items-center gap-1.5 flex-wrap min-w-0'>
+                  <Text strong size='small'>
+                    {t('要求 Codex 身份校验')}
+                  </Text>
+                  <Tag
+                    color={requireCodexIdentity ? 'orange' : 'grey'}
+                    size='small'
+                  >
+                    {requireCodexIdentity
+                      ? t('仅 Codex 客户端')
+                      : t('任意客户端')}
+                  </Tag>
+                </div>
+                <Text type='tertiary' size='small' className='block mt-1'>
+                  {t(
+                    '关闭时不限制接入使用的 agent；仅当上游要求 x-codex-* 身份头时开启',
+                  )}
+                </Text>
+              </div>
+              <Switch
+                size='small'
+                checked={requireCodexIdentity}
+                onChange={(checked) => onRequireCodexIdentityChange?.(checked)}
+                aria-label={t('要求 Codex 身份校验')}
+              />
+            </div>
+          </>
         ) : null}
       </div>
 
