@@ -69,9 +69,10 @@ func TestShouldPreserveThinkingSuffixFollowsBlacklistChangeWithCache(t *testing.
 	require.True(t, ShouldPreserveThinkingSuffix("claude-opus-4-5-20250929"))
 }
 
-// 黑名单按「完整名 + 去命名空间裸名」两形式匹配，与 EffortTailModelIDs 同口径：
-// 填充器路径经 ParseLegacyModelSuffix 先拆命名空间、按裸名查黑名单，OpenAI
-// chat/responses 适配器按完整名查——只匹配一种形式时，同一个
+// 黑名单按「完整名 + 去命名空间裸名」两形式匹配，与 EffortTailModelIDs 同口径
+// （方向为单向覆盖：裸名条目覆盖带命名空间的请求，带命名空间的条目只覆盖同名
+// 请求）：填充器路径经 ParseLegacyModelSuffix 先拆命名空间、按裸名查黑名单，
+// OpenAI chat/responses 适配器按完整名查——只匹配一种形式时，同一个
 // 「openai/gpt-5.1-high」在两条路径上一留一裁。
 func TestShouldPreserveThinkingSuffixMatchesBareEntryForNamespacedModel(t *testing.T) {
 	setThinkingBlacklistForTest(t, `["gpt-5.1-high"]`)

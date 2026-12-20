@@ -107,7 +107,8 @@ func TestParseLegacyModelSuffixHonorsThinkingBlacklist(t *testing.T) {
 // 答案：填充器经 ParseLegacyModelSuffix 拆命名空间后按裸名查黑名单（本用例），
 // OpenAI chat/responses 适配器按完整名经 ParseOpenAIReasoningEffortFromModelSuffix
 // 查（下一用例）。黑名单条目按「完整名 + 裸名」两形式匹配（与 EffortTailModelIDs
-// 同口径），两条路径才会同时保留。
+// 同口径，方向为单向覆盖：裸名条目覆盖带命名空间的请求，反之不成立），两条路径
+// 才会同时保留。
 func TestParseLegacyModelSuffixHonorsThinkingBlacklistForNamespacedModel(t *testing.T) {
 	settings := model_setting.GetGlobalSettings()
 	original := append([]string(nil), settings.ThinkingModelBlacklist...)
