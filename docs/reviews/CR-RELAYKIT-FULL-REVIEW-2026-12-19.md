@@ -821,3 +821,31 @@ GOWORK=off go test -C relaykit ./... -count=1                           exit 0�
 - **逃生舱语义要写在同一个函数里对照**：`ShouldPreserveEffortTail` 早已文档化
   「完整名 + 裸名」，`ShouldPreserveThinkingSuffix` 却只匹配完整名，并排放着就是
   诱导下一个人做错选择。本轮把两者对齐后，这两个 `Should*` 的语义才真正一致。
+
+### 14.6 测试环境在修复后的复验
+
+R5-1 修复提交（`6837e90f3`）与文档提交（`052691b27`）落定后，用新 HEAD 重建镜像并
+只重建 `new-api` 容器（`--no-deps --force-recreate`，PostgreSQL/Redis 容器与数据不动）：
+
+```
+docker exec relaykit-review-new-api-1 /new-api --build-info
+    commit=052691b27aed2a2a2f860d8dd99bd8be20208dcd
+git rev-parse HEAD
+    052691b27aed2a2a2f860d8dd99bd8be20208dcd            # 逐字相同
+/api/status  200；GET /  200；容器 healthy
+```
+
+复跑运行时探针（与 §13.6 同口径）：把 `channels.settings` 造脏（`header_policy_mode:
+bogus`）后 `POST /api/channel/copy/1` 仍返回
+`{"success":false,"message":"复制渠道失败：渠道设置不合法"}`；清洗后 `channels` 表恢复
+3 条、无复制体。鉴权与选路错误面：无 token → 401 `Invalid token`，未知模型 → 503
+`model_not_found`。
+
+真实上游生成请求仍未覆盖：本机 magpie（3425）chat 通道自 §13.6 起持续故障
+（`/v1/models` 200，`POST /v1/chat/completions` 12s 无字节），R5-1 的运行时表现
+（带命名空间模型名是否被改写成基础名）只能在上游侧观察，本轮因此以单元用例 +
+overlay 反向变异为准，如实记为未覆盖。
+
+复验完成后评审栈已拆除（`docker compose down`、删除运行时目录
+`.dev-docker/runtime/relaykit-review`、删除镜像 `new-api-local:relaykit-review`、
+删除 `/tmp/relaykit-review.env` 与令牌文件），证据保留在本节与 §13.6。
