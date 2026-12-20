@@ -31,6 +31,7 @@ import { API, showError, showInfo, showSuccess } from '../../../helpers';
 import { useTranslation } from 'react-i18next';
 import {
   parseSearchList,
+  readCheckboxChecked,
   splitSearchList,
   withSearxngEndpoint,
 } from '../../../helpers/searchSettings.js';
@@ -213,12 +214,13 @@ export default function SearchEngineDiagnostics(props) {
       render: (_, entry) => (
         <Checkbox
           checked={disableSelection[entry.engine] === true}
-          onChange={(checked) =>
+          onChange={(eventOrValue) => {
+            const checked = readCheckboxChecked(eventOrValue);
             setDisableSelection((previous) => ({
               ...previous,
-              [entry.engine]: checked === true,
-            }))
-          }
+              [entry.engine]: checked,
+            }));
+          }}
         />
       ),
     },

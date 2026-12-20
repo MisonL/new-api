@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 
 import {
   diffSearchOptionValues,
+  readCheckboxChecked,
   parseSearchOptionValues,
   searchOptionKey,
   serializeSearchOptionValues,
@@ -156,4 +157,22 @@ test('an existing searxng mode survives the endpoint write', () => {
 test('an unparsable providers JSON is refused instead of being dropped', () => {
   assert.throws(() => withSearxngEndpoint('{oops', 'http://127.0.0.1:9999'));
   assert.throws(() => withSearxngEndpoint('[]', 'http://127.0.0.1:9999'));
+});
+
+// Semi 独立 Checkbox 的 onChange 收到的是事件对象（{ target: { checked } }），
+// 不是布尔值。处理器写成 (checked) => checked === true 会永远是 false，勾选框
+// 永远勾不上，「应用禁用」的计数也一直是 0。
+test('readCheckboxChecked reads the checked flag off the Semi event object', () => {
+  assert.equal(readCheckboxChecked({ target: { checked: true } }), true);
+  assert.equal(readCheckboxChecked({ target: { checked: false } }), false);
+  assert.equal(readCheckboxChecked({ target: { checked: 'true' } }), true);
+  assert.equal(readCheckboxChecked({ target: { checked: 1 } }), true);
+});
+
+test('readCheckboxChecked treats bare booleans and junk as checked or not', () => {
+  assert.equal(readCheckboxChecked(true), true);
+  assert.equal(readCheckboxChecked(false), false);
+  assert.equal(readCheckboxChecked(undefined), false);
+  assert.equal(readCheckboxChecked(null), false);
+  assert.equal(readCheckboxChecked({}), false);
 });

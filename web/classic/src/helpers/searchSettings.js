@@ -177,6 +177,19 @@ export function diffSearchOptionValues(baselineValues, currentValues) {
   return updates;
 }
 
+// Semi 独立 Checkbox 的 onChange 回调收到的是事件对象（{ target: { checked } }），
+// 不是布尔值。直接把第一个参数与 true 比较会永远是 false，勾选框永远勾不上。
+// 这里统一取出 checked 标志。
+export function readCheckboxChecked(eventOrValue) {
+  if (typeof eventOrValue === 'boolean') return eventOrValue;
+  if (!eventOrValue || typeof eventOrValue !== 'object') return false;
+  const target = eventOrValue.target;
+  if (!target || typeof target !== 'object') return false;
+  const { checked } = target;
+  if (typeof checked === 'boolean') return checked;
+  return checked === 'true' || checked === 1;
+}
+
 // 把一次探测成功的 SearXNG 实例写入 providers.searxng.endpoint，其余后端配置
 // 原样保留。providers 原文不是 JSON 对象时抛出，绝不静默覆盖管理员已有配置。
 export function withSearxngEndpoint(providersJson, url) {
