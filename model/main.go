@@ -804,6 +804,9 @@ func migrateDB() error {
 	if err := migrateChannelPinOrder(); err != nil {
 		return err
 	}
+	if err := runCodexPassthroughSourceMigration(); err != nil {
+		return err
+	}
 	if err := migrateRetryStatusCodesLegacyDefault(); err != nil {
 		return err
 	}
