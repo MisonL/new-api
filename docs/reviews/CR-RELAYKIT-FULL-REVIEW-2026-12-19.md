@@ -629,7 +629,7 @@ HEAD=`12cda51e1`，共 18 个提交：8 个代码修复 + 10 个文档/记录提
 其目的就是钉住未登记模型仍裁剪/仍注入的既有行为**，改后全部通过）：
 
 ```
-controller    TestCopyChannelRejectsRowsThatSavePathRejects（9 个子用例；改前 9/9 复制成功，改后全部被拒）
+controller    TestCopyChannelRejectsRowsThatSavePathRejects（9 个子用例；改前 9/9 复制成功，改后全部被拒；R5-7 后为 11 个子用例）
 gemini        TestThinkingAdaptorSkipsBlacklistedEffortSuffixModel（改前注入 ThinkingLevel=high）
 gemini        TestThinkingAdaptorStillAppliesUnlistedEffortSuffixModel（对照）
 gemini        TestGenerateContentURLKeepsBlacklistedUpstreamModels
@@ -767,6 +767,17 @@ relaykit 模块、5 个门禁、merge-tree 哈希与上游行号引用均对上�
 用户登记裸 ID 时必须对带命名空间的同一模型生效，否则上游只认完整名时仍是 404；
 两形式匹配是纯扩大的安全方向（只会多保留、不会多裁剪）。
 
+**匹配方向是单向的（R6-P3-1 订正措辞）**：裸名是从**请求名**派生的，因此「裸名条目
+覆盖带命名空间的请求」，而「带命名空间的条目不覆盖裸名请求」（`entry =
+openai/gpt-5.1-high` + `target = gpt-5.1-high` → false）。这与
+`ShouldPreserveEffortTail` 的行为一致，配置时应优先登记裸模型 ID。
+
+**默认黑名单的行为扩大（R6-P3-2 补记）**：默认两条条目
+`moonshotai/kimi-k2-thinking` 与 `kimi-k2-thinking` 现在对任意命名空间的同名模型
+生效（overlay 实测 `openrouter/kimi-k2-thinking` 由 false 变 true）。方向同样是
+「多保留」，但属于默认配置的可观察行为变化，发布说明需要提及；若希望默认条目
+不扩散，可改用 `re:^kimi-k2-thinking$` 一类锚定写法。
+
 **测试**（5 条先红后绿，改前分别红在「裸名条目未命中」「正则未覆盖裸名」
 「适配器仍裁剪并注入 effort」三类断言上）：
 
@@ -849,3 +860,70 @@ overlay 反向变异为准，如实记为未覆盖。
 复验完成后评审栈已拆除（`docker compose down`、删除运行时目录
 `.dev-docker/runtime/relaykit-review`、删除镜像 `new-api-local:relaykit-review`、
 删除 `/tmp/relaykit-review.env` 与令牌文件），证据保留在本节与 §13.6。
+
+## 15. 第 6 轮：第 5 轮处置的独立复评
+
+### 15.1 编排与结论
+
+第 5 轮的修复与文档提交（`6837e90f3`、`052691b27`、`4988a95bc`）按同一门槛另起
+第 6 轮独立复评：新上下文评审者（brief 只给区间 `b09e4e5a5..HEAD` 与判据），
+评审起点 HEAD=`4988a95bc`，只读、全部变异在 `/tmp` 副本上以 `go test -overlay`
+完成，工作区 `git status --porcelain` 为空。
+
+结论：**无 P0、无 P1、无 P2；7 条 P3 与 4 项未核**。`6837e90f3` 被判定
+「已核实修好」：评审者枚举了 9 个宿主文件的 9 处 `ShouldPreserveThinkingSuffix`
+调用（7 个通道适配器 + 填充器 2 处 + 解析入口 1 处），确认全部经同一谓词；反向
+变异全部精确红在预期断言上；并用 overlay 探针把「`dd5dce83d` 引入分叉、`dd5dce83d^`
+两条路径一致裁剪、HEAD 两条路径都保留」三段行为逐一复现。边界矩阵实测：多重斜杠、
+首尾空白、大小写敏感均符合预期；新语义只会把 false 变 true（多保留方向）。
+
+评审者同时指出两个此前没写进文档的行为面（P3-1/P3-2，见 §15.2）与三条同族残留。
+
+### 15.2 P3 清单与处置（修复提交 `605214fd8` + 本文档）
+
+| 编号 | 级别 | 内容 | 处置 |
+| --- | --- | --- | --- |
+| R6-P3-1 | P3 | 注释/CR 把两形式匹配写成双向，实现只从请求名派生裸名（裸名条目覆盖带命名空间的请求；带命名空间的条目不覆盖裸名请求） | 已订正：`global.go`/`suffix.go` 注释写明单向覆盖语义；§14.2 补「匹配方向是单向的」一段 |
+| R6-P3-2 | P3 | 默认黑名单（`moonshotai/kimi-k2-thinking`、`kimi-k2-thinking`）现在对任意命名空间的同名模型生效（`openrouter/kimi-k2-thinking` 由 false 变 true），CR 未显式记录 | 已在 §14.2 补记，并写明发布说明需要提及；想禁止扩散可改用 `re:^kimi-k2-thinking$` 锚定写法 |
+| R6-P3-3 | P3 | 尾随斜杠拆出空裸名（`openai/` → 空串），`^$` 一类正则会借空裸名命中畸形模型名 | 已修：正则分支补 `bare != ""` 守卫；用例 `TestShouldPreserveThinkingSuffixDoesNotMatchEmptyBareForm` 先红（改前 `re:^$` + `openai/` 为 true）后绿 |
+| R6-P3-4 | P3 | 填充器侧只有 parser 级用例，handler 端到端（`parseRequestModelName` 早退）无带命名空间断言 | 已补 `TestApplyReasoningModelSuffixBlacklistDoesNotTrimNamespacedModel`（裸名条目 + `openai/gpt-5.1-high` → 上游名保留、无思考意图） |
+| R6-P3-5 | P3 | kit 的 `gemini_chat/to_oai_chat_req.go` 只按单一模型名判定 | 登记观察：该处只决定 suffix intent 是否合并、不改发往上游的模型名，不构成 404 类分叉；若要统一 `Origin||Upstream` 口径另开条目 |
+| R6-P3-6 | P3 | `relay/gemini_handler.go` 的 `trimModelThinking` 零调用且不查黑名单，将来接线会重新引入同族分叉 | 已删（`605214fd8`，全仓 `rg` 确认无引用；删除后 build/vet 干净） |
+| R6-P3-7 | P3 | §13.4 仍写复制路径「9 个子用例」，与 §14.3 的「11 类」并存未互指 | 已改：§13.4 该行加「R5-7 后为 11 个子用例」 |
+| R6-P3-8 | P3 | 正则用例只有两条 True，缺未登记对照 | 已补 `require.False(ShouldPreserveThinkingSuffix("openai/gpt-5.6-high"))` |
+
+评审者的 4 项未核：`4988a95bc` 的容器证据（栈已拆除、本轮不操作 Docker，只确认
+声称删除的路径不存在）；§13.2 F-4 的历史 merge-tree 哈希（`origin/dev` 已前进，
+文档已注明哈希随 dev 移动）；§14.1 对第 5 轮评审者结论的转述（属自述，未见报告
+原文——转述与本会话收到的报告一致）；R5-1 的真实上游运行时表现（上游仍不可用）。
+
+### 15.3 验证记录
+
+```
+GOWORK=off go test ./setting/model_setting -run 'TestShouldPreserveThinkingSuffix' -count=1
+    改前：--- FAIL: TestShouldPreserveThinkingSuffixDoesNotMatchEmptyBareForm
+    改后：ok
+GOWORK=off go test ./relay/helper -run 'TestApplyReasoningModelSuffixBlacklist' -count=1   ok
+9 个受影响包（model_setting/reasoning/helper/openai/gemini/vertex/volcengine/deepseek/xai）  ok
+GOWORK=off go build ./...                                                exit 0
+GOWORK=off go vet ./setting/... ./relay/helper ./relay/channel/openai ./relay/channel/gemini ./controller   exit 0
+GOWORK=off go test ./... -count=1                                         exit 0，72 包 ok，0 FAIL（/tmp/r6-full-host.log）
+GOWORK=off go test -race -count=1 -timeout 20m \
+  ./setting/model_setting ./setting/reasoning ./relay/helper \
+  ./relay/channel/openai ./relay/channel/gemini ./controller             exit 0，6 包 ok（/tmp/r6-race.log）
+GOWORK=off go test -C relaykit ./... -count=1                             exit 0，12 包 ok（/tmp/r6-kit.log）
+5 个 relaykit 门禁                                                        全部 exit 0
+gofmt -l（改动文件）                                                      无输出
+```
+
+前端面本轮零改动，未重跑前端门禁。
+
+### 15.4 第 6 轮经验
+
+- **谓词扩张必须写清方向**：「条目匹配完整名与裸名」读起来像双向，实际是
+  请求名派生裸名的单向覆盖。文档里的全称表述（第 4 轮经验第 2 条）在这里又一次
+  差点变成错误承诺——写「哪些条目覆盖哪些请求」比写「匹配什么」更准确。
+- **默认配置的行为变化要视同发布面**：默认黑名单条目从「只匹配完整名」变为
+  「跨命名空间生效」，这是用户可观察的变化，即使方向安全也要进发布说明。
+- **死代码里的同类判定也要删**：`trimModelThinking` 不查黑名单，今天不可达，
+  明天接线就是新的分叉。删除比留注释便宜。
