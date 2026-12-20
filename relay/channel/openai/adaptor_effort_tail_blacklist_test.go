@@ -80,3 +80,27 @@ func TestConvertOpenAIResponsesRequestKeepsBlacklistedEffortTailModel(t *testing
 		require.Equal(t, "", got.Reasoning.Effort, "保留后缀时不得注入 reasoning.effort")
 	}
 }
+
+// OpenRouter 的 -thinking 裁剪同样要查黑名单：上游按 OriginModelName ||
+// UpstreamModelName 判定，宿主此前只查 OriginModelName——模型映射把别名
+// 指到黑名单模型名时，-thinking 后缀仍会被裁掉并注入 reasoning。
+func TestConvertOpenAIRequestKeepsBlacklistedOpenRouterThinkingModel(t *testing.T) {
+	setThinkingBlacklist(t, `["moonshotai/kimi-k2-thinking"]`)
+
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "mapped-alias",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:       constant.ChannelTypeOpenRouter,
+			UpstreamModelName: "moonshotai/kimi-k2-thinking",
+		},
+	}
+	request := &dto.GeneralOpenAIRequest{
+		Model:    "moonshotai/kimi-k2-thinking",
+		Messages: []dto.Message{{Role: "user", Content: "hi"}},
+	}
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(nil, info, request)
+	require.NoError(t, err)
+	got := converted.(*dto.GeneralOpenAIRequest)
+	require.Equal(t, "moonshotai/kimi-k2-thinking", got.Model, "黑名单登记的上游模型名不得被裁掉 -thinking 后缀")
+	require.Equal(t, "moonshotai/kimi-k2-thinking", info.UpstreamModelName)
+}
