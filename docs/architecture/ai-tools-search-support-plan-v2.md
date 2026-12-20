@@ -172,7 +172,7 @@ AI 工具客户端
   Grok/Codex    /v1/responses hosted web_search               -> 通道 C 透传(本次不改)
   xAI           /v1/chat/completions *-search 模型            -> 既有厂商透传(本次不改)
   omp           TAVILY 直连(不经网关)                          -> 不涉及(边车未覆盖)
-  dsh           待断链修复                                     -> 未覆盖
+  dsh           内置 web 搜索(同前缀、无 tool_choice)            -> 通道 B 本地仿真(endpoint 指向网关)
 
   +-----------------------------+-------------------------------+
   | 通道 A 显式 JSON 端点        | 通道 B 边车仿真                |
@@ -228,7 +228,7 @@ AI 工具客户端
 | xAI `-search` 模型 | `/v1/chat/completions` | 既有厂商透传，本次不改 | 不改 |
 | 真 Claude 渠道 | `/v1/messages` 内置搜索工具 | 协议透传（现状）；流式搜索计数在阶段 4 补齐 | 4 |
 | 非 Claude 渠道 + 内置工具 | `/v1/messages` | 现状拒绝（C4）；本方案不改，仅在错误文案上加指引 | 不改 |
-| dsh | 断链修复后再评估 | 未覆盖 | — |
+| dsh | 内置 web 搜索（`dsh-web-search-deepseek`，同前缀、无 `tool_choice`）| 通道 B 本地仿真（把其 endpoint 指向网关 `/v1/messages`）| — |
 | 管理员 | `POST /api/option/search/test` | 引擎测试（RootAuth，不计费） | 1b |
 
 ---
@@ -477,7 +477,7 @@ GET /api/option/search/manual?topic=   // RootAuth；engines 主题动态读当�
 **识别条件**（`relay/claude_search_sidecar.go`，保守判定，宁漏勿误）：
 
 1. `len(req.GetTools()) == 1`，且该工具 `type` 以 `web_search` 开头（覆盖 `web_search_20250305`）；
-2. `tool_choice` 反序列化后 `Type == "tool"` 且 `Name` 等于该工具 `name`；
+2. `tool_choice` 反序列化后 `Type == "tool"` 且 `Name` 等于该工具 `name`；或者 **`tool_choice` 缺省且下面的消息条件也命中**（dsh 的内置 web 搜索 `dsh-web-search-deepseek` 不发该字段）。缺省 `tool_choice` 而消息不匹配时保持非边车放行，不改走 `unmatched_tool_policy`；显式给了其它选择（`auto`/`any`/其它工具）一律非边车；
 3. `len(Messages) == 1`、`Role == "user"`、正文以 `Perform a web search for the query:` 开头（用于提取 query）。
 
 三条全中 → 本地应答。**1、2 命中而 3 不中**（客户端换措辞）：按目标渠道分两类——**目标渠道的适配器原样保留 Anthropic 搜索工具时透传**（基线行为、非静默降级）；**其余渠道**按 `unmatched_tool_policy` 处理（默认 400，文案注明"内置搜索工具只支持边车形态"）。**不依赖 system 提示词**（C3）。
@@ -978,7 +978,7 @@ go.mod / go.sum                         新增 cascadia 与 html-to-markdown v2�
 4. **`use_responses_lite` 跳过 hosted 工具**：属客户端行为，本仓源码查无实现（C10），网关侧不做判定。
 5. **Kimi fetch 对 200 不校验 Content-Type**：已由二进制证实（客户端直接 `response.text()`）。
 6. **Anthropic "search backend 不可配置"**：无官方出处（C7），不作为方案约束。
-7. **dsh**：断链修复（2026-12-16 实测 316 个）不在本计划范围。
+7. **dsh**：dsh 的断链修复（2026-12-16 实测 316 个）不在本计划范围；**内置 web 搜索已按边车形态覆盖**（缺省 `tool_choice` 的第二形态，见 §3.4），把 `dsh-web-search-deepseek` 的 endpoint 指向网关即可。
 8. **上游 `/v1/alpha/search` 的吸收**：本方案不吸收上游的渠道透传实现（C1），而是自建本地搜索端点。
 9. **非流式边车**：客户端支持 `type=="assistant"` 非流式响应，但网关侧的非流式错误信封与真实客户端未验证（§3.4 已定义成功形态）。
 10. **omp 边车形态**：无证据表明其边车满足 §3.4 三条识别条件——归未覆盖；架构图与矩阵均已标注。
