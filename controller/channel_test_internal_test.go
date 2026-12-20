@@ -23,6 +23,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// requireChannelOtherSettingsValid 断言渠道其他设置校验通过。补齐头名的返回值
+// 只在 passthrough 档的补齐用例里单独断言，其余用例只关心是否通过。
+func requireChannelOtherSettingsValid(t *testing.T, channel *model.Channel) {
+	t.Helper()
+	_, err := validateChannelOtherSettings(channel, map[string]struct{}{})
+	require.NoError(t, err)
+}
+
 func TestParseChannelTestOptionsRuntimeOffDisablesSubOptions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -694,7 +702,7 @@ func TestValidateChannelOtherSettingsNormalizesCompactMetadataForNonOpenAI(t *te
 		}`,
 	}
 
-	require.NoError(t, validateChannelOtherSettings(channel, map[string]struct{}{}))
+	requireChannelOtherSettingsValid(t, channel)
 
 	settings := channel.GetOtherSettings()
 	require.Equal(t, "preview", settings.AzureResponsesVersion)
@@ -712,7 +720,7 @@ func TestValidateChannelOtherSettingsDefaultsCompactModeForEmptySettings(t *test
 		Type: constant.ChannelTypeOpenAI,
 	}
 
-	require.NoError(t, validateChannelOtherSettings(channel, map[string]struct{}{}))
+	requireChannelOtherSettingsValid(t, channel)
 
 	settings := channel.GetOtherSettings()
 	require.Equal(t, dto.ResponsesCompactModeAuto, settings.ResponsesCompactMode)
@@ -727,7 +735,7 @@ func TestValidateChannelOtherSettingsPreservesDisabledProxyProfileForOpenAI(t *t
 		}`,
 	}
 
-	require.NoError(t, validateChannelOtherSettings(channel, map[string]struct{}{}))
+	requireChannelOtherSettingsValid(t, channel)
 
 	settings := channel.GetOtherSettings()
 	require.Equal(t, dto.ResponsesCompactModeDisabled, settings.ResponsesCompactMode)
@@ -742,13 +750,14 @@ func TestValidateChannelOtherSettingsRejectsInvalidCompactRetryInterval(t *testi
 			"responses_compact_auto_fallback_retry_interval_hours":0
 		}`,
 	}
-	require.NoError(t, validateChannelOtherSettings(channel, map[string]struct{}{}))
+	requireChannelOtherSettingsValid(t, channel)
 
 	channel.OtherSettings = `{
 		"responses_compact_mode":"auto",
 		"responses_compact_auto_fallback_retry_interval_hours":169
 	}`
-	require.ErrorContains(t, validateChannelOtherSettings(channel, map[string]struct{}{}), "responses compact 自动回退重试间隔必须在 1 到 168 小时之间")
+	_, settingsErr := validateChannelOtherSettings(channel, map[string]struct{}{})
+	require.ErrorContains(t, settingsErr, "responses compact 自动回退重试间隔必须在 1 到 168 小时之间")
 }
 
 func TestValidateChannelOtherSettingsValidatesRemoteCompactionFirstDataTimeout(t *testing.T) {
@@ -758,22 +767,24 @@ func TestValidateChannelOtherSettingsValidatesRemoteCompactionFirstDataTimeout(t
 			"responses_remote_compaction_first_data_timeout_seconds":0
 		}`,
 	}
-	require.NoError(t, validateChannelOtherSettings(channel, map[string]struct{}{}))
+	requireChannelOtherSettingsValid(t, channel)
 
 	channel.OtherSettings = `{
 		"responses_remote_compaction_first_data_timeout_seconds":1
 	}`
-	require.NoError(t, validateChannelOtherSettings(channel, map[string]struct{}{}))
+	requireChannelOtherSettingsValid(t, channel)
 
 	channel.OtherSettings = `{
 		"responses_remote_compaction_first_data_timeout_seconds":301
 	}`
-	require.ErrorContains(t, validateChannelOtherSettings(channel, map[string]struct{}{}), "remote compaction 首个 data 事件超时必须在 1 到 300 秒之间")
+	_, settingsErr := validateChannelOtherSettings(channel, map[string]struct{}{})
+	require.ErrorContains(t, settingsErr, "remote compaction 首个 data 事件超时必须在 1 到 300 秒之间")
 
 	channel.OtherSettings = `{
 		"responses_remote_compaction_first_data_timeout_seconds":1.5
 	}`
-	require.ErrorContains(t, validateChannelOtherSettings(channel, map[string]struct{}{}), "渠道其他设置[settings] 格式错误")
+	_, settingsErr = validateChannelOtherSettings(channel, map[string]struct{}{})
+	require.ErrorContains(t, settingsErr, "渠道其他设置[settings] 格式错误")
 }
 
 func TestResetResponsesCompactAutoFallbackClearsWhenModeChanges(t *testing.T) {
@@ -1236,7 +1247,8 @@ func TestValidateChannelOtherSettingsClearsZeroRequestBodyLimit(t *testing.T) {
 		OtherSettings: `{"request_body_limit":{"max_bytes":0,"observed_at":1781660000,"source":"manual","reason":"clear"}}`,
 	}
 
-	require.NoError(t, validateChannel(channel, false))
+	_, err := validateChannel(channel, false)
+	require.NoError(t, err)
 
 	settings := channel.GetOtherSettings()
 	require.Nil(t, settings.RequestBodyLimit)
@@ -1252,7 +1264,7 @@ func TestValidateChannelOtherSettingsRejectsNegativeRequestBodyLimit(t *testing.
 		OtherSettings: `{"request_body_limit":{"max_bytes":-1}}`,
 	}
 
-	err := validateChannel(channel, false)
+	_, err := validateChannel(channel, false)
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "request_body_limit.max_bytes")
@@ -1269,7 +1281,7 @@ func TestValidateChannelRejectsInvalidModelMapping(t *testing.T) {
 		ModelMapping: &invalidMapping,
 	}
 
-	err := validateChannel(channel, false)
+	_, err := validateChannel(channel, false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "model_mapping_empty_target")
 }

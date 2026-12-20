@@ -20,7 +20,7 @@ func TestValidateChannelRejectsNonStringVertexRegion(t *testing.T) {
 		Group:  "default",
 		Other:  `{"default":123}`,
 	}
-	err := validateChannel(channel, false)
+	_, err := validateChannel(channel, false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "必须是字符串")
 }
@@ -34,5 +34,6 @@ func TestValidateChannelAcceptsStringVertexRegions(t *testing.T) {
 		Group:  "default",
 		Other:  `{"default":"us-central1","gemini-2.5-pro":"europe-west1"}`,
 	}
-	require.NoError(t, validateChannel(channel, false))
+	_, err := validateChannel(channel, false)
+	require.NoError(t, err)
 }

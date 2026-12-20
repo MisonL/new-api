@@ -600,56 +600,62 @@ func validateHeaderProfileStrategySnapshots(strategy *dto.HeaderProfileStrategy)
 	return nil
 }
 
-func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[string]struct{}) error {
+func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[string]struct{}) ([]string, error) {
 	if channel == nil {
-		return nil
+		return nil, nil
 	}
 
 	settings := dto.ChannelOtherSettings{}
 	if strings.TrimSpace(channel.OtherSettings) != "" {
 		if err := common.UnmarshalJsonStr(channel.OtherSettings, &settings); err != nil {
-			return fmt.Errorf("渠道其他设置[settings] 格式错误：%s", err.Error())
+			return nil, fmt.Errorf("渠道其他设置[settings] 格式错误：%s", err.Error())
 		}
 	}
 
 	if err := validateHeaderProfileStrategy(settings.HeaderProfileStrategy); err != nil {
-		return err
+		return nil, err
 	}
-	if err := validateHeaderProfilePassthrough(settings.HeaderProfileStrategy, passedHeaders); err != nil {
-		return err
+	addedHeaders, err := validateHeaderProfilePassthrough(settings.HeaderProfileStrategy, passedHeaders)
+	if err != nil {
+		return nil, err
+	}
+	if len(addedHeaders) > 0 {
+		if err := appendCodexPassthroughPresetToParamOverride(channel, addedHeaders); err != nil {
+			return nil, err
+		}
 	}
 
 	mode, err := normalizeOptionalHeaderPolicyModeForChannelSettings(settings.HeaderPolicyMode)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	settings.HeaderPolicyMode = mode
 
 	strategy, err := normalizeUserAgentStrategyForStorage(settings.UserAgentStrategy)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	settings.UserAgentStrategy = strategy
 	if err := normalizeRequestBodyLimitForChannelSettings(&settings); err != nil {
-		return err
+		return nil, err
 	}
 	normalizeResponsesCompactSettingsForChannel(channel.Type, &settings)
 	if channel.Type == constant.ChannelTypeOpenAI {
 		if err := validateResponsesCompactAutoFallbackRetryInterval(&settings); err != nil {
-			return err
+			return nil, err
 		}
 		if err := validateResponsesRemoteCompactionFirstDataTimeout(&settings); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	raw, err := common.Marshal(settings)
 	if err != nil {
-		return fmt.Errorf("渠道其他设置[settings] 格式错误：%s", err.Error())
+		return nil, fmt.Errorf("渠道其他设置[settings] 格式错误：%s", err.Error())
 	}
 	channel.OtherSettings = string(raw)
 
-	return nil
+	return addedHeaders, nil
 }
 
 func normalizeRequestBodyLimitForChannelSettings(settings *dto.ChannelOtherSettings) error {
@@ -712,29 +718,32 @@ func normalizeOptionalHeaderPolicyModeForChannelSettings(raw dto.HeaderPolicyMod
 	return dto.HeaderPolicyMode(normalized), nil
 }
 
-// validateChannel 通用的渠道校验函数
-func validateChannel(channel *model.Channel, isAdd bool) error {
+// validateChannel 通用的渠道校验函数。
+//
+// 返回保存期自动并入 pass_headers 的头名（当前只有 Codex passthrough 档会补齐），
+// 调用方据此在响应里回报补齐条数（spec §5.8）。
+func validateChannel(channel *model.Channel, isAdd bool) ([]string, error) {
 	if channel == nil {
-		return fmt.Errorf("channel cannot be empty")
+		return nil, fmt.Errorf("channel cannot be empty")
 	}
 	if !constant.IsValidChannelType(channel.Type) {
-		return fmt.Errorf("channel type is invalid: %d", channel.Type)
+		return nil, fmt.Errorf("channel type is invalid: %d", channel.Type)
 	}
 	if channel.MaxConcurrency < 0 {
-		return fmt.Errorf("max_concurrency 不能为负数")
+		return nil, fmt.Errorf("max_concurrency 不能为负数")
 	}
 	if err := model.ValidateChannelModelMapping(channel.GetModelMapping()); err != nil {
-		return fmt.Errorf("model_mapping 格式错误：%w", err)
+		return nil, fmt.Errorf("model_mapping 格式错误：%w", err)
 	}
 	if channel.HeaderOverride != nil {
 		headers, err := service.ValidateHeaderTemplate(*channel.HeaderOverride)
 		if err != nil {
-			return fmt.Errorf("header_override 格式错误：%w", err)
+			return nil, fmt.Errorf("header_override 格式错误：%w", err)
 		}
 		if headers == nil {
 			channel.HeaderOverride = common.GetPointer("")
 		} else if normalized, err := common.Marshal(headers); err != nil {
-			return fmt.Errorf("header_override 格式错误：%w", err)
+			return nil, fmt.Errorf("header_override 格式错误：%w", err)
 		} else {
 			channel.HeaderOverride = common.GetPointer(string(normalized))
 		}
@@ -742,26 +751,27 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
-		return fmt.Errorf("渠道额外设置[channel setting] 格式错误：%s", err.Error())
+		return nil, fmt.Errorf("渠道额外设置[channel setting] 格式错误：%s", err.Error())
 	}
 	passedHeaders, err := validateChannelParamOverride(channel)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := validateChannelOtherSettings(channel, passedHeaders); err != nil {
-		return err
+	addedHeaders, err := validateChannelOtherSettings(channel, passedHeaders)
+	if err != nil {
+		return nil, err
 	}
 
 	// 如果是添加操作，检查 channel 和 key 是否为空
 	if isAdd {
 		if channel.Key == "" {
-			return fmt.Errorf("channel cannot be empty")
+			return nil, fmt.Errorf("channel cannot be empty")
 		}
 
 		// 检查模型名称长度是否超过 255
 		for _, m := range channel.GetModels() {
 			if len(m) > 255 {
-				return fmt.Errorf("模型名称过长: %s", m)
+				return nil, fmt.Errorf("模型名称过长: %s", m)
 			}
 		}
 	}
@@ -769,22 +779,22 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	// VertexAI 特殊校验
 	if channel.Type == constant.ChannelTypeVertexAi {
 		if channel.Other == "" {
-			return fmt.Errorf("部署地区不能为空")
+			return nil, fmt.Errorf("部署地区不能为空")
 		}
 
 		regionMap, err := common.StrToMap(channel.Other)
 		if err != nil {
-			return fmt.Errorf("部署地区必须是标准的Json格式，例如{\"default\": \"us-central1\", \"region2\": \"us-east1\"}")
+			return nil, fmt.Errorf("部署地区必须是标准的Json格式，例如{\"default\": \"us-central1\", \"region2\": \"us-east1\"}")
 		}
 
 		if regionMap["default"] == nil {
-			return fmt.Errorf("部署地区必须包含default字段")
+			return nil, fmt.Errorf("部署地区必须包含default字段")
 		}
 		// 值必须全是字符串：请求时 GetModelRegion按字段取值，非字符串会在
 		// 类型断言处 panic。校验层拦下来，不让渠道带着坏配置上线。
 		for key, value := range regionMap {
 			if _, ok := value.(string); !ok {
-				return fmt.Errorf("部署地区 %s的值必须是字符串", key)
+				return nil, fmt.Errorf("部署地区 %s的值必须是字符串", key)
 			}
 		}
 	}
@@ -794,22 +804,22 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		trimmedKey := strings.TrimSpace(channel.Key)
 		if isAdd || trimmedKey != "" {
 			if !strings.HasPrefix(trimmedKey, "{") {
-				return fmt.Errorf("Codex key must be a valid JSON object")
+				return nil, fmt.Errorf("Codex key must be a valid JSON object")
 			}
 			var keyMap map[string]any
 			if err := common.Unmarshal([]byte(trimmedKey), &keyMap); err != nil {
-				return fmt.Errorf("Codex key must be a valid JSON object")
+				return nil, fmt.Errorf("Codex key must be a valid JSON object")
 			}
 			if v, ok := keyMap["access_token"]; !ok || v == nil || strings.TrimSpace(fmt.Sprintf("%v", v)) == "" {
-				return fmt.Errorf("Codex key JSON must include access_token")
+				return nil, fmt.Errorf("Codex key JSON must include access_token")
 			}
 			if v, ok := keyMap["account_id"]; !ok || v == nil || strings.TrimSpace(fmt.Sprintf("%v", v)) == "" {
-				return fmt.Errorf("Codex key JSON must include account_id")
+				return nil, fmt.Errorf("Codex key JSON must include account_id")
 			}
 		}
 	}
 
-	return nil
+	return addedHeaders, nil
 }
 
 func RefreshCodexChannelCredential(c *gin.Context) {
@@ -892,7 +902,8 @@ func AddChannel(c *gin.Context) {
 	}
 
 	// 使用统一的校验函数
-	if err := validateChannel(addChannelRequest.Channel, true); err != nil {
+	addedPassthroughHeaders, err := validateChannel(addChannelRequest.Channel, true)
+	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": err.Error(),
@@ -982,8 +993,9 @@ func AddChannel(c *gin.Context) {
 	}
 	service.ResetProxyClientCache()
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
+		"success":                   true,
+		"message":                   "",
+		"passthrough_headers_added": len(addedPassthroughHeaders),
 	})
 	return
 }
@@ -1409,7 +1421,8 @@ func UpdateChannel(c *gin.Context) {
 	rawOtherSettings := channel.OtherSettings
 
 	// 使用统一的校验函数
-	if err := validateChannel(&channel.Channel, false); err != nil {
+	addedPassthroughHeaders, err := validateChannel(&channel.Channel, false)
+	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": err.Error(),
@@ -1527,9 +1540,10 @@ func UpdateChannel(c *gin.Context) {
 	channel.Key = ""
 	clearChannelInfo(&channel.Channel)
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    channel,
+		"success":                   true,
+		"message":                   "",
+		"data":                      channel,
+		"passthrough_headers_added": len(addedPassthroughHeaders),
 	})
 	return
 }

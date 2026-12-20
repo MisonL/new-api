@@ -8,6 +8,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
@@ -16,33 +18,66 @@ var codexHeaderProfileBaseIDs = map[string]struct{}{
 	"codex-desktop": {},
 }
 
-func validateHeaderProfilePassthrough(strategy *dto.HeaderProfileStrategy, passedHeaders map[string]struct{}) error {
+// validateHeaderProfilePassthrough checks the save-time passthrough contract and
+// returns the built-in preset header names the save path must append.
+//
+// 三档语义（spec §5.8）：
+//   - passthrough：没有无条件 pass_headers 时自动并入内置预设，并把补齐的头名回报
+//     给调用方；
+//   - none / auto：不再要求 param_override 里有 pass_headers；
+//   - 非 Codex 的自定义 profile 且标了 PassthroughRequired：保持原有的强制清单契约。
+func validateHeaderProfilePassthrough(strategy *dto.HeaderProfileStrategy, passedHeaders map[string]struct{}) ([]string, error) {
 	if strategy == nil || !strategy.Enabled {
-		return nil
+		return nil, nil
 	}
-	if err := validateCodexHeaderProfilePassthrough(strategy, passedHeaders); err != nil {
-		return err
-	}
+	addedHeaders := codexPassthroughPresetHeadersToAppend(strategy, passedHeaders)
 	requiredHeaders := collectRequiredHeaderProfilePassthroughHeaders(strategy)
 	if len(requiredHeaders) == 0 {
-		return nil
+		return addedHeaders, nil
 	}
 	if passedHeaders == nil {
 		passedHeaders = map[string]struct{}{}
 	}
-	return requireParamOverridePassHeaders(requiredHeaders, passedHeaders)
+	if err := requireParamOverridePassHeaders(requiredHeaders, passedHeaders); err != nil {
+		return nil, err
+	}
+	return addedHeaders, nil
 }
 
-func validateCodexHeaderProfilePassthrough(strategy *dto.HeaderProfileStrategy, passedHeaders map[string]struct{}) error {
+// codexPassthroughPresetHeadersToAppend returns the built-in preset headers that
+// a Codex channel in passthrough mode still needs in param_override.
+//
+// 只有 passthrough 档需要落库：管理员显式选了透传，把清单固化下来没有歧义；
+// none / auto 档不落库，由运行时注入（spec §5.8）。
+func codexPassthroughPresetHeadersToAppend(strategy *dto.HeaderProfileStrategy, passedHeaders map[string]struct{}) []string {
 	if !hasSelectedCodexHeaderProfile(strategy) {
 		return nil
 	}
-	for header := range passedHeaders {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(header)), "x-codex-") {
-			return nil
-		}
+	if strategy.GetPassthroughMode() != dto.HeaderProfilePassthroughModePassthrough {
+		return nil
 	}
-	return fmt.Errorf("header_profile_strategy 选择了 Codex Profile，必须在 param_override.operations 配置无条件 pass_headers 并至少透传一个 x-codex-* 请求头")
+	if len(passedHeaders) > 0 {
+		// 已经配了无条件 pass_headers：那是管理员自己写的清单，不再自动并入。
+		return nil
+	}
+	return codexPassthroughPresetHeaders(strategy)
+}
+
+// codexPassthroughPresetHeaders returns the current built-in preset of the
+// Codex profile the strategy selects.
+func codexPassthroughPresetHeaders(strategy *dto.HeaderProfileStrategy) []string {
+	for _, profileID := range strategy.SelectedProfileIDs {
+		baseID := headerProfileBaseID(profileID)
+		if !isCodexHeaderProfileID(profileID) {
+			continue
+		}
+		headers := service.CodexPassthroughPresetHeaders(baseID)
+		if len(headers) == 0 {
+			continue
+		}
+		return headers
+	}
+	return nil
 }
 
 func hasSelectedCodexHeaderProfile(strategy *dto.HeaderProfileStrategy) bool {
@@ -60,6 +95,49 @@ func hasSelectedCodexHeaderProfile(strategy *dto.HeaderProfileStrategy) bool {
 func headerProfileBaseID(profileID string) string {
 	baseProfileID, _, _ := strings.Cut(strings.TrimSpace(profileID), "@")
 	return strings.TrimSpace(baseProfileID)
+}
+
+// appendCodexPassthroughPresetToParamOverride writes the built-in preset into
+// the channel's param_override as a template-sourced pass_headers operation.
+//
+// 标成 template 是必须的：标成 manual 的话，之后切到 none 档时它仍始终生效，
+// 达不到"关掉模板头"的目的（spec §5.8）。运行期注入时它会被当前内置预设替换，
+// 所以落库的这份表达的是"管理员选择了透传"这一意图。
+func appendCodexPassthroughPresetToParamOverride(channel *model.Channel, headers []string) error {
+	if channel == nil || len(headers) == 0 {
+		return nil
+	}
+	parsed := map[string]interface{}{}
+	if channel.ParamOverride != nil {
+		if raw := strings.TrimSpace(*channel.ParamOverride); raw != "" {
+			if err := common.UnmarshalJsonStr(raw, &parsed); err != nil {
+				return fmt.Errorf("param_override 格式错误：%s", err.Error())
+			}
+		}
+	}
+	preset := newHeaderNameSet()
+	preset.add(headers...)
+	templateOperation := map[string]interface{}{
+		"mode":        "pass_headers",
+		"source":      relaycommon.ParamOperationSourceTemplate,
+		"value":       preset.values,
+		"keep_origin": true,
+	}
+	var operations []interface{}
+	if rawOperations, exists := parsed["operations"]; exists && rawOperations != nil {
+		list, ok := rawOperations.([]interface{})
+		if !ok {
+			return fmt.Errorf("param_override.operations 格式错误")
+		}
+		operations = list
+	}
+	parsed["operations"] = append([]interface{}{templateOperation}, operations...)
+	raw, err := common.Marshal(parsed)
+	if err != nil {
+		return fmt.Errorf("param_override 格式错误：%s", err.Error())
+	}
+	channel.ParamOverride = common.GetPointer(string(raw))
+	return nil
 }
 
 func validateChannelParamOverride(channel *model.Channel) (map[string]struct{}, error) {

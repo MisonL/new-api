@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -21,8 +22,9 @@ import (
 )
 
 type channelAPIResponse struct {
-	Success bool   `json:"success"`
-	Message string `json:"message"`
+	Success                 bool   `json:"success"`
+	Message                 string `json:"message"`
+	PassthroughHeadersAdded int    `json:"passthrough_headers_added"`
 }
 
 type channelPriorityBatchResponse struct {
@@ -377,7 +379,9 @@ func TestUpdateChannelAllowsBuiltinHeaderProfileWithPassthrough(t *testing.T) {
 	require.JSONEq(t, paramOverride, *loaded.ParamOverride)
 }
 
-func TestUpdateChannelRejectsBuiltinCLIHeaderProfileWithoutParamOverride(t *testing.T) {
+// auto（缺省）档下选 Codex 模板不再要求 param_override 里有 pass_headers，
+// 也不自动落库：透传与否由运行期注入决定（spec §5.8、§5.9）。
+func TestUpdateChannelAllowsCodexProfileWithoutParamOverrideInAutoMode(t *testing.T) {
 	setupChannelControllerTestDB(t)
 	channel := seedChannelForHeaderProfileTest(t)
 
@@ -401,8 +405,12 @@ func TestUpdateChannelRejectsBuiltinCLIHeaderProfileWithoutParamOverride(t *test
 	UpdateChannel(ctx)
 
 	response := decodeChannelAPIResponse(t, recorder)
-	require.False(t, response.Success)
-	require.Contains(t, response.Message, "x-codex")
+	require.True(t, response.Success, response.Message)
+	require.Zero(t, response.PassthroughHeadersAdded)
+
+	loaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.Empty(t, loaded.GetParamOverride())
 }
 
 func TestUpdateChannelNormalizesEmptyHeaderProfileModeToFixed(t *testing.T) {
@@ -865,7 +873,7 @@ func TestUpdateChannelRejectsConditionalPassHeadersForPassthroughRequiredCustomH
 	require.Contains(t, response.Message, "User-Agent")
 }
 
-func TestUpdateChannelRejectsLegacyBuiltinSnapshotWithoutPassthroughMetadata(t *testing.T) {
+func TestUpdateChannelAllowsLegacyBuiltinSnapshotWithoutPassthroughMetadata(t *testing.T) {
 	setupChannelControllerTestDB(t)
 	channel := seedChannelForHeaderProfileTest(t)
 
@@ -900,8 +908,8 @@ func TestUpdateChannelRejectsLegacyBuiltinSnapshotWithoutPassthroughMetadata(t *
 	UpdateChannel(ctx)
 
 	response := decodeChannelAPIResponse(t, recorder)
-	require.False(t, response.Success)
-	require.Contains(t, response.Message, "x-codex")
+	require.True(t, response.Success, response.Message)
+	require.Zero(t, response.PassthroughHeadersAdded)
 }
 
 func TestUpdateChannelRejectsMissingCustomHeaderProfileSnapshot(t *testing.T) {
@@ -1029,7 +1037,9 @@ func TestAddChannelRejectsLegacyRouteFieldsWhenV2StrictWritesEnabled(t *testing.
 	require.EqualValues(t, 0, count)
 }
 
-func TestAddChannelRejectsBuiltinCLIHeaderProfileWithoutParamOverride(t *testing.T) {
+// auto（缺省）档下选 Codex 模板的新渠道可以保存，且不写 param_override
+// （spec §5.8、§5.9）。
+func TestAddChannelAllowsCodexProfileWithoutParamOverrideInAutoMode(t *testing.T) {
 	setupChannelControllerTestDB(t)
 
 	ctx, recorder := newChannelControllerContext(t, http.MethodPost, "/api/channel", map[string]any{
@@ -1054,12 +1064,71 @@ func TestAddChannelRejectsBuiltinCLIHeaderProfileWithoutParamOverride(t *testing
 	AddChannel(ctx)
 
 	response := decodeChannelAPIResponse(t, recorder)
-	require.False(t, response.Success)
-	require.Contains(t, response.Message, "x-codex")
+	require.True(t, response.Success, response.Message)
+	require.Zero(t, response.PassthroughHeadersAdded)
 
-	var count int64
-	require.NoError(t, model.DB.Model(&model.Channel{}).Count(&count).Error)
-	require.EqualValues(t, 0, count)
+	var saved model.Channel
+	require.NoError(t, model.DB.Where("name = ?", "add-codex-profile-no-pass-headers").First(&saved).Error)
+	require.Empty(t, saved.GetParamOverride())
+}
+
+// passthrough 档下保存期把内置预设落库为首条 source=template 的 pass_headers
+// 操作，并回报补齐条数；再次保存不重复追加（spec §5.8）。
+func TestPassthroughModeAutoAppendsPresetAsTemplateOnce(t *testing.T) {
+	setupChannelControllerTestDB(t)
+	channel := seedChannelForHeaderProfileTest(t)
+	presetCount := len(service.CodexPassthroughPresetHeaders("codex-cli"))
+
+	payload := func() map[string]any {
+		return map[string]any{
+			"id":     channel.Id,
+			"type":   channel.Type,
+			"key":    channel.Key,
+			"status": channel.Status,
+			"name":   channel.Name,
+			"group":  channel.Group,
+			"models": channel.Models,
+			"settings": marshalChannelOtherSettingsForTest(t, dto.ChannelOtherSettings{
+				HeaderProfileStrategy: &dto.HeaderProfileStrategy{
+					Enabled:            true,
+					Mode:               dto.HeaderProfileModeFixed,
+					SelectedProfileIDs: []string{"codex-cli"},
+					PassthroughMode:    dto.HeaderProfilePassthroughModePassthrough,
+				},
+			}),
+		}
+	}
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPut, fmt.Sprintf("/api/channel/%d", channel.Id), payload())
+	UpdateChannel(ctx)
+	response := decodeChannelAPIResponse(t, recorder)
+	require.True(t, response.Success, response.Message)
+	require.Equal(t, presetCount, response.PassthroughHeadersAdded)
+
+	loaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, loaded.ParamOverride)
+	operations, ok := relaycommon.ParseParamOperations(loaded.GetParamOverride())
+	require.True(t, ok)
+	require.NotEmpty(t, operations)
+	require.True(t, operations[0].IsTemplateSourced(), "补齐的预设必须排在最前并标成 template")
+	names, err := relaycommon.ParseHeaderPassThroughNames(operations[0].Value)
+	require.NoError(t, err)
+	require.Len(t, names, presetCount)
+
+	resubmit := payload()
+	resubmit["param_override"] = *loaded.ParamOverride
+	ctx2, recorder2 := newChannelControllerContext(t, http.MethodPut, fmt.Sprintf("/api/channel/%d", channel.Id), resubmit)
+	UpdateChannel(ctx2)
+	response2 := decodeChannelAPIResponse(t, recorder2)
+	require.True(t, response2.Success, response2.Message)
+	require.Zero(t, response2.PassthroughHeadersAdded)
+
+	reloaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	reloadedOperations, ok := relaycommon.ParseParamOperations(reloaded.GetParamOverride())
+	require.True(t, ok)
+	require.Len(t, reloadedOperations, len(operations))
 }
 
 func TestUpdateChannelStatusOnlyPreservesHeaderProfileStrategy(t *testing.T) {
