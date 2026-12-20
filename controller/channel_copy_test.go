@@ -402,6 +402,108 @@ func TestCopyChannelAcceptsValidOtherSettingsAndParamOverride(t *testing.T) {
 	require.Equal(t, "safe", clone.GetOtherSettings().ToolLossPolicy)
 }
 
+// 复制路径必须与新建/更新的保存期校验一致：保存路径会拒绝的每一类脏值，
+// 复制路径也必须拒绝且不写入新行。每条用例先用 validateChannel（保存路径的
+// 渠道校验）对同形状的渠道证明该值确实被保存路径拒绝，再走 CopyChannel。
+// 「保存拒、复制放行」的半套校验此前已修过两轮，这里按值逐类钉死。
+func TestCopyChannelRejectsRowsThatSavePathRejects(t *testing.T) {
+	invalidMapping := `{"broken":`
+	cases := []struct {
+		name        string
+		mutate      func(*model.Channel)
+		wantSaveErr string
+	}{
+		{
+			name:        "header_policy_mode 非法",
+			mutate:      func(ch *model.Channel) { ch.OtherSettings = `{"header_policy_mode":"bogus"}` },
+			wantSaveErr: "请求头优先级模式不合法",
+		},
+		{
+			name:        "UA 策略启用但缺模式",
+			mutate:      func(ch *model.Channel) { ch.OtherSettings = `{"ua_strategy":{"enabled":true}}` },
+			wantSaveErr: "UA 策略启用后必须提供合法的模式",
+		},
+		{
+			name:        "request_body_limit.max_bytes 为负",
+			mutate:      func(ch *model.Channel) { ch.OtherSettings = `{"request_body_limit":{"max_bytes":-1}}` },
+			wantSaveErr: "request_body_limit.max_bytes 不能小于 0",
+		},
+		{
+			name: "responses compact 自动回退重试间隔越界",
+			mutate: func(ch *model.Channel) {
+				ch.OtherSettings = `{"responses_compact_auto_fallback_retry_interval_hours":999}`
+			},
+			wantSaveErr: "responses compact 自动回退重试间隔必须在 1 到 168 小时之间",
+		},
+		{
+			name: "remote compaction 首个 data 事件超时越界",
+			mutate: func(ch *model.Channel) {
+				ch.OtherSettings = `{"responses_remote_compaction_first_data_timeout_seconds":999}`
+			},
+			wantSaveErr: "remote compaction 首个 data 事件超时必须在 1 到 300 秒之间",
+		},
+		{
+			name:        "max_concurrency 为负",
+			mutate:      func(ch *model.Channel) { ch.MaxConcurrency = -1 },
+			wantSaveErr: "max_concurrency 不能为负数",
+		},
+		{
+			name:        "model_mapping 非法",
+			mutate:      func(ch *model.Channel) { ch.ModelMapping = &invalidMapping },
+			wantSaveErr: "model_mapping 格式错误",
+		},
+		{
+			name: "VertexAI 部署地区缺失",
+			mutate: func(ch *model.Channel) {
+				ch.Type = constant.ChannelTypeVertexAi
+				ch.Other = ""
+			},
+			wantSaveErr: "部署地区不能为空",
+		},
+		{
+			name: "Codex key 不是 JSON 对象",
+			mutate: func(ch *model.Channel) {
+				ch.Type = constant.ChannelTypeCodex
+				ch.Key = "sk-plain-text"
+			},
+			wantSaveErr: "Codex key must be a valid JSON object",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupChannelControllerTestDB(t)
+			newOrigin := func() *model.Channel {
+				ch := &model.Channel{
+					Type:   constant.ChannelTypeOpenAI,
+					Key:    "sk-copy-source",
+					Status: common.ChannelStatusEnabled,
+					Name:   "copy-dirty-row",
+					Models: "gpt-5.5",
+					Group:  "default",
+				}
+				tc.mutate(ch)
+				return ch
+			}
+			require.ErrorContains(t, validateChannel(newOrigin(), false), tc.wantSaveErr)
+
+			origin := newOrigin()
+			require.NoError(t, model.DB.Create(origin).Error)
+
+			ctx, recorder := newChannelControllerContext(t, http.MethodPost, "/api/channel/copy/"+strconv.Itoa(origin.Id), map[string]any{})
+			ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(origin.Id)}}
+			CopyChannel(ctx)
+
+			response := decodeCopyChannelAPIResponse(t, recorder.Body.Bytes())
+			require.False(t, response.Success, "复制渠道必须拒绝保存路径同样拒绝的脏行")
+
+			var count int64
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", origin.Name+"_复制").Count(&count).Error)
+			require.Zero(t, count, "校验失败时不得写入复制出来的渠道")
+		})
+	}
+}
+
 func TestCopyChannelPreservesDisabledStatusAndAbilities(t *testing.T) {
 	setupChannelControllerTestDB(t)
 

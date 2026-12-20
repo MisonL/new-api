@@ -600,10 +600,18 @@ func validateHeaderProfileStrategySnapshots(strategy *dto.HeaderProfileStrategy)
 	return nil
 }
 
-// validateChannelOtherSettingsContent 只校验 other_settings 的内容，不做任何
-// 归一化改写。保存路径在校验之后会把归一化结果写回 channel.OtherSettings；复制
-// 路径要求复制结果与源渠道逐字段一致，因此只借这条纯校验，不改写被复制的行。
-func validateChannelOtherSettingsContent(settings *dto.ChannelOtherSettings, passedHeaders map[string]struct{}) error {
+// validateChannelOtherSettingsContent 校验 other_settings 的内容：tool_loss_policy、
+// header profile 策略与透传、header_policy_mode、UA 策略、request_body_limit，
+// 以及 OpenAI 渠道的 responses compact 两条参数——与保存路径在归一化前做的
+// 判定一致。channelType 只影响 OpenAI 专有的两条：非 OpenAI 渠道在保存路径
+// 上会先被 normalizeResponsesCompactSettingsForChannel 清掉这两组辅助字段，
+// 从不校验。
+//
+// 它不是纯函数：validateHeaderProfileStrategy 会把 selected_profile_ids、mode
+// 与 profile 快照规整进传入的 settings（只在内存里）。保存路径随后把归一化
+// 结果写回 channel.OtherSettings；复制路径传的是新反序列化出的局部副本、不
+// 写回 channel，被复制的行保持逐字段不变。
+func validateChannelOtherSettingsContent(channelType int, settings *dto.ChannelOtherSettings, passedHeaders map[string]struct{}) error {
 	if settings == nil {
 		return nil
 	}
@@ -616,7 +624,34 @@ func validateChannelOtherSettingsContent(settings *dto.ChannelOtherSettings, pas
 	if err := validateHeaderProfilePassthrough(settings.HeaderProfileStrategy, passedHeaders); err != nil {
 		return err
 	}
+	if _, err := normalizeOptionalHeaderPolicyModeForChannelSettings(settings.HeaderPolicyMode); err != nil {
+		return err
+	}
+	if _, err := service.ResolveUserAgentStrategy(settings.UserAgentStrategy); err != nil {
+		return err
+	}
+	if err := validateRequestBodyLimitForChannelSettings(settings); err != nil {
+		return err
+	}
+	if channelType == constant.ChannelTypeOpenAI {
+		if err := validateResponsesCompactAutoFallbackRetryInterval(settings); err != nil {
+			return err
+		}
+		if err := validateResponsesRemoteCompactionFirstDataTimeout(settings); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func parseChannelOtherSettings(channel *model.Channel) (dto.ChannelOtherSettings, error) {
+	settings := dto.ChannelOtherSettings{}
+	if strings.TrimSpace(channel.OtherSettings) != "" {
+		if err := common.UnmarshalJsonStr(channel.OtherSettings, &settings); err != nil {
+			return settings, fmt.Errorf("渠道其他设置[settings] 格式错误：%s", err.Error())
+		}
+	}
+	return settings, nil
 }
 
 func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[string]struct{}) error {
@@ -624,14 +659,12 @@ func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[stri
 		return nil
 	}
 
-	settings := dto.ChannelOtherSettings{}
-	if strings.TrimSpace(channel.OtherSettings) != "" {
-		if err := common.UnmarshalJsonStr(channel.OtherSettings, &settings); err != nil {
-			return fmt.Errorf("渠道其他设置[settings] 格式错误：%s", err.Error())
-		}
+	settings, err := parseChannelOtherSettings(channel)
+	if err != nil {
+		return err
 	}
 
-	if err := validateChannelOtherSettingsContent(&settings, passedHeaders); err != nil {
+	if err := validateChannelOtherSettingsContent(channel.Type, &settings, passedHeaders); err != nil {
 		return err
 	}
 
@@ -668,12 +701,22 @@ func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[stri
 	return nil
 }
 
-func normalizeRequestBodyLimitForChannelSettings(settings *dto.ChannelOtherSettings) error {
+func validateRequestBodyLimitForChannelSettings(settings *dto.ChannelOtherSettings) error {
 	if settings == nil || settings.RequestBodyLimit == nil {
 		return nil
 	}
 	if settings.RequestBodyLimit.MaxBytes < 0 {
 		return fmt.Errorf("request_body_limit.max_bytes 不能小于 0")
+	}
+	return nil
+}
+
+func normalizeRequestBodyLimitForChannelSettings(settings *dto.ChannelOtherSettings) error {
+	if err := validateRequestBodyLimitForChannelSettings(settings); err != nil {
+		return err
+	}
+	if settings == nil || settings.RequestBodyLimit == nil {
+		return nil
 	}
 	if settings.RequestBodyLimit.MaxBytes == 0 {
 		settings.RequestBodyLimit = nil
@@ -730,18 +773,13 @@ func normalizeOptionalHeaderPolicyModeForChannelSettings(raw dto.HeaderPolicyMod
 
 // validateChannel 通用的渠道校验函数
 func validateChannel(channel *model.Channel, isAdd bool) error {
-	if channel == nil {
-		return fmt.Errorf("channel cannot be empty")
+	if err := validateChannelContent(channel, isAdd); err != nil {
+		return err
 	}
-	if !constant.IsValidChannelType(channel.Type) {
-		return fmt.Errorf("channel type is invalid: %d", channel.Type)
-	}
-	if channel.MaxConcurrency < 0 {
-		return fmt.Errorf("max_concurrency 不能为负数")
-	}
-	if err := model.ValidateChannelModelMapping(channel.GetModelMapping()); err != nil {
-		return fmt.Errorf("model_mapping 格式错误：%w", err)
-	}
+
+	// 校验期的归一化写回只属于保存路径：header_override 规整为规范 JSON，
+	// other_settings 归一化后重写整列。复制路径不经过这里，被复制的行保持
+	// 与源渠道逐字段一致。
 	if channel.HeaderOverride != nil {
 		headers, err := service.ValidateHeaderTemplate(*channel.HeaderOverride)
 		if err != nil {
@@ -755,6 +793,40 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 			channel.HeaderOverride = common.GetPointer(string(normalized))
 		}
 	}
+	passedHeaders, err := validateChannelParamOverride(channel)
+	if err != nil {
+		return err
+	}
+	if err := validateChannelOtherSettings(channel, passedHeaders); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateChannelContent 校验渠道内容本身，不写回 channel 的任何一个字段：
+// 类型、并发上限、模型映射、header_override 模板、channel setting、
+// param_override 与 other_settings 内容，以及 VertexAI 部署地区与 Codex
+// OAuth key 两项类型专属检查。新建/更新路径在 validateChannel 里先过这一关、
+// 再把校验期归一化结果写回；复制路径直接以 isAdd=false 调用，与保存路径共用
+// 同一套判定，同时保持被复制的行与源渠道逐字段一致。
+func validateChannelContent(channel *model.Channel, isAdd bool) error {
+	if channel == nil {
+		return fmt.Errorf("channel cannot be empty")
+	}
+	if !constant.IsValidChannelType(channel.Type) {
+		return fmt.Errorf("channel type is invalid: %d", channel.Type)
+	}
+	if channel.MaxConcurrency < 0 {
+		return fmt.Errorf("max_concurrency 不能为负数")
+	}
+	if err := model.ValidateChannelModelMapping(channel.GetModelMapping()); err != nil {
+		return fmt.Errorf("model_mapping 格式错误：%w", err)
+	}
+	if channel.HeaderOverride != nil {
+		if _, err := service.ValidateHeaderTemplate(*channel.HeaderOverride); err != nil {
+			return fmt.Errorf("header_override 格式错误：%w", err)
+		}
+	}
 
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
@@ -764,7 +836,11 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	if err != nil {
 		return err
 	}
-	if err := validateChannelOtherSettings(channel, passedHeaders); err != nil {
+	otherSettings, err := parseChannelOtherSettings(channel)
+	if err != nil {
+		return err
+	}
+	if err := validateChannelOtherSettingsContent(channel.Type, &otherSettings, passedHeaders); err != nil {
 		return err
 	}
 
@@ -2128,33 +2204,15 @@ func CopyChannel(c *gin.Context) {
 		clone.BalanceUpdatedTime = 0
 	}
 
-	// 复制出来的渠道必须与新建/更新走同一套渠道设置校验：脏行（历史遗留或
-	// 手工改库）在新建/更新时被拒，复制却能把它原样复制出来，错误点离因过远。
-	// 上游 upstream/main 的 CopyChannel 同样在插入前调用 clone.ValidateSettings()；
-	// 上游的 ValidateSettings 还覆盖 other_settings，宿主把它拆在控制器层的
-	// validateChannelOtherSettings / validateChannelParamOverride 里，复制路径
-	// 一并补上，否则 other_settings 与 param_override 的脏行仍会被复制出去。
-	if err := clone.ValidateSettings(); err != nil {
+	// 复制出来的渠道必须与新建/更新走同一套渠道校验：脏行（历史遗留或手工
+	// 改库）在新建/更新时被拒，复制却能把它原样复制出来，错误点离因过远。
+	// 上游 upstream/main 的 CopyChannel 在插入前调用 clone.ValidateSettings()，
+	// 且上游的 ValidateSettings 覆盖 Proxy/HTTP transport 与 other_settings；
+	// 宿主把它们拆在控制器层的校验里，这里直接复用保存路径的
+	// validateChannelContent（isAdd=false）：同一条判定、不写回归一化结果，
+	// 被复制的行与源渠道逐字段一致。
+	if err := validateChannelContent(&clone, false); err != nil {
 		common.SysError("failed to validate cloned channel: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败：渠道设置不合法"})
-		return
-	}
-	passedHeaders, err := validateChannelParamOverride(&clone)
-	if err != nil {
-		common.SysError("failed to validate cloned channel param override: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败：渠道设置不合法"})
-		return
-	}
-	clonedOtherSettings := dto.ChannelOtherSettings{}
-	if strings.TrimSpace(clone.OtherSettings) != "" {
-		if err := common.UnmarshalJsonStr(clone.OtherSettings, &clonedOtherSettings); err != nil {
-			common.SysError("failed to validate cloned channel other settings: " + err.Error())
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败：渠道设置不合法"})
-			return
-		}
-	}
-	if err := validateChannelOtherSettingsContent(&clonedOtherSettings, passedHeaders); err != nil {
-		common.SysError("failed to validate cloned channel other settings: " + err.Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败：渠道设置不合法"})
 		return
 	}
