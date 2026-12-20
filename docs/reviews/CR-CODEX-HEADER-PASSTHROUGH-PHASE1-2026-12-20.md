@@ -59,7 +59,7 @@
 
 - 未在隔离开发环境做三档真实渠道替身端到端验收；本轮只完成源码级测试、构建与静态门禁。
 - 未验证真实上游的生产行为；生产镜像仍是 `v1.3.0`，`build-info` 为 `26a29f38123af83f242355ee9733a1396ca04229`，运行代码不含本次提交。
-- 隔离开发容器当前二进制为 `7835df04d02dac1d10c15037216715866f62502a-dirty`，早于本次两前端提交，不能证明当前 HEAD 已在隔离环境运行。
+- 隔离开发容器已按当前 HEAD 重建：`new-api-local:dev` 镜像由 `71026cd56` 构建，`/new-api --build-info` 与该提交一致，`/api/status` 返回 200。真实浏览器已加载 classic dev 前端并确认首页无报错；继续进入渠道编辑弹窗需要登录，本机没有可用的隔离环境凭据，已停在登录入口等待人工接管。
 - Windows 实例真机验收按用户要求暂缓。
 - 异步任务路由快照会拒绝执行时产生 `RuntimePassedRequestHeaders` 的 param override（既有 fail-closed 行为）；本次不扩大范围。
 - 第三张截图的 `opaque thinking state` 400：生产日志只读核对显示 2026-12-20 05:17 UTC 前后渠道 218、上游模型 `lingsante-3.1-flash` 连续出现该错误；源码位于 `service/convert.go` 的 Claude thinking 跨协议守门，与本次透传模式无关。未改代码、未改配置。
