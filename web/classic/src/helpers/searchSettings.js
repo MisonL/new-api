@@ -154,6 +154,16 @@ export function parseSearchOptionValues(options) {
   return values;
 }
 
+// 父组件首次拉到选项前传下来的是默认 inputs（不含 search_setting.*）。首次真正
+// 收到选项时必须整份覆盖：这个阶段 Semi InputNumber 已把默认 0 夹到 min 并回调
+// 过 onChange，看起来像用户编辑，走合并会把服务端值挡在外面。
+export function hasSearchOptionValues(options) {
+  return Boolean(
+    options &&
+    Object.prototype.hasOwnProperty.call(options, 'search_setting.enabled'),
+  );
+}
+
 export function serializeSearchOptionValues(values) {
   const serialized = {};
   for (const field of SEARCH_FIELDS) {
@@ -175,6 +185,42 @@ export function diffSearchOptionValues(baselineValues, currentValues) {
     }
   }
   return updates;
+}
+
+// 选项被服务端刷新时合并新值：相对上一份基线有未保存改动的字段保留编辑，
+// 其余字段接受服务端值。直接整份覆盖会把管理员正在编辑的内容静默丢掉。
+export function mergeSearchOptionValues(
+  previousValues,
+  previousBaseline,
+  nextValues,
+) {
+  const merged = { ...nextValues };
+  const baseline = serializeSearchOptionValues(previousBaseline);
+  for (const field of SEARCH_FIELDS) {
+    const key = searchOptionKey(field);
+    const currentSerialized = serializeSearchOptionValue(
+      key,
+      previousValues?.[key],
+    );
+    if (currentSerialized !== baseline[key]) {
+      merged[key] = previousValues[key];
+    }
+  }
+  return merged;
+}
+
+// 探测地址逐行填写；去掉空行、去重并把尾斜杠归一（后端会剥掉尾斜杠，
+// 同一条地址的两种写法会返回两行相同的 URL，撞 React 的 row key）。
+export function parseProbeUrls(text) {
+  const seen = new Set();
+  const urls = [];
+  for (const line of String(text ?? '').split('\n')) {
+    const trimmed = line.trim().replace(/\/+$/, '');
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    urls.push(trimmed);
+  }
+  return urls;
 }
 
 // Semi 独立 Checkbox 的 onChange 回调收到的是事件对象（{ target: { checked } }），

@@ -22,6 +22,9 @@ import assert from 'node:assert/strict';
 
 import {
   diffSearchOptionValues,
+  hasSearchOptionValues,
+  mergeSearchOptionValues,
+  parseProbeUrls,
   readCheckboxChecked,
   parseSearchOptionValues,
   searchOptionKey,
@@ -175,4 +178,56 @@ test('readCheckboxChecked treats bare booleans and junk as checked or not', () =
   assert.equal(readCheckboxChecked(undefined), false);
   assert.equal(readCheckboxChecked(null), false);
   assert.equal(readCheckboxChecked({}), false);
+});
+
+// 引擎诊断写入 disabled_providers / providers 后会调用 props.refresh()，
+// 父组件用服务端返回值替换整个 options。如果直接覆盖，管理员在设置表单里
+// 尚未保存的编辑会被静默丢弃。刷新时必须保留「相对上一份基线有改动」的字段。
+test('an option refresh keeps unsaved edits and takes server values elsewhere', () => {
+  const baseline = parseSearchOptionValues(RAW_OPTIONS);
+  const current = { ...baseline, 'search_setting.max_results': 12 };
+  const next = parseSearchOptionValues({
+    ...RAW_OPTIONS,
+    'search_setting.max_results': '9',
+    'search_setting.provider': 'bing',
+  });
+
+  const merged = mergeSearchOptionValues(current, baseline, next);
+  assert.equal(merged['search_setting.max_results'], 12);
+  assert.equal(merged['search_setting.provider'], 'bing');
+});
+
+test('without pending edits an option refresh takes every server value', () => {
+  const baseline = parseSearchOptionValues(RAW_OPTIONS);
+  const next = parseSearchOptionValues({
+    ...RAW_OPTIONS,
+    'search_setting.max_results': '9',
+  });
+
+  const merged = mergeSearchOptionValues({ ...baseline }, baseline, next);
+  assert.equal(merged['search_setting.max_results'], 9);
+  assert.equal(merged['search_setting.platforms'], '');
+});
+
+// 探测地址逐行填写，重复行或尾斜杠写法会让后端返回同一个 URL 两次，
+// 撞上 React 的 row key。这里统一去重（尾斜杠归一）。
+test('probe URLs are trimmed, deduped and blank lines dropped', () => {
+  assert.deepEqual(
+    parseProbeUrls(' http://a:8080 \n\nhttp://a:8080/\nhttp://b\n'),
+    ['http://a:8080', 'http://b'],
+  );
+  assert.deepEqual(parseProbeUrls(''), []);
+});
+
+// 父组件在首次拉取选项前传下来的是默认 inputs（不含 search_setting.*）。
+// 这个阶段 Semi InputNumber 会把 0 夹到 min 并回调 onChange，看起来像用户
+// 编辑；首次真正收到选项时必须无条件覆盖，不能走「保留未保存编辑」的合并。
+test('option values count as loaded only when the map carries search keys', () => {
+  assert.equal(hasSearchOptionValues(undefined), false);
+  assert.equal(hasSearchOptionValues({}), false);
+  assert.equal(hasSearchOptionValues({ TopUpLink: '' }), false);
+  assert.equal(
+    hasSearchOptionValues({ 'search_setting.enabled': 'false' }),
+    true,
+  );
 });

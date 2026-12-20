@@ -30,6 +30,7 @@ import {
 import { API, showError, showInfo, showSuccess } from '../../../helpers';
 import { useTranslation } from 'react-i18next';
 import {
+  parseProbeUrls,
   parseSearchList,
   readCheckboxChecked,
   splitSearchList,
@@ -135,10 +136,7 @@ export default function SearchEngineDiagnostics(props) {
   };
 
   const runProbe = async () => {
-    const urls = probeUrls
-      .split('\n')
-      .map((entry) => entry.trim())
-      .filter(Boolean);
+    const urls = parseProbeUrls(probeUrls);
     if (urls.length === 0) {
       showInfo(t('请至少填写一个实例地址'));
       return;

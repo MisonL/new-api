@@ -31,6 +31,8 @@ import { API, showError, showSuccess, showWarning } from '../../../helpers';
 import { useTranslation } from 'react-i18next';
 import {
   diffSearchOptionValues,
+  hasSearchOptionValues,
+  mergeSearchOptionValues,
   parseSearchOptionValues,
   searchOptionKey,
 } from '../../../helpers/searchSettings.js';
@@ -41,6 +43,7 @@ const { Text } = Typography;
 export default function SettingsSearch(props) {
   const { t } = useTranslation();
   const refForm = useRef();
+  const optionsLoadedRef = useRef(false);
   const [inputs, setInputs] = useState({});
   const [baseline, setBaseline] = useState({});
   const [loading, setLoading] = useState(false);
@@ -239,10 +242,23 @@ export default function SettingsSearch(props) {
   ];
 
   useEffect(() => {
-    const next = parseSearchOptionValues(props.options);
-    setInputs(next);
-    setBaseline(structuredClone(next));
-    refForm.current?.setValues(next);
+    // 首次真正拿到选项时整份覆盖：挂载阶段 Semi InputNumber 会把默认 0 夹到
+    // min 并回调 onChange，看起来像用户编辑，不能走合并逻辑。
+    if (!hasSearchOptionValues(props.options)) return;
+    const nextValues = parseSearchOptionValues(props.options);
+    if (!optionsLoadedRef.current) {
+      optionsLoadedRef.current = true;
+      setInputs(nextValues);
+      setBaseline(nextValues);
+      refForm.current?.setValues(nextValues);
+      return;
+    }
+    // 之后的刷新（例如引擎诊断写入 disabled_providers 后）只接受没有未保存
+    // 编辑的字段，避免把管理员正在编辑的内容整份覆盖掉。
+    const merged = mergeSearchOptionValues(inputs, baseline, nextValues);
+    setInputs(merged);
+    setBaseline(nextValues);
+    refForm.current?.setValues(merged);
   }, [props.options]);
 
   const handleFieldChange = (key) => (value) => {
