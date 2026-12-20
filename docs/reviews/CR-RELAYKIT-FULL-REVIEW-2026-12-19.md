@@ -992,3 +992,46 @@ R7-P3 全部核实：§15.1 的 7→8 与 9→17 两处订正落位正确（残�
   将来改编译逻辑时应补）；保存路径重复校验（§14.3 R5-6）。
 - 需要真实上游才能覆盖的运行时项：带命名空间模型名在真实渠道上的改写行为
   （本机 magpie chat 通道自 §13.6 起故障，未覆盖）。测试环境证据见 §13.6/§14.6。
+
+## 16. 第 8 轮：最终 HEAD 的测试环境复验与 R5-1 真实链路 A/B
+
+循环评审收口（§15.7）后，按「测试环境升级到最新版本」用最终 HEAD `1ffd22def`
+（含 `605214fd8` 的空裸名守卫与死代码删除）重建镜像并重新铺设评审栈
+（`relaykit-review`，3003/5435/6382，随机密钥，独立于 3001 开发栈与 13000 生产）：
+
+```
+docker exec relaykit-review-new-api-1 /new-api --build-info
+    commit=1ffd22def1abaf53573c502ba8841bb484e90c14
+git rev-parse HEAD
+    1ffd22def1abaf53573c502ba8841bb484e90c14            # 逐字相同
+/api/status 200；GET / 200；容器 healthy
+```
+
+运行时探针（与 §13.6/§14.6 同口径）：脏行（`header_policy_mode: bogus`）复制被拒
+「复制渠道失败：渠道设置不合法」；无 token 401；未知模型 503。
+
+**真实上游链路恢复并可用了**：本机 magpie（3425）的 chat 通道在本次复验时已恢复，
+在最终 HEAD 上首次拿到真实生成 200（`deepseek-v4.1-flash` → `qoder/efficient`，
+1.3–2.4s，`finish_reason=stop`、usage 正常、`logs` 记录 quota>0；此前 §13.6/§14.6
+记为未覆盖，本次补上）。
+
+**R5-1 的真实链路 A/B**（同一镜像、同一渠道，仅改黑名单与映射）：
+
+| 配置 | 上游收到的模型名 | 证据 |
+| --- | --- | --- |
+| 黑名单 `["gpt-5.1-high"]`，映射 `deepseek-v4.1-flash → openai/gpt-5.1-high` | **`openai/gpt-5.1-high`（保留完整名）** | magpie 日志 19:23:21 `gateway: other's call to openai/gpt-5.1-high on (none) failed: 404 … unknown model`；网关 500 响应体引用同一名 |
+| 黑名单 `[]`，同一映射 | `openai/gpt-5.1`（被裁） | magpie 日志 19:23:55 `other's call to openai/gpt-5.1 …`；错误体同 |
+
+两次都是 404 unknown model（magpie 不认识该模型），差异只在模型名：黑名单条目的
+存在与否直接决定发往上游的是完整名还是裁剪名——第 5 轮修复在真实 HTTP 链路上
+可观察地生效，且对照排除「因其它路径改变」的可能。之后已把黑名单恢复为默认两条
+（`moonshotai/kimi-k2-thinking`、`kimi-k2-thinking`）、渠道映射恢复为
+`qoder/efficient`，烟测再取 200。
+
+运维坑（记录备查）：`DEV_CHANNEL_ROUTING_V2_ENABLED=true` 时，渠道 PUT 的请求体
+带 `priority` 或 `weight` 会被拒（`新路由模式下 priority/weight 已迁移到 route
+scope，请使用 /api/channel-route-scopes`）；沿用 GET 回来的对象做 PUT 时需先去掉
+这两个字段。
+
+复验完成后评审栈按惯例拆除（`docker compose down`、删除运行时目录、镜像与
+`/tmp` 环境/令牌文件），证据保留在本节。
