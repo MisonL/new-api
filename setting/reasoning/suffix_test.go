@@ -80,6 +80,29 @@ func TestParseOpenAIReasoningEffortFromModelSuffixHonorsThinkingBlacklist(t *tes
 	require.Equal(t, "gpt-5.6", baseModel)
 }
 
+// ParseLegacyModelSuffix 的默认分支（OpenAI 家族）必须与宿主入口
+// ParseOpenAIReasoningEffortFromModelSuffix 同一口径：黑名单登记的模型名
+// 不得被当作「基础名 + 等级后缀」拆开。上游的 ParseLegacyModelSuffix 调的就是
+// 宿主包装函数；宿主此前直连 kit 解析器、绕开了黑名单判定。
+func TestParseLegacyModelSuffixHonorsThinkingBlacklist(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	original := append([]string(nil), settings.ThinkingModelBlacklist...)
+	t.Cleanup(func() { settings.ThinkingModelBlacklist = original })
+	settings.ThinkingModelBlacklist = append([]string(nil), original...)
+	settings.ThinkingModelBlacklist = append(settings.ThinkingModelBlacklist, "gpt-5.1-high")
+
+	base, _, found, err := ParseLegacyModelSuffix("gpt-5.1-high", false, false)
+	require.NoError(t, err)
+	require.False(t, found, "黑名单登记的模型名不得被解析成基础名加等级后缀")
+	require.Equal(t, "gpt-5.1-high", base, "未命中解析时模型名保持原样")
+
+	// 对照：未登记进黑名单的同形状模型仍按旧别名解析。
+	base, _, found, err = ParseLegacyModelSuffix("gpt-5.6-high", false, false)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "gpt-5.6", base)
+}
+
 // 宿主侧解析器必须与 kit 同口径（设计稿 §12.19 判据第 3、4 条）：
 // 词表含 -max，且只对 gpt-* / o[1-9]* 家族生效。宿主与 kit 两套答案会让
 // 同一个模型名在不同路径上被裁成不同的上游模型名。
