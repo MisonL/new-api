@@ -91,4 +91,16 @@ func TestShouldPreserveThinkingSuffixRegexMatchesBareFormForNamespacedModel(t *t
 	require.True(t, ShouldPreserveThinkingSuffix("gpt-5.1-high"))
 	require.True(t, ShouldPreserveThinkingSuffix("openai/gpt-5.1-high"),
 		"正则条目也要对裸名形式判定")
+	require.False(t, ShouldPreserveThinkingSuffix("openai/gpt-5.6-high"),
+		"未登记的带命名空间模型仍不得命中")
+}
+
+// 尾随斜杠会拆出空裸名（"openai/" -> ""）。空串不是任何模型的裸名，
+// 不能让 ^$ 一类正则借空裸名命中——否则「openai/」这种畸形模型名会被
+// 误判为黑名单模型而跳过后缀处理。
+func TestShouldPreserveThinkingSuffixDoesNotMatchEmptyBareForm(t *testing.T) {
+	setThinkingBlacklistForTest(t, `["re:^$"]`)
+
+	require.False(t, ShouldPreserveThinkingSuffix("openai/"),
+		"尾随斜杠产生的空裸名不参与正则判定")
 }

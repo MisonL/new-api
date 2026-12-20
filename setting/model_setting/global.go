@@ -320,10 +320,12 @@ func compiledThinkingBlacklist() ([]string, []*regexp.Regexp) {
 }
 
 // ShouldPreserveThinkingSuffix 判断模型是否配置为保留 thinking/-nothinking/-low/-high/-medium 后缀。
-// 与 EffortTailModelIDs 同口径：条目匹配完整模型名与去命名空间的裸名（填充器路径
-// 经 ParseLegacyModelSuffix 拆命名空间后按裸名查，OpenAI chat/responses 适配器按
-// 完整名查，只认一种形式时同一个模型在两条路径上一留一裁）；以 re: 开头的条目
-// 按 Go 正则对两种名字形式匹配。
+// 与 EffortTailModelIDs 同口径：对请求名（完整名）与它的去命名空间裸名做匹配——
+// 裸名条目因此同时覆盖带命名空间前缀的同一模型；反过来，带命名空间的条目只覆盖
+// 同名请求，不会命中裸名请求（填充器路径经 ParseLegacyModelSuffix 拆命名空间后按
+// 裸名查，OpenAI chat/responses 适配器按完整名查，只认一种形式时同一个模型在两条
+// 路径上一留一裁）；以 re: 开头的条目按 Go 正则对两种名字形式匹配。尾随斜杠产生的
+// 空裸名不参与判定。
 func ShouldPreserveThinkingSuffix(modelName string) bool {
 	target := strings.TrimSpace(modelName)
 	if target == "" {
@@ -338,7 +340,7 @@ func ShouldPreserveThinkingSuffix(modelName string) bool {
 		return true
 	}
 	for _, re := range regexes {
-		if re.MatchString(target) || bare != target && re.MatchString(bare) {
+		if re.MatchString(target) || bare != target && bare != "" && re.MatchString(bare) {
 			return true
 		}
 	}

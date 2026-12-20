@@ -52,9 +52,10 @@ func TrimEffortSuffixWithSuffixes(modelName string, suffixes []string) (string, 
 //     置空 effort，口径与本条一致。
 //
 //     黑名单条目按「完整名 + 去命名空间裸名」两形式匹配（与 effort_tail_model_ids
-//     同口径）：本入口被 chat/responses 适配器以完整名（如 openai/gpt-5.1-high）
-//     调用，被 ParseLegacyModelSuffix 以拆出的裸名调用；只认一种形式时，同一个
-//     模型会填充器保留、适配器裁剪。
+//     同口径，方向为单向覆盖：裸名条目覆盖带命名空间的请求，带命名空间的条目
+//     不覆盖裸名请求）：本入口被 chat/responses 适配器以完整名（如
+//     openai/gpt-5.1-high）调用，被 ParseLegacyModelSuffix 以拆出的裸名调用；只认
+//     一种形式时，同一个模型会填充器保留、适配器裁剪。
 //
 // 解析整体转出 kit（与 upstream/main 同形）：家族白名单只认 gpt-* / o[1-9]*，
 // 词表含 -max。宿主此前用自己的副本解析（无白名单、词表少 -max），而同仓库

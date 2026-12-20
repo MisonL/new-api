@@ -119,6 +119,29 @@ func TestApplyReasoningModelSuffixBlacklistDoesNotTrim(t *testing.T) {
 	assert.Nil(t, info.ReasoningConversion)
 }
 
+// 带命名空间前缀的同一模型：黑名单只登记裸名（gpt-5.1-high）时，填充器也
+// 必须保留完整上游模型名、不产生思考意图。解析器级用例在
+// setting/reasoning，这条钉住 handler 侧的端到端路径（parseRequestModelName
+// 的早退与 ParseLegacyModelSuffix 拆命名空间两条分支结果一致）。
+func TestApplyReasoningModelSuffixBlacklistDoesNotTrimNamespacedModel(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	original := append([]string(nil), settings.ThinkingModelBlacklist...)
+	t.Cleanup(func() { settings.ThinkingModelBlacklist = original })
+	settings.ThinkingModelBlacklist = append(settings.ThinkingModelBlacklist, "gpt-5.1-high")
+
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "openai/gpt-5.1-high",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: "openai/gpt-5.1-high",
+		},
+	}
+
+	mustApplyReasoningModelSuffix(t, info)
+	assert.Equal(t, "openai/gpt-5.1-high", info.UpstreamModelName,
+		"黑名单登记裸名时，带命名空间的同一模型不得被裁成基础名")
+	assert.Nil(t, info.ReasoningConversion)
+}
+
 func TestApplyReasoningModelSuffixModifierOverridesExplicitConflict(t *testing.T) {
 	info := &relaycommon.RelayInfo{
 		OriginModelName: "claude-3-7-sonnet-thinking",
