@@ -5030,6 +5030,12 @@
     "Set as preferred": "Définir comme préféré",
     "Failing engines are pre-selected above. Applying writes them into disabled_providers; nothing changes until you click apply.": "Les moteurs en échec sont présélectionnés ci-dessus. L'application les écrit dans disabled_providers ; rien ne change avant le clic.",
     "Engine tests and probes call upstream backends with a fixed test query and may consume provider quota. They never create search billing records and bypass the search rate limit.": "Les tests et sondes appellent réellement les backends amont avec une requête fixe et peuvent consommer du quota fournisseur. Ils ne créent aucune facture de recherche et ignorent la limitation de débit de recherche.",
-    "Failed to load manual": "Échec du chargement du manuel"
+    "Failed to load manual": "Échec du chargement du manuel",
+    "Codex dynamic header passthrough": "Passthrough des en-têtes dynamiques Codex",
+    "Template values only: client Codex dynamic headers are not passed through.": "Valeurs du modèle uniquement : les en-têtes dynamiques Codex du client ne sont pas transmis.",
+    "Pass through: client Codex dynamic headers are forwarded as-is and must all be covered.": "Transmettre : les en-têtes dynamiques Codex du client sont transmis tels quels et doivent tous être couverts.",
+    "Auto: passthrough applies only when the channel already has passthrough configuration.": "Auto : la transmission ne s'applique que si le canal possède déjà une configuration de transmission.",
+    "Template values only": "Valeurs du modèle uniquement",
+    "Pass through": "Transmettre"
   }
 }

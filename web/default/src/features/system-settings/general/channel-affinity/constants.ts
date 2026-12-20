@@ -74,6 +74,7 @@ function buildPassHeadersTemplate(headers: string[]) {
     operations: [
       {
         mode: 'pass_headers',
+        source: 'template',
         value: [...headers],
         keep_origin: true,
       },
@@ -93,6 +94,7 @@ function buildCodexHeaderPassthroughTemplate(headers: string[]) {
     operations: [
       {
         mode: 'pass_headers',
+        source: 'template',
         value: [...headers],
         keep_origin: true,
       },

@@ -46,6 +46,7 @@ import {
   type HeaderProfileMode,
   type HeaderProfileStrategy,
   type NpmCliVersionOption,
+  applyHeaderProfileStrategyPatch,
   buildNpmCliFallbackVersionOptions,
   buildNpmVersionRequestConfig,
   buildSelectedProfileItems,
@@ -55,6 +56,7 @@ import {
   getNpmVersionLoadErrorCode,
   getNpmVersionLoadErrorText,
   normalizeHeaderProfileMode,
+  normalizeHeaderProfilePassthroughMode,
   normalizeNpmCliVersionOptionsResult,
   normalizeNpmVersionLoadError,
   normalizeNpmVersionPayloadErrorCode,
@@ -109,10 +111,16 @@ function isMultiTemplateMode(mode: HeaderProfileMode): boolean {
   return mode === 'round_robin' || mode === 'random'
 }
 
+function isCodexHeaderProfileId(profileId: string): boolean {
+  const baseProfileId = getProfileBaseId(profileId)
+  return baseProfileId === 'codex-cli' || baseProfileId === 'codex-desktop'
+}
+
 function defaultStrategy(): HeaderProfileStrategy {
   return {
     enabled: false,
     mode: 'fixed',
+    passthroughMode: 'auto',
     selectedProfileIds: [],
     profiles: [],
   }
@@ -662,6 +670,24 @@ export function HeaderProfileStrategyEditor({
   )
   const selectedCount = selectedItems.length
   const mode = normalizeHeaderProfileMode(strategy.mode)
+  const passthroughMode = normalizeHeaderProfilePassthroughMode(
+    strategy.passthroughMode
+  )
+  const hasCodexProfile = strategy.selectedProfileIds.some((id) =>
+    isCodexHeaderProfileId(id)
+  )
+  let passthroughModeHint = t(
+    'Auto: passthrough applies only when the channel already has passthrough configuration.'
+  )
+  if (passthroughMode === 'none') {
+    passthroughModeHint = t(
+      'Template values only: client Codex dynamic headers are not passed through.'
+    )
+  } else if (passthroughMode === 'passthrough') {
+    passthroughModeHint = t(
+      'Pass through: client Codex dynamic headers are forwarded as-is and must all be covered.'
+    )
+  }
   const modeText =
     mode === 'round_robin'
       ? t('Round robin')
@@ -732,22 +758,7 @@ export function HeaderProfileStrategyEditor({
   }
 
   function updateStrategy(patch: Partial<HeaderProfileStrategy>) {
-    const nextMode = normalizeHeaderProfileMode(patch.mode ?? strategy.mode)
-    const selectedProfileIds =
-      nextMode === 'fixed'
-        ? (patch.selectedProfileIds ?? strategy.selectedProfileIds).slice(0, 1)
-        : (patch.selectedProfileIds ?? strategy.selectedProfileIds)
-    const nextSelectedItems = buildSelectedProfileItems(
-      selectedProfileIds,
-      selectableProfiles,
-      patch.profiles ?? strategy.profiles
-    ).filter((profile) => !profile.missing)
-    emit({
-      enabled: patch.enabled ?? strategy.enabled,
-      mode: nextMode,
-      selectedProfileIds,
-      profiles: nextSelectedItems,
-    })
+    emit(applyHeaderProfileStrategyPatch(strategy, patch, selectableProfiles))
   }
 
   function versionedProfileForSelection(
@@ -1081,6 +1092,42 @@ export function HeaderProfileStrategyEditor({
                   ? t('Round robin follows the selected order.')
                   : t('Random mode picks one selected template per request.')}
             </p>
+          </div>
+        </div>
+      )}
+
+      {strategy.enabled && hasCodexProfile && (
+        <div className='rounded-md border p-3'>
+          <div className='grid gap-3 sm:grid-cols-[minmax(0,1fr)_200px]'>
+            <div className='space-y-1'>
+              <label className='text-sm font-medium'>
+                {t('Codex dynamic header passthrough')}
+              </label>
+              <p className='text-muted-foreground text-xs'>
+                {passthroughModeHint}
+              </p>
+            </div>
+            <Select
+              value={passthroughMode}
+              disabled={disabled}
+              onValueChange={(nextMode) =>
+                updateStrategy({
+                  passthroughMode:
+                    normalizeHeaderProfilePassthroughMode(nextMode),
+                })
+              }
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='auto'>{t('Auto')}</SelectItem>
+                <SelectItem value='none'>
+                  {t('Template values only')}
+                </SelectItem>
+                <SelectItem value='passthrough'>{t('Pass through')}</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
       )}

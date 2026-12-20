@@ -7,11 +7,11 @@ import {
 } from '../src/features/channels/lib/channel-form'
 import {
   BUILTIN_HEADER_PROFILES,
-  CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS,
   NPM_VERSION_FORBIDDEN_CODE,
   NPM_VERSION_LATEST_ALIAS,
   NPM_VERSION_LOAD_ERROR_CODE,
   NPM_VERSION_RATE_LIMITED_CODE,
+  applyHeaderProfileStrategyPatch,
   buildHeaderProfileStrategySettings,
   buildNpmCliFallbackVersionOptions,
   buildNpmVersionRequestConfig,
@@ -28,6 +28,11 @@ import {
   normalizeNpmVersionPayloadErrorCode,
   refreshSelectedVersionedProfileSnapshots,
 } from '../src/features/channels/lib/header-profile-utils'
+import {
+  TEMPLATE_PRESET_CONFIG,
+  buildOperationsJson,
+  normalizeOperation,
+} from '../src/features/channels/components/dialogs/param-override-editor-dialog'
 import { PARAM_OVERRIDE_TEMPLATES } from '../src/features/system-settings/general/channel-affinity/constants'
 
 describe('channel header profile strategy settings', () => {
@@ -301,7 +306,7 @@ describe('channel header profile strategy settings', () => {
     })
   })
 
-  test('Codex profile automatically presets dynamic pass_headers', () => {
+  test('Codex profile stops writing preset dynamic pass_headers', () => {
     const result = applyHeaderProfileStrategyToChannelInputs({
       inputs: {
         settings: '{}',
@@ -319,21 +324,112 @@ describe('channel header profile strategy settings', () => {
     const settings = JSON.parse(result.settings)
     const paramOverride = JSON.parse(result.param_override)
 
-    expect(settings.header_profile_strategy.profiles[0].passthrough_required).toBe(
-      true
-    )
+    expect(
+      settings.header_profile_strategy.profiles[0].passthrough_required
+    ).toBe(true)
+    expect(settings.header_profile_strategy.passthrough_mode).toBe('auto')
     expect(paramOverride.operations).toEqual([
-      {
-        mode: 'pass_headers',
-        value: [...CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS],
-        keep_origin: true,
-      },
       {
         mode: 'trim_prefix',
         path: 'model',
         value: 'openai/',
       },
     ])
+  })
+
+  test('strategy patch preserves passthrough_mode unless explicitly changed', () => {
+    const strategy = getHeaderProfileStrategyFromSettings(
+      JSON.stringify({
+        header_profile_strategy: {
+          enabled: true,
+          mode: 'fixed',
+          passthrough_mode: 'none',
+          selected_profile_ids: ['codex-cli'],
+          profiles: [],
+        },
+      })
+    )
+    expect(strategy?.passthroughMode).toBe('none')
+
+    const rebuilt = applyHeaderProfileStrategyPatch(
+      strategy!,
+      { enabled: true },
+      BUILTIN_HEADER_PROFILES
+    )
+    expect(rebuilt.passthroughMode).toBe('none')
+
+    const switched = applyHeaderProfileStrategyPatch(
+      strategy!,
+      { passthroughMode: 'passthrough' },
+      BUILTIN_HEADER_PROFILES
+    )
+    expect(switched.passthroughMode).toBe('passthrough')
+  })
+
+  test('param override editor keeps source field through normalize and build', () => {
+    const templateOperation = normalizeOperation({
+      mode: 'pass_headers',
+      source: 'template',
+      value: ['Thread-Id'],
+      keep_origin: true,
+    })
+    expect(templateOperation.source).toBe('template')
+    expect(
+      JSON.parse(
+        buildOperationsJson(
+          [templateOperation],
+          { validate: false },
+          (key) => key
+        )
+      )
+    ).toEqual({
+      operations: [
+        {
+          mode: 'pass_headers',
+          source: 'template',
+          value: ['Thread-Id'],
+          keep_origin: true,
+        },
+      ],
+    })
+
+    const manualOperation = normalizeOperation({
+      mode: 'pass_headers',
+      value: ['X-Custom-Trace'],
+    })
+    expect(manualOperation.source).toBe('')
+    expect(
+      JSON.parse(
+        buildOperationsJson([manualOperation], { validate: false }, (key) => key)
+      ).operations[0].source
+    ).toBeUndefined()
+  })
+
+  test('param override preset templates mark pass_headers operations as template sourced', () => {
+    const presetKeys = [
+      'codex_cli_headers_passthrough',
+      'codex_desktop_headers_passthrough',
+      'claude_cli_headers_passthrough',
+      'openai_sdk_headers_passthrough',
+      'anthropic_runtime_headers_passthrough',
+      'gemini_cli_headers_passthrough',
+      'qwen_code_headers_passthrough',
+      'droid_cli_headers_passthrough',
+      'pass_headers_auth',
+    ] as const
+
+    for (const key of presetKeys) {
+      const payload = TEMPLATE_PRESET_CONFIG[key].payload as {
+        operations: Array<Record<string, unknown>>
+      }
+      const passHeadersOperations = payload.operations.filter(
+        (operation) => operation.mode === 'pass_headers'
+      )
+      expect(passHeadersOperations.length).toBeGreaterThan(0)
+      for (const operation of passHeadersOperations) {
+        expect(operation.source).toBe('template')
+      }
+    }
   })
 
   test('refreshes selected fallback snapshot after npm versions load', () => {
@@ -972,6 +1068,30 @@ describe('channel header profile strategy settings', () => {
       const headers = passHeaders?.value as string[]
       expect(headers).toContain('X-Codex-Turn-Metadata')
       expect(headers).not.toContain('User-Agent')
+    }
+  })
+
+  test('channel affinity param override templates mark pass_headers operations as template sourced', () => {
+    const templateKeys = [
+      'codexCliHeaders',
+      'codexHeaders',
+      'claudeHeaders',
+      'openaiSdkHeaders',
+      'geminiHeaders',
+      'qwenCodeHeaders',
+      'droidHeaders',
+    ] as const
+    for (const key of templateKeys) {
+      const payload = PARAM_OVERRIDE_TEMPLATES[key].payload as {
+        operations: Array<Record<string, unknown>>
+      }
+      const passHeadersOperations = payload.operations.filter(
+        (operation) => operation.mode === 'pass_headers'
+      )
+      expect(passHeadersOperations.length).toBeGreaterThan(0)
+      for (const operation of passHeadersOperations) {
+        expect(operation.source).toBe('template')
+      }
     }
   })
 

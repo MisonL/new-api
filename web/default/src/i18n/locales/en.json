@@ -5090,6 +5090,12 @@
     "Set as preferred": "Set as preferred",
     "Failing engines are pre-selected above. Applying writes them into disabled_providers; nothing changes until you click apply.": "Failing engines are pre-selected above. Applying writes them into disabled_providers; nothing changes until you click apply.",
     "Engine tests and probes call upstream backends with a fixed test query and may consume provider quota. They never create search billing records and bypass the search rate limit.": "Engine tests and probes call upstream backends with a fixed test query and may consume provider quota. They never create search billing records and bypass the search rate limit.",
-    "Failed to load manual": "Failed to load manual"
+    "Failed to load manual": "Failed to load manual",
+    "Codex dynamic header passthrough": "Codex dynamic header passthrough",
+    "Template values only: client Codex dynamic headers are not passed through.": "Template values only: client Codex dynamic headers are not passed through.",
+    "Pass through: client Codex dynamic headers are forwarded as-is and must all be covered.": "Pass through: client Codex dynamic headers are forwarded as-is and must all be covered.",
+    "Auto: passthrough applies only when the channel already has passthrough configuration.": "Auto: passthrough applies only when the channel already has passthrough configuration.",
+    "Template values only": "Template values only",
+    "Pass through": "Pass through"
   }
 }

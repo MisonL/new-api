@@ -29,9 +29,12 @@ export type HeaderProfile = {
   missing?: boolean
 }
 
+export type HeaderProfilePassthroughMode = 'none' | 'passthrough' | 'auto'
+
 export type HeaderProfileStrategy = {
   enabled: boolean
   mode: HeaderProfileMode
+  passthroughMode?: HeaderProfilePassthroughMode
   selectedProfileIds: string[]
   profiles: HeaderProfile[]
 }
@@ -74,20 +77,6 @@ export const NPM_VERSION_EMPTY_ERROR_CODE = 'npm_version_empty'
 export const NPM_VERSION_NOT_RECORDED_CODE = 'npm_version_not_recorded'
 export const NPM_VERSION_LATEST_ALIAS = 'latest'
 export const AI_CODING_CLI_DEFAULT_PLATFORM = 'macos-arm64'
-
-export const CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS = [
-  'Originator',
-  'Session_id',
-  'Session-Id',
-  'Thread-Id',
-  'X-Codex-Beta-Features',
-  'X-Codex-Installation-Id',
-  'X-Codex-Parent-Thread-Id',
-  'X-Codex-Turn-Metadata',
-  'X-Codex-Turn-State',
-  'X-Codex-Window-Id',
-  'X-Client-Request-Id',
-] as const
 
 export class NpmVersionLoadError extends Error {
   code: string
@@ -533,6 +522,12 @@ export function normalizeHeaderProfileMode(mode: unknown): HeaderProfileMode {
   return mode === 'round_robin' || mode === 'random' ? mode : 'fixed'
 }
 
+export function normalizeHeaderProfilePassthroughMode(
+  mode: unknown
+): HeaderProfilePassthroughMode {
+  return mode === 'none' || mode === 'passthrough' ? mode : 'auto'
+}
+
 export function normalizeSelectedProfileIds(ids: unknown): string[] {
   if (!Array.isArray(ids)) return []
   return Array.from(
@@ -689,7 +684,8 @@ function collectHeaderProfileRequiredPassHeaders(
   }
   for (const profileId of strategy.selectedProfileIds) {
     if (isCodexHeaderProfileId(profileId)) {
-      addRequiredHeaders(CODEX_DYNAMIC_HEADER_PASSTHROUGH_HEADERS)
+      // Codex dynamic headers are injected at runtime by passthrough_mode;
+      // the static template headers are applied through the header profile.
       continue
     }
     const profile = selectedProfiles.find((item) => item.id === profileId)
@@ -733,6 +729,30 @@ export function applyHeaderProfileStrategyToChannelInputs({
       inputs.param_override,
       requiredHeaders
     ),
+  }
+}
+
+export function applyHeaderProfileStrategyPatch(
+  strategy: HeaderProfileStrategy,
+  patch: Partial<HeaderProfileStrategy>,
+  selectableProfiles: HeaderProfile[]
+): HeaderProfileStrategy {
+  const nextMode = normalizeHeaderProfileMode(patch.mode ?? strategy.mode)
+  const selectedProfileIds =
+    nextMode === 'fixed'
+      ? (patch.selectedProfileIds ?? strategy.selectedProfileIds).slice(0, 1)
+      : (patch.selectedProfileIds ?? strategy.selectedProfileIds)
+  const nextSelectedItems = buildSelectedProfileItems(
+    selectedProfileIds,
+    selectableProfiles,
+    patch.profiles ?? strategy.profiles
+  ).filter((profile) => !profile.missing)
+  return {
+    enabled: patch.enabled ?? strategy.enabled,
+    mode: nextMode,
+    passthroughMode: patch.passthroughMode ?? strategy.passthroughMode,
+    selectedProfileIds,
+    profiles: nextSelectedItems,
   }
 }
 
@@ -1048,6 +1068,9 @@ export function getHeaderProfileStrategyFromSettings(
   return {
     enabled: rawStrategy.enabled === true,
     mode: normalizeHeaderProfileMode(rawStrategy.mode),
+    passthroughMode: normalizeHeaderProfilePassthroughMode(
+      rawStrategy.passthrough_mode ?? rawStrategy.passthroughMode
+    ),
     selectedProfileIds: normalizeSelectedProfileIds(
       rawStrategy.selected_profile_ids || rawStrategy.selectedProfileIds
     ),
@@ -1242,6 +1265,9 @@ export function buildHeaderProfileStrategySettings(
   settings.header_profile_strategy = {
     enabled: strategy.enabled === true,
     mode: normalizeHeaderProfileMode(strategy.mode),
+    passthrough_mode: normalizeHeaderProfilePassthroughMode(
+      strategy.passthroughMode
+    ),
     selected_profile_ids: selectedProfileIds,
     profiles: strategy.profiles
       .filter((profile) => selectedProfileIds.includes(profile.id))

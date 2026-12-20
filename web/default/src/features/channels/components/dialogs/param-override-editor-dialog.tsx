@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import {
   type DragEvent,
   type KeyboardEvent,
@@ -71,6 +72,7 @@ type ParamOverrideOperation = {
   value_text: string
   keep_origin: boolean
   logic: string
+  source: string
   conditions: ParamOverrideCondition[]
 }
 
@@ -288,6 +290,7 @@ const HEADER_PASSTHROUGH_TEMPLATE = {
     {
       description: 'Pass through common tracing headers to upstream.',
       mode: 'pass_headers',
+      source: 'template',
       value: ['X-Request-Id', 'X-Trace-Id', 'X-Correlation-Id', 'Traceparent'],
       keep_origin: true,
     },
@@ -300,6 +303,7 @@ const OPENAI_SDK_HEADER_PASSTHROUGH_TEMPLATE = {
       description:
         'Pass through OpenAI SDK organization, project and Stainless metadata headers.',
       mode: 'pass_headers',
+      source: 'template',
       value: [
         'OpenAI-Organization',
         'OpenAI-Project',
@@ -323,6 +327,7 @@ const ANTHROPIC_RUNTIME_HEADER_PASSTHROUGH_TEMPLATE = {
       description:
         'Pass through Anthropic runtime beta/version headers from the original client request.',
       mode: 'pass_headers',
+      source: 'template',
       value: [
         'Anthropic-Beta',
         'Anthropic-Version',
@@ -407,7 +412,12 @@ const GEMINI_CLI_HEADER_PASSTHROUGH_HEADERS = ['X-Goog-Api-Client']
 
 const buildPassHeadersTemplate = (headers: string[]) => ({
   operations: [
-    { mode: 'pass_headers', value: [...headers], keep_origin: true },
+    {
+      mode: 'pass_headers',
+      source: 'template',
+      value: [...headers],
+      keep_origin: true,
+    },
   ],
 })
 
@@ -420,7 +430,12 @@ const CODEX_SESSION_ID_FALLBACK_OPERATION = {
 
 const buildCodexHeaderPassthroughTemplate = (headers: string[]) => ({
   operations: [
-    { mode: 'pass_headers', value: [...headers], keep_origin: true },
+    {
+      mode: 'pass_headers',
+      source: 'template',
+      value: [...headers],
+      keep_origin: true,
+    },
     { ...CODEX_SESSION_ID_FALLBACK_OPERATION },
   ],
 })
@@ -538,7 +553,7 @@ const TEMPLATE_GROUPS = [
   { label: 'Examples and Starting Points', value: 'examples' },
 ] as const
 
-const TEMPLATE_PRESET_CONFIG: Record<string, TemplatePresetConfig> = {
+export const TEMPLATE_PRESET_CONFIG: Record<string, TemplatePresetConfig> = {
   codex_cli_headers_passthrough: {
     label: 'Codex CLI Dynamic Headers Passthrough',
     group: 'recommended',
@@ -774,7 +789,7 @@ const getLegacyEntriesFromObject = (
   return entries.length > 0 ? entries : [createDefaultLegacyEntry()]
 }
 
-const normalizeOperation = (
+export const normalizeOperation = (
   operation: Record<string, unknown> = {}
 ): ParamOverrideOperation => ({
   id: nextLocalId(),
@@ -789,6 +804,7 @@ const normalizeOperation = (
   from: typeof operation.from === 'string' ? operation.from : '',
   to: typeof operation.to === 'string' ? operation.to : '',
   logic: String(operation.logic || 'OR').toUpperCase() === 'AND' ? 'AND' : 'OR',
+  source: typeof operation.source === 'string' ? operation.source.trim() : '',
   conditions: normalizeConditionList(operation.conditions),
 })
 
@@ -1812,7 +1828,7 @@ const parseInitialState = (rawValue: string): EditorState => {
 
 // Build operations JSON
 
-const buildOperationsJson = (
+export const buildOperationsJson = (
   sourceOperations: ParamOverrideOperation[],
   options: { validate: boolean },
   t: (key: string, options?: Record<string, unknown>) => string
@@ -1834,6 +1850,8 @@ const buildOperationsJson = (
     const toValue = operation.to.trim()
     const payload: Record<string, unknown> = { mode }
     if (descriptionValue) payload.description = descriptionValue
+    const sourceValue = String(operation.source || '').trim()
+    if (sourceValue) payload.source = sourceValue
     if (meta.path) payload.path = pathValue
     if (meta.pathOptional && pathValue) payload.path = pathValue
     if (meta.value) {
@@ -2067,6 +2085,7 @@ export function ParamOverrideEditorDialog(
         from: source.from,
         to: source.to,
         logic: source.logic,
+        source: source.source,
         conditions: source.conditions.map((c) => ({
           path: c.path,
           mode: c.mode,

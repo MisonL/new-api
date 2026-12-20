@@ -18,7 +18,11 @@ import {
 } from './channel-utils'
 import {
   BUILTIN_HEADER_PROFILES,
+  applyHeaderProfileStrategyPatch,
+  applyHeaderProfileStrategyToChannelInputs,
   buildHeaderProfileStrategySettings,
+  getHeaderProfileStrategyFromSettings,
+  type HeaderProfile,
 } from './header-profile-utils'
 
 const CLAUDE_CODE_UA = BUILTIN_HEADER_PROFILES.find(
@@ -29,8 +33,13 @@ const CLAUDE_CODE_PROFILE = BUILTIN_HEADER_PROFILES.find(
   (profile) => profile.id === 'claude-code'
 )
 
+const CODEX_CLI_PROFILE = BUILTIN_HEADER_PROFILES.find(
+  (profile) => profile.id === 'codex-cli'
+)
+
 assert.ok(CLAUDE_CODE_PROFILE)
 assert.ok(CLAUDE_CODE_UA)
+assert.ok(CODEX_CLI_PROFILE)
 
 function makeChannelFormValues(
   values: Partial<ChannelFormValues>
@@ -438,4 +447,108 @@ test('repair tool history setting round trips through the channel form', () => {
     },
   } as Channel)
   assert.equal(restored.repair_tool_history, true)
+})
+
+test('preserves passthrough_mode when strategy is rebuilt without explicit change', () => {
+  const persistedSettings = buildHeaderProfileStrategySettings('{}', {
+    enabled: true,
+    mode: 'fixed',
+    passthroughMode: 'passthrough',
+    selectedProfileIds: ['codex-cli'],
+    profiles: [CODEX_CLI_PROFILE],
+  })
+  const persistedStrategy =
+    getHeaderProfileStrategyFromSettings(persistedSettings)
+  assert.ok(persistedStrategy)
+  assert.equal(persistedStrategy.passthroughMode, 'passthrough')
+
+  const rebuilt = applyHeaderProfileStrategyPatch(
+    persistedStrategy,
+    { enabled: true },
+    BUILTIN_HEADER_PROFILES
+  )
+  assert.equal(rebuilt.passthroughMode, 'passthrough')
+
+  const switched = applyHeaderProfileStrategyPatch(
+    persistedStrategy,
+    { passthroughMode: 'none' },
+    BUILTIN_HEADER_PROFILES
+  )
+  assert.equal(switched.passthroughMode, 'none')
+
+  const written = JSON.parse(
+    buildHeaderProfileStrategySettings(persistedSettings, rebuilt)
+  ).header_profile_strategy
+  assert.equal(written.passthrough_mode, 'passthrough')
+
+  const legacyStrategy = getHeaderProfileStrategyFromSettings(
+    JSON.stringify({
+      header_profile_strategy: {
+        enabled: true,
+        mode: 'fixed',
+        selected_profile_ids: ['codex-cli'],
+        profiles: [],
+      },
+    })
+  )
+  assert.equal(legacyStrategy?.passthroughMode, 'auto')
+})
+
+test('stops writing codex preset headers into param_override', () => {
+  const existingParamOverride =
+    '{"operations":[{"mode":"trim_prefix","path":"model","value":"openai/"}]}'
+  const result = applyHeaderProfileStrategyToChannelInputs({
+    inputs: {
+      settings: '{}',
+      param_override: existingParamOverride,
+    },
+    strategy: {
+      enabled: true,
+      mode: 'fixed',
+      selectedProfileIds: ['codex-cli'],
+      profiles: [],
+    },
+  })
+  const settings = JSON.parse(String(result.settings))
+
+  assert.equal(settings.header_profile_strategy.passthrough_mode, 'auto')
+  assert.equal(result.param_override, existingParamOverride)
+  assert.deepEqual(JSON.parse(String(result.param_override)), {
+    operations: [{ mode: 'trim_prefix', path: 'model', value: 'openai/' }],
+  })
+})
+
+test('keeps passthroughRequired custom profile branch writing headers', () => {
+  const customProfile: HeaderProfile = {
+    id: 'acme-gateway',
+    name: 'Acme Gateway',
+    category: 'custom',
+    scope: 'user',
+    headers: {
+      'X-Acme-Session': '1',
+      'X-Acme-Tenant': '2',
+    },
+    previewText: '',
+    passthroughRequired: true,
+  }
+  const result = applyHeaderProfileStrategyToChannelInputs({
+    inputs: { settings: '{}', param_override: '' },
+    strategy: {
+      enabled: true,
+      mode: 'fixed',
+      selectedProfileIds: ['acme-gateway'],
+      profiles: [customProfile],
+    },
+    customProfiles: [customProfile],
+  })
+
+  assert.deepEqual(JSON.parse(String(result.param_override)), {
+    operations: [
+      {
+        mode: 'pass_headers',
+        value: ['X-Acme-Session', 'X-Acme-Tenant'],
+        keep_origin: true,
+      },
+    ],
+  })
 })

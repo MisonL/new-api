@@ -5030,6 +5030,12 @@
     "Set as preferred": "優先に設定",
     "Failing engines are pre-selected above. Applying writes them into disabled_providers; nothing changes until you click apply.": "失敗したエンジンは上で選択済みです。「適用」を押すまで disabled_providers には書き込まれません。",
     "Engine tests and probes call upstream backends with a fixed test query and may consume provider quota. They never create search billing records and bypass the search rate limit.": "エンジンテストとプローブは固定のテストクエリで上流バックエンドを実際に呼び出し、プロバイダのクォータを消費する場合があります。検索の課金記録は作成せず、検索レート制限の対象外です。",
-    "Failed to load manual": "マニュアルの読み込みに失敗しました"
+    "Failed to load manual": "マニュアルの読み込みに失敗しました",
+    "Codex dynamic header passthrough": "Codex 動的ヘッダーのパススルー",
+    "Template values only: client Codex dynamic headers are not passed through.": "テンプレート値のみ：クライアントの Codex 動的ヘッダーはパススルーされません。",
+    "Pass through: client Codex dynamic headers are forwarded as-is and must all be covered.": "パススルー：クライアントの Codex 動的ヘッダーをそのまま転送し、すべてをカバーする必要があります。",
+    "Auto: passthrough applies only when the channel already has passthrough configuration.": "自動：チャネルにすでにパススルー設定がある場合にのみパススルーが適用されます。",
+    "Template values only": "テンプレート値のみ",
+    "Pass through": "パススルー"
   }
 }

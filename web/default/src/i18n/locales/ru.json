@@ -5030,6 +5030,12 @@
     "Set as preferred": "Сделать основным",
     "Failing engines are pre-selected above. Applying writes them into disabled_providers; nothing changes until you click apply.": "Неудачные движки предвыбраны выше. Запись в disabled_providers произойдёт только после нажатия «Применить».",
     "Engine tests and probes call upstream backends with a fixed test query and may consume provider quota. They never create search billing records and bypass the search rate limit.": "Тесты и зондирование реально обращаются к апстрим-бэкендам с фиксированным запросом и могут расходовать квоту провайдера. Они не создают записи о биллинге поиска и не подпадают под ограничение частоты поиска.",
-    "Failed to load manual": "Не удалось загрузить руководство"
+    "Failed to load manual": "Не удалось загрузить руководство",
+    "Codex dynamic header passthrough": "Проброс динамических заголовков Codex",
+    "Template values only: client Codex dynamic headers are not passed through.": "Только значения шаблона: динамические заголовки Codex от клиента не пробрасываются.",
+    "Pass through: client Codex dynamic headers are forwarded as-is and must all be covered.": "Проброс: динамические заголовки Codex от клиента передаются как есть, и все они должны быть охвачены.",
+    "Auto: passthrough applies only when the channel already has passthrough configuration.": "Авто: проброс применяется только тогда, когда у канала уже есть конфигурация проброса.",
+    "Template values only": "Только значения шаблона",
+    "Pass through": "Проброс"
   }
 }
