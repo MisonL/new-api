@@ -257,3 +257,18 @@ func TestMigrationLeavesNonCodexChannelUntouched(t *testing.T) {
 	require.NoError(t, DB.First(&stored, 1).Error)
 	require.Equal(t, original, *stored.ParamOverride)
 }
+
+// marker 未写之前保存期门禁按未完成处理；迁移完成后才放行。
+func TestCodexPassthroughSourceMigrationCompletedFollowsMarker(t *testing.T) {
+	setupCodexPassthroughMigrationDB(t)
+	seedCodexPassthroughMigrationChannel(t, 1, "codex-cli",
+		`{"operations":[{"mode":"pass_headers","value":["X-Codex-Window-Id"]}]}`)
+
+	require.False(t, CodexPassthroughSourceMigrationCompleted())
+	_, err := MigrateCodexPassthroughSources(false)
+	require.NoError(t, err)
+	require.True(t, CodexPassthroughSourceMigrationCompleted())
+
+	require.NoError(t, DB.Where(KeyColumn()+" = ?", migrationChannelCodexPassthroughSourceOptionKey).Delete(&Option{}).Error)
+	require.False(t, CodexPassthroughSourceMigrationCompleted())
+}

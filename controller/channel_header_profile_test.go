@@ -1099,6 +1099,8 @@ func TestPassthroughModeAutoAppendsPresetAsTemplateOnce(t *testing.T) {
 		}
 	}
 
+	seedCodexPassthroughSourceMigrationMarker(t)
+
 	ctx, recorder := newChannelControllerContext(t, http.MethodPut, fmt.Sprintf("/api/channel/%d", channel.Id), payload())
 	UpdateChannel(ctx)
 	response := decodeChannelAPIResponse(t, recorder)
@@ -2069,4 +2071,67 @@ func TestAddChannelRejectsHeaderProfileStrategyWithBlankProfileIDs(t *testing.T)
 	var count int64
 	require.NoError(t, model.DB.Model(&model.Channel{}).Count(&count).Error)
 	require.EqualValues(t, 0, count)
+}
+
+// seedCodexPassthroughSourceMigrationMarker 写入迁移完成 marker。显式指定
+// passthrough_mode 的保存以它作为前置条件（spec §5.10）。
+func seedCodexPassthroughSourceMigrationMarker(t *testing.T) {
+	t.Helper()
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}))
+	require.NoError(t, model.DB.Save(&model.Option{
+		Key:   "migration.channel_codex_passthrough_source.20261219",
+		Value: "done",
+	}).Error)
+}
+
+// marker 未完成时保存期拒绝显式指定透传模式；auto（含缺省）不受影响。
+func TestExplicitPassthroughModeRejectedBeforeSourceMigrationMarker(t *testing.T) {
+	setupChannelControllerTestDB(t)
+	channel := seedChannelForHeaderProfileTest(t)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPut, fmt.Sprintf("/api/channel/%d", channel.Id), map[string]any{
+		"id":     channel.Id,
+		"type":   channel.Type,
+		"key":    channel.Key,
+		"status": channel.Status,
+		"name":   channel.Name,
+		"group":  channel.Group,
+		"models": channel.Models,
+		"settings": marshalChannelOtherSettingsForTest(t, dto.ChannelOtherSettings{
+			HeaderProfileStrategy: &dto.HeaderProfileStrategy{
+				Enabled:            true,
+				Mode:               dto.HeaderProfileModeFixed,
+				SelectedProfileIDs: []string{"codex-cli"},
+				PassthroughMode:    dto.HeaderProfilePassthroughModeNone,
+			},
+		}),
+	})
+
+	UpdateChannel(ctx)
+
+	response := decodeChannelAPIResponse(t, recorder)
+	require.False(t, response.Success)
+	require.Contains(t, response.Message, "来源拆分迁移未完成")
+
+	seedCodexPassthroughSourceMigrationMarker(t)
+	ctx2, recorder2 := newChannelControllerContext(t, http.MethodPut, fmt.Sprintf("/api/channel/%d", channel.Id), map[string]any{
+		"id":     channel.Id,
+		"type":   channel.Type,
+		"key":    channel.Key,
+		"status": channel.Status,
+		"name":   channel.Name,
+		"group":  channel.Group,
+		"models": channel.Models,
+		"settings": marshalChannelOtherSettingsForTest(t, dto.ChannelOtherSettings{
+			HeaderProfileStrategy: &dto.HeaderProfileStrategy{
+				Enabled:            true,
+				Mode:               dto.HeaderProfileModeFixed,
+				SelectedProfileIDs: []string{"codex-cli"},
+				PassthroughMode:    dto.HeaderProfilePassthroughModeNone,
+			},
+		}),
+	})
+	UpdateChannel(ctx2)
+	response2 := decodeChannelAPIResponse(t, recorder2)
+	require.True(t, response2.Success, response2.Message)
 }

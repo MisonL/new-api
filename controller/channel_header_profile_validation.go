@@ -30,6 +30,15 @@ func validateHeaderProfilePassthrough(strategy *dto.HeaderProfileStrategy, passe
 	if strategy == nil || !strategy.Enabled {
 		return nil, nil
 	}
+	// marker 未完成即视为迁移没跑完：这时把渠道切成 none / passthrough 会让库里的
+	// 旧清单以 manual 身份永远生效，none 静默失效（spec §5.10）。auto（含缺省）
+	// 不受影响，升级窗口内渠道行为不变。
+	if strategy.PassthroughMode == dto.HeaderProfilePassthroughModeNone ||
+		strategy.PassthroughMode == dto.HeaderProfilePassthroughModePassthrough {
+		if !model.CodexPassthroughSourceMigrationCompleted() {
+			return nil, fmt.Errorf("来源拆分迁移未完成，暂时不能显式指定透传模式")
+		}
+	}
 	addedHeaders := codexPassthroughPresetHeadersToAppend(strategy, passedHeaders)
 	requiredHeaders := collectRequiredHeaderProfilePassthroughHeaders(strategy)
 	if len(requiredHeaders) == 0 {

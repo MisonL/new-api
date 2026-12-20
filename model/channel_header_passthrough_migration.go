@@ -126,6 +126,19 @@ func MigrateCodexPassthroughSources(dryRun bool) (CodexPassthroughMigrationRepor
 	return report, nil
 }
 
+// CodexPassthroughSourceMigrationCompleted reports whether the one-time source
+// attribution migration finished.
+//
+// marker 不存在即视为迁移没跑完：保存期对显式 passthrough_mode 的写入以它作为
+// 前置条件（spec §5.10）。数据库未初始化时按未完成处理。
+func CodexPassthroughSourceMigrationCompleted() bool {
+	if DB == nil {
+		return false
+	}
+	var marker Option
+	return DB.First(&marker, KeyColumn()+" = ?", migrationChannelCodexPassthroughSourceOptionKey).Error == nil
+}
+
 // runCodexPassthroughSourceMigration 在启动时执行一次来源拆分迁移。
 // NEW_API_CODEX_PASSTHROUGH_MIGRATION_DRY_RUN=true 时切到只读预览：只打日志，
 // 不写库也不写 marker，因此仍受"marker 未完成"的保存期门禁约束（spec §5.10）。
