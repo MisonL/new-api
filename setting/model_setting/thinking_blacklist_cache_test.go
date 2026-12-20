@@ -68,3 +68,27 @@ func TestShouldPreserveThinkingSuffixFollowsBlacklistChangeWithCache(t *testing.
 	require.False(t, ShouldPreserveThinkingSuffix("claude-sonnet-4-5-20250929"))
 	require.True(t, ShouldPreserveThinkingSuffix("claude-opus-4-5-20250929"))
 }
+
+// 黑名单按「完整名 + 去命名空间裸名」两形式匹配，与 EffortTailModelIDs 同口径：
+// 填充器路径经 ParseLegacyModelSuffix 先拆命名空间、按裸名查黑名单，OpenAI
+// chat/responses 适配器按完整名查——只匹配一种形式时，同一个
+// 「openai/gpt-5.1-high」在两条路径上一留一裁。
+func TestShouldPreserveThinkingSuffixMatchesBareEntryForNamespacedModel(t *testing.T) {
+	setThinkingBlacklistForTest(t, `["gpt-5.1-high"]`)
+
+	require.True(t, ShouldPreserveThinkingSuffix("gpt-5.1-high"), "条目精确匹配同名请求")
+	require.True(t, ShouldPreserveThinkingSuffix("openai/gpt-5.1-high"),
+		"裸名条目必须同样命中带命名空间前缀的同一模型")
+	require.False(t, ShouldPreserveThinkingSuffix("gpt-5.6-high"))
+	require.False(t, ShouldPreserveThinkingSuffix("openai/gpt-5.6-high"))
+}
+
+// 正则条目同样要覆盖两种名字形式：锚定 ^gpt-…$ 的条目按完整名匹配不到
+// 「openai/gpt-5.1-high」，若不试裸名就会在适配器路径上漏判。
+func TestShouldPreserveThinkingSuffixRegexMatchesBareFormForNamespacedModel(t *testing.T) {
+	setThinkingBlacklistForTest(t, `["re:^gpt-5\\.1-high$"]`)
+
+	require.True(t, ShouldPreserveThinkingSuffix("gpt-5.1-high"))
+	require.True(t, ShouldPreserveThinkingSuffix("openai/gpt-5.1-high"),
+		"正则条目也要对裸名形式判定")
+}

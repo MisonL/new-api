@@ -81,6 +81,53 @@ func TestConvertOpenAIResponsesRequestKeepsBlacklistedEffortTailModel(t *testing
 	}
 }
 
+// 带命名空间前缀的模型名（openai/gpt-5.1-high）与裸名是同一个模型：黑名单
+// 登记了裸名时，填充器路径经 ParseLegacyModelSuffix 拆命名空间后按裸名命中而
+// 保留；OpenAI chat 适配器按完整名解析（HasPrefix "openai/…" 以 "o" 开头进入
+// 该分支），若只匹配完整名就会把同一个模型裁成 openai/gpt-5.1 并注入
+// reasoning_effort=high——两条路径一留一裁。黑名单按「完整名 + 裸名」两形式
+// 匹配（与 EffortTailModelIDs 同口径）。
+func TestConvertOpenAIRequestKeepsBlacklistedEffortTailModelForNamespacedModel(t *testing.T) {
+	setThinkingBlacklist(t, `["gpt-5.1-high"]`)
+
+	info := blacklistedEffortTailInfo("openai/gpt-5.1-high")
+	request := &dto.GeneralOpenAIRequest{
+		Model:    "openai/gpt-5.1-high",
+		Messages: []dto.Message{{Role: "user", Content: "hi"}},
+	}
+
+	converted, err := (&Adaptor{}).ConvertOpenAIRequest(nil, info, request)
+	require.NoError(t, err)
+	got := converted.(*dto.GeneralOpenAIRequest)
+	require.Equal(t, "openai/gpt-5.1-high", got.Model,
+		"黑名单登记裸名时，带命名空间的同一模型不得被裁成基础名")
+	require.Equal(t, "", got.ReasoningEffort,
+		"黑名单登记裸名时，带命名空间的同一模型不得注入 reasoning_effort")
+	require.Equal(t, "openai/gpt-5.1-high", info.UpstreamModelName)
+}
+
+func TestConvertOpenAIResponsesRequestKeepsBlacklistedEffortTailModelForNamespacedModel(t *testing.T) {
+	setThinkingBlacklist(t, `["gpt-5.1-high"]`)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+	info := blacklistedEffortTailInfo("openai/gpt-5.1-high")
+	converted, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(c, info, dto.OpenAIResponsesRequest{
+		Model: "openai/gpt-5.1-high",
+		Input: common.RawMessage(`[{"role":"user","content":"hi"}]`),
+	})
+	require.NoError(t, err)
+	got := converted.(dto.OpenAIResponsesRequest)
+	require.Equal(t, "openai/gpt-5.1-high", got.Model,
+		"黑名单登记裸名时，带命名空间的同一模型不得被裁成基础名")
+	if got.Reasoning != nil {
+		require.Equal(t, "", got.Reasoning.Effort,
+			"黑名单登记裸名时，带命名空间的同一模型不得注入 reasoning.effort")
+	}
+	require.Equal(t, "openai/gpt-5.1-high", info.UpstreamModelName)
+}
+
 // OpenRouter 的 -thinking 裁剪同样要查黑名单：上游按 OriginModelName ||
 // UpstreamModelName 判定，宿主此前只查 OriginModelName——模型映射把别名
 // 指到黑名单模型名时，-thinking 后缀仍会被裁掉并注入 reasoning。

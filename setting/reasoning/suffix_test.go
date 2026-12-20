@@ -103,6 +103,43 @@ func TestParseLegacyModelSuffixHonorsThinkingBlacklist(t *testing.T) {
 	require.Equal(t, "gpt-5.6", base)
 }
 
+// 带命名空间前缀的同一个模型（如 openai/gpt-5.1-high）在两条路径上必须是同一
+// 答案：填充器经 ParseLegacyModelSuffix 拆命名空间后按裸名查黑名单（本用例），
+// OpenAI chat/responses 适配器按完整名经 ParseOpenAIReasoningEffortFromModelSuffix
+// 查（下一用例）。黑名单条目按「完整名 + 裸名」两形式匹配（与 EffortTailModelIDs
+// 同口径），两条路径才会同时保留。
+func TestParseLegacyModelSuffixHonorsThinkingBlacklistForNamespacedModel(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	original := append([]string(nil), settings.ThinkingModelBlacklist...)
+	t.Cleanup(func() { settings.ThinkingModelBlacklist = original })
+	settings.ThinkingModelBlacklist = append([]string(nil), original...)
+	settings.ThinkingModelBlacklist = append(settings.ThinkingModelBlacklist, "gpt-5.1-high")
+
+	base, _, found, err := ParseLegacyModelSuffix("openai/gpt-5.1-high", false, false)
+	require.NoError(t, err)
+	require.False(t, found, "黑名单登记的裸名不得让带命名空间的同一模型被拆开后缀")
+	require.Equal(t, "openai/gpt-5.1-high", base, "未命中解析时模型名保持原样（含前缀）")
+}
+
+// 适配器路径按完整名调用本入口：黑名单只登记了裸名时也必须保留，否则
+// 填充器保留、适配器裁剪，上游只认完整名字时会 404。
+func TestParseOpenAIReasoningEffortFromModelSuffixHonorsThinkingBlacklistForNamespacedModel(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	original := append([]string(nil), settings.ThinkingModelBlacklist...)
+	t.Cleanup(func() { settings.ThinkingModelBlacklist = original })
+	settings.ThinkingModelBlacklist = append([]string(nil), original...)
+	settings.ThinkingModelBlacklist = append(settings.ThinkingModelBlacklist, "gpt-5.1-high")
+
+	effort, baseModel := ParseOpenAIReasoningEffortFromModelSuffix("openai/gpt-5.1-high")
+	require.Equal(t, "", effort, "黑名单登记裸名时不得注入 reasoning_effort")
+	require.Equal(t, "openai/gpt-5.1-high", baseModel, "带命名空间的模型名不得被裁成基础名")
+
+	// 对照：未登记的同形状带命名空间模型仍按后缀解析。
+	effort, baseModel = ParseOpenAIReasoningEffortFromModelSuffix("openai/gpt-5.6-high")
+	require.Equal(t, "high", effort)
+	require.Equal(t, "openai/gpt-5.6", baseModel)
+}
+
 // 宿主侧解析器必须与 kit 同口径（设计稿 §12.19 判据第 3、4 条）：
 // 词表含 -max，且只对 gpt-* / o[1-9]* 家族生效。宿主与 kit 两套答案会让
 // 同一个模型名在不同路径上被裁成不同的上游模型名。

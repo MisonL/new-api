@@ -39,8 +39,10 @@ func TrimEffortSuffixWithSuffixes(modelName string, suffixes []string) (string, 
 // ParseOpenAIReasoningEffortFromModelSuffix 解析模型名末尾的思考等级后缀。
 //
 // 两道逃生舱都要守：
+//
 //   - global.effort_tail_model_ids 登记的真实模型 ID（如 gpt-5.5-high）不裁后缀：
 //     它们的名字本身就以等级词结尾。
+//
 //   - global.thinking_model_blacklist 登记的模型名同样不裁后缀：宿主填充器路径
 //     （relay/helper.ApplyReasoningModelSuffix）在解析前先查这份黑名单、命中就
 //     保留完整模型名；本函数与同样经它解析的 ParseLegacyModelSuffix 是宿主
@@ -48,6 +50,11 @@ func TrimEffortSuffixWithSuffixes(modelName string, suffixes []string) (string, 
 //     路径上仍是两套答案（上游只认完整名字时，裁出的基础名会 404）。上游在
 //     chat 与 responses 两个 OpenAI 适配器落点都按 ShouldPreserveThinkingSuffix
 //     置空 effort，口径与本条一致。
+//
+//     黑名单条目按「完整名 + 去命名空间裸名」两形式匹配（与 effort_tail_model_ids
+//     同口径）：本入口被 chat/responses 适配器以完整名（如 openai/gpt-5.1-high）
+//     调用，被 ParseLegacyModelSuffix 以拆出的裸名调用；只认一种形式时，同一个
+//     模型会填充器保留、适配器裁剪。
 //
 // 解析整体转出 kit（与 upstream/main 同形）：家族白名单只认 gpt-* / o[1-9]*，
 // 词表含 -max。宿主此前用自己的副本解析（无白名单、词表少 -max），而同仓库

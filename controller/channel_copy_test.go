@@ -468,6 +468,21 @@ func TestCopyChannelRejectsRowsThatSavePathRejects(t *testing.T) {
 			},
 			wantSaveErr: "Codex key must be a valid JSON object",
 		},
+		{
+			name: "header_override 模板不是合法的字符串表",
+			mutate: func(ch *model.Channel) {
+				bad := `{"X-A"::}`
+				ch.HeaderOverride = &bad
+			},
+			wantSaveErr: "header_override 格式错误",
+		},
+		{
+			name: "渠道类型未登记",
+			mutate: func(ch *model.Channel) {
+				ch.Type = 999
+			},
+			wantSaveErr: "channel type is invalid: 999",
+		},
 	}
 
 	for _, tc := range cases {

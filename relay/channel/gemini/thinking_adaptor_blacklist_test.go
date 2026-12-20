@@ -67,6 +67,26 @@ func TestThinkingAdaptorStillAppliesUnlistedEffortSuffixModel(t *testing.T) {
 	require.Equal(t, "high", info.ReasoningEffort)
 }
 
+// 钉住守卫的 UpstreamModelName 臂：模型映射把别名指到黑名单模型名时（Origin
+// 未登记、Upstream 登记），ThinkingAdaptor 必须跳过；只查 Origin 的实现会在
+// 「gemini-2.5-flash-high」上注入 thinkingConfig，与 GetRequestURL 的两臂判定
+// 分叉。
+func TestThinkingAdaptorSkipsBlacklistedUpstreamModelWithUnlistedOrigin(t *testing.T) {
+	enableGeminiThinkingAdapter(t)
+	setGeminiTestThinkingBlacklist(t, `["gemini-2.5-flash-high"]`)
+
+	request := newGeminiThinkingAdaptorRequest()
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "mapped-alias",
+		ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-flash-high"},
+	}
+	ThinkingAdaptor(request, info)
+
+	require.Nil(t, request.GenerationConfig.ThinkingConfig,
+		"映射后的上游模型名命中黑名单时不得注入 thinkingConfig")
+	require.Empty(t, info.ReasoningEffort)
+}
+
 // GetRequestURL 的等级/思考后缀裁剪与 ThinkingAdaptor 同口径：黑名单命中的
 // 模型名（含映射后的上游模型名）不得被裁掉后缀。
 func TestGenerateContentURLKeepsBlacklistedUpstreamModels(t *testing.T) {

@@ -320,18 +320,25 @@ func compiledThinkingBlacklist() ([]string, []*regexp.Regexp) {
 }
 
 // ShouldPreserveThinkingSuffix 判断模型是否配置为保留 thinking/-nothinking/-low/-high/-medium 后缀。
-// 黑名单条目精确匹配完整模型名；以 re: 开头的条目按 Go 正则对完整模型名匹配。
+// 与 EffortTailModelIDs 同口径：条目匹配完整模型名与去命名空间的裸名（填充器路径
+// 经 ParseLegacyModelSuffix 拆命名空间后按裸名查，OpenAI chat/responses 适配器按
+// 完整名查，只认一种形式时同一个模型在两条路径上一留一裁）；以 re: 开头的条目
+// 按 Go 正则对两种名字形式匹配。
 func ShouldPreserveThinkingSuffix(modelName string) bool {
 	target := strings.TrimSpace(modelName)
 	if target == "" {
 		return false
 	}
+	bare := target
+	if slash := strings.LastIndex(target, "/"); slash >= 0 {
+		bare = target[slash+1:]
+	}
 	exact, regexes := compiledThinkingBlacklist()
-	if slices.Contains(exact, target) {
+	if slices.Contains(exact, target) || bare != target && slices.Contains(exact, bare) {
 		return true
 	}
 	for _, re := range regexes {
-		if re.MatchString(target) {
+		if re.MatchString(target) || bare != target && re.MatchString(bare) {
 			return true
 		}
 	}
