@@ -624,6 +624,17 @@ func AppendRequestHeaderPolicyInfo(ctx *gin.Context, other map[string]interface{
 	if len(audit.CodexDynamicHeaderKeys) > 0 {
 		info["codex_dynamic_header_keys"] = audit.CodexDynamicHeaderKeys
 	}
+	// 本次请求按哪一档透传、是否真的注入了预设动态头：取值来自选渠后的注入点，
+	// 与 header_profile_mode（fixed/round_robin/random）不是一回事，不得复用该键名。
+	if settings, ok := common.GetContextKeyType[dto.ChannelOtherSettings](ctx, constant.ContextKeyChannelOtherSetting); ok {
+		strategy := settings.HeaderProfileStrategy
+		if StrategyHasCodexProfile(strategy) {
+			allowMissing := settings.AllowMissingCodexDynamicRequestHeaders != nil && *settings.AllowMissingCodexDynamicRequestHeaders
+			info["codex_header_passthrough_mode"] = string(EffectivePassthroughMode(strategy, allowMissing))
+			injected, _ := common.GetContextKeyType[bool](ctx, constant.ContextKeyChannelCodexPassthroughInjected)
+			info["codex_passthrough_injected"] = injected
+		}
+	}
 	info["user_agent_applied"] = audit.UserAgentApplied
 	other["request_header_policy"] = info
 }
