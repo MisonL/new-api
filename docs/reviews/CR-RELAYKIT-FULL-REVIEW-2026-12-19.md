@@ -672,3 +672,53 @@ web/classic  lint / test(260 pass) / test:node(192 pass) / build / i18n:coverage
   「同一套校验」「只在……生效」这类话，要么改成可核对的清单，要么用实现保证它成立。
 - **复评范围要覆盖修复提交本身**：第 3 轮复评范围停在 `2f9a28e29`，修复提交
   （`13a20c3c7` 等）落在范围外，不得不用第 4 轮补——后续每轮修完即复评，范围到 HEAD。
+
+### 13.6 测试环境升级到第 4 轮修复后的 HEAD
+
+第 3 轮收尾时评审栈（`relaykit-review`）已拆除，第 4 轮又改了 Go 代码，因此按
+「测试环境升级到最新版本」重新构建并铺设一遍，全部过程独立于 3001 开发栈与
+13000 生产栈，未触碰它们。
+
+构建与身份核对（2026-12-20）：
+
+```
+scripts/build-docker-local.sh new-api-local:relaykit-review     # 带 host 代理 7890，exit 0
+docker compose -f deploy/compose/dev-isolated.yml --env-file /tmp/relaykit-review.env up -d
+docker exec relaykit-review-new-api-1 /new-api --build-info
+    commit=0793b3fefda4ebb24f7ab43f480abf1a1279605a
+git rev-parse HEAD
+    0793b3fefda4ebb24f7ab43f480abf1a1279605a            # 逐字相同
+/api/status  200；GET /  200（3042 字节，内嵌前端）
+```
+
+栈布局不变：3003（new-api）/5435（PostgreSQL）/6382（Redis），数据、日志、PG
+目录都在 `.dev-docker/runtime/relaykit-review/`，环境文件 `/tmp/relaykit-review.env`
+权限 600，`SESSION_SECRET`/`CRYPTO_SECRET`/数据库与 Redis 密码均为当场随机生成。
+
+运行时验证（真实 HTTP，非 mock）：
+
+1. **F-1 复制渠道校验的运行时对照**。把 `channels.settings` 手工改成
+   `{"responses_compact_mode":"auto","header_policy_mode":"bogus"}` 造一条脏行，然后：
+   - `POST /api/channel/copy/1` → `{"success":false,"message":"复制渠道失败：渠道设置不合法"}`；
+   - 同一非法值走保存路径（`POST /api/channel/` 新建）→
+     `{"success":false,"message":"请求头优先级模式不合法"}`，与复制路径同一判定；
+   - 对照：清洗回去后复制成功（返回新 id），随即删除复制体。
+   操作后 `channels` 表恢复为 3 条（review-openai / review-anthropic / review-gemini，
+   settings 均为 `{"responses_compact_mode":"auto"}`），无残留复制体。
+2. **鉴权与选路错误面**：无 token → 401 `Invalid token`；未知模型 →
+   503 `model_not_found`（`No available channel for model no-such-model-xyz`）。
+3. **真实上游生成请求未覆盖**：本机 magpie（3425）当前 chat 通道整体不可用——
+   直连 `POST /v1/chat/completions`（`auto/deepseek-v4.1-flash`、`auto/gemini-3.8-flash`、
+   `qoder/efficient` 三个模型）均 45–120s 无字节返回；`GET /v1/models` 正常 200；
+   magpie 自身日志（`~/Library/Logs/magpie/app.log`）同一时段持续出现
+   `waiting for the plugin host: context deadline exceeded` 与上游 499
+   `the agent canceled the request`，属其插件宿主故障，与网关无关。
+   因此本轮「真实请求 200」这一条没有复验，如实记为未覆盖；网关侧可验证的部分
+   （构建身份、健康、鉴权、选路、复制/保存校验一致性）均已实测。
+
+搭建过程中遇到的运维坑（与代码无关，记录备查）：`dev-isolated.yml` 把
+`DEV_SQL_DSN` 原样注入 `SQL_DSN`，而 `model.chooseDB` 只识别
+`postgres://`/`postgresql://` 前缀的 PostgreSQL DSN；用 libpq 的
+`host=... dbname=...` key=value 形式会被当成 MySQL DSN，启动即
+`invalid DSN: missing the slash separating the database name` 并重启循环。
+重建环境时 DSN 必须写成 `postgres://user:pass@host:port/db?sslmode=disable`。
