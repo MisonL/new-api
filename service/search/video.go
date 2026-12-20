@@ -23,6 +23,11 @@ import (
 
 const videoSourceTimeout = 15 * time.Second
 
+// videoBingFormCode 是 Bing 视频搜索表单的表单码（Bing 首页
+// <form action="/videos/search"> 的隐藏域 form=QBLH）。带上它 Bing 服务端
+// 才渲染完整卡片列表，缺失时只返回 1 张卡片，其余依赖 JS 懒加载。
+const videoBingFormCode = "QBLH"
+
 var (
 	videoBingURL       = "https://www.bing.com/videos/search"
 	videoDdgLandingURL = "https://duckduckgo.com"
@@ -187,6 +192,11 @@ func searchBingVideos(ctx context.Context, query string, opt Options) ([]Result,
 		count = 1
 	}
 	params.Set("count", strconv.Itoa(count))
+	// Bing 服务端只对自己视频搜索表单提交的请求渲染完整卡片列表：缺少该
+	// 表单码时（表单隐藏域 form=QBLH，见 www.bing.com?scope=video 的
+	// <form action="/videos/search">）zh-CN 市场首页仅带 1 张 vrhm 卡片，
+	// 其余靠 JS 懒加载，纯 HTTP 抓取拿不到。
+	params.Set("FORM", videoBingFormCode)
 	if market := marketForLanguage(opt.Language); market != "" {
 		params.Set("mkt", market)
 	}
@@ -288,17 +298,19 @@ func searchDdgVideos(ctx context.Context, query string, opt Options) ([]Result, 
 
 	results := make([]Result, 0, len(parsed.Results))
 	for _, item := range parsed.Results {
-		if item.URL == "" {
+		videoURL := ddgVideoURL(item.URL, item.Content)
+		if videoURL == "" {
 			continue
 		}
-		// content 不消费（与 dsh 一致）：snippet 由 uploader/duration/published 拼接。
+		// content 只作 url 缺失时的地址回退（见 ddgVideoURL）；snippet 由
+		// uploader/duration/published 拼接（与 dsh 一致）。
 		var bits []string
 		for _, bit := range []string{item.Uploader, item.Duration, item.Published} {
 			if strings.TrimSpace(bit) != "" {
 				bits = append(bits, bit)
 			}
 		}
-		entry := Result{URL: item.URL}
+		entry := Result{URL: videoURL}
 		if item.Title != "" {
 			entry.Title = stripHTMLTags(item.Title)
 		}
@@ -308,4 +320,18 @@ func searchDdgVideos(ctx context.Context, query string, opt Options) ([]Result, 
 		results = append(results, sanitizeResultTexts(entry))
 	}
 	return dedupeResults(results, opt.MaxResults), nil
+}
+
+// ddgVideoURL 选 DDG 视频条目地址：优先 url 字段（旧形态），缺失时回退
+// content——线上 v.js 的 results[] 已不带 url，页面地址放在 content（绝对
+// http/https 地址）；content 是普通说明文字时必须跳过，不能当 URL 用。
+func ddgVideoURL(itemURL, content string) string {
+	if trimmed := strings.TrimSpace(itemURL); trimmed != "" {
+		return trimmed
+	}
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
+		return ""
+	}
+	return trimmed
 }

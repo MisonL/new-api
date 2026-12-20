@@ -129,9 +129,31 @@ func providerConfigFrom(id string, entry operation_setting.SearchProviderSetting
 		BaseURL:         strings.TrimSpace(entry.BaseURL),
 		ZhipuEngine:     strings.TrimSpace(entry.ZhipuEngine),
 		MetasoScope:     strings.TrimSpace(entry.MetasoScope),
-		MaxResults:      maxResults,
-		Language:        language,
+		// 配置侧大小写不敏感；对上游按文档示例归一：search_type 小写、country
+		// 大写、语言码小写去重。
+		SearchType:           strings.ToLower(strings.TrimSpace(entry.SearchType)),
+		Country:              strings.ToUpper(strings.TrimSpace(entry.Country)),
+		SearchLanguageFilter: normalizeLanguageCodes(entry.SearchLanguageFilter),
+		MaxResults:           maxResults,
+		Language:             language,
 	}
+}
+
+func normalizeLanguageCodes(codes []string) []string {
+	if len(codes) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(codes))
+	out := make([]string, 0, len(codes))
+	for _, code := range codes {
+		normalized := strings.ToLower(strings.TrimSpace(code))
+		if normalized == "" || seen[normalized] {
+			continue
+		}
+		seen[normalized] = true
+		out = append(out, normalized)
+	}
+	return out
 }
 
 func trimList(list []string) []string {

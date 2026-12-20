@@ -5008,7 +5008,7 @@
     "Strip the tool and forward to non-native channels": "剥离该工具后透传给非原生渠道",
     "Applies only when the web_search tool is present but the request is not a sidecar call. Native Claude / AWS / Vertex channels always pass the tool through.": "仅当请求带 web_search 工具但不是边车调用时生效。Anthropic / AWS / Vertex 原生渠道始终原样透传该工具。",
     "Provider configuration (JSON)": "后端配置（JSON）",
-    "Per-backend settings keyed by backend id: credential_env (all), endpoint/endpoints/searxng_mode/searxng_language (searxng), bing_market (bing), region/safe_search, model/base_url (built-in engines and kimi), zhipu_engine, metaso_scope. Secret values never go here — only environment variable names.": "按后端 id 索引的配置：credential_env（全部）、endpoint/endpoints/searxng_mode/searxng_language（searxng）、bing_market（bing）、region/safe_search、model/base_url（模型内置引擎与 kimi）、zhipu_engine、metaso_scope。此处只填环境变量名，绝不填密钥。",
+    "Per-backend settings keyed by backend id: credential_env (all), endpoint/endpoints/searxng_mode/searxng_language (searxng), bing_market (bing), region/safe_search, model/base_url (built-in engines and kimi), zhipu_engine, metaso_scope, search_type/country/search_language_filter (perplexity). Secret values never go here — only environment variable names.": "按后端 id 索引的配置：credential_env（全部）、endpoint/endpoints/searxng_mode/searxng_language（searxng）、bing_market（bing）、region/safe_search、model/base_url（模型内置引擎与 kimi）、zhipu_engine、metaso_scope、search_type/country/search_language_filter（perplexity）。此处只填环境变量名，绝不填密钥。",
     "Enable Search": "启用搜索",
     "Master switch. When disabled, every search endpoint and the Claude sidecar stay inert.": "总开关。关闭时所有搜索端点和 Claude 边车都不生效。",
     "Native search API": "原生搜索 API",

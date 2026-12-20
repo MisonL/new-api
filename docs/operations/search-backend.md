@@ -98,6 +98,7 @@ id 使用 snake_case。`providers.<id>.credential_env` 只存环境变量名，�
 补充：
 
 - `perplexity` 走独立 Search API（`POST https://api.perplexity.ai/search`），不调 `/chat/completions`，`Answer` 恒为空。
+- `perplexity` 可选参数（`providers.perplexity`）：`search_type` 只开放 `web`（默认）/`fast`（不开放 `people`）；`country` 是 2 位 ISO 3166-1 alpha-2 国家码（如 `US`，配置大小写不敏感，上送大写）；`search_language_filter` 是 ISO 639-1 语言码数组（如 `["en","zh"]`，最多 20 个、不可重复，上送小写去重）。校验失败（非法 `search_type`、非 2 位国家码、语言码超限/重复）保存即拒绝；其它后端配置这三个字段同样被拒。
 - `kimi` 支持 `providers.kimi.base_url`，国际站填 `https://api.moonshot.ai/v1`（两站 Key 不通用）。
 - `tinyfish` 无 key 走匿名 MCP，有 key 走 REST；上游不支持条数，网关本地截到 `max_results`；配置了 key 却失败时按失败分类处理，不静默降级匿名。
 - `zhipu` 可选 `providers.zhipu.zhipu_engine`（默认 `search_pro`）；`metaso` 可选 `providers.metaso.metaso_scope`（默认 `webpage`）。
@@ -122,7 +123,7 @@ id 使用 snake_case。`providers.<id>.credential_env` 只存环境变量名，�
 - `auto`：启用集合为 `provider_order`；CJK 查询头部偏好 `bing/baidu/aliyun/anysearch`，非 CJK 为 `bing/exa/tavily`；显式专用后端永不进入 auto。
 - `multi`：并发执行请求显式 `engines`（必须在启用集合内）或 auto 路由前 `multi_max_engines` 个，按 URL 合并并输出 `seen_in`；multi 整体失败回退普通链。
 - 带时间过滤时，支持时间过滤的后端排前；首选不支持则跳过（不拿无过滤结果兜底）并记 note；其余不支持者在链尾忽略过滤参数并记 note。
-- 结果 0 条按 `invalid-response` 回退，不把空结果当成功。失败分类顺序：`quota` → `auth` → `bot-wall` → `transient` → `invalid-response` → `unknown`；`fallback_on` 默认六类全开，显式 `[]` 表示任何失败立即中止。
+- 结果 0 条按 `invalid-response` 回退，不把空结果当成功。失败分类顺序：`quota` → `auth` → `bot-wall` → `transient` → `invalid-response` → `unknown`；`fallback_on` 默认六类全开，显式 `[]` 表示任何失败立即中止。HTTP 200 正文里的业务错误（`error` 字段 / 错误信封）按同一信号表归类（归一规则：小写、`_`/`-` 视作空格，`message` 与 `type`/`code`/`status` 字段一起参与匹配），命中限流文案时置 `RateLimited`（同后端不重试、按冷却时长跳过）；未命中任何信号仍为 `unknown`。模型内置 4 后端、`perplexity`、`zhipu`/`bocha`/`metaso` 与 `doubao` 信封均走此归类。
 
 示例（仅启用 SearXNG + Tavily 回退）：
 
@@ -154,7 +155,7 @@ id 使用 snake_case。`providers.<id>.credential_env` 只存环境变量名，�
 ## 7. 抓取、平台与视频
 
 - 抓取（`/v1/search/fetch`、Kimi/CCR fetch）走 `service/search/fetch.go`：仅 http/https、5 跳重定向、逐跳 SSRF 复检；`fetch_allow_private` 默认 false；`fetch_timeout_ms` 默认 15000；`max_fetch_chars` 默认 20000。按域 Cookie 表只从 `fetch_cookie_map_env` 指定的环境变量读取（每行 `domain cookie-string`，`#` 注释），只随 https 发送、跨域重定向丢弃，不进 DB/日志。
-- 平台搜索（github/v2ex/bilibili/reddit/hn/stackoverflow/wikipedia/npm/youtube/vimeo）默认全部禁用（`platforms: []`），需管理员逐个加入；每平台单次 15s 超时。
+- 平台搜索（github/v2ex/bilibili/reddit/hn/stackoverflow/wikipedia/npm/youtube/vimeo）默认全部禁用（`platforms: []`），需管理员逐个加入；每平台单次 15s 超时。响应体上限按形态分档：JSON API 1MB，HTML 整页（youtube/vimeo）4MB——YouTube 桌面结果页实测 1.2-1.9MB。`reddit`/`vimeo` 的匿名上游端点已对本部署出口直接拒绝（reddit `search.json` 返回 403 Blocked，vimeo 搜索页返回 403 CAPTCHA Challenge），这两个平台在上游错误或上游返回空结果时回落 `site:<host> <q>` 网页搜索（走网关回退链，只保留该 host 结果，note 说明）；回落失败则返回上游错误。回落 note 按成因分开：上游直接拒绝用 `was unavailable`（vimeo `upstream search was unavailable`、reddit `search api was unavailable`），上游正常返回但无匹配用 `returned no results`（vimeo 空 HTML 页为 `search page was empty`），排障时据此区分「出口被封/上游改版」与「查询本身没匹配」。回落查询固定用 `en` 语言（与平台自身上游的 `en-US Accept-Language` 一致），不继承部署语言——英文站点按 `zh-CN` 检索会 0 结果。
 - 视频搜索需 `enable_video_search=true`，源为 Bing Videos / DDG Videos，15s，全空报 502。
 - 搜索后端请求使用 `service.NewSearchBackendHTTPClient()`：继承代理与连接池、`Timeout` 置 0（由 context 控制单次与总预算）、拒绝跟随重定向（3xx 归 transient、不重试）。搜索后端不受 `fetch_setting.allowed_ports` 影响；该端口白名单只作用于抓取与 SearXNG 实例探测（`POST /api/option/search/probe`）。探测本机端口的实例时，需要在「系统设置 → 抓取设置」的 `allowed_ports` 中放行对应端口。
 

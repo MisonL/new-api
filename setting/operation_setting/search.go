@@ -84,12 +84,15 @@ var paidProviders = []string{"perplexity", "deepseek_official", "kimi", "aliyun"
 var ModelBuiltinProviders = []string{"openai", "gemini", "claude", "grok"}
 
 var (
-	envNamePattern    = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
-	bingMarketPat     = regexp.MustCompile(`^[a-z]{2}(-[A-Z]{2})?$`)
-	ddgRegionPat      = regexp.MustCompile(`^[a-z]{2}-[a-z]{2}$`)
-	safeSearchValues  = []string{"off", "moderate", "strict"}
-	unmatchedPolicies = []string{"reject", "strip"}
-	searxngModes      = []string{"local", "custom", "public"}
+	envNamePattern         = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	bingMarketPat          = regexp.MustCompile(`^[a-z]{2}(-[A-Z]{2})?$`)
+	ddgRegionPat           = regexp.MustCompile(`^[a-z]{2}-[a-z]{2}$`)
+	isoAlpha2Pat           = regexp.MustCompile(`^[A-Za-z]{2}$`)
+	safeSearchValues       = []string{"off", "moderate", "strict"}
+	unmatchedPolicies      = []string{"reject", "strip"}
+	searxngModes           = []string{"local", "custom", "public"}
+	perplexitySearchTypes  = []string{"web", "fast"}
+	maxPerplexityLanguages = 20
 )
 
 // SearchProviderSetting 是单个后端的配置。密钥一律不入库：credential_env 只存
@@ -107,6 +110,11 @@ type SearchProviderSetting struct {
 	BaseURL         string   `json:"base_url"`
 	ZhipuEngine     string   `json:"zhipu_engine"`
 	MetasoScope     string   `json:"metaso_scope"`
+	// perplexity 专用可选参数（方案 §3.9.1）。search_type 只开放 web/fast；
+	// country 是 ISO 3166-1 alpha-2；search_language_filter 是 ISO 639-1 语言码。
+	SearchType           string   `json:"search_type"`
+	Country              string   `json:"country"`
+	SearchLanguageFilter []string `json:"search_language_filter"`
 }
 
 type SearchSetting struct {
@@ -269,7 +277,7 @@ var providerFieldWhitelist = map[string]map[string]bool{
 	"keenable":          fieldSet("credential_env"),
 	"firecrawl":         fieldSet("credential_env"),
 	"parallel":          fieldSet("credential_env"),
-	"perplexity":        fieldSet("credential_env"),
+	"perplexity":        fieldSet("credential_env", "search_type", "country", "search_language_filter"),
 	"deepseek_official": fieldSet("credential_env"),
 	"kimi":              fieldSet("credential_env", "base_url"),
 	"tinyfish":          fieldSet("credential_env"),
@@ -600,6 +608,36 @@ func validateProviderFieldValue(id string, key string, value interface{}) error 
 		if str != "" && str != "wt-wt" && !ddgRegionPat.MatchString(str) {
 			return errors.New("region 形如 cn-zh 或 wt-wt")
 		}
+	case "search_type":
+		str, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("后端 %s 的 search_type 必须是字符串", id)
+		}
+		if str != "" && !oneOf(str, perplexitySearchTypes) {
+			return fmt.Errorf("search_type 必须是 %s 之一", strings.Join(perplexitySearchTypes, "/"))
+		}
+	case "country":
+		str, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("后端 %s 的 country 必须是字符串", id)
+		}
+		if str != "" && !isoAlpha2Pat.MatchString(str) {
+			return errors.New("country 必须是 2 位 ISO 3166-1 alpha-2 代码，例如 US")
+		}
+	case "search_language_filter":
+		list, ok := value.([]interface{})
+		if !ok {
+			return fmt.Errorf("后端 %s 的 search_language_filter 必须是字符串数组", id)
+		}
+		codes := make([]string, 0, len(list))
+		for _, item := range list {
+			str, ok := item.(string)
+			if !ok {
+				return fmt.Errorf("后端 %s 的 search_language_filter 元素必须是字符串", id)
+			}
+			codes = append(codes, str)
+		}
+		return validateLanguageFilterCodes(codes)
 	case "credential_env":
 		str, ok := value.(string)
 		if !ok {
@@ -614,6 +652,30 @@ func validateProviderFieldValue(id string, key string, value interface{}) error 
 		if _, ok := value.(string); !ok {
 			return fmt.Errorf("后端 %s 的 %s 必须是字符串", id, key)
 		}
+	}
+	return nil
+}
+
+// validateLanguageFilterCodes 校验 ISO 639-1 语言码列表：每项 2 位字母、
+// 最多 20 项、大小写归一后不得重复。空列表等于不设语言过滤。
+func validateLanguageFilterCodes(codes []string) error {
+	if len(codes) > maxPerplexityLanguages {
+		return fmt.Errorf("search_language_filter 最多 %d 个语言码", maxPerplexityLanguages)
+	}
+	seen := make(map[string]bool, len(codes))
+	for _, code := range codes {
+		trimmed := strings.TrimSpace(code)
+		if trimmed == "" {
+			return errors.New("search_language_filter 元素不能为空")
+		}
+		if !isoAlpha2Pat.MatchString(trimmed) {
+			return errors.New("search_language_filter 元素必须是 2 位 ISO 639-1 代码，例如 en")
+		}
+		normalized := strings.ToLower(trimmed)
+		if seen[normalized] {
+			return fmt.Errorf("search_language_filter 含重复语言码 %s", normalized)
+		}
+		seen[normalized] = true
 	}
 	return nil
 }
@@ -823,6 +885,19 @@ func providerEntryMap(cfg SearchProviderSetting) map[string]interface{} {
 	if cfg.MetasoScope != "" {
 		entry["metaso_scope"] = cfg.MetasoScope
 	}
+	if cfg.SearchType != "" {
+		entry["search_type"] = cfg.SearchType
+	}
+	if cfg.Country != "" {
+		entry["country"] = cfg.Country
+	}
+	if len(cfg.SearchLanguageFilter) > 0 {
+		values := make([]interface{}, 0, len(cfg.SearchLanguageFilter))
+		for _, code := range cfg.SearchLanguageFilter {
+			values = append(values, code)
+		}
+		entry["search_language_filter"] = values
+	}
 	return entry
 }
 
@@ -887,6 +962,30 @@ func validateProviderConfig(id string, cfg SearchProviderSetting) error {
 	}
 	if cfg.MetasoScope != "" && !allowed["metaso_scope"] {
 		return fmt.Errorf("后端 %s 不支持配置字段 metaso_scope", id)
+	}
+	if cfg.SearchType != "" {
+		if !allowed["search_type"] {
+			return fmt.Errorf("后端 %s 不支持配置字段 search_type", id)
+		}
+		if !oneOf(cfg.SearchType, perplexitySearchTypes) {
+			return fmt.Errorf("search_type 必须是 %s 之一", strings.Join(perplexitySearchTypes, "/"))
+		}
+	}
+	if cfg.Country != "" {
+		if !allowed["country"] {
+			return fmt.Errorf("后端 %s 不支持配置字段 country", id)
+		}
+		if !isoAlpha2Pat.MatchString(cfg.Country) {
+			return errors.New("country 必须是 2 位 ISO 3166-1 alpha-2 代码，例如 US")
+		}
+	}
+	if len(cfg.SearchLanguageFilter) > 0 {
+		if !allowed["search_language_filter"] {
+			return fmt.Errorf("后端 %s 不支持配置字段 search_language_filter", id)
+		}
+		if err := validateLanguageFilterCodes(cfg.SearchLanguageFilter); err != nil {
+			return err
+		}
 	}
 	if cfg.BaseURL != "" {
 		if !allowed["base_url"] {

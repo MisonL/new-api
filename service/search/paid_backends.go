@@ -138,10 +138,20 @@ func (p *perplexityProvider) Search(ctx context.Context, query string, opt Optio
 	if maxResults <= 0 {
 		maxResults = 10
 	}
+	searchType := strings.TrimSpace(p.cfg.SearchType)
+	if searchType == "" {
+		searchType = "web"
+	}
 	payload := map[string]any{
 		"query":       query,
 		"max_results": maxResults,
-		"search_type": "web",
+		"search_type": searchType,
+	}
+	if country := strings.TrimSpace(p.cfg.Country); country != "" {
+		payload["country"] = country
+	}
+	if len(p.cfg.SearchLanguageFilter) > 0 {
+		payload["search_language_filter"] = p.cfg.SearchLanguageFilter
 	}
 	// search_recency_filter：固定档 + 原始值 hour（验收 39）；其余忽略。
 	recency := strings.ToLower(strings.TrimSpace(opt.TimeRange))
@@ -164,8 +174,8 @@ func (p *perplexityProvider) Search(ctx context.Context, query string, opt Optio
 			return Response{}, newProviderError(perplexityProviderID, ClassInvalidResponse, resp.Status,
 				sanitizeMessage(perplexitySearchBaseURL, err.Error()))
 		}
-		if truthyJSON(probe, "error") {
-			return Response{}, backendPayloadFailure(perplexityProviderID, ClassUnknown, resp.Status)
+		if text, hasError := bodyErrorText(probe); hasError {
+			return Response{}, bodyErrorFailure(perplexityProviderID, resp.Status, text)
 		}
 		var parsed perplexityResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -1144,6 +1154,23 @@ var recencyTierToCamel = map[string]string{
 	"year":  "oneYear",
 }
 
+// paidEnvelopeText 把 HTTP 200 业务错误信封里的 message 与 code/msg 字段拼成
+// 归类文本；message 为空时仍用 code 兜底，两者都参与 §3.9.3 信号匹配。
+func paidEnvelopeText(message string, code any) string {
+	text := strings.TrimSpace(message)
+	if code == nil {
+		return text
+	}
+	codeText := strings.TrimSpace(fmt.Sprintf("%v", code))
+	if codeText == "" {
+		return text
+	}
+	if text == "" {
+		return codeText
+	}
+	return text + " " + codeText
+}
+
 type zhipuResponse struct {
 	Error *struct {
 		Code    any    `json:"code"`
@@ -1198,7 +1225,7 @@ func (p *zhipuProvider) Search(ctx context.Context, query string, opt Options) (
 				sanitizeMessage(zhipuSearchBaseURL, err.Error()))
 		}
 		if parsed.Error != nil {
-			return Response{}, backendPayloadFailure(zhipuProviderID, ClassUnknown, resp.Status)
+			return Response{}, bodyErrorFailure(zhipuProviderID, resp.Status, paidEnvelopeText(parsed.Error.Message, parsed.Error.Code))
 		}
 		results := make([]Result, 0, len(parsed.SearchResult))
 		for _, r := range parsed.SearchResult {
@@ -1292,7 +1319,7 @@ func (p *bochaProvider) Search(ctx context.Context, query string, opt Options) (
 				sanitizeMessage(bochaSearchBaseURL, err.Error()))
 		}
 		if parsed.Code != nil && *parsed.Code != 0 {
-			return Response{}, backendPayloadFailure(bochaProviderID, ClassUnknown, resp.Status)
+			return Response{}, bodyErrorFailure(bochaProviderID, resp.Status, paidEnvelopeText(parsed.Message, *parsed.Code))
 		}
 		items := parsed.Data.WebPages.Value
 		results := make([]Result, 0, len(items))
@@ -1391,7 +1418,7 @@ func (p *metasoProvider) Search(ctx context.Context, query string, opt Options) 
 				sanitizeMessage(metasoSearchBaseURL, err.Error()))
 		}
 		if parsed.Code != nil && *parsed.Code != 0 && parsed.Data == nil {
-			return Response{}, backendPayloadFailure(metasoProviderID, ClassUnknown, resp.Status)
+			return Response{}, bodyErrorFailure(metasoProviderID, resp.Status, paidEnvelopeText(parsed.Message+" "+parsed.Msg, *parsed.Code))
 		}
 		items := parsed.Items
 		if parsed.Data != nil {
@@ -1518,9 +1545,9 @@ func doubaoErrorCode(code, codeN any) string {
 	return strings.TrimSpace(fmt.Sprintf("%v", preferred))
 }
 
-// doubaoEnvelopeFailure 把 HTTP 200 错误信封归一为失败并分类。
+// doubaoEnvelopeFailure 把 HTTP 200 错误信封归一为失败并分类。厂商错误码优先，
+// 未命中时按 §3.9.3 的统一信号表归类（与其它 200 正文错误同一口径）。
 func doubaoEnvelopeFailure(message string, code, codeN any) *ProviderError {
-	lower := strings.ToLower(message)
 	codeText := doubaoErrorCode(code, codeN)
 	failure := backendPayloadFailure(doubaoProviderID, ClassUnknown, http.StatusOK)
 	switch codeText {
@@ -1534,17 +1561,7 @@ func doubaoEnvelopeFailure(message string, code, codeN any) *ProviderError {
 	case "10500":
 		failure.Class = ClassTransient
 	default:
-		switch {
-		case hasAny(lower, quotaSignals):
-			failure.Class = ClassQuota
-		case hasAny(lower, authSignals):
-			failure.Class = ClassAuth
-		case hasAny(lower, rateLimitSignals):
-			failure.Class = ClassTransient
-			failure.RateLimited = true
-		case hasAny(lower, botWallSignals):
-			failure.Class = ClassBotWall
-		}
+		failure.Class, failure.RateLimited = classifyBodyErrorText(message)
 	}
 	failure.Message = failure.Error()
 	return failure

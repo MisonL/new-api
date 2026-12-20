@@ -162,6 +162,44 @@ func TestModelBuiltinBaseURLAndModelOverride(t *testing.T) {
 	require.Equal(t, "https://example.com/o", response.Results[0].URL)
 }
 
+// HTTP 200 正文里的业务错误按 §3.9.3 信号词归类，不再一律 unknown：quota/auth
+// 会进入会话级冷却，限流文案不重试。文案仍不含上游正文原文（§3.6）。
+func TestModelBuiltinBodyErrorClassification(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "oa-test")
+
+	cases := []struct {
+		name string
+		body string
+		want FailureClass
+	}{
+		{"quota", `{"error":{"message":"insufficient_quota for this project"}}`, ClassQuota},
+		{"quota-machine-code", `{"error":{"message":"NO_MORE_CREDITS"}}`, ClassQuota},
+		{"auth", `{"error":{"message":"Invalid API key provided"}}`, ClassAuth},
+		{"auth-machine-code", `{"error":{"type":"invalid_api_key"}}`, ClassAuth},
+		{"bot-wall", `{"error":{"message":"unusual traffic detected, complete captcha"}}`, ClassBotWall},
+		{"rate-limit", `{"error":{"message":"slow down, request queue is full"}}`, ClassTransient},
+		{"unknown", `{"error":{"message":"bad request shape"}}`, ClassUnknown},
+	}
+	for _, tc := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		t.Cleanup(server.Close)
+		swapBaseURL(t, &openaiDefaultBaseURL, server.URL+"/v1")
+
+		provider, err := newOpenaiProvider(ProviderConfig{Name: "openai"})
+		require.NoError(t, err)
+		_, err = provider.Search(context.Background(), "q", Options{MaxResults: 5})
+		var failure *ProviderError
+		require.ErrorAs(t, err, &failure, tc.name)
+		require.Equal(t, tc.want, failure.Class, tc.name)
+		require.NotContains(t, failure.Message, tc.body, "上游正文不得进入错误文案")
+		if tc.name == "rate-limit" {
+			require.True(t, failure.RateLimited, "限流文案要置 RateLimited 以避免同后端立即重试")
+		}
+	}
+}
+
 func TestModelBuiltinMissingKeyReturnsAuthFailure(t *testing.T) {
 	for _, names := range canonicalCredentialEnvs {
 		for _, name := range names {
