@@ -52,6 +52,10 @@ go test ./relay/ -count=1                                                     # 
 - 计费证据（隔离库 `logs`）：id 436139，model `deepseek-v4.1-flash`，`prompt_tokens=0`、`completion_tokens=0`、`quota=5000`、type 2——本地工具按次计费，未消耗上游模型 token，证明请求由边车本地应答而非转发上游。
 - 请求经 `x-api-key`（Anthropic 风格）认证，`middleware/auth.go` 转 Bearer，与 dsh 默认行为一致。
 
+真实 dsh CLI 形状（2026-12-21 补充）：用本地抓包服务（`--patch` 覆盖 `web-search-deepseek.baseURL`）捕获 dsh 0.2.2-rc.5 `headless` 的 `tool-web` 路径实际请求。形状为：`tools` 恰好 1 个 `web_search_20250305`、`tool_choice` 缺省、`messages` 1 条 user 且 content 为 text 块数组（正文 `Perform a web search for the query: Hello World wikipedia`）、`thinking: {type: disabled}`、无 system。新增用例 `TestMatchClaudeSearchSidecar/dsh CLI 抓包形状` 用该 JSON 原文走 `dto.ClaudeRequest` 解码后断言 `claudeSidecarFullMatch` 与 query；反向验证：临时停用 text 块提取后该用例以 `NoMatch` 变红，恢复后转绿。
+
+本次 CLI 实跑未完成的原因与边界：抓包当时隔离容器运行的提交 `71026cd56`（另一会话的本地 dev 线）不包含本改动，故 CLI 打到网关的搜索请求仍是 400 转换错误；provider 级端到端已在此前含本改动的镜像上通过（上节），CLI 与 provider 的差异只在 content 块形状，已由新用例覆盖。后续在运行 dev 最新代码的容器上可直接复跑同一命令。
+
 ## 无效路径与边界
 
 - 缺省 `tool_choice` + 消息不匹配：保持透传（非边车），有用例钉住。
