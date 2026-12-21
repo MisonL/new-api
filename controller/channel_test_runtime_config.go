@@ -271,6 +271,7 @@ func prepareChannelTestRequestHeaders(c *gin.Context, channel *model.Channel) (s
 		settings.HeaderProfileStrategy = &dto.HeaderProfileStrategy{
 			Enabled:            true,
 			Mode:               dto.HeaderProfileModeFixed,
+			PassthroughMode:    strategy.PassthroughMode,
 			SelectedProfileIDs: []string{profileID},
 			Profiles:           []dto.HeaderProfile{profile},
 		}

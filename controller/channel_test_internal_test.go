@@ -967,6 +967,7 @@ func TestPrepareChannelTestRequestHeadersSeedsAndFreezesHeaderProfile(t *testing
 			HeaderProfileStrategy: &dto.HeaderProfileStrategy{
 				Enabled:            true,
 				Mode:               dto.HeaderProfileModeFixed,
+				PassthroughMode:    dto.HeaderProfilePassthroughModeNone,
 				SelectedProfileIDs: []string{"codex-cli"},
 			},
 		}),
@@ -983,6 +984,7 @@ func TestPrepareChannelTestRequestHeadersSeedsAndFreezesHeaderProfile(t *testing
 	require.NoError(t, err)
 	require.NotNil(t, settings.HeaderProfileStrategy)
 	require.Equal(t, dto.HeaderProfileModeFixed, settings.HeaderProfileStrategy.Mode)
+	require.Equal(t, dto.HeaderProfilePassthroughModeNone, settings.HeaderProfileStrategy.GetPassthroughMode())
 	require.Equal(t, []string{"codex-cli"}, settings.HeaderProfileStrategy.SelectedProfileIDs)
 	require.Len(t, settings.HeaderProfileStrategy.Profiles, 1)
 	require.Equal(t, "codex-cli", settings.HeaderProfileStrategy.Profiles[0].ID)
