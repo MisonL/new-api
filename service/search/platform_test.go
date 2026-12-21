@@ -352,6 +352,63 @@ func TestSearchVimeoFallbackFiltersHosts(t *testing.T) {
 		"主路径正常返回空页面时 note 不能说上游不可用")
 }
 
+// TestSearchVimeoFallbackEmptyAfterHostFilterKeepsNote 覆盖「主路径空 + 回落链
+// 有结果但被 host 过滤为空」：note 仍要说明走过 site:vimeo.com 回落，否则排障
+// 时只能看到通用 no results，看不出回落发生过。
+func TestSearchVimeoFallbackEmptyAfterHostFilterKeepsNote(t *testing.T) {
+	captureSearchSettings(t)
+	fallback := &fakeProvider{id: "searxng", perCall: func(_ int, query string, _ Options) (Response, error) {
+		require.Contains(t, query, "site:vimeo.com")
+		return Response{Provider: "searxng", Results: []Result{
+			{Title: "非 vimeo 命中", URL: "https://example.com/not-vimeo"},
+		}}, nil
+	}}
+	registerFake(t, "searxng", fallback)
+	applySearchSetting(t, map[string]string{
+		"provider": "searxng", "provider_order": "[]", "disabled_providers": "[]",
+		"providers": `{"searxng":{"searxng_mode":"public"}}`,
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html><body>no embedded videos</body></html>"))
+	}))
+	t.Cleanup(server.Close)
+	swapBaseURL(t, &platformVimeoURL, server.URL+"/search")
+
+	response, err := SearchPlatform(setupPlatformTest(t), "vimeo", "网关", Options{MaxResults: 5})
+	require.NoError(t, err)
+	require.Len(t, response.Results, 0, "非 vimeo host 必须被过滤掉")
+	require.Contains(t, response.Note, "site:vimeo.com", "回落过滤为空时 note 仍要记回落")
+}
+
+// TestSearchRedditFallbackEmptyAfterHostFilterKeepsNote 同 vimeo：回落结果被
+// host 过滤为空时仍保留回落 note。
+func TestSearchRedditFallbackEmptyAfterHostFilterKeepsNote(t *testing.T) {
+	captureSearchSettings(t)
+	fallback := &fakeProvider{id: "searxng", perCall: func(_ int, query string, _ Options) (Response, error) {
+		require.Contains(t, query, "site:reddit.com")
+		return Response{Provider: "searxng", Results: []Result{
+			{Title: "非 reddit 命中", URL: "https://example.com/not-reddit"},
+		}}, nil
+	}}
+	registerFake(t, "searxng", fallback)
+	applySearchSetting(t, map[string]string{
+		"provider": "searxng", "provider_order": "[]", "disabled_providers": "[]",
+		"providers": `{"searxng":{"searxng_mode":"public"}}`,
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"children":[]}}`))
+	}))
+	t.Cleanup(server.Close)
+	swapBaseURL(t, &platformRedditBase, server.URL)
+
+	response, err := SearchPlatform(setupPlatformTest(t), "reddit", "golang", Options{MaxResults: 5})
+	require.NoError(t, err)
+	require.Len(t, response.Results, 0, "非 reddit host 必须被过滤掉")
+	require.Contains(t, response.Note, "site:reddit.com", "回落过滤为空时 note 仍要记回落")
+}
+
 // TestSearchRedditFallsBackWhenUpstreamBlocked 覆盖 Reddit 匿名 JSON 端点下线：
 // old.reddit.com/search.json 现在对本部署出口返回 403 Blocked。平台必须回落
 // site:reddit.com 网页搜索，而不是把上游错误直接抛给调用方。

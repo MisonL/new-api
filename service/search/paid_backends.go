@@ -174,7 +174,7 @@ func (p *perplexityProvider) Search(ctx context.Context, query string, opt Optio
 			return Response{}, newProviderError(perplexityProviderID, ClassInvalidResponse, resp.Status,
 				sanitizeMessage(perplexitySearchBaseURL, err.Error()))
 		}
-		if text, hasError := bodyErrorText(probe); hasError {
+		if text, hasError := bodyErrorText(probe, query); hasError {
 			return Response{}, bodyErrorFailure(perplexityProviderID, resp.Status, text)
 		}
 		var parsed perplexityResponse

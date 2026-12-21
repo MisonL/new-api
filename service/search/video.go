@@ -125,8 +125,6 @@ func searchOneVideoSource(ctx context.Context, source, query string, opt Options
 	return searchDdgVideos(ctx, query, opt)
 }
 
-// videoGet 与 platformGet 相同：fetch 客户端逐跳 SSRF（显式禁私网）、1MB 上限、
-// 显式超时由调用方 ctx 控制。
 // videoGet 与 platformGet 相同：fetch 客户端逐跳 SSRF（未标记时显式禁私网）、
 // 1MB 上限、显式超时由调用方 ctx 控制。
 func videoGet(ctx context.Context, id, target string, headers map[string]string) (backendResponse, error) {
@@ -325,12 +323,21 @@ func searchDdgVideos(ctx context.Context, query string, opt Options) ([]Result, 
 // ddgVideoURL 选 DDG 视频条目地址：优先 url 字段（旧形态），缺失时回退
 // content——线上 v.js 的 results[] 已不带 url，页面地址放在 content（绝对
 // http/https 地址）；content 是普通说明文字时必须跳过，不能当 URL 用。
+// content 里混进说明文字或空白时整条丢弃：整串当 URL 会产出非法链接，
+// 截断取首 token 又可能指向另一个地址，都不如不返回。
 func ddgVideoURL(itemURL, content string) string {
 	if trimmed := strings.TrimSpace(itemURL); trimmed != "" {
 		return trimmed
 	}
 	trimmed := strings.TrimSpace(content)
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return ""
+	}
 	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
 		return ""
 	}
 	return trimmed

@@ -95,7 +95,7 @@ func TryHandleClaudeSearchSidecar(c *gin.Context, info *relaycommon.RelayInfo) (
 			return false, nil
 		}
 		return true, types.NewErrorWithStatusCode(
-			errors.New("内置 web_search 工具只支持边车形态：请求须只含单个 web_search 工具，消息为单条 \"Perform a web search for the query: ...\"，且 tool_choice 缺省或指向该工具；如需在普通对话中搜索请改用 /v1/search 端点，或把 unmatched_tool_policy 设为 strip"),
+			errors.New("内置 web_search 工具只支持边车形态：请求须只含单个 web_search 工具；tool_choice 指向该工具时消息也须为单条 \"Perform a web search for the query: ...\"（tool_choice 缺省时消息命中才按边车处理）；如需在普通对话中搜索请改用 /v1/search 端点，或把 unmatched_tool_policy 设为 strip"),
 			types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	return false, nil

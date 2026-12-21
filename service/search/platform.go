@@ -141,7 +141,7 @@ func IsKnownPlatform(id string) bool {
 
 // SearchPlatform 是平台搜索入口（通道 D /v1/search/platform 的内核）。
 // platforms 白名单校验由 handler 负责（未列入返回 400）；这里处理平台实现、
-// 统一超时与 vimeo 空结果回落。
+// 统一超时，以及 reddit/vimeo 上游不可用或空结果时的 site: 回落。
 func SearchPlatform(ctx context.Context, platform string, query string, opt Options) (Response, error) {
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	if !IsKnownPlatform(platform) {
@@ -458,7 +458,8 @@ func searchRedditWithFallback(ctx context.Context, query string, opt Options) ([
 		if err != nil {
 			return nil, "", err
 		}
-		return results, "", nil
+		// 同 vimeo：回落结果被 host 过滤为空时仍记回落 note。
+		return results, platformNoteRedditFB, nil
 	}
 	note := platformNoteRedditFB
 	if err != nil {
@@ -874,7 +875,9 @@ func searchVimeoWithFallback(ctx context.Context, query string, opt Options) ([]
 		if err != nil {
 			return nil, "", err
 		}
-		return results, "", nil
+		// 回落链成功但结果被 host 过滤为空：仍记回落 note，排障时能看出走过
+		// site: 搜索，而不是只剩通用 no results。
+		return results, platformNoteVimeoFB, nil
 	}
 	note := platformNoteVimeoFB
 	if err != nil {
