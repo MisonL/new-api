@@ -30,9 +30,10 @@ import {
 import { API, showError, showInfo, showSuccess } from '../../../helpers';
 import { useTranslation } from 'react-i18next';
 import {
+  applyDisableSelection,
   parseProbeUrls,
   parseSearchList,
-  readCheckboxChecked,
+  readSearxngMode,
   splitSearchList,
   withSearxngEndpoint,
 } from '../../../helpers/searchSettings.js';
@@ -72,10 +73,23 @@ export default function SearchEngineDiagnostics(props) {
     );
 
   const putOption = async (key, value) => {
-    await API.put('/api/option/', { key, value }, { skipErrorHandler: true });
+    const res = await API.put(
+      '/api/option/',
+      { key, value },
+      { skipErrorHandler: true },
+    );
+    // 后端校验失败是 HTTP 200 + success:false，axios 不会 reject。
+    if (res?.data?.success === false) {
+      throw new Error(res.data.message || t('保存失败，请重试'));
+    }
   };
 
+  const testing = testingAll || Boolean(testingEngine);
+
   const runTest = async (engines) => {
+    // 任何测试在飞时都不允许再发一轮：两个在飞请求会互相清掉 loading，
+    // 结果表与预选禁用项也可能来自不同批次。
+    if (testing) return;
     const single = engines && engines.length > 0 ? engines[0] : '';
     if (single) {
       setTestingEngine(single);
@@ -95,6 +109,11 @@ export default function SearchEngineDiagnostics(props) {
       }
       const nextResults = payload?.data?.results ?? [];
       setResults(nextResults);
+      if (nextResults.length === 0) {
+        showInfo(t('没有可测试的已启用引擎'));
+        setDisableSelection({});
+        return;
+      }
       // 失败的引擎默认勾选进「应用禁用」，由管理员确认后才写入。
       const suggestions = {};
       nextResults.forEach((item) => {
@@ -124,12 +143,18 @@ export default function SearchEngineDiagnostics(props) {
     ).sort();
     setSaving(true);
     try {
-      await putOption(DISABLED_PROVIDERS_KEY, JSON.stringify(merged));
+      const serialized = JSON.stringify(merged);
+      await putOption(DISABLED_PROVIDERS_KEY, serialized);
+      props.onServerValueWritten?.(DISABLED_PROVIDERS_KEY, serialized);
       showSuccess(t('已写入禁用后端'));
       setDisableSelection({});
       props.refresh();
     } catch (error) {
-      showError(error?.response?.data?.message || t('保存失败，请重试'));
+      showError(
+        error?.response?.data?.message ||
+          error?.message ||
+          t('保存失败，请重试'),
+      );
     } finally {
       setSaving(false);
     }
@@ -162,6 +187,19 @@ export default function SearchEngineDiagnostics(props) {
   };
 
   const applyPreferredEndpoint = async (url) => {
+    const mode = readSearxngMode(currentProviders());
+    if (mode === '') {
+      showError(t('后端 JSON 无法解析，请先修正后再设为首选'));
+      return;
+    }
+    if (mode === 'public') {
+      showInfo(
+        t(
+          'SearXNG 处于 public 模式，实例地址固定，设为首选不会生效；请先改为 local 或 custom',
+        ),
+      );
+      return;
+    }
     let updated;
     try {
       updated = withSearxngEndpoint(currentProviders(), url);
@@ -172,10 +210,15 @@ export default function SearchEngineDiagnostics(props) {
     setSaving(true);
     try {
       await putOption(PROVIDERS_KEY, updated);
+      props.onServerValueWritten?.(PROVIDERS_KEY, updated);
       showSuccess(t('已写入首选实例地址'));
       props.refresh();
     } catch (error) {
-      showError(error?.response?.data?.message || t('保存失败，请重试'));
+      showError(
+        error?.response?.data?.message ||
+          error?.message ||
+          t('保存失败，请重试'),
+      );
     } finally {
       setSaving(false);
     }
@@ -211,14 +254,13 @@ export default function SearchEngineDiagnostics(props) {
       dataIndex: 'disable',
       render: (_, entry) => (
         <Checkbox
+          aria-label={`${t('禁用')} ${entry.engine}`}
           checked={disableSelection[entry.engine] === true}
-          onChange={(eventOrValue) => {
-            const checked = readCheckboxChecked(eventOrValue);
-            setDisableSelection((previous) => ({
-              ...previous,
-              [entry.engine]: checked,
-            }));
-          }}
+          onChange={(eventOrValue) =>
+            setDisableSelection((previous) =>
+              applyDisableSelection(previous, entry.engine, eventOrValue),
+            )
+          }
         />
       ),
     },
@@ -257,6 +299,9 @@ export default function SearchEngineDiagnostics(props) {
           theme='borderless'
           size='small'
           loading={testingEngine === entry.engine}
+          // 正在测试的这一行不能 disabled：Semi 只在 loading && !disabled 时
+          // 渲染加载态，禁掉后既无进度又无反馈。重入由 runTest 的 testing 守卫拦。
+          disabled={testingAll || (testing && testingEngine !== entry.engine)}
           onClick={() => void runTest([entry.engine])}
         >
           {t('测试')}
@@ -321,6 +366,9 @@ export default function SearchEngineDiagnostics(props) {
         <Button
           theme='solid'
           loading={testingAll}
+          // 自身 loading 时不能 disabled，否则 Semi 丢弃加载态；单引擎测试期间
+          // 禁用，避免并发两批请求互相清 loading。
+          disabled={Boolean(testingEngine)}
           onClick={() => void runTest()}
         >
           {t('测试全部已启用引擎')}

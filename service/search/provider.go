@@ -416,7 +416,7 @@ func failureFromResponse(id string, status int, header http.Header, body string)
 }
 
 var (
-	quotaSignals     = []string{"no_more_credits", "insufficient quota", "quota exceeded", "out of quota", "billing", "credits", "balance", "欠费", "余额不足"}
+	quotaSignals     = []string{"no_more_credits", "insufficient quota", "quota exceeded", "out of quota", "resource exhausted", "billing", "credits", "balance", "欠费", "余额不足"}
 	authSignals      = []string{"key invalid", "invalid api key", "unauthorized", "authentication", "permission denied", "apikey"}
 	botWallSignals   = []string{"captcha", "unusual traffic", "robot check", "are you a robot", "access denied by site", "请完成安全验证", "验证码", "just a moment", "checking your browser", "anomaly"}
 	rateLimitSignals = []string{"rate limit", "too many requests", "overloaded", "slow down", "限流", "rate-limited"}

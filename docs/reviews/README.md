@@ -70,6 +70,7 @@
 | [CR-AI-TOOLS-SEARCH-PHASE-5-2026-12-18.md](CR-AI-TOOLS-SEARCH-PHASE-5-2026-12-18.md) | 内置搜索阶段 5：付费 15 与模型内置 4 搜索后端适配器（含 Perplexity 独立 Search API、TinyFish 双档、模型内置 EXPLICIT_ONLY 只取 citations）、既有 6 适配器 `credential_env` 修复、29 个 id 全部注册、运维文档与契约测试 |
 | [CR-AI-TOOLS-SEARCH-P3-2026-12-20.md](CR-AI-TOOLS-SEARCH-P3-2026-12-20.md) | 内置搜索阶段 5 收尾与 P3 修复：视频搜索上游漂移（Bing 表单码 `FORM=QBLH`、DDG 地址回退 `content`）、平台整页响应体分档上限（HTML 整页 4MB，修复 youtube 平台恒定失败）、reddit/vimeo 上游 403 时回落 `site:` 网页搜索（回落语言固定 `en`、note 按成因分开）；另记录 MRRL 计数口径实测（原生搜索不消耗模型请求配额、MRRLS 只对 2xx 增加）与反爬挑战页无真实样本的环境边界；classic 主题无搜索设置页的缺口已在 PR #33 补齐（classic 搜索设置页与引擎诊断，只动前端） |
 | [CR-SIDECAR-DSH-SHAPE-2026-12-20.md](CR-SIDECAR-DSH-SHAPE-2026-12-20.md) | Claude 边车接纳 dsh 内置 web 搜索形态：dsh 的 `dsh-web-search-deepseek` 与边车同形但不发 `tool_choice`，识别条件 2 放宽为「显式指向该工具，或缺省且消息条件也命中」，缺省而消息不匹配仍透传（不改成 `unmatched_tool_policy`）；单测先红后绿，dsh 自家 provider 打隔离网关实测 8 条来源、计费日志 0 模型 token 按工具按次计费 |
+| [CR-SEARCH-REVIEW-ROUND-2026-12-21.md](CR-SEARCH-REVIEW-ROUND-2026-12-21.md) | PR #32/#33/#34/#41 合并后的补评回合：后端初评 P3 6、前端 P1 1/P2 3/P3 8，修复后复评又各发现 1 条（后端新 P1：`stripQueryEcho` 字节偏移越界 panic，改 rune 切片后通过；前端新 P2：loading+disabled 吞加载态）；最终 P0-P3 清零，含 P3-2 冷却级别、P3-5 组件测试栈、P3-7 首加载合并三处取舍 |
 | [CR-THINK-TAG-RELAY-CONVERSION-2026-10-09.md](CR-THINK-TAG-RELAY-CONVERSION-2026-10-09.md) | think 标签在跨协议中继中的转换与外泄控制 |
 | [CR-RETRY-STATUS-CODES-2026-10-30.md](CR-RETRY-STATUS-CODES-2026-10-30.md) | 402/400 纳入自动重试 |
 | [CR-RETRY-RELEASE-AUDIT-2026-11-01.md](CR-RETRY-RELEASE-AUDIT-2026-11-01.md) | 重试链路改造批次的全维度审查（5 个并行只读 agent + 主代理复核）：重试端到端、启动迁移与三库兼容、变更影响面、开发服务运行态、前端双端一致性 |

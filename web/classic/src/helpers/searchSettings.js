@@ -142,7 +142,9 @@ export function serializeSearchOptionValue(optionKey, value) {
     return JSON.stringify(splitSearchList(value));
   }
   if (value === undefined || value === null) return '';
-  return String(value);
+  // 服务端 NormalizeValue 会 trim 文本字段；这里同样 trim，避免 " searxng "
+  // 保存后被当成未保存编辑反复提交。
+  return String(value).trim();
 }
 
 export function parseSearchOptionValues(options) {
@@ -155,8 +157,8 @@ export function parseSearchOptionValues(options) {
 }
 
 // 父组件首次拉到选项前传下来的是默认 inputs（不含 search_setting.*）。首次真正
-// 收到选项时必须整份覆盖：这个阶段 Semi InputNumber 已把默认 0 夹到 min 并回调
-// 过 onChange，看起来像用户编辑，走合并会把服务端值挡在外面。
+// hasSearchOptionValues 判断父组件是否已拿到真正的选项：默认 inputs 不含
+// search_setting.* 键，据此区分「还没拉到」与「拉到了空值」。
 export function hasSearchOptionValues(options) {
   return Boolean(
     options &&
@@ -236,8 +238,32 @@ export function readCheckboxChecked(eventOrValue) {
   return checked === 'true' || checked === 1;
 }
 
-// 把一次探测成功的 SearXNG 实例写入 providers.searxng.endpoint，其余后端配置
-// 原样保留。providers 原文不是 JSON 对象时抛出，绝不静默覆盖管理员已有配置。
+// 读取 providers.searxng 的生效模式：缺省 local（dsh 默认 public，属安全差异）。
+// public 使用内置实例列表，endpoint/endpoints 都不参与路由。
+export function readSearxngMode(providersJson) {
+  const text = typeof providersJson === 'string' ? providersJson.trim() : '';
+  if (!text) return 'local';
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return '';
+  }
+  const searxng = parsed?.searxng;
+  if (!searxng || typeof searxng !== 'object' || Array.isArray(searxng)) {
+    return 'local';
+  }
+  const mode =
+    typeof searxng.searxng_mode === 'string'
+      ? searxng.searxng_mode.trim().toLowerCase()
+      : '';
+  return mode || 'local';
+}
+
+// 把一次探测成功的 SearXNG 实例写入 providers.searxng，其余后端配置原样保留。
+// 按生效模式写对字段：local 写 endpoint；custom 把地址放到 endpoints 首位（去重，
+// 其余实例保留）；public 使用固定实例列表，写入不生效，直接拒绝。providers 原文
+// 不是 JSON 对象时抛出，绝不静默覆盖管理员已有配置。
 export function withSearxngEndpoint(providersJson, url) {
   const text = typeof providersJson === 'string' ? providersJson.trim() : '';
   let providers = {};
@@ -258,10 +284,45 @@ export function withSearxngEndpoint(providersJson, url) {
     existing && typeof existing === 'object' && !Array.isArray(existing)
       ? { ...existing }
       : {};
-  searxng.endpoint = url;
-  if (!searxng.searxng_mode) {
-    searxng.searxng_mode = 'local';
+  const mode = readSearxngMode(JSON.stringify(providers));
+  if (mode === 'public') {
+    throw new Error('searxng_mode=public uses built-in instances');
+  }
+  const normalized = String(url ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (!normalized) {
+    throw new Error('endpoint url is empty');
+  }
+  if (mode === 'custom') {
+    const list = Array.isArray(searxng.endpoints)
+      ? searxng.endpoints
+          .map((entry) =>
+            String(entry ?? '')
+              .trim()
+              .replace(/\/+$/, ''),
+          )
+          .filter(Boolean)
+      : [];
+    searxng.endpoints = [
+      normalized,
+      ...list.filter((entry) => entry !== normalized),
+    ];
+  } else {
+    searxng.endpoint = normalized;
+    if (!searxng.searxng_mode) {
+      searxng.searxng_mode = 'local';
+    }
   }
   providers.searxng = searxng;
   return JSON.stringify(providers);
+}
+
+// 引擎测试结果里的禁选用勾选：Semi 独立 Checkbox 收到事件对象，统一在这里
+// 解析并返回新的选择表，组件只负责接线。
+export function applyDisableSelection(previous, engine, eventOrValue) {
+  const selection =
+    previous && typeof previous === 'object' ? { ...previous } : {};
+  selection[engine] = readCheckboxChecked(eventOrValue);
+  return selection;
 }

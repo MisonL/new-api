@@ -33,6 +33,7 @@ import {
   diffSearchOptionValues,
   hasSearchOptionValues,
   mergeSearchOptionValues,
+  parseSearchOptionValue,
   parseSearchOptionValues,
   searchOptionKey,
 } from '../../../helpers/searchSettings.js';
@@ -43,7 +44,6 @@ const { Text } = Typography;
 export default function SettingsSearch(props) {
   const { t } = useTranslation();
   const refForm = useRef();
-  const optionsLoadedRef = useRef(false);
   const [inputs, setInputs] = useState({});
   const [baseline, setBaseline] = useState({});
   const [loading, setLoading] = useState(false);
@@ -114,7 +114,7 @@ export default function SettingsSearch(props) {
     {
       name: 'provider',
       label: t('首选后端'),
-      hint: t('29 个受支持后端之一，或 auto / multi。留空等同 searxng。'),
+      hint: t('29 个受支持后端之一，或 auto / multi。'),
     },
     {
       name: 'provider_order',
@@ -242,19 +242,11 @@ export default function SettingsSearch(props) {
   ];
 
   useEffect(() => {
-    // 首次真正拿到选项时整份覆盖：挂载阶段 Semi InputNumber 会把默认 0 夹到
-    // min 并回调 onChange，看起来像用户编辑，不能走合并逻辑。
+    // 首次加载与后续刷新走同一合并路径：按「相对基线是否有改动」保留管理员
+    // 编辑。Semi 2.104 的 InputNumber 挂载时以 '' 通知，序列化结果与空基线的
+    // '0' 相同，不会产生伪编辑；首次拉取失败后恢复时也能保住已输入的内容。
     if (!hasSearchOptionValues(props.options)) return;
     const nextValues = parseSearchOptionValues(props.options);
-    if (!optionsLoadedRef.current) {
-      optionsLoadedRef.current = true;
-      setInputs(nextValues);
-      setBaseline(nextValues);
-      refForm.current?.setValues(nextValues);
-      return;
-    }
-    // 之后的刷新（例如引擎诊断写入 disabled_providers 后）只接受没有未保存
-    // 编辑的字段，避免把管理员正在编辑的内容整份覆盖掉。
     const merged = mergeSearchOptionValues(inputs, baseline, nextValues);
     setInputs(merged);
     setBaseline(nextValues);
@@ -265,6 +257,16 @@ export default function SettingsSearch(props) {
     setInputs((current) => ({ ...current, [key]: value }));
   };
 
+  // 引擎诊断可能直接写 disabled_providers / providers。写入成功后把表单里该键的
+  // 草稿替换成刚写入的值，避免下次 refresh 的合并把旧草稿保留下来、再在保存时
+  // 把诊断的写入覆盖回去。
+  const handleServerValueWritten = (key, value) => {
+    setInputs((current) => ({
+      ...current,
+      [key]: parseSearchOptionValue(key, value),
+    }));
+  };
+
   const onSubmit = async () => {
     const updates = diffSearchOptionValues(baseline, inputs);
     if (updates.length === 0) {
@@ -272,18 +274,40 @@ export default function SettingsSearch(props) {
       return;
     }
     setLoading(true);
+    const applied = [];
     try {
       for (const update of updates) {
-        await API.put(
+        const res = await API.put(
           '/api/option/',
           { key: update.key, value: update.value },
           { skipErrorHandler: true },
         );
+        // 校验失败走 HTTP 200 + success:false（后端 common.ApiError），axios
+        // 不会 reject，必须自己判，否则被拒的配置也提示保存成功。
+        if (res?.data?.success === false) {
+          throw new Error(res.data.message || t('保存失败，请重试'));
+        }
+        applied.push(update);
       }
       showSuccess(t('保存成功'));
       props.refresh();
     } catch (error) {
-      showError(error?.response?.data?.message || t('保存失败，请重试'));
+      const detail =
+        error?.response?.data?.message ||
+        error?.message ||
+        t('保存失败，请重试');
+      if (applied.length > 0) {
+        showError(
+          t('已保存 {{count}} 项，保存 {{key}} 失败：{{detail}}', {
+            count: applied.length,
+            key: updates[applied.length]?.key ?? '',
+            detail,
+          }),
+        );
+      } else {
+        showError(detail);
+      }
+      props.refresh();
     } finally {
       setLoading(false);
     }
@@ -295,8 +319,6 @@ export default function SettingsSearch(props) {
         field={searchOptionKey(item.name)}
         label={item.label}
         size='default'
-        checkedText='｜'
-        uncheckedText='〇'
         onChange={handleFieldChange(searchOptionKey(item.name))}
         extraText={item.hint}
       />
@@ -331,7 +353,6 @@ export default function SettingsSearch(props) {
   return (
     <Spin spinning={loading}>
       <Form
-        values={inputs}
         getFormApi={(formAPI) => (refForm.current = formAPI)}
         style={{ marginBottom: 15 }}
       >
@@ -421,6 +442,7 @@ export default function SettingsSearch(props) {
       <SearchEngineDiagnostics
         options={props.options}
         refresh={props.refresh}
+        onServerValueWritten={handleServerValueWritten}
       />
     </Spin>
   );

@@ -21,11 +21,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  applyDisableSelection,
   diffSearchOptionValues,
   hasSearchOptionValues,
   mergeSearchOptionValues,
   parseProbeUrls,
   readCheckboxChecked,
+  readSearxngMode,
   parseSearchOptionValues,
   searchOptionKey,
   serializeSearchOptionValues,
@@ -146,15 +148,40 @@ test('setting the preferred searxng endpoint keeps the other providers', () => {
   assert.equal(parsed.searxng.searxng_mode, 'local');
 });
 
-test('an existing searxng mode survives the endpoint write', () => {
+test('an existing searxng custom mode writes endpoints instead of the ignored endpoint', () => {
   const updated = withSearxngEndpoint(
     '{"searxng":{"searxng_mode":"custom","endpoints":["http://a"]}}',
     'http://127.0.0.1:9999',
   );
   const parsed = JSON.parse(updated);
   assert.equal(parsed.searxng.searxng_mode, 'custom');
-  assert.deepEqual(parsed.searxng.endpoints, ['http://a']);
-  assert.equal(parsed.searxng.endpoint, 'http://127.0.0.1:9999');
+  assert.deepEqual(parsed.searxng.endpoints, [
+    'http://127.0.0.1:9999',
+    'http://a',
+  ]);
+  assert.equal(parsed.searxng.endpoint, undefined);
+});
+
+test('public searxng mode refuses the preferred endpoint write', () => {
+  assert.throws(() =>
+    withSearxngEndpoint(
+      '{"searxng":{"searxng_mode":"public"}}',
+      'http://127.0.0.1:9999',
+    ),
+  );
+});
+
+test('readSearxngMode defaults to local and reports public', () => {
+  assert.equal(readSearxngMode(''), 'local');
+  assert.equal(readSearxngMode('{"searxng":{}}'), 'local');
+  assert.equal(
+    readSearxngMode('{"searxng":{"searxng_mode":"public"}}'),
+    'public',
+  );
+  assert.equal(
+    readSearxngMode('{"searxng":{"searxng_mode":"custom"}}'),
+    'custom',
+  );
 });
 
 test('an unparsable providers JSON is refused instead of being dropped', () => {
@@ -178,6 +205,28 @@ test('readCheckboxChecked treats bare booleans and junk as checked or not', () =
   assert.equal(readCheckboxChecked(undefined), false);
   assert.equal(readCheckboxChecked(null), false);
   assert.equal(readCheckboxChecked({}), false);
+});
+
+test('applyDisableSelection reads the Semi event and returns a new selection', () => {
+  const previous = { bing: true };
+  const next = applyDisableSelection(previous, 'ddg', {
+    target: { checked: true },
+  });
+  assert.deepEqual(next, { bing: true, ddg: true });
+  assert.deepEqual(previous, { bing: true });
+  const off = applyDisableSelection(next, 'bing', {
+    target: { checked: false },
+  });
+  assert.deepEqual(off, { bing: false, ddg: true });
+});
+
+test('text options serialize trimmed like the backend normalizes them', () => {
+  const values = parseSearchOptionValues({
+    'search_setting.provider': ' searxng ',
+  });
+  assert.equal(values['search_setting.provider'], ' searxng ');
+  const serialized = serializeSearchOptionValues(values);
+  assert.equal(serialized['search_setting.provider'], 'searxng');
 });
 
 // 引擎诊断写入 disabled_providers / providers 后会调用 props.refresh()，
@@ -209,8 +258,23 @@ test('without pending edits an option refresh takes every server value', () => {
   assert.equal(merged['search_setting.platforms'], '');
 });
 
-// 探测地址逐行填写，重复行或尾斜杠写法会让后端返回同一个 URL 两次，
-// 撞上 React 的 row key。这里统一去重（尾斜杠归一）。
+// 首次拿到选项也走合并：此时 inputs/baseline 都是默认值（不含 search 键），
+// Semi InputNumber 挂载通知的 '' 序列化后与默认的 '0' 相同，不算编辑，合并会
+// 全量接受服务端值；加载完成前已输入的字段则保留。
+test('first load takes server values despite the default baseline', () => {
+  const defaults = parseSearchOptionValues({});
+  const next = parseSearchOptionValues(RAW_OPTIONS);
+  const merged = mergeSearchOptionValues({ ...defaults }, defaults, next);
+  assert.equal(merged['search_setting.provider'], 'searxng');
+  assert.equal(merged['search_setting.max_results'], 8);
+
+  const typed = { ...defaults, 'search_setting.provider': 'bing' };
+  const kept = mergeSearchOptionValues(typed, defaults, next);
+  assert.equal(kept['search_setting.provider'], 'bing');
+  assert.equal(kept['search_setting.max_results'], 8);
+});
+
+// 探测地址逐行填写；去掉空行、去重并把尾斜杠归一（后端会剥掉尾斜杠），
 test('probe URLs are trimmed, deduped and blank lines dropped', () => {
   assert.deepEqual(
     parseProbeUrls(' http://a:8080 \n\nhttp://a:8080/\nhttp://b\n'),
@@ -219,9 +283,8 @@ test('probe URLs are trimmed, deduped and blank lines dropped', () => {
   assert.deepEqual(parseProbeUrls(''), []);
 });
 
-// 父组件在首次拉取选项前传下来的是默认 inputs（不含 search_setting.*）。
-// 这个阶段 Semi InputNumber 会把 0 夹到 min 并回调 onChange，看起来像用户
-// 编辑；首次真正收到选项时必须无条件覆盖，不能走「保留未保存编辑」的合并。
+// 父组件在首次拉取选项前传下来的是默认 inputs（不含 search_setting.*），
+// 用这个键区分「还没拉到」与「拉到了空值」。
 test('option values count as loaded only when the map carries search keys', () => {
   assert.equal(hasSearchOptionValues(undefined), false);
   assert.equal(hasSearchOptionValues({}), false);

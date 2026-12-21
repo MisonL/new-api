@@ -54,3 +54,12 @@ func TestSearchDdgVideosFallsBackToContentURL(t *testing.T) {
 	require.Equal(t, "https://example.com/v2", response.Results[1].URL, "url 存在时优先用 url")
 	require.Equal(t, "频道 · 5:00 · 2 周前", response.Results[0].Snippet)
 }
+
+// content 回退只接受干净的绝对地址：上游把「URL + 说明文字」放进同一个字段
+// 时整串当 URL 会产出非法链接，宁可丢弃该条目；无 host 的伪地址同样丢弃。
+func TestDdgVideoURLRejectsTrailingText(t *testing.T) {
+	require.Equal(t, "", ddgVideoURL("", "https://example.com/v3 这是说明"))
+	require.Equal(t, "", ddgVideoURL("", "https://"))
+	require.Equal(t, "", ddgVideoURL("", "https://example.com/has space"))
+	require.Equal(t, "https://example.com/v4", ddgVideoURL("", "https://example.com/v4"))
+}
