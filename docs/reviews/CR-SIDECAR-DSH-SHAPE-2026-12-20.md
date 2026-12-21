@@ -52,6 +52,10 @@ go test ./relay/ -count=1                                                     # 
 - 计费证据（隔离库 `logs`）：id 436139，model `deepseek-v4.1-flash`，`prompt_tokens=0`、`completion_tokens=0`、`quota=5000`、type 2——本地工具按次计费，未消耗上游模型 token，证明请求由边车本地应答而非转发上游。
 - 请求经 `x-api-key`（Anthropic 风格）认证，`middleware/auth.go` 转 Bearer，与 dsh 默认行为一致。
 
+真实 dsh CLI 形状（2026-12-21 补充）：用本地抓包服务（`--patch` 覆盖 `web-search-deepseek.baseURL`）捕获 dsh 0.2.2-rc.5 `headless` 的 `tool-web` 路径实际请求。形状为：`tools` 恰好 1 个 `web_search_20250305`、`tool_choice` 缺省、`messages` 1 条 user 且 content 为 text 块数组（正文 `Perform a web search for the query: Hello World wikipedia`）、`thinking: {type: disabled}`、无 system。新增用例 `TestMatchClaudeSearchSidecar/dsh CLI 抓包形状` 用该 JSON 原文走 `dto.ClaudeRequest` 解码后断言 `claudeSidecarFullMatch` 与 query；反向验证：临时停用 text 块提取后该用例以 `NoMatch` 变红，恢复后转绿。
+
+本次 CLI 实跑：抓包当时隔离容器运行的提交 `71026cd56`（另一会话的本地 dev 线）不包含本改动，因此改用本工作树构建的二进制在 3002 端口直接运行（宿主进程，PG/Redis 指向隔离实例的 5433/6380 端口），dsh 0.2.2-rc.5 `headless` 经 `--patch` 把模型与 `web-search-deepseek` 的 baseURL 都指向 3002，`web_search` 正常返回结果，代理报告首条 `Hello, world - Wikipedia` / `https://en.wikipedia.org/wiki/Hello,_world`。计费证据（隔离库 `logs`，id 436225）：`channel_id=0`、model `deepseek-v4.1-flash`、type 2、`prompt_tokens=0`、`completion_tokens=0`、`quota=5000`，Content 为「内置搜索本地执行：provider=searxng, 成功=1/1」；同轮模型回合走渠道 253 正常计费。宿主进程无法解析 `host.docker.internal`，测试窗口内把 `search_setting.providers` 的 searxng endpoint 临时改为 `127.0.0.1:8888`，结束后已恢复 `host.docker.internal:8888`。隔离容器更新到 dev 最新代码后可用容器直接复跑同一命令。
+
 ## 无效路径与边界
 
 - 缺省 `tool_choice` + 消息不匹配：保持透传（非边车），有用例钉住。
