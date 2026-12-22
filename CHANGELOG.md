@@ -22,7 +22,7 @@
 
 ### Fixed
 
-- 修复参数覆盖编辑器与标签批量入口把 tracing / OpenAI SDK / Anthropic runtime 等非 Codex 预设也标成 `source=template` 的问题：保存期统一按头名归属重标，自定义头名回到 `manual` 始终生效，不再在任何档位下被摘除且不补回；带条件的模板操作不再被模式摘除或放宽成恒透传。
+- 修复参数覆盖编辑器与标签批量入口把 tracing / OpenAI SDK / Anthropic runtime 等非 Codex 预设也标成 `source=template` 的问题：保存期统一按头名归属重标，自定义头名回到 `manual` 始终生效，不再在任何档位下被摘除且不补回；带条件的模板操作不再被模式摘除或放宽成恒透传，保存期归属重标也原样保留它（此前会在一次保存后整条丢失）。
 - 修复存量来源拆分迁移会被一个 `param_override` 内容坏损的渠道永久卡住的问题：内容问题改为跳过并登记后继续，迁移仍可完成并写标记；数据库写入失败仍整批回滚，且回滚批不再把未提交的写入计入报告。
 - 修复 OpenAI 转 Anthropic Messages 时 `reasoning_effort: max` 被判 500 且标记为不重试的问题：档位有效但当前模型渠道表达不了时返回 400 并继续换渠道，档位本身无效才按客户端错误终止；此前 DeepSeek 的 Anthropic 型高优先级渠道会稳定命中该白名单，客户端只能反复重试同一个错误。
 - 修复保存渠道时旧前端把过时 Codex 动态头清单写回 `param_override` 导致高优先级渠道被选渠预检跳过的问题；参数覆盖编辑器保留 `source=template`，切到 `none` 档可以真正关闭模板头。

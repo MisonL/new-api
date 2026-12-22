@@ -127,7 +127,7 @@
 | --- | --- | --- |
 | `Originator` 在预设透传清单内，但被排除在反伪造集合之外：`passthrough` 档下客户端可覆盖渠道静态身份头，审计仍记 `passed` | 属语义取舍：是"透传真实客户端头"优先，还是"Profile 固定身份不可被客户端改"优先，两者都有代价 | 用户 |
 | §5.10 要求的回滚后"来源核对/重新核对来源"入口未实现，`channel_param_override_snapshots` 无生产读取方 | 是阶段一未交付项而非缺陷，需与发布/回滚 playbook 一起设计 | 用户 |
-| 迁移仅用 SQLite 内存库证明；MySQL/PostgreSQL 上 `DB.Save(&Option{})` 的冲突回退、新表 DDL、游标读取未实测；触发器用例本身不可移植 | 需要真实库通道与建库权限 | 用户 |
+| 迁移仅用 SQLite 内存库证明；MySQL/PostgreSQL 上 `DB.Save(&Option{})` 的冲突回退、新表 DDL、游标读取未实测；触发器用例本身不可移植 | 已补真实 PostgreSQL（临时库 + plpgsql 触发器，覆盖 marker 落库与批内写失败整批回滚）与 MySQL 用例 `model/channel_header_passthrough_migration_dialect_test.go`（提交 `48fb04c06`），两库均用环境变量门控；见「2026-12-22 开发环境全量回归」 | 已解决 |
 | 异步任务路由快照在 `usePersistedRoutePolicy && !useCapturedHeaderPolicy` 分支仍按当前预设注入，与"提交时固化头集"的语义可能不符 | 需专门复核 submitted-polled-content 全链，不适合夹在本次收口里 | 待定，建议单开工单 |
 | 批量入口未标注来源的预设清单不被升级为 `template`（保存期只做降级） | 收紧会把管理员手写的同名清单交给三档模式接管，属 spec §7 已登记的同名归属歧义 | 用户 |
 | `resetSelectedChannelContext` 的注入旗标复位仍是形式测试（只调 `SetContextKey`/`GetContextKeyType`）；`channel == nil` 的早退窗口在 SkipRetry 分支，不会进入下一轮 | 复核认为评审描述的"残留导致误判"不成立，但断言确实没有牙 | 待补中间件级用例 |
@@ -157,6 +157,70 @@ none|false|passed   passthrough|true|passed   auto|true|passed   auto|false|pass
 即 `codex_header_passthrough_mode` 与 `codex_passthrough_injected` 与实际注入行为一致。
 
 现场还原：删除探针渠道（`channels`、`abilities` 均为 0 行）与该渠道的 8 条日志；mock 进程与抓包文件、bcrypt 工具、会话 Cookie、临时口令文件全部清理；隔离自动化账号口令再次随机化且不留存。
+
+## 2026-12-22 开发环境全量回归（HEAD 3bdd9e2e0 + 48fb04c06）
+
+目标：把之前所有调整放进真实网关进程重新跑一遍（单元测试之外的端到端），确认没有回归，并补上真实 PostgreSQL/MySQL 的迁移方言证明。
+
+### 网关进程
+
+- 镜像重建被阻塞：`docker build` 在 `RUN apk upgrade --no-cache` 步骤以退出码 99 失败（`Not continuing due to stale/unavailable repositories`）；实测同一容器里 `apk upgrade` 走 `HTTP_PROXY=http://host.docker.internal:7890` 必失败、不走代理可成功，而 `dl-cdn.alpinelinux.org` 本机可直连。未改项目 Dockerfile。
+- 改用本机交叉编译当前 HEAD（`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`，ldflags 与 `Dockerfile:98` 一致：`common.Version/BuildCommit/BuildDate/BuildSource`），并在 `web/default/dist`、`web/classic/dist` 用 `scripts/write-frontend-release-metadata.sh` 写入同提交的 `new-api-release.json`（版本/提交校验不通过时网关 FATAL 退出）。
+- 验证容器放进隔离网络 `new-api-dev-isolated_dev-isolated-network`，`127.0.0.1:3011`，连同一个隔离 PostgreSQL/Redis；二进制用 `docker cp` + `docker restart` 注入（单文件 bind mount 曾被 `go build` 重写后卡住 dockerd 的容器删除，已放弃该方式）。
+- 启动日志确认 `commit=3bdd9e2e0a280071a66409a6d6aa3bfd099868ba`，`/api/status` 200。
+
+### reasoning_effort 矩阵（真实 `/v1/chat/completions`，管理员 `sk-<key>-<channelId>` 固定渠道，mock 上游抓包）
+
+探针渠道 273 为 Claude 型（模型 `deepseek-verify-flash`、`claude-verify-sonnet`），274 带 `model_mapping: deepseek-verify-flash -> claude-verify-sonnet`；临时在隔离库 `ModelRatio` 为三个探针模型配价（已还原 711 键、无探针键）。
+
+| 用例 | HTTP | 出站 `/v1/messages` 体 |
+| --- | --- | --- |
+| 273 `deepseek-verify-flash` + `max` | 200 | `output_config: {"effort":"max"}`，无 `thinking` |
+| 273 + `low` / `medium` / `high` | 200 | `thinking.budget_tokens` 1280 / 2048 / 4096 |
+| 273 + `none` | 200 | 无 `thinking`、无 `output_config` |
+| 273 + `minimal` / `xhigh` / `ultra` | 200 | 1280 / 4096 / `output_config.effort=max` |
+| 273 + `turbo` | 400 `invalid_request` | 无上游调用；`reasoning_effort 取值无效: "turbo" ...` |
+| 273 `claude-verify-sonnet` + `max` | 400 `invalid_request` | 无上游调用；`reasoning_effort 档位不被当前模型渠道支持: 模型 "claude-verify-sonnet" 只能用 thinking.budget_tokens 表达 low/medium/high，无法承载 max` |
+| 273 `claude-verify-sonnet` + `high` | 200 | `thinking.budget_tokens: 4096` |
+| 274 入站 `deepseek-verify-flash`（映射为 `claude-verify-sonnet`）+ `max` | 200 | `output_config: {"effort":"max"}`（入站模型名闸放行） |
+
+### 三档透传与归属（渠道 275，OpenAI 型，渠道测试入口 + 真实 `/v1/chat/completions`）
+
+客户端固定发 `Originator: codex_cli_rs`、`X-Codex-Login-Method: chatgpt`、`X-Codex-Session-Id: sess-*`、`X-Codex-Window-Id: win-777`、`X-Custom-Trace: trace-*`。
+
+| 用例 | 上游实际收到（动态头） |
+| --- | --- |
+| `none` + 模板 `pass_headers` | 无动态头；仅 Profile 固定头 `user-agent`（模板值）与 `originator`（`codex-tui`） |
+| `passthrough` + 模板 `pass_headers` | `x-codex-login-method`、`x-codex-session-id`、`x-codex-window-id` 原值透传 |
+| `auto` + 模板 `pass_headers` | 与 `passthrough` 一致（按既有配置注入） |
+| `auto` + 无 `pass_headers` | 不注入，与 `none` 一致 |
+| `none` + 仅 `manual` 操作 | `x-custom-trace` 透传 |
+| `none` + 模板操作 + `manual` 操作 | `x-custom-trace` 透传，模板动态头不透传 |
+| `none` + 保存期降级（`source=template` 标了 `X-Codex-Login-Method`、`X-Custom-Trace`） | 落库变为一条无 `source` 的 manual 操作（两个头名都在），两头上游都收到；未标注来源的手写清单保持 manual，不被升级 |
+| `none` + 条件化模板操作（条件 `model == gpt-verify-codex`） | 落库原样保留 `source=template` + `conditions`；条件命中时 `x-codex-window-id` 透传，不命中时不透传 |
+| 真实 `/v1/chat/completions` 对照（`none` / `passthrough`） | 200；`none` 无动态头，`passthrough` 收到 `x-codex-login-method`、`x-codex-session-id` |
+| 渠道测试 `runtime_config=false`（渠道存储为 `passthrough`） | 策略不生效，无动态头；默认 `true` 时透传照常 |
+| `PUT /api/channel/tag` 批量写入带 `source=template` 的混合清单 | 落库降级为无 `source` 的 manual 操作 |
+
+审计字段抽样（隔离库 `logs.other.request_header_policy`）：`none` 行 `codex_header_passthrough_mode=none`、`codex_passthrough_injected=false`、`applied_header_keys=[originator,user-agent]`；`passthrough` 行 `mode=passthrough`、`injected=true`、`codex_dynamic_header_keys=[x-codex-login-method,x-codex-session-id]`、`applied_headers` 里动态头值为 `[redacted]`。
+
+### 本轮发现并修复的缺陷（提交 `3bdd9e2e0`）
+
+- 现象：保存带条件化 `source=template` `pass_headers` 操作（`conditions` 非空）的渠道后，`param_override` 被存成 `{"operations":[]}`——条件化模板操作在保存期归属重标时被整条丢弃（`AttributePassThroughOperation` 对条件化操作返回 `(nil, nil)` 表示原样保留，调用方只判非 nil 分支）。
+- 复现：探针渠道 275 上 `PUT /api/channel/` 写入后立即读回（见上表第 8 行）；修复前保存后读到空操作列表。
+- 修复：`attributeParamOverridePassHeadersSource` 在 `(nil, nil)` 时原样追加该操作；先加回归测试 `TestUpdateChannelPreservesConditionalTemplatePassHeaders`（红：`"[]" should have 1 item(s), but has 0`），修复后复跑通过。
+- 后端门禁（修复后）：`go vet ./controller ./relay/common ./service` 退出码 0；`go test ./controller ./model ./relay/common ./relay/helper ./service ./relay/channel/claude -count=1` 六个包全部 ok。
+
+### 三库方言（提交 `48fb04c06`）
+
+- `NEW_API_POSTGRES_TEST_DSN=<隔离 PG 映射 5433>`、`NEW_API_TEST_MYSQL_DSN=<临时 mysql:8.4 容器 13401>`：`TestCodexPassthroughMigrationWritesMarkerOnPostgres`、`TestCodexPassthroughMigrationRollsBackBatchOnPostgresWriteFailure`、`TestCodexPassthroughMigrationWritesMarkerOnMySQL` 均 PASS（9.7s），无 DSN 时 skip。
+- 隔离 PostgreSQL 启动后核对：`options` 有 `migration.channel_codex_passthrough_source.20261219` 与 `.cursor`，`channel_param_override_snapshots` 14 行（渠道 115–250）。
+
+### 现场还原
+
+- 探针渠道 273/274/275 及调试期间产生的重复渠道、3 个 `verify-eg-token` 令牌、探针日志行、`ModelRatio` 临时键均删除/还原；mock 上游、抓包、脚本、Cookie、临时口令文件清理；验证容器与临时 MySQL 容器（`new-api-codex-mig-mysql`）已停止删除；仓库内 `.verify-build/` 与 dist 元数据文件已删除。
+- 隔离自动化账号（用户 61）的密码在验证期间改成了临时值，结束后再次随机化且不留存（原密码哈希不可恢复，已按同等的未知随机口令状态收尾）。
+- 隔离栈已用镜像容器恢复到 3001（`new-api-local:dev`，`build-info` 仍是旧提交 `d0e77bdfa`）；本机暂无能重建该镜像的通道（见「网关进程」），当前 HEAD 的验证结论来自上述 3011 临时容器。
 
 ## 未覆盖边界
 
