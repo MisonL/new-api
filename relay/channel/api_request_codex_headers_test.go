@@ -252,3 +252,58 @@ func TestCodexDynamicHeaderInjectionFlagResetsBetweenAttempts(t *testing.T) {
 func normalizeTestHeaderName(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }
+
+// 反伪造与"要不要透传"解耦（spec §5.3）：三种模式下都必须拒伪造值。若日后有人把
+// 反伪造重新并进完整性分支（只在 passthrough 档做），这三条要同时变红。
+func TestCodexDynamicHeaderProvenanceChecksEveryMode(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []dto.HeaderProfilePassthroughMode{
+		dto.HeaderProfilePassthroughModeNone,
+		dto.HeaderProfilePassthroughModePassthrough,
+		dto.HeaderProfilePassthroughModeAuto,
+	} {
+		scenario := codexHeaderScenario{
+			profileID:     "codex-cli",
+			mode:          mode,
+			clientHeaders: map[string]string{"X-Codex-Window-Id": "client-window"},
+			headerOverride: map[string]any{
+				"X-Codex-Window-Id": "forged-window",
+			},
+		}
+		ctx, info := newCodexHeaderContext(t, scenario)
+
+		_, _, err := validateCodexDynamicHeaderProvenance(scenario.profileID, info, ctx, map[string]string{
+			"x-codex-window-id": "forged-window",
+		})
+		require.Errorf(t, err, "mode=%s", mode)
+		require.Containsf(t, err.Error(), "动态请求头", "mode=%s", mode)
+	}
+}
+
+// 客户端没发、但透传机制记录了受信任派生值（例如 copy_header 从 X-Client-Request-Id
+// 派生出的 Session_id）时必须放行；值不一致仍要拒。
+func TestCodexDynamicHeaderProvenanceAcceptsTrustedDerivedValue(t *testing.T) {
+	t.Parallel()
+
+	scenario := codexHeaderScenario{
+		profileID:     "codex-cli",
+		mode:          dto.HeaderProfilePassthroughModePassthrough,
+		injected:      true,
+		clientHeaders: map[string]string{},
+		passedHeaders: map[string]string{"Session_id": "derived-from-cri"},
+	}
+	ctx, info := newCodexHeaderContext(t, scenario)
+
+	_, _, err := validateCodexDynamicHeaderProvenance(scenario.profileID, info, ctx, map[string]string{
+		"session_id": "derived-from-cri",
+	})
+	require.NoError(t, err)
+
+	ctx2, info2 := newCodexHeaderContext(t, scenario)
+	_, _, err = validateCodexDynamicHeaderProvenance(scenario.profileID, info2, ctx2, map[string]string{
+		"session_id": "not-the-derived-value",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "动态请求头")
+}

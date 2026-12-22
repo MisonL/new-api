@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -144,6 +145,81 @@ func appendCodexPassthroughPresetToParamOverride(channel *model.Channel, headers
 	raw, err := common.Marshal(parsed)
 	if err != nil {
 		return fmt.Errorf("param_override 格式错误：%s", err.Error())
+	}
+	channel.ParamOverride = common.GetPointer(string(raw))
+	return nil
+}
+
+// attributeParamOverridePassHeadersSource 按头名归属重标 param_override 里 pass_headers
+// 的 source（spec §5.2 第 4 条第 7 轮修订：归类按头名归属，不按整条操作）。
+//
+// 不这么做会留下两条静默失效路径：
+//   - 两前端的参数覆盖编辑器把 tracing / OpenAI SDK / Anthropic runtime 等非 Codex 预设
+//     也标成 source=template，运行期按整条摘除模板操作、只补回 Codex 预设，这些自定义
+//     头名在任何档位下都不再透传；
+//   - 标签批量入口 /api/channel/tag 直接写 channels.param_override，不过单渠道校验。
+//
+// 归属集合按策略取（渠道选了哪些 Codex profile 就用那几份预设）；strategy 为 nil 时退回
+// codex-cli / codex-desktop 并集，供批量入口这种跨渠道写入使用。
+func attributeParamOverridePassHeadersSource(channel *model.Channel, strategy *dto.HeaderProfileStrategy) error {
+	if channel == nil || channel.ParamOverride == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*channel.ParamOverride)
+	if trimmed == "" {
+		return nil
+	}
+	presetNames := relaycommon.CodexPresetHeaderNamesForStrategy(strategy)
+	if strategy == nil {
+		presetNames = relaycommon.CodexPresetHeaderNames("codex-cli", "codex-desktop")
+	}
+	if len(presetNames) == 0 {
+		return nil
+	}
+
+	parsed := map[string]interface{}{}
+	if err := common.UnmarshalJsonStr(trimmed, &parsed); err != nil {
+		return fmt.Errorf("param_override 格式错误：%s", err.Error())
+	}
+	operations, ok := parsed["operations"].([]interface{})
+	if !ok || len(operations) == 0 {
+		return nil
+	}
+
+	// 保存期只做一件事：把错误的 template 标记按头名降级。不把管理员手写的、恰好与
+	// 预设同名的清单升级成 template——那会让"这些头任何时候都透传"的意图被三档模式
+	// 悄悄接管（spec §7 已把同名归属歧义记为遗留项，是否要在保存期收紧由用户决定）。
+	normalized := make([]interface{}, 0, len(operations))
+	sawTemplateMarked := false
+	for _, rawOperation := range operations {
+		rawMap, isMap := rawOperation.(map[string]interface{})
+		if !isMap {
+			normalized = append(normalized, rawOperation)
+			continue
+		}
+		mode, _ := rawMap["mode"].(string)
+		source, _ := rawMap["source"].(string)
+		if !strings.EqualFold(strings.TrimSpace(mode), "pass_headers") ||
+			!strings.EqualFold(strings.TrimSpace(source), relaycommon.ParamOperationSourceTemplate) {
+			normalized = append(normalized, rawOperation)
+			continue
+		}
+		sawTemplateMarked = true
+		templateOperation, manualOperation := relaycommon.AttributePassThroughOperation(rawMap, presetNames)
+		if templateOperation != nil {
+			normalized = append(normalized, templateOperation)
+		}
+		if manualOperation != nil {
+			normalized = append(normalized, manualOperation)
+		}
+	}
+	if !sawTemplateMarked || reflect.DeepEqual(operations, normalized) {
+		return nil
+	}
+	parsed["operations"] = normalized
+	raw, err := common.Marshal(parsed)
+	if err != nil {
+		return fmt.Errorf("param_override 序列化错误：%s", err.Error())
 	}
 	channel.ParamOverride = common.GetPointer(string(raw))
 	return nil

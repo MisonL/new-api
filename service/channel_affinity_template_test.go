@@ -10,6 +10,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -1093,4 +1095,69 @@ func TestResponsesEncryptedContentAffinityAutoGroupFallsBackToDefault(t *testing
 	preferredChannelID, found := GetPreferredChannelByAffinity(ctx, modelName, channelAffinityDefaultUsingGroup)
 	require.True(t, found)
 	require.Equal(t, channelID, preferredChannelID)
+}
+
+// affinity 模板产出的 pass_headers 必须按头名归属拆源（spec §5.2 第 4 条第 7 轮修订）：
+// 整条判 template 会把管理员夹在里面的自定义头一起摘掉且不再补回，切 none 也关不掉。
+func TestApplyChannelAffinityOverrideTemplateAttributesMixedHeaderNames(t *testing.T) {
+	ctx := buildChannelAffinityTemplateContextForTest(channelAffinityMeta{
+		RuleName: "rule-codex-mixed-headers",
+		ParamTemplate: map[string]interface{}{
+			"operations": []map[string]interface{}{
+				{
+					"mode":        "pass_headers",
+					"value":       []string{"Originator", "X-Custom-Trace"},
+					"keep_origin": true,
+				},
+			},
+		},
+	})
+	base := map[string]interface{}{"temperature": 0.7}
+
+	merged, applied := ApplyChannelAffinityOverrideTemplate(ctx, base, codexPassthroughStrategy())
+	require.True(t, applied)
+	opsAny, ok := merged["operations"]
+	require.True(t, ok)
+	ops, ok := relaycommon.ParseParamOperations(map[string]interface{}{"operations": opsAny})
+	require.True(t, ok)
+	require.Len(t, ops, 2, "预设名与自定义名必须拆成两条操作")
+
+	var templateNames, manualNames []string
+	for index := range ops {
+		names, err := relaycommon.ParseHeaderPassThroughNames(ops[index].Value)
+		require.NoError(t, err)
+		if ops[index].IsTemplateSourced() {
+			templateNames = append(templateNames, names...)
+			continue
+		}
+		manualNames = append(manualNames, names...)
+	}
+	require.Equal(t, []string{"originator"}, templateNames)
+	require.Equal(t, []string{"x-custom-trace"}, manualNames)
+}
+
+// 非 Codex 策略不参与归属：claude-code 渠道的模板操作必须原样保留、不带 source 标记。
+func TestApplyChannelAffinityOverrideTemplateLeavesNonCodexStrategyUntouched(t *testing.T) {
+	ctx := buildChannelAffinityTemplateContextForTest(channelAffinityMeta{
+		RuleName: "rule-claude-headers",
+		ParamTemplate: map[string]interface{}{
+			"operations": []map[string]interface{}{
+				{"mode": "pass_headers", "value": []string{"Originator", "X-Custom-Trace"}},
+			},
+		},
+	})
+	strategy := &dto.HeaderProfileStrategy{
+		Enabled:            true,
+		Mode:               dto.HeaderProfileModeFixed,
+		SelectedProfileIDs: []string{"claude-code"},
+	}
+
+	merged, applied := ApplyChannelAffinityOverrideTemplate(ctx, map[string]interface{}{}, strategy)
+	require.True(t, applied)
+	opsAny, ok := merged["operations"]
+	require.True(t, ok)
+	ops, ok := relaycommon.ParseParamOperations(map[string]interface{}{"operations": opsAny})
+	require.True(t, ok)
+	require.Len(t, ops, 1)
+	require.False(t, ops[0].IsTemplateSourced())
 }

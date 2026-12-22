@@ -308,3 +308,39 @@ func TestBuildEffectiveParamOverrideLeavesMalformedOperationsUntouched(t *testin
 	malformed := map[string]interface{}{"operations": "not-a-list"}
 	require.Equal(t, malformed, BuildEffectiveParamOverride(codexPassthroughStrategy(), true, malformed))
 }
+
+// 条件型操作不参与模式控制（spec §5.10）：管理员给一条 template 操作加了 conditions，
+// 意图是"命中条件时才透传"。按整条无条件摘除会让条件失效——none 档下整条消失，
+// passthrough 档下被无条件预设替换，等于把有条件透传放宽成恒透传。
+func TestBuildEffectiveParamOverrideKeepsConditionalTemplateOperation(t *testing.T) {
+	conditional := map[string]interface{}{
+		"mode":       "pass_headers",
+		"source":     "template",
+		"value":      []interface{}{"Thread-Id"},
+		"conditions": []interface{}{map[string]interface{}{"path": "model", "mode": "prefix", "value": "gpt-5"}},
+	}
+
+	for _, injectPreset := range []bool{true, false} {
+		effective := BuildEffectiveParamOverride(codexPassthroughStrategy(), injectPreset, passthroughParamOverride(conditional))
+		ops := mustParseOperations(t, effective)
+
+		var kept bool
+		for index := range ops {
+			if len(ops[index].Conditions) == 0 {
+				continue
+			}
+			kept = true
+			require.Truef(t, ops[index].IsTemplateSourced(), "inject=%v: 条件型 template 操作的标记必须保留", injectPreset)
+			require.Equalf(t, []string{"thread-id"}, operationNames(t, ops, index), "inject=%v", injectPreset)
+		}
+		require.Truef(t, kept, "inject=%v: 条件型操作不得被模式摘除", injectPreset)
+
+		if injectPreset {
+			require.Len(t, ops, 2, "注入档应另外补一条无条件预设")
+			require.True(t, ops[0].IsTemplateSourced())
+			require.Empty(t, ops[0].Conditions)
+		} else {
+			require.Len(t, ops, 1, "不注入档只应保留原来的条件操作")
+		}
+	}
+}

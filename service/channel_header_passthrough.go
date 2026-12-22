@@ -282,8 +282,12 @@ func BuildEffectiveParamOverride(strategy *dto.HeaderProfileStrategy, injectPres
 		}
 		mode, _ := rawMap["mode"].(string)
 		source, _ := rawMap["source"].(string)
+		// 条件型操作不受模式控制（spec §5.10）：摘除它会把"命中条件才透传"变成
+		// 恒透传（注入档补的是无条件预设）或整条失效（不注入档），两种都不是管理员
+		// 写下的语义。归属与迁移同样跳过条件型，口径保持一致。
 		if strings.EqualFold(strings.TrimSpace(mode), "pass_headers") &&
-			strings.EqualFold(strings.TrimSpace(source), relaycommon.ParamOperationSourceTemplate) {
+			strings.EqualFold(strings.TrimSpace(source), relaycommon.ParamOperationSourceTemplate) &&
+			!relaycommon.IsConditionalRawOperation(rawMap) {
 			continue
 		}
 		keptOps = append(keptOps, rawOperation)

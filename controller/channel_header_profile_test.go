@@ -2135,3 +2135,133 @@ func TestExplicitPassthroughModeRejectedBeforeSourceMigrationMarker(t *testing.T
 	response2 := decodeChannelAPIResponse(t, recorder2)
 	require.True(t, response2.Success, response2.Message)
 }
+
+// 两前端的参数覆盖编辑器会把 tracing / OpenAI SDK / Anthropic runtime 等
+// 非 Codex 预设也标成 source=template（共 8 处）。运行期按整条摘除模板操作且只补回
+// Codex 预设，这类操作在任何档位下都会静默失效。保存期必须按头名归属重新标注。
+func TestUpdateChannelReattributesTemplateMarkedNonPresetPassHeaders(t *testing.T) {
+	setupChannelControllerTestDB(t)
+	channel := seedChannelForHeaderProfileTest(t)
+	seedCodexPassthroughSourceMigrationMarker(t)
+
+	presetName := service.CodexPassthroughPresetHeaders("codex-cli")[0]
+	paramOverride := fmt.Sprintf(
+		`{"operations":[{"mode":"pass_headers","value":["X-Custom-Trace","%s"],"keep_origin":true,"source":"template"}]}`,
+		presetName,
+	)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPut, fmt.Sprintf("/api/channel/%d", channel.Id), map[string]any{
+		"id":             channel.Id,
+		"type":           channel.Type,
+		"key":            channel.Key,
+		"status":         channel.Status,
+		"name":           channel.Name,
+		"group":          channel.Group,
+		"models":         channel.Models,
+		"param_override": paramOverride,
+		"settings": marshalChannelOtherSettingsForTest(t, dto.ChannelOtherSettings{
+			HeaderProfileStrategy: &dto.HeaderProfileStrategy{
+				Enabled:            true,
+				Mode:               dto.HeaderProfileModeFixed,
+				SelectedProfileIDs: []string{"codex-cli"},
+				PassthroughMode:    dto.HeaderProfilePassthroughModeNone,
+			},
+		}),
+	})
+	UpdateChannel(ctx)
+	response := decodeChannelAPIResponse(t, recorder)
+	require.True(t, response.Success, response.Message)
+
+	loaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	operations, ok := relaycommon.ParseParamOperations(loaded.GetParamOverride())
+	require.True(t, ok)
+
+	var manualCustom, templatePreset int
+	for _, operation := range operations {
+		if !strings.EqualFold(strings.TrimSpace(operation.Mode), "pass_headers") {
+			continue
+		}
+		names := strings.Join(operationValueStringsForTest(t, operation), ",")
+		if operation.IsTemplateSourced() {
+			templatePreset++
+			require.NotContains(t, names, "X-Custom-Trace", "自定义头名不得留在 template 操作里")
+			require.Contains(t, names, presetName)
+			continue
+		}
+		manualCustom++
+		require.Contains(t, names, "X-Custom-Trace")
+	}
+	require.Equal(t, 1, manualCustom, "自定义头名必须回落到 manual 才能始终生效")
+	require.Equal(t, 1, templatePreset, "与预设同名的头仍应归为 template，受三档模式控制")
+}
+
+func operationValueStringsForTest(t *testing.T, operation relaycommon.ParamOperation) []string {
+	t.Helper()
+
+	switch value := operation.Value.(type) {
+	case []string:
+		return value
+	case []interface{}:
+		names := make([]string, 0, len(value))
+		for _, item := range value {
+			names = append(names, fmt.Sprint(item))
+		}
+		return names
+	default:
+		return []string{fmt.Sprint(value)}
+	}
+}
+
+// 标签批量入口是 param_override 的第二条写路径，必须与单渠道保存同一套归属口径，
+// 否则一次批量写就把模板头降级成 manual，none 档静默关不掉。
+func TestEditTagChannelsReattributesPassHeadersSource(t *testing.T) {
+	setupChannelControllerTestDB(t)
+	first := seedChannelForHeaderProfileTest(t)
+	second := seedChannelForHeaderProfileTest(t)
+	second.Name = "header-profile-test-channel-2"
+	second.Tag = common.GetPointer("passthrough-tag")
+	require.NoError(t, model.DB.Save(second).Error)
+	first.Tag = common.GetPointer("passthrough-tag")
+	require.NoError(t, model.DB.Save(first).Error)
+	seedCodexPassthroughSourceMigrationMarker(t)
+
+	presetName := service.CodexPassthroughPresetHeaders("codex-cli")[0]
+	paramOverride := fmt.Sprintf(
+		`{"operations":[{"mode":"pass_headers","value":["X-Custom-Trace"],"keep_origin":true,"source":"template"}]}`,
+	)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPut, "/api/channel/tag", map[string]any{
+		"tag":            "passthrough-tag",
+		"param_override": paramOverride,
+	})
+	EditTagChannels(ctx)
+	response := decodeChannelAPIResponse(t, recorder)
+	require.True(t, response.Success, response.Message)
+
+	for _, id := range []int{first.Id, second.Id} {
+		loaded, err := model.GetChannelById(id, true)
+		require.NoError(t, err)
+		operations, ok := relaycommon.ParseParamOperations(loaded.GetParamOverride())
+		require.True(t, ok, "channel %d", id)
+		require.Len(t, operations, 1, "channel %d", id)
+		require.False(t, operations[0].IsTemplateSourced(),
+			"channel %d: 非预设头名不得以 template 身份落库", id)
+	}
+
+	// 未标注来源的批量写入不在保存期被升级为 template：那是 spec §7 记为遗留的同名归属
+	// 歧义，收紧与否由用户决定。这里钉住"不静默改写管理员意图"。
+	bulkPreset := fmt.Sprintf(`{"operations":[{"mode":"pass_headers","value":["%s"],"keep_origin":true}]}`, presetName)
+	ctx2, recorder2 := newChannelControllerContext(t, http.MethodPut, "/api/channel/tag", map[string]any{
+		"tag":            "passthrough-tag",
+		"param_override": bulkPreset,
+	})
+	EditTagChannels(ctx2)
+	require.True(t, decodeChannelAPIResponse(t, recorder2).Success)
+	loaded, err := model.GetChannelById(first.Id, true)
+	require.NoError(t, err)
+	operations, ok := relaycommon.ParseParamOperations(loaded.GetParamOverride())
+	require.True(t, ok)
+	require.Len(t, operations, 1)
+	require.False(t, operations[0].IsTemplateSourced(), "未标注来源的手写清单不得在保存期被升级成模板头")
+}

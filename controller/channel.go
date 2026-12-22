@@ -624,6 +624,11 @@ func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[stri
 			return nil, err
 		}
 	}
+	// 前端与 API 都可能写出按整条判定的 template 标记，保存期统一按头名归属重标，
+	// 否则自定义头名会在所有档位下被摘除且不再补回。
+	if err := attributeParamOverridePassHeadersSource(channel, settings.HeaderProfileStrategy); err != nil {
+		return nil, err
+	}
 
 	mode, err := normalizeOptionalHeaderPolicyModeForChannelSettings(settings.HeaderPolicyMode)
 	if err != nil {
@@ -1129,6 +1134,17 @@ func EditTagChannels(c *gin.Context) {
 			return
 		}
 		channelTag.ParamOverride = common.GetPointer[string](trimmed)
+		// 标签批量写是 param_override 的第二条入口，必须与单渠道保存同一套归属口径，
+		// 否则一次批量写就把模板头降级成 manual，none 档静默关不掉（或反向误降级）。
+		shell := &model.Channel{ParamOverride: channelTag.ParamOverride}
+		if err := attributeParamOverridePassHeadersSource(shell, nil); err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": err.Error(),
+			})
+			return
+		}
+		channelTag.ParamOverride = shell.ParamOverride
 	}
 	if channelTag.HeaderOverride != nil {
 		c.JSON(http.StatusOK, gin.H{

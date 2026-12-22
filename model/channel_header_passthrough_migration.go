@@ -48,12 +48,19 @@ type CodexPassthroughMigrationReport struct {
 	Updated int
 	// Split 是发生了混合操作拆分的渠道数。
 	Split int
-	// Failed 是处理失败的渠道数。
+	// Failed 是因数据库写入失败而回滚的渠道数。
 	Failed int
+	// Unreadable 是 param_override 内容无法解析、被跳过并登记的渠道数。这类渠道不需要
+	// （也无法）改写，不能因此把整批和后续渠道永久卡住。
+	Unreadable int
 	// Backups 是写入快照表的行数。
 	Backups         int
 	ErrorsByChannel map[int]string
 }
+
+// errCodexPassthroughUnreadable 标记"渠道内容问题"而不是"数据库问题"：前者跳过并继续，
+// 后者必须整批回滚并停在游标处，等人工介入。
+var errCodexPassthroughUnreadable = errors.New("param_override 内容无法解析")
 
 // MigrateCodexPassthroughSources 按头名归属拆分存量渠道的 pass_headers 操作。
 //
@@ -95,20 +102,39 @@ func MigrateCodexPassthroughSources(dryRun bool) (CodexPassthroughMigrationRepor
 			cursor = batch[len(batch)-1].Id
 			continue
 		}
+		batchReport := CodexPassthroughMigrationReport{ErrorsByChannel: map[int]string{}}
 		batchErr := DB.Transaction(func(tx *gorm.DB) error {
 			for index := range batch {
-				if err := applyCodexPassthroughAttribution(&batch[index], &report, tx); err != nil {
-					report.ErrorsByChannel[batch[index].Id] = err.Error()
-					report.Failed++
+				if err := applyCodexPassthroughAttribution(&batch[index], &batchReport, tx); err != nil {
+					batchReport.ErrorsByChannel[batch[index].Id] = err.Error()
+					if errors.Is(err, errCodexPassthroughUnreadable) {
+						// 内容问题：跳过这一条，批内其他渠道继续。
+						batchReport.Unreadable++
+						continue
+					}
+					batchReport.Failed++
 					return err
 				}
 			}
 			return nil
 		})
 		if batchErr != nil {
-			// 整批已回滚：这一批保持原值，游标停在批前，marker 不写。
+			// 整批已回滚：这一批保持原值，游标停在批前，marker 不写。批内的写入类计数
+			// 不并入报告，否则日志会宣称比实际提交的多改了渠道（回滚窗口里没人能核对）；
+			// 但失败与跳过的计数与错误清单要保留，运维得知道是哪几个渠道。
+			report.Failed += batchReport.Failed
+			report.Unreadable += batchReport.Unreadable
+			report.ErrorsByChannel = mergeMigrationErrors(report.ErrorsByChannel, batchReport.ErrorsByChannel)
 			return report, nil
 		}
+		// 批提交成功后才累计计数：回滚批的写入不得出现在报告里。
+		report.Scanned += batchReport.Scanned
+		report.Updated += batchReport.Updated
+		report.Split += batchReport.Split
+		report.Backups += batchReport.Backups
+		report.Unreadable += batchReport.Unreadable
+		report.Failed += batchReport.Failed
+		report.ErrorsByChannel = mergeMigrationErrors(report.ErrorsByChannel, batchReport.ErrorsByChannel)
 		cursor = batch[len(batch)-1].Id
 		if err := saveCodexPassthroughMigrationCursor(cursor); err != nil {
 			return report, err
@@ -172,7 +198,9 @@ func applyCodexPassthroughAttribution(channel *Channel, report *CodexPassthrough
 	}
 	parsed := map[string]interface{}{}
 	if err := common.UnmarshalJsonStr(*channel.ParamOverride, &parsed); err != nil {
-		return fmt.Errorf("param_override 格式错误: %w", err)
+		// 内容问题不是数据库问题：包上哨兵让调用方跳过并登记，而不是回滚整批并永久
+		// 停在游标处（一个坏损渠道会把全部署的显式模式门禁卡死）。
+		return fmt.Errorf("param_override 格式错误: %w", errors.Join(errCodexPassthroughUnreadable, err))
 	}
 	operations, ok := parsed["operations"].([]interface{})
 	if !ok || len(operations) == 0 {
@@ -227,4 +255,18 @@ func saveCodexPassthroughMigrationCursor(cursor int) error {
 		return err
 	}
 	return DB.Save(&Option{Key: migrationChannelCodexPassthroughCursorOptionKey, Value: string(value)}).Error
+}
+
+// mergeMigrationErrors 把批内错误并入总报告，保留先出现的记录。
+func mergeMigrationErrors(target map[int]string, batch map[int]string) map[int]string {
+	if target == nil {
+		target = map[int]string{}
+	}
+	for channelID, message := range batch {
+		if _, exists := target[channelID]; exists {
+			continue
+		}
+		target[channelID] = message
+	}
+	return target
 }

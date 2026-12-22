@@ -171,9 +171,43 @@ func TestDryRunWritesNothing(t *testing.T) {
 	require.Error(t, DB.First(&marker, KeyColumn()+" = ?", migrationChannelCodexPassthroughSourceOptionKey).Error)
 }
 
-// 批内失败回滚该批：在它之前的批次已提交，失败批保持原值，游标停在批前，
-// marker 不写；修好之后再次执行从断点续跑。
-func TestBatchFailureRollsBackOnlyThatBatch(t *testing.T) {
+// 内容无法解析的渠道只跳过并登记，不阻断整批与后续渠道：一个 JSON 坏损的
+// param_override 绝不能把全部署的迁移和保存期门禁永久卡住（评审 P2）。
+func TestMigrationSkipsUnreadableChannelAndStillCompletes(t *testing.T) {
+	setupCodexPassthroughMigrationDB(t)
+	previousBatchSize := codexPassthroughMigrationBatchSize
+	codexPassthroughMigrationBatchSize = 2
+	t.Cleanup(func() { codexPassthroughMigrationBatchSize = previousBatchSize })
+
+	mixed := `{"operations":[{"mode":"pass_headers","value":["X-Custom-Trace","X-Codex-Turn-Metadata"],"keep_origin":true}]}`
+	seedCodexPassthroughMigrationChannel(t, 1, "codex-cli", mixed)
+	seedCodexPassthroughMigrationChannel(t, 2, "codex-cli", "{not-json")
+	seedCodexPassthroughMigrationChannel(t, 3, "codex-cli", mixed)
+
+	report, err := MigrateCodexPassthroughSources(false)
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Unreadable)
+	require.Zero(t, report.Failed)
+	require.Contains(t, report.ErrorsByChannel[2], "param_override")
+	require.Equal(t, 3, report.Scanned)
+	require.Equal(t, 2, report.Updated, "坏损渠道之外的两个渠道都要完成")
+
+	var broken Channel
+	require.NoError(t, DB.First(&broken, 2).Error)
+	require.Equal(t, "{not-json", *broken.ParamOverride, "跳过不等于改写")
+
+	var migrated Channel
+	require.NoError(t, DB.First(&migrated, 3).Error)
+	require.NotEqual(t, mixed, *migrated.ParamOverride, "游标必须越过坏损渠道继续推进")
+
+	var marker Option
+	require.NoError(t, DB.First(&marker, KeyColumn()+" = ?", migrationChannelCodexPassthroughSourceOptionKey).Error,
+		"仅内容跳过时迁移仍应完成，否则保存期门禁无限拒绝显式模式")
+}
+
+// 真正的写入失败必须整批回滚：同批内已经处理过的渠道既不能留下改写，也不能只留下
+// 快照（否则回滚窗口里找不到原文）。失败者放在批内第二个，才能证明是回滚而不是没轮到。
+func TestMigrationRollsBackWholeBatchOnWriteError(t *testing.T) {
 	setupCodexPassthroughMigrationDB(t)
 	previousBatchSize := codexPassthroughMigrationBatchSize
 	codexPassthroughMigrationBatchSize = 2
@@ -182,42 +216,38 @@ func TestBatchFailureRollsBackOnlyThatBatch(t *testing.T) {
 	mixed := `{"operations":[{"mode":"pass_headers","value":["X-Custom-Trace","X-Codex-Turn-Metadata"],"keep_origin":true}]}`
 	seedCodexPassthroughMigrationChannel(t, 1, "codex-cli", mixed)
 	seedCodexPassthroughMigrationChannel(t, 2, "codex-cli", mixed)
-	seedCodexPassthroughMigrationChannel(t, 3, "codex-cli", "{not-json")
+	seedCodexPassthroughMigrationChannel(t, 3, "codex-cli", mixed)
 	seedCodexPassthroughMigrationChannel(t, 4, "codex-cli", mixed)
+
+	// 让第二批里 id=4 的 UPDATE 在数据库层失败（id=3 已在同批内先写入）。
+	require.NoError(t, DB.Exec(`CREATE TRIGGER codex_passthrough_migration_boom BEFORE UPDATE ON channels FOR EACH ROW WHEN OLD.id = 4 BEGIN SELECT RAISE(ABORT, 'forced write failure'); END`).Error)
+	t.Cleanup(func() {
+		_ = DB.Exec(`DROP TRIGGER IF EXISTS codex_passthrough_migration_boom`).Error
+	})
 
 	report, err := MigrateCodexPassthroughSources(false)
 	require.NoError(t, err)
 	require.Equal(t, 1, report.Failed)
-	require.Equal(t, 2, report.Updated)
-	require.Equal(t, 2, report.Backups)
-	require.Contains(t, report.ErrorsByChannel[3], "param_override")
+	require.Contains(t, report.ErrorsByChannel[4], "param_override")
 
-	var first, second, third, fourth Channel
+	var first, third, fourth Channel
 	require.NoError(t, DB.First(&first, 1).Error)
-	require.NoError(t, DB.First(&second, 2).Error)
 	require.NoError(t, DB.First(&third, 3).Error)
 	require.NoError(t, DB.First(&fourth, 4).Error)
-	require.NotEqual(t, mixed, *first.ParamOverride, "第一批已提交")
-	require.NotEqual(t, mixed, *second.ParamOverride)
-	require.Equal(t, "{not-json", *third.ParamOverride, "失败批已回滚")
-	require.Equal(t, mixed, *fourth.ParamOverride, "失败批里的其余渠道保持原值")
+	require.NotEqual(t, mixed, *first.ParamOverride, "第一批已提交，不受影响")
+	require.Equal(t, mixed, *third.ParamOverride, "失败批内的已成功渠道必须一起回滚")
+	require.Equal(t, mixed, *fourth.ParamOverride)
 
-	var marker Option
-	require.Error(t, DB.First(&marker, KeyColumn()+" = ?", migrationChannelCodexPassthroughSourceOptionKey).Error)
-	require.Equal(t, 2, loadCodexPassthroughMigrationCursor())
+	var rolledBackSnapshots int64
+	require.NoError(t, DB.Model(&ChannelParamOverrideSnapshot{}).Where("channel_id = ?", 3).Count(&rolledBackSnapshots).Error)
+	require.Zero(t, rolledBackSnapshots, "回滚批的快照写入也必须撤掉")
 
-	// 修好失败渠道后再次执行：从游标续跑，不再重复处理前两批。
-	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 3).Update("param_override", mixed).Error)
-	resumed, err := MigrateCodexPassthroughSources(false)
-	require.NoError(t, err)
-	require.Zero(t, resumed.Failed)
-	require.Equal(t, 2, resumed.Updated, "只处理游标之后的两个渠道")
-	require.NoError(t, DB.First(&marker, KeyColumn()+" = ?", migrationChannelCodexPassthroughSourceOptionKey).Error)
-	require.Equal(t, "done", marker.Value)
+	var updatedCounter Option
+	require.Error(t, DB.First(&updatedCounter, KeyColumn()+" = ?", migrationChannelCodexPassthroughSourceOptionKey).Error,
+		"写入失败不得写 marker")
+	require.Equal(t, 2, loadCodexPassthroughMigrationCursor(), "游标停在失败批之前")
 }
 
-// 恢复只按快照原样写回：迁移前的原文（含空白）必须逐字节还原，
-// 反向删 source 不是等价的恢复路径（spec §5.10）。
 func TestRestoreFromSnapshotIsByteIdentical(t *testing.T) {
 	setupCodexPassthroughMigrationDB(t)
 	original := `{"operations": [
