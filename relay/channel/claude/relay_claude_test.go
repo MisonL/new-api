@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
@@ -1097,6 +1098,27 @@ func TestRequestOpenAI2ClaudeMessage_UnknownReasoningEffortIsInvalidParameter(t 
 	require.Error(t, err)
 	require.ErrorIs(t, err, relaycommon.ErrReasoningEffortInvalid)
 	require.Contains(t, err.Error(), "turbo")
+}
+
+// 渠道可以把 deepseek 模型映射成完全不同的出站名（生产渠道 211 的 model_mapping 把
+// deepseek-v4.1-flash 映射为 auto/dfmodel）。只看出站名会让确实支持
+// output_config.effort 的上游在 max 档恒定 failover，因此客户端请求的模型名同样参与判定。
+func TestRequestOpenAI2ClaudeMessage_DeepSeekEffortMaxSurvivesModelMapping(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(ctx, constant.ContextKeyOriginalModel, "deepseek-v4.1-flash")
+
+	request := dto.GeneralOpenAIRequest{
+		Model:           "auto/dfmodel",
+		ReasoningEffort: "max",
+		Messages: []dto.Message{
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, "auto/dfmodel", claudeRequest.Model)
+	require.JSONEq(t, `{"effort":"max"}`, string(claudeRequest.OutputConfig))
 }
 
 // cache_control 是应用接受的 OpenRouter 扩展，用于标记可缓存前缀。重建

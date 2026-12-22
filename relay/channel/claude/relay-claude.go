@@ -428,6 +428,15 @@ func isDeepSeekAnthropicModel(modelName string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "deepseek")
 }
 
+// inboundRequestedModelName 取客户端请求里的模型名（选路用的原始名），它在 model_mapping
+// 改写之前落进上下文。
+func inboundRequestedModelName(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	return common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+}
+
 func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRequest) (*dto.ClaudeRequest, error) {
 	// The Claude Messages API returns exactly one completion. Dropping n>1
 	// silently made the gateway answer with a single choice for a request that
@@ -616,7 +625,11 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 			// max 无法用 thinking.budget_tokens 表达（预算是上限，不是档位）。只有已经
 			// 接受 output_config.effort 的模型才承载得起：Opus 4.7 走 adaptive + effort，
 			// DeepSeek 的 Anthropic 兼容端点官方用同一字段表达 none/low/high/max。
-			if !isOpus47 && !isDeepSeekAnthropicModel(claudeRequest.Model) {
+			// 出站模型名之外还要看客户端请求的模型名：渠道可以把 deepseek 映射成任意
+			// 上游名（生产渠道 211 映射为 auto/dfmodel），只按出站名会让确实支持该形状的
+			// 上游在 max 档恒定 failover。
+			if !isOpus47 && !isDeepSeekAnthropicModel(claudeRequest.Model) &&
+				!isDeepSeekAnthropicModel(inboundRequestedModelName(c)) {
 				return nil, fmt.Errorf("%w: 模型 %q 只能用 thinking.budget_tokens 表达 low/medium/high，无法承载 max",
 					relaycommon.ErrReasoningEffortUnsupportedByModel, claudeRequest.Model)
 			}
