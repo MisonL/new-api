@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -54,6 +55,27 @@ func settleUsageAfterResponseError(c *gin.Context, info *relaycommon.RelayInfo, 
 	// 渠道级条件，必须保留换渠道 failover。会话已 settled 无法复用，丢弃引用
 	// 让控制器的重试按正常路径重新预扣。
 	info.ResetBillingMetadata(c)
+}
+
+// convertOpenAIRequestError 把协议转换失败分成三类，避免用同一个 500 + SkipRetry
+// 掩盖可降级的渠道能力差异：
+//
+//  1. reasoning_effort 档位有效但当前模型渠道表达不了（例如只有 thinking.budget_tokens
+//     的 Claude 渠道收到 max）：换一个 OpenAI 型渠道可能成功，因此按 400 返回且保留
+//     failover，不标 SkipRetry。
+//  2. reasoning_effort 档位本身无效：任何渠道都不会因此变好，按 400 并跳过重试。
+//  3. 其它转换失败：保持既有语义（convert_request_failed + SkipRetry），本次改动不扩大
+//     范围。
+func convertOpenAIRequestError(err error) *types.NewAPIError {
+	switch {
+	case errors.Is(err, relaycommon.ErrReasoningEffortUnsupportedByModel):
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest)
+	case errors.Is(err, relaycommon.ErrReasoningEffortInvalid):
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry())
+	default:
+		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
 }
 
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
@@ -161,7 +183,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	} else {
 		convertedRequest, err := adaptor.ConvertOpenAIRequest(c, info, request)
 		if err != nil {
-			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+			return convertOpenAIRequestError(err)
 		}
 		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 

@@ -401,6 +401,33 @@ func mergeClaudeOutputConfig(existing json.RawMessage, format map[string]any) (j
 	return json.RawMessage(encoded), nil
 }
 
+// normalizeInboundReasoningEffort 把 OpenAI Chat Completions 侧的 reasoning_effort
+// 取值归一到本仓内部档位。别名表取自 DeepSeek 官方 thinking_mode 文档
+// （minimal->low、xhigh->high、ultra->max），none/max 是 Claude 旧 extended-thinking
+// 三档之外、但上游确实支持的档位。
+func normalizeInboundReasoningEffort(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "none":
+		return "none", true
+	case "minimal", "low":
+		return "low", true
+	case "medium":
+		return "medium", true
+	case "high", "xhigh":
+		return "high", true
+	case "max", "ultra":
+		return "max", true
+	default:
+		return "", false
+	}
+}
+
+// isDeepSeekAnthropicModel 判断出站模型名是否属于 DeepSeek 的 Anthropic 兼容端点，
+// 该端点用 output_config.effort 表达思考档位。
+func isDeepSeekAnthropicModel(modelName string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "deepseek")
+}
+
 func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRequest) (*dto.ClaudeRequest, error) {
 	// The Claude Messages API returns exactly one completion. Dropping n>1
 	// silently made the gateway answer with a single choice for a request that
@@ -574,34 +601,53 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 	}
 
 	if textRequest.ReasoningEffort != "" {
-		switch strings.ToLower(strings.TrimSpace(textRequest.ReasoningEffort)) {
-		case "low", "medium", "high":
-		default:
-			return nil, fmt.Errorf("reasoning_effort %q is not supported by Claude", textRequest.ReasoningEffort)
+		effort, effortOK := normalizeInboundReasoningEffort(textRequest.ReasoningEffort)
+		if !effortOK {
+			return nil, fmt.Errorf("%w: %q 不在 none/minimal/low/medium/high/xhigh/max/ultra 之内",
+				relaycommon.ErrReasoningEffortInvalid, textRequest.ReasoningEffort)
 		}
-		if strings.HasPrefix(claudeRequest.Model, "claude-opus-4-7") {
-			// Opus 4.7 拒绝 thinking.type="enabled"，只能 adaptive + output_config.effort。
-			claudeRequest.Thinking = &dto.Thinking{Type: "adaptive", Display: "summarized"}
-			claudeRequest.OutputConfig = json.RawMessage(fmt.Sprintf(`{"effort":"%s"}`, strings.ToLower(strings.TrimSpace(textRequest.ReasoningEffort))))
-			claudeRequest.Temperature = nil
-			claudeRequest.TopP = nil
-			claudeRequest.TopK = nil
-		} else {
-			switch strings.ToLower(strings.TrimSpace(textRequest.ReasoningEffort)) {
-			case "low":
-				claudeRequest.Thinking = &dto.Thinking{
-					Type:         "enabled",
-					BudgetTokens: common.GetPointer[int](1280),
+		isOpus47 := strings.HasPrefix(claudeRequest.Model, "claude-opus-4-7")
+		switch effort {
+		case "none":
+			// OpenAI 侧 none 表示不思考：既不产出 thinking，也不产出 output_config。
+			claudeRequest.Thinking = nil
+			claudeRequest.OutputConfig = nil
+		case "max":
+			// max 无法用 thinking.budget_tokens 表达（预算是上限，不是档位）。只有已经
+			// 接受 output_config.effort 的模型才承载得起：Opus 4.7 走 adaptive + effort，
+			// DeepSeek 的 Anthropic 兼容端点官方用同一字段表达 none/low/high/max。
+			if !isOpus47 && !isDeepSeekAnthropicModel(claudeRequest.Model) {
+				return nil, fmt.Errorf("%w: 模型 %q 只能用 thinking.budget_tokens 表达 low/medium/high，无法承载 max",
+					relaycommon.ErrReasoningEffortUnsupportedByModel, claudeRequest.Model)
+			}
+			if isOpus47 {
+				claudeRequest.Thinking = &dto.Thinking{Type: "adaptive", Display: "summarized"}
+				claudeRequest.Temperature = nil
+				claudeRequest.TopP = nil
+				claudeRequest.TopK = nil
+			}
+			claudeRequest.OutputConfig = json.RawMessage(`{"effort":"max"}`)
+		default:
+			if isOpus47 {
+				// Opus 4.7 拒绝 thinking.type="enabled"，只能 adaptive + output_config.effort。
+				claudeRequest.Thinking = &dto.Thinking{Type: "adaptive", Display: "summarized"}
+				claudeRequest.OutputConfig = json.RawMessage(fmt.Sprintf(`{"effort":"%s"}`, effort))
+				claudeRequest.Temperature = nil
+				claudeRequest.TopP = nil
+				claudeRequest.TopK = nil
+			} else {
+				// 其余模型保持既有 budget_tokens 语义：low/medium/high 的历史行为不改，
+				// 别名（minimal/xhigh）按官方表归一到对应档位后同样走预算分支。
+				budgetTokens := 2048
+				switch effort {
+				case "low":
+					budgetTokens = 1280
+				case "high":
+					budgetTokens = 4096
 				}
-			case "medium":
 				claudeRequest.Thinking = &dto.Thinking{
 					Type:         "enabled",
-					BudgetTokens: common.GetPointer[int](2048),
-				}
-			case "high":
-				claudeRequest.Thinking = &dto.Thinking{
-					Type:         "enabled",
-					BudgetTokens: common.GetPointer[int](4096),
+					BudgetTokens: common.GetPointer[int](budgetTokens),
 				}
 			}
 		}

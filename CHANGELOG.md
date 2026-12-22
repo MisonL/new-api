@@ -11,12 +11,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- `/v1/chat/completions` 的 `reasoning_effort` 接受 `none` / `minimal` / `xhigh` / `max` / `ultra`：别名按上游官方表归一（minimal 归 low、xhigh 归 high、ultra 归 max），`max` 在支持 `output_config.effort` 的模型渠道（DeepSeek 的 Anthropic 兼容端点、`claude-opus-4-7`）直接透传，`none` 表示不思考。
+
 ### Changed
 
 - 渠道 Header Profile 的 Codex 动态请求头透传拆成 `none` / `passthrough` / `auto` 三档；预设清单不再由前端写回 `param_override`，改为运行时按模式与当前内置预设注入，存量 `pass_headers` 按来源标记拆分。
 
 ### Fixed
 
+- 修复 OpenAI 转 Anthropic Messages 时 `reasoning_effort: max` 被判 500 且标记为不重试的问题：档位有效但当前模型渠道表达不了时返回 400 并继续换渠道，档位本身无效才按客户端错误终止；此前 DeepSeek 的 Anthropic 型高优先级渠道会稳定命中该白名单，客户端只能反复重试同一个错误。
 - 修复保存渠道时旧前端把过时 Codex 动态头清单写回 `param_override` 导致高优先级渠道被选渠预检跳过的问题；参数覆盖编辑器保留 `source=template`，切到 `none` 档可以真正关闭模板头。
 
 ## [1.3.0] - 2026-12-18

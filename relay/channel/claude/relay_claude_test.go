@@ -976,6 +976,129 @@ func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningMaxTokensStaysAdaptive(t *te
 	require.Nil(t, claudeRequest.TopK)
 }
 
+// DeepSeek 官方把 Chat Completions 的 reasoning_effort 定义为 none/low/high/max，
+// 其 Anthropic 兼容端点用 output_config.effort 承载同一档位。此前白名单只有
+// low/medium/high，`max` 在请求还没发出之前就被本仓判错，客户端（ZCode）因此
+// 拿到 500 并反复重试。
+func TestRequestOpenAI2ClaudeMessage_DeepSeekReasoningEffortMaxUsesOutputConfig(t *testing.T) {
+	request := dto.GeneralOpenAIRequest{
+		Model:           "deepseek-v4.1-flash",
+		ReasoningEffort: "max",
+		Messages: []dto.Message{
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"effort":"max"}`, string(claudeRequest.OutputConfig))
+}
+
+// 官方档位别名要归一到端点接受的取值集合，不能把 minimal/xhigh/ultra 原样发出去；
+// 归一后落回 low/high 的档位仍沿用既有 budget_tokens 语义，避免改动已有渠道行为。
+func TestRequestOpenAI2ClaudeMessage_DeepSeekReasoningEffortAliasesNormalize(t *testing.T) {
+	cases := []struct {
+		input      string
+		wantEffort string
+		wantBudget *int
+	}{
+		{input: "ultra", wantEffort: "max"},
+		{input: "Max", wantEffort: "max"},
+		{input: " max ", wantEffort: "max"},
+		{input: "minimal", wantBudget: intPtr(1280)},
+		{input: "xhigh", wantBudget: intPtr(4096)},
+	}
+
+	for _, testCase := range cases {
+		request := dto.GeneralOpenAIRequest{
+			Model:           "deepseek-v4-pro",
+			ReasoningEffort: testCase.input,
+			Messages: []dto.Message{
+				{Role: "user", Content: "hi"},
+			},
+		}
+
+		claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+		require.NoErrorf(t, err, "input %q", testCase.input)
+		if testCase.wantEffort != "" {
+			require.JSONEqf(t, `{"effort":"`+testCase.wantEffort+`"}`, string(claudeRequest.OutputConfig), "input %q", testCase.input)
+			continue
+		}
+		require.NotNilf(t, claudeRequest.Thinking, "input %q", testCase.input)
+		require.Equalf(t, "enabled", claudeRequest.Thinking.Type, "input %q", testCase.input)
+		require.NotNilf(t, claudeRequest.Thinking.BudgetTokens, "input %q", testCase.input)
+		require.Equalf(t, *testCase.wantBudget, *claudeRequest.Thinking.BudgetTokens, "input %q", testCase.input)
+	}
+}
+
+// none 表示不思考，此前同样被判错。它应当能表达出来，且不产出思考预算。
+func TestRequestOpenAI2ClaudeMessage_ReasoningEffortNoneDisablesThinking(t *testing.T) {
+	for _, model := range []string{"deepseek-v4.1-flash", "claude-sonnet-4-5"} {
+		request := dto.GeneralOpenAIRequest{
+			Model:           model,
+			ReasoningEffort: "none",
+			Messages: []dto.Message{
+				{Role: "user", Content: "hi"},
+			},
+		}
+
+		claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+		require.NoErrorf(t, err, "model %s", model)
+		require.Nilf(t, claudeRequest.Thinking, "model %s", model)
+		require.Emptyf(t, string(claudeRequest.OutputConfig), "model %s", model)
+	}
+}
+
+// Opus 4.7 已经用 output_config.effort，max 档保持同一形状。
+func TestRequestOpenAI2ClaudeMessage_Opus47ReasoningEffortMaxUsesOutputConfig(t *testing.T) {
+	request := dto.GeneralOpenAIRequest{
+		Model:           "claude-opus-4-7",
+		ReasoningEffort: "max",
+		Messages: []dto.Message{
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.NoError(t, err)
+	require.NotNil(t, claudeRequest.Thinking)
+	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
+	require.JSONEq(t, `{"effort":"max"}`, string(claudeRequest.OutputConfig))
+}
+
+// 无法用思考预算表达的档位，落到不支持 effort 的模型时必须显式失败，
+// 不能静默折算成 high 预算。
+func TestRequestOpenAI2ClaudeMessage_MaxEffortOnUnsupportedModelFailsLoudly(t *testing.T) {
+	request := dto.GeneralOpenAIRequest{
+		Model:           "claude-sonnet-4-5",
+		ReasoningEffort: "max",
+		Messages: []dto.Message{
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	_, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.Error(t, err)
+	require.ErrorIs(t, err, relaycommon.ErrReasoningEffortUnsupportedByModel)
+	require.Contains(t, err.Error(), "claude-sonnet-4-5")
+}
+
+// 完全不在档位表里的值是客户端参数错误，与渠道能力无关。
+func TestRequestOpenAI2ClaudeMessage_UnknownReasoningEffortIsInvalidParameter(t *testing.T) {
+	request := dto.GeneralOpenAIRequest{
+		Model:           "deepseek-v4.1-flash",
+		ReasoningEffort: "turbo",
+		Messages: []dto.Message{
+			{Role: "user", Content: "hi"},
+		},
+	}
+
+	_, err := RequestOpenAI2ClaudeMessage(nil, request)
+	require.Error(t, err)
+	require.ErrorIs(t, err, relaycommon.ErrReasoningEffortInvalid)
+	require.Contains(t, err.Error(), "turbo")
+}
+
 // cache_control 是应用接受的 OpenRouter 扩展，用于标记可缓存前缀。重建
 // Claude 内容块时丢失它会让提示缓存静默失效、输入成本上升。
 func TestRequestOpenAI2ClaudeMessage_PreservesCacheControlOnTextBlocks(t *testing.T) {
