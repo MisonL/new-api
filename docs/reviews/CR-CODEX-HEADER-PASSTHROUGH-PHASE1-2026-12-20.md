@@ -86,9 +86,81 @@
 - classic 的三档控件不在渠道编辑侧栏里，侧栏只有摘要卡片与「更换模板」「高级设置」两个入口，且「更换模板」会在策略弹窗之上再叠一层模板库弹窗；验收要走「高级设置」，读值前先确认顶层弹窗已关闭。
 - 隔离环境的 classic 页面在 vite 依赖预构建期间会渲染空 `#root`，表现为「搜索不生效、分页不动」；这时先看 `document.getElementById("root").children.length`，别把它误判成前端逻辑缺陷。
 
+## 2026-12-22 实现提交多路评审
+
+四路独立只读评审，基线 `4fbf9521a`，评审者之间不共享中间结论：正确性、安全与滥用面、测试有效性、兼容性与性能。汇总为 P0 0、P1 5、P2 12、P3 20。逐条自行复核后处置如下。
+
+### 已修
+
+| 问题 | 复核结论 | 处置 |
+| --- | --- | --- |
+| 两前端参数覆盖编辑器把 tracing / OpenAI SDK / Anthropic runtime 等非 Codex 预设也标 `source=template`（default 5 处、classic 3 处），运行期按整条摘除且不补回 | 复核成立，违反 spec §5.2 第 4 条"归类按头名归属，不按整条操作" | `controller/channel_header_profile_validation.go` 新增 `attributeParamOverridePassHeadersSource`，保存期按头名归属重标；新增两条 controller 用例 |
+| 标签批量入口 `PUT /api/channel/tag` 直接写 `channels.param_override`，完全不过单渠道校验 | 复核成立：`EditTagChannels` 到 `model.EditChannelByTag` 一路不调 `validateChannel` | `EditTagChannels` 复用同一降级逻辑（并集口径），批量写入的错误 template 标记不再落库；未标注来源的手写清单不在保存期被升级成模板头 |
+| 条件型 `source=template` 操作被模式摘除，把"命中条件才透传"变成恒透传或整条失效 | 复核成立，spec §5.10 要求条件型不受模式控制 | `BuildEffectiveParamOverride` 摘除循环跳过 `IsConditionalRawOperation`，新增 service 用例 |
+| 迁移遇到 `param_override` 内容坏损的渠道即整批回滚、游标不前进、marker 永不写，全部署显式模式门禁被永久卡死 | 复核成立（`model/channel_header_passthrough_migration.go` 原 `return report, nil` 路径） | 区分内容错误（跳过并登记，计入新字段 `Unreadable`）与写入错误（整批回滚、停在游标）；批内计数改为提交成功后再并入报告，消除回滚批虚报 |
+| 迁移"批内回滚"用例把失败者放在批内第一个，断言的是"没轮到"而不是"回滚了" | 复核成立 | 重写为 SQLite 触发器强制同批第二个渠道 UPDATE 失败，断言同批前一渠道的改写与快照写入一起回滚、marker 不写、游标停在批前 |
+
+### 补测（原实现正确、断言缺失）
+
+- affinity 模板按头名归类：`TestApplyChannelAffinityOverrideTemplateAttributesMixedHeaderNames`、`...LeavesNonCodexStrategyUntouched`（原 5 处调用全部传 `nil`，归属分支从未执行）。
+- 反伪造与模式解耦：`TestCodexDynamicHeaderProvenanceChecksEveryMode`（三档同一伪造值必须都拒）、`...ProvenanceAcceptsTrustedDerivedValue`（受信任派生值放行、不一致仍拒）。
+- 迁移：跳过坏损渠道后仍推进游标并写 marker；写入失败整批回滚。
+
+### 本轮验证
+
+| 命令 | 退出码 | 结果 |
+| --- | --- | --- |
+| `go test ./controller ./relay ./relay/common ./relay/channel ./service ./model -count=1` | 0 | 六包全部 ok |
+| `go vet ./controller ./relay ./relay/common ./relay/channel ./service ./model` | 0 | 无告警 |
+| `go test ./model -run 'TestMigration\|TestDryRun\|TestBatch\|TestRestoreFromSnapshot\|TestCodexPassthroughSourceMigrationCompleted' -count=1` | 0 | 含重写后的批内回滚与跳过用例 |
+| `go test ./controller -count=1`（首轮） | 1 | `TestRecordTerminalResponsesRoutingErrorLogPersistsChannelHealthBypass` 一次失败，同期日志有 `channel health cooldown update failed: context deadline exceeded` |
+| 同上（单跑该用例与整包重跑） | 0 | 两次均 ok，判定为共享磁盘与并发会话造成的抖动，未计入已修问题，也未当作已通过 |
+| `gofmt -l`（全部改动文件） | 0 | 无输出 |
+
+### 复核后驳回
+
+- "换渠道重试会残留 `injected=true`"：`resetSelectedChannelContext` 在任何早退之前调用（`middleware/distributor.go:835`），重置表含该键（`:1176`），唯一残留窗口是 `channel == nil` 的 SkipRetry 分支，不再进入下一轮。该结论不成立，但对应测试确实只调 `SetContextKey`/`GetContextKeyType`、没有牙，已登记为遗留而不是当作已覆盖。
+
+### 遗留（需拍板或另开工单）
+
+| 项 | 为何不在本轮修 | 需要谁决定 |
+| --- | --- | --- |
+| `Originator` 在预设透传清单内，但被排除在反伪造集合之外：`passthrough` 档下客户端可覆盖渠道静态身份头，审计仍记 `passed` | 属语义取舍：是"透传真实客户端头"优先，还是"Profile 固定身份不可被客户端改"优先，两者都有代价 | 用户 |
+| §5.10 要求的回滚后"来源核对/重新核对来源"入口未实现，`channel_param_override_snapshots` 无生产读取方 | 是阶段一未交付项而非缺陷，需与发布/回滚 playbook 一起设计 | 用户 |
+| 迁移仅用 SQLite 内存库证明；MySQL/PostgreSQL 上 `DB.Save(&Option{})` 的冲突回退、新表 DDL、游标读取未实测；触发器用例本身不可移植 | 需要真实库通道与建库权限 | 用户 |
+| 异步任务路由快照在 `usePersistedRoutePolicy && !useCapturedHeaderPolicy` 分支仍按当前预设注入，与"提交时固化头集"的语义可能不符 | 需专门复核 submitted-polled-content 全链，不适合夹在本次收口里 | 待定，建议单开工单 |
+| 批量入口未标注来源的预设清单不被升级为 `template`（保存期只做降级） | 收紧会把管理员手写的同名清单交给三档模式接管，属 spec §7 已登记的同名归属歧义 | 用户 |
+| `resetSelectedChannelContext` 的注入旗标复位仍是形式测试（只调 `SetContextKey`/`GetContextKeyType`）；`channel == nil` 的早退窗口在 SkipRetry 分支，不会进入下一轮 | 复核认为评审描述的"残留导致误判"不成立，但断言确实没有牙 | 待补中间件级用例 |
+| `X-Codex-Beta-Features` 由 OpenAI 适配器直连转发、不受三档模式与来源校验（`relay/channel/openai/adaptor.go:599-618`）；渠道测试入口的敏感头清单与 `relaycommon.IsCredentialHeader` 是两份拷贝；日志里客户端可控字符串无白名单与截断；`auto` 档 `codex_dynamic_headers_status=passed` 语义过宽（阶段二判据需联表）；cursor 选项完成后不清理；`MissingCodexDynamicRequestHeaders` 生产调用方已清零 | 均为既有实现或前端展示层问题，与本次三档语义不直接相关 | 逐条另开 |
+
+## 2026-12-22 出站头替身端到端验收（mock 上游）
+
+在隔离环境用自建 mock 上游抓取真实出站头，补上此前只到"配置读写"的缺口。渠道 `codex-passthrough-probe`（type OpenAI、`base_url=http://host.docker.internal:18099/v1`、profile `codex-cli`）通过 `/api/channel/test/<id>` 走与业务请求相同的注入点，mock 落盘收到的头。
+
+| 渠道配置 | 客户端发送 | 上游实际收到 |
+| --- | --- | --- |
+| `none`，无 `param_override` | `Originator`、`Session_id`、`Thread-Id`、`X-Client-Request-Id`、`X-Codex-Turn-Metadata`、`X-Codex-Window-Id` | 只有 `originator` 与 `user-agent`（Profile 固定头），无任何动态头 |
+| `passthrough`，无 `param_override` | 上述动态头 + `X-Codex-Installation-Id` 等 | 预设清单全部透传且值为客户端原值；`Session_id` 与 `Session-Id` 各自独立保留 |
+| `passthrough`，客户端只发 `Originator` | 无动态头 | 请求正常发出，完整性判定为 `absent`（没有客户端动态头就没有"未覆盖"可判） |
+| `auto`，无存量配置 | `Session_id`、`Thread-Id`、`X-Codex-Window-Id` | 与 `none` 一致，不注入 |
+| `auto`，带一条 `source=manual` 的 `pass_headers(X-Codex-Window-Id, Session_id)` | 同上 | 按当前预设全量注入（`Thread-Id`、`X-Codex-Turn-Metadata` 来自模板而非手写清单），手写清单保留且值取客户端原值 |
+| `none`，带一条 `source=manual` 的 `pass_headers(X-Codex-Window-Id)` | `X-Codex-Window-Id`、`Session_id` | 只透传 `x-codex-window-id`，`session_id` 不透传，证明模式只摘除 `template` 操作 |
+
+补充观测：`passthrough` 档下客户端自造的 `X-Codex-Unknown-Probe` 也被透传——预设清单含 `X-Codex-*` 前缀通配（`setting/operation_setting/channel_affinity_setting.go`），这是该档"透传真实客户端动态头"的既有语义，不是本次缺陷；审计字段随之记为 `passed`。
+
+隔离库 `logs.other.request_header_policy` 的真实取值（按渠道 264 的 8 条测试日志核对）：
+
+```
+none|false|passed   passthrough|true|passed   auto|true|passed   auto|false|passed   passthrough|true|absent
+```
+
+即 `codex_header_passthrough_mode` 与 `codex_passthrough_injected` 与实际注入行为一致。
+
+现场还原：删除探针渠道（`channels`、`abilities` 均为 0 行）与该渠道的 8 条日志；mock 进程与抓包文件、bcrypt 工具、会话 Cookie、临时口令文件全部清理；隔离自动化账号口令再次随机化且不留存。
+
 ## 未覆盖边界
 
-- 未做三档模式的出站头替身端到端验收：真实浏览器只验证到配置的渲染、保存与回读，出站头集合是否按 `none` / `passthrough` / `auto` 变化仍只有源码级测试覆盖（需自建 mock 上游抓取头才能闭合）。
+- 三档模式的出站头集合已用自建 mock 上游验到（见「2026-12-22 出站头替身端到端验收」），但没有真实上游验收：`passthrough` 档对 `X-Codex-*` 前缀通配的透传是否被上游接受、`auto` 无存量渠道落在会校验身份的上游时的真实失败形状，都需要真实渠道凭据与额度。
 - 未验证真实上游的生产行为；生产镜像仍是 `v1.3.0`，`build-info` 为 `26a29f38123af83f242355ee9733a1396ca04229`，运行代码不含本次提交。
 - 隔离开发容器由 `71026cd56` 构建（`build-info` 与该提交一致，`/api/status` 返回 200），但容器创建于 `ec72986c3` 之前，因此不包含渠道测试 `passthrough_mode` 保留修复。真实浏览器已加载 classic dev 前端并确认首页无报错；继续进入渠道编辑弹窗需要登录，本机没有可用的隔离环境凭据，已停在登录入口等待人工接管。（该阻塞项已在上面的「2026-12-22 复验补充」中解除：容器重建到 `d0e77bdfa`，三档控件的渲染、保存与回读均在真实浏览器验证通过。）
 - Windows 实例真机验收按用户要求暂缓。

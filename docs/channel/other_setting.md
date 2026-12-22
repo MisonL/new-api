@@ -106,7 +106,8 @@
   "header_profile_strategy": {
     "enabled": true,
     "mode": "round_robin",
-    "selected_profile_ids": ["chrome-macos", "codex-cli"]
+    "selected_profile_ids": ["chrome-macos", "codex-cli"],
+    "passthrough_mode": "auto"
   }
 }
 ```
@@ -118,6 +119,8 @@
 | `header_profile_strategy.enabled`              | `bool`     | `true` / `false`                                             | 是否启用 Header Profile 选择                                             |
 | `header_profile_strategy.mode`                 | `string`   | `fixed` / `round_robin` / `random`                           | Profile 选择模式                                                         |
 | `header_profile_strategy.selected_profile_ids` | `string[]` | 非空字符串数组                                               | 选中的 Profile ID 列表                                                   |
+| `header_profile_strategy.passthrough_mode`     | `string`   | `auto` / `none` / `passthrough`                              | 仅对选中 `codex-cli` / `codex-desktop` 的渠道生效，控制是否透传客户端的 Codex 动态请求头；缺省或无法识别按 `auto` |
+
 | `header_policy_mode`                           | `string`   | `system_default` / `prefer_channel` / `prefer_tag` / `merge` | 历史兼容：渠道级与标签级旧请求头策略的优先级模式                         |
 | `override_header_user_agent`                   | `bool`     | `true` / `false`                                             | 历史兼容：是否用 `ua_strategy` 结果覆盖静态 `header_override.User-Agent` |
 | `ua_strategy.enabled`                          | `bool`     | `true` / `false`                                             | 历史兼容：是否启用 UA 运行时策略                                         |
@@ -131,6 +134,8 @@
 - 内置 AI Coding CLI 预置 Profile 只固定客户端身份，不自动补 `pass_headers`；默认使用 `latest` 版本语义，运行时会按后端定时记录的 npm 可用清单解析最新版本，清单暂不可用时保留保存时的请求头快照。版本化快照的 `version_meta.platform` 支持 `macos-x64`、`macos-arm64`、`linux-x64`、`linux-arm64`、`windows-x64`、`windows-arm64`，缺省按 `macos-x64` 兼容旧配置。需要真实客户端动态头时，在高级参数覆盖中显式选择对应 CLI 请求头透传模板。自定义 Profile 若标记为 `passthrough_required`，WebUI 仍会在 `param_override.operations` 中合并对应 `pass_headers` 规则。
 - 非法 `header_policy_mode` 会在保存阶段直接拒绝。
 - 非法 `ua_strategy.mode`、空 UA 池、启用策略但无合法 UA，都会在保存阶段直接拒绝。
+- `passthrough_mode=none` 不再要求渠道预置 Codex 动态头透传规则；`passthrough_mode=passthrough` 保存时会自动并入当前内置预设清单。
+- 存量 `pass_headers` 的来源拆分迁移未完成时，保存显式 `passthrough_mode` 会被拒绝；详见下面「Codex 动态请求头透传模式」。
 
 当前内置 `Header Profile`：
 
@@ -146,7 +151,7 @@
 | `agy`             | Antigravity CLI | `User-Agent: antigravity/cli/1.0.14 (aidev_client; os_type=darwin; arch=amd64)` | 否                        |
 | `postman-runtime` | Postman Runtime | Postman Runtime 调试请求头                                     | 否                        |
 
-`codex-cli` 的请求头默认按 `latest` 解析，清单不可用时回落到保存时快照，代表交互式 TUI 场景。`codex-desktop` 的固定快照代表 Codex App / Codex Desktop 产品身份，两者不能互相替代；其中 UA 前缀版本来自内置 Codex core/app-server 客户端，括号尾部版本来自桌面 App。`codex exec` 的 non-interactive 请求会使用 `codex_exec`，不能作为 `Codex CLI` 内置 Profile 模板。Antigravity CLI 预置 `agy` 只固定客户端身份，不自动补 `pass_headers`。
+`codex-cli` 的请求头默认按 `latest` 解析，清单不可用时回落到保存时快照，代表交互式 TUI 场景。`codex-desktop` 的固定快照代表 Codex App / Codex Desktop 产品身份，两者不能互相替代；其中 UA 前缀版本来自内置 Codex core/app-server 客户端，括号尾部版本来自桌面 App。`codex exec` 的 non-interactive 请求会使用 `codex_exec`，不能作为 `Codex CLI` 内置 Profile 模板。Antigravity CLI 预置 `agy` 只固定客户端身份，不自动补 `pass_headers`。上表的「是否自动补 `pass_headers`」描述 Profile 自身的固定行为；选中 `codex-cli` / `codex-desktop` 时，出站是否真的补 Codex 动态头由 `passthrough_mode` 决定，见下一节。
 
 ## 请求头模板与透传规则
 
@@ -258,6 +263,26 @@ OpenCode 当前不作为内置 `Header Profile` 提供。本机 live capture 中
 如果客户端原始请求里没有这些头，`pass_headers` 不会伪造值；这类缺失应通过真实客户端调用链路修复，而不是用固定 UA 模板替代。
 
 请求日志只应依赖 `applied_header_keys` 判断是否透传了 `X-Codex-Turn-Metadata`。该头包含会话与工作区元数据，日志审计会保留 key 但不记录完整值。
+
+### Codex 动态请求头透传模式
+
+`header_profile_strategy.passthrough_mode` 控制「选中 Codex CLI / Codex Desktop 模板时，是否把客户端带来的 Codex 动态请求头转发给上游」。只有当 `enabled=true` 且 `selected_profile_ids` 命中 `codex-cli` / `codex-desktop`（含 `codex-cli@<版本>` 这类版本化 ID，按 `@` 前的基础名匹配）时该字段才生效，其他渠道或未启用策略时填了也不改变行为。
+
+| 模式 | 运行时是否补模板透传 | 运行期校验 | 适用场景 |
+| --- | --- | --- | --- |
+| `auto`（缺省） | 渠道已有存量 `pass_headers` 规则则补；没有则不补 | 只做来源可溯 | 存量渠道保持原行为；新建渠道默认不改动态头 |
+| `none` | 一律不补模板透传，只用 Profile 的固定请求头 | 只做来源可溯 | 上游不校验 Codex 身份，或要排除动态头干扰 |
+| `passthrough` | 一律按当前内置预设清单补透传 | 来源可溯 + 完整性（动态头必须全部覆盖） | 上游会校验 `x-codex-*` / 会话头，缺头会直接失败 |
+
+判定与实现口径：
+
+- 优先级：显式 `none` / `passthrough` 优先于全局开关 `allow_missing_codex_dynamic_request_headers`；未设置或 `auto` 且该开关为 `true` 时表现为 `none`。
+- 注入顺序：每次请求先摘除 `param_override.operations` 里所有 `source=template` 的 `pass_headers` 规则，再按上面的模式追加当前内置预设，标记为 `source=template` 并排在最前；`source=manual` 的手工规则始终保留，且始终排在模板规则之后。因此内置清单更新后不需要重新保存渠道，旧前端写回的过时清单也不会决定出站头集合。
+- 运行期两类校验分开：来源可溯校验所有模式都做，出站动态头的值必须等于客户端原值或网关可信派生值，否则拒绝该渠道；完整性校验只在「本次确实注入且模式要求」时做，即 `passthrough` 必做，`auto` 在阶段一不做。
+- 存量迁移：升级后会把已有 `pass_headers` 按头名归属一次性拆成 `source=template` 与 `source=manual`，迁移标记未完成时保存显式 `passthrough_mode` 会被拒绝。迁移演练用 `NEW_API_CODEX_PASSTHROUGH_MIGRATION_DRY_RUN=true`，该模式不写标记。
+- 观测：请求日志新增 `codex_header_passthrough_mode`（本次生效模式）与 `codex_passthrough_injected`（本次是否注入），不复用既有的 `header_profile_mode` 字段。
+- 界面入口：两个前端都在「渠道编辑 → 上游请求策略」内提供三档下拉（自动 / 只用模板值 / 透传）。`web/classic` 的控件在「上游请求策略」弹窗里，侧栏只有摘要卡片和「更换模板」「高级设置」两个入口。
+- 已知限制：阶段一没有自动识别能力，无存量透传配置的 `auto` 渠道若落在会校验 Codex 身份的上游会持续失败，需管理员发现后显式切到 `passthrough`。上线前建议对关键渠道显式指定模式，不要依赖缺省值。
 
 ## 模型更新检查相关字段
 

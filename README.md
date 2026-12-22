@@ -18,7 +18,7 @@
   - MyGo 桌面客户端：内置 sidecar、独立数据目录、Redis 共享的 OAuth handoff、签名自动更新
   - 完全隔离开发环境与双重阻断的只读前端联调代理
 - **渠道与接入**
-  - Header Profile 请求头策略体系、AI Coding CLI 预置与 `pass_headers` 透传
+  - Header Profile 请求头策略体系、AI Coding CLI 预置与 Codex 动态头三档透传（自动 / 只用模板值 / 透传）
   - 渠道级 `max_prompt_tokens`
   - 路由 Scope v2：权重、优先级、并发与锁定
   - 渠道模型测试运行配置
