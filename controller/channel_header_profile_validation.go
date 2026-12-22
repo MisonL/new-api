@@ -206,6 +206,13 @@ func attributeParamOverridePassHeadersSource(channel *model.Channel, strategy *d
 		}
 		sawTemplateMarked = true
 		templateOperation, manualOperation := relaycommon.AttributePassThroughOperation(rawMap, presetNames)
+		if templateOperation == nil && manualOperation == nil {
+			// 条件化操作（以及无法解析头名清单的操作）不参与归属重标：运行期摘除循环
+			// 同样按条件跳过，保存期原样保留。丢弃它会让管理员配置的条件透传在一次
+			// 保存后静默消失。
+			normalized = append(normalized, rawOperation)
+			continue
+		}
 		if templateOperation != nil {
 			normalized = append(normalized, templateOperation)
 		}

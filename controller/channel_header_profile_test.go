@@ -2265,3 +2265,49 @@ func TestEditTagChannelsReattributesPassHeadersSource(t *testing.T) {
 	require.Len(t, operations, 1)
 	require.False(t, operations[0].IsTemplateSourced(), "未标注来源的手写清单不得在保存期被升级成模板头")
 }
+
+// 条件化的 template pass_headers 操作必须原样保留：运行期摘除循环按条件跳过它，
+// 保存期的归属重标也不能把它当"无头名可归属"而丢弃——那会让管理员配置的条件透传
+// 在一次保存后静默消失。
+func TestUpdateChannelPreservesConditionalTemplatePassHeaders(t *testing.T) {
+	setupChannelControllerTestDB(t)
+	channel := seedChannelForHeaderProfileTest(t)
+	seedCodexPassthroughSourceMigrationMarker(t)
+
+	presetName := service.CodexPassthroughPresetHeaders("codex-cli")[0]
+	paramOverride := fmt.Sprintf(
+		`{"operations":[{"mode":"pass_headers","value":["%s"],"keep_origin":true,"source":"template","conditions":[{"path":"model","mode":"full","value":"gpt-5"}]}]}`,
+		presetName,
+	)
+
+	ctx, recorder := newChannelControllerContext(t, http.MethodPut, fmt.Sprintf("/api/channel/%d", channel.Id), map[string]any{
+		"id":             channel.Id,
+		"type":           channel.Type,
+		"key":            channel.Key,
+		"status":         channel.Status,
+		"name":           channel.Name,
+		"group":          channel.Group,
+		"models":         channel.Models,
+		"param_override": paramOverride,
+		"settings": marshalChannelOtherSettingsForTest(t, dto.ChannelOtherSettings{
+			HeaderProfileStrategy: &dto.HeaderProfileStrategy{
+				Enabled:            true,
+				Mode:               dto.HeaderProfileModeFixed,
+				SelectedProfileIDs: []string{"codex-cli"},
+				PassthroughMode:    dto.HeaderProfilePassthroughModeNone,
+			},
+		}),
+	})
+	UpdateChannel(ctx)
+	response := decodeChannelAPIResponse(t, recorder)
+	require.True(t, response.Success, response.Message)
+
+	loaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	operations, ok := relaycommon.ParseParamOperations(loaded.GetParamOverride())
+	require.True(t, ok)
+	require.Len(t, operations, 1, "条件化 template 操作不得在保存期被丢弃")
+	require.Equal(t, []string{presetName}, operationValueStringsForTest(t, operations[0]))
+	require.Len(t, operations[0].Conditions, 1, "条件必须原样保留")
+	require.Equal(t, "model", operations[0].Conditions[0].Path)
+}
