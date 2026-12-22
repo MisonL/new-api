@@ -162,6 +162,57 @@ func TestModelBuiltinBaseURLAndModelOverride(t *testing.T) {
 	require.Equal(t, "https://example.com/o", response.Results[0].URL)
 }
 
+// HTTP 200 正文里的业务错误按 §3.9.3 信号词归类，不再一律 unknown：quota/auth
+// 会进入会话级冷却，限流文案不重试。文案仍不含上游正文原文（§3.6）。
+func TestModelBuiltinBodyErrorClassification(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "oa-test")
+
+	cases := []struct {
+		name  string
+		body  string
+		query string
+		want  FailureClass
+	}{
+		{"quota", `{"error":{"message":"insufficient_quota for this project"}}`, "q", ClassQuota},
+		{"quota-machine-code", `{"error":{"message":"NO_MORE_CREDITS"}}`, "q", ClassQuota},
+		{"quota-status-code", `{"error":{"status":"RESOURCE_EXHAUSTED"}}`, "q", ClassQuota},
+		{"auth", `{"error":{"message":"Invalid API key provided"}}`, "q", ClassAuth},
+		{"auth-machine-code", `{"error":{"type":"invalid_api_key"}}`, "q", ClassAuth},
+		{"bot-wall", `{"error":{"message":"unusual traffic detected, complete captcha"}}`, "q", ClassBotWall},
+		{"rate-limit", `{"error":{"message":"slow down, request queue is full"}}`, "q", ClassTransient},
+		{"unknown", `{"error":{"message":"bad request shape"}}`, "q", ClassUnknown},
+		// 错误文案回显用户查询时，查询里的信号词不能把响应误判成 quota。
+		{"query-echo", `{"error":{"message":"invalid query: balance sheet integrity"}}`, "balance sheet", ClassUnknown},
+	}
+	for _, tc := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		t.Cleanup(server.Close)
+		swapBaseURL(t, &openaiDefaultBaseURL, server.URL+"/v1")
+
+		provider, err := newOpenaiProvider(ProviderConfig{Name: "openai"})
+		require.NoError(t, err)
+		_, err = provider.Search(context.Background(), tc.query, Options{MaxResults: 5})
+		var failure *ProviderError
+		require.ErrorAs(t, err, &failure, tc.name)
+		require.Equal(t, tc.want, failure.Class, tc.name)
+		require.NotContains(t, failure.Message, tc.body, "上游正文不得进入错误文案")
+		if tc.name == "rate-limit" {
+			require.True(t, failure.RateLimited, "限流文案要置 RateLimited 以避免同后端立即重试")
+		}
+	}
+}
+
+// 回归：剥离曾按 lowerText 的字节偏移切原文，隐含假设大小写映射 1:1。
+// U+023A Ⱥ 的小写是 U+2C65 ⱥ（2 字节变 3 字节），偏移错位后切片越界；multi
+// 模式（fallback.go 的 goroutine，无 recover）会把进程打崩。
+func TestStripQueryEchoHandlesExpandingLowercase(t *testing.T) {
+	require.NotPanics(t, func() {
+		require.Equal(t, "ȺȺȺ ", stripQueryEcho("ȺȺȺbalance", "balance"))
+	})
+}
+
 func TestModelBuiltinMissingKeyReturnsAuthFailure(t *testing.T) {
 	for _, names := range canonicalCredentialEnvs {
 		for _, name := range names {

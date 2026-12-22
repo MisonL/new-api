@@ -65,6 +65,44 @@ func TestPerplexitySearchAPI(t *testing.T) {
 	require.NotContains(t, bodies[0], "model", "不得出现 chat/completions 形态的字段")
 }
 
+func TestPerplexityOptionalParams(t *testing.T) {
+	t.Setenv("PERPLEXITY_API_KEY", "pplx-test")
+
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodies = append(bodies, decodeBody(t, r))
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	t.Cleanup(server.Close)
+	swapBaseURL(t, &perplexitySearchBaseURL, server.URL)
+
+	// 未配置可选参数时只带默认 search_type=web，不带 country / search_language_filter。
+	provider, err := newPerplexityProvider(ProviderConfig{Name: "perplexity"})
+	require.NoError(t, err)
+	_, err = provider.Search(context.Background(), "q", Options{MaxResults: 5})
+	require.NoError(t, err)
+	require.Len(t, bodies, 1)
+	require.Equal(t, "web", bodies[0]["search_type"])
+	require.NotContains(t, bodies[0], "country")
+	require.NotContains(t, bodies[0], "search_language_filter")
+
+	// 配置后按上游要求透传（归一在 providerConfigFrom，见 provider_test.go）：
+	// country 大写、语言码小写去重，适配器原样下发。
+	configured, err := newPerplexityProvider(ProviderConfig{
+		Name:                 "perplexity",
+		SearchType:           "fast",
+		Country:              "US",
+		SearchLanguageFilter: []string{"en", "zh"},
+	})
+	require.NoError(t, err)
+	_, err = configured.Search(context.Background(), "q", Options{MaxResults: 5})
+	require.NoError(t, err)
+	require.Len(t, bodies, 2)
+	require.Equal(t, "fast", bodies[1]["search_type"])
+	require.Equal(t, "US", bodies[1]["country"])
+	require.Equal(t, []any{"en", "zh"}, bodies[1]["search_language_filter"])
+}
+
 func TestPerplexityRecencyTierAndErrors(t *testing.T) {
 	t.Setenv("PERPLEXITY_API_KEY", "pplx-test")
 
@@ -624,6 +662,54 @@ func TestMetasoAdapter(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, response.Results, 1)
 	require.Equal(t, "https://example.com/b", response.Results[0].URL)
+}
+
+// ---------------------------------------------------------------------------
+// zhipu / bocha / metaso 的 HTTP 200 业务错误同样按 §3.9.3 文案信号归类
+// ---------------------------------------------------------------------------
+
+func TestPaidBackendBodyErrorClassification(t *testing.T) {
+	var body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv("ZHIPU_API_KEY", "zp-test")
+	t.Setenv("BOCHA_API_KEY", "bc-test")
+	t.Setenv("METASO_API_KEY", "mk-test")
+
+	swapBaseURL(t, &zhipuSearchBaseURL, server.URL)
+	zhipu, err := newZhipuProvider(ProviderConfig{Name: "zhipu"})
+	require.NoError(t, err)
+	body = `{"error":{"code":"1113","message":"余额不足，请充值"}}`
+	_, err = zhipu.Search(context.Background(), "q", Options{MaxResults: 5})
+	var failure *ProviderError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, ClassQuota, failure.Class)
+
+	swapBaseURL(t, &bochaSearchBaseURL, server.URL)
+	bocha, err := newBochaProvider(ProviderConfig{Name: "bocha"})
+	require.NoError(t, err)
+	body = `{"code":401,"message":"Invalid API key provided"}`
+	_, err = bocha.Search(context.Background(), "q", Options{MaxResults: 5})
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, ClassAuth, failure.Class)
+
+	swapBaseURL(t, &metasoSearchBaseURL, server.URL)
+	metaso, err := newMetasoProvider(ProviderConfig{Name: "metaso"})
+	require.NoError(t, err)
+	body = `{"code":429,"msg":"too many requests, slow down"}`
+	_, err = metaso.Search(context.Background(), "q", Options{MaxResults: 5})
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, ClassTransient, failure.Class)
+	require.True(t, failure.RateLimited)
+
+	// 无信号文案保持 unknown。
+	body = `{"code":400,"message":"bad request shape"}`
+	_, err = bocha.Search(context.Background(), "q", Options{MaxResults: 5})
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, ClassUnknown, failure.Class)
 }
 
 // ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -42,26 +43,97 @@ func init() {
 	RegisterProvider(grokProviderID, newGrokProvider)
 }
 
-// bodyErrorMap 识别 HTTP 200 正文里的 truthy error 字段（模型内置 4 个共用）。
-func bodyErrorMap(body []byte) (string, bool) {
+// bodyErrorMap 识别 HTTP 200 正文里的 truthy error 字段（模型内置 4 个与
+// perplexity 共用）。query 用于剥离错误文案里回显的用户查询，避免查询里的
+// 信号词（如 balance/credits）把错误误判成 quota 并触发进程级会话冷却。
+func bodyErrorMap(body []byte, query string) (string, bool) {
 	var probe map[string]any
 	if err := common.Unmarshal(body, &probe); err != nil {
 		return "", false
 	}
+	return bodyErrorText(probe, query)
+}
+
+// bodyErrorText 从已解析的响应对象里提取 error 字段的分类文本：error 对象的
+// message 与 type/code/status 字段一起拼接，机器码（如 insufficient_quota、
+// rate_limit_error、RESOURCE_EXHAUSTED）往往只出现在这些字段里。查询回显在
+// 参与分类前被剥离。
+func bodyErrorText(probe map[string]any, query string) (string, bool) {
 	if !truthyJSON(probe, "error") {
 		return "", false
 	}
 	switch value := probe["error"].(type) {
 	case map[string]any:
-		if message, ok := value["message"].(string); ok && strings.TrimSpace(message) != "" {
-			return message, true
+		parts := make([]string, 0, 4)
+		for _, key := range []string{"message", "type", "code", "status"} {
+			if text, ok := value[key].(string); ok && strings.TrimSpace(text) != "" {
+				parts = append(parts, stripQueryEcho(text, query))
+			}
 		}
-		return fmt.Sprintf("%v", value), true
+		if len(parts) > 0 {
+			return strings.Join(parts, " "), true
+		}
+		return stripQueryEcho(fmt.Sprintf("%v", value), query), true
 	case string:
-		return value, true
+		return stripQueryEcho(value, query), true
 	default:
-		return fmt.Sprintf("%v", value), true
+		return stripQueryEcho(fmt.Sprintf("%v", value), query), true
 	}
+}
+
+// stripQueryEcho 去掉错误文案里回显的用户查询（大小写不敏感）：只在查询作为
+// 完整词出现时删除，避免短查询（如 "q"）掏空 insufficient_quota 这类机器码。
+// 全程按 rune 比较与切片：部分字符的小写会改变字节长度（如 U+023A Ⱥ 的小写
+// U+2C65 ⱥ 由 2 字节变 3 字节），按 lower 文本的字节偏移切原文会越界。
+func stripQueryEcho(text, query string) string {
+	query = strings.TrimSpace(query)
+	if query == "" || text == "" {
+		return text
+	}
+	textRunes := []rune(text)
+	queryRunes := []rune(query)
+	if len(queryRunes) == 0 {
+		return text
+	}
+	var out strings.Builder
+	cursor := 0
+	for cursor < len(textRunes) {
+		match := -1
+		for start := cursor; start+len(queryRunes) <= len(textRunes); start++ {
+			if !runesEqualFold(textRunes[start:start+len(queryRunes)], queryRunes) {
+				continue
+			}
+			if (start == 0 || !isWordRune(textRunes[start-1])) &&
+				(start+len(queryRunes) == len(textRunes) || !isWordRune(textRunes[start+len(queryRunes)])) {
+				match = start
+				break
+			}
+		}
+		if match < 0 {
+			break
+		}
+		out.WriteString(string(textRunes[cursor:match]))
+		out.WriteString(" ")
+		cursor = match + len(queryRunes)
+	}
+	out.WriteString(string(textRunes[cursor:]))
+	return out.String()
+}
+
+func runesEqualFold(left, right []rune) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if unicode.ToLower(left[i]) != unicode.ToLower(right[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isWordRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_'
 }
 
 // builtinSnippet 把模型文本回答（可能含标签）清洗成摘要（剥离标签、截 300 字）。
@@ -144,8 +216,8 @@ func (p *openaiProvider) Search(ctx context.Context, query string, opt Options) 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, openaiProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if _, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, backendPayloadFailure(openaiProviderID, ClassUnknown, resp.Status)
+		if text, hasError := bodyErrorMap(resp.Body, query); hasError {
+			return Response{}, bodyErrorFailure(openaiProviderID, resp.Status, text)
 		}
 		var parsed responsesAPIResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -232,8 +304,8 @@ func (p *geminiProvider) Search(ctx context.Context, query string, opt Options) 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, geminiProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if _, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, backendPayloadFailure(geminiProviderID, ClassUnknown, resp.Status)
+		if text, hasError := bodyErrorMap(resp.Body, query); hasError {
+			return Response{}, bodyErrorFailure(geminiProviderID, resp.Status, text)
 		}
 		var parsed geminiInteractionsResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -332,8 +404,8 @@ func (p *claudeBuiltinProvider) Search(ctx context.Context, query string, opt Op
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, claudeProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if _, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, backendPayloadFailure(claudeProviderID, ClassUnknown, resp.Status)
+		if text, hasError := bodyErrorMap(resp.Body, query); hasError {
+			return Response{}, bodyErrorFailure(claudeProviderID, resp.Status, text)
 		}
 		var parsed claudeBuiltinResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {
@@ -406,8 +478,8 @@ func (p *grokProvider) Search(ctx context.Context, query string, opt Options) (R
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	return doJSONBackend(ctx, grokProviderID, endpoint, payload, headers, func(resp backendResponse) (Response, error) {
-		if _, hasError := bodyErrorMap(resp.Body); hasError {
-			return Response{}, backendPayloadFailure(grokProviderID, ClassUnknown, resp.Status)
+		if text, hasError := bodyErrorMap(resp.Body, query); hasError {
+			return Response{}, bodyErrorFailure(grokProviderID, resp.Status, text)
 		}
 		var parsed responsesAPIResponse
 		if err := common.Unmarshal(resp.Body, &parsed); err != nil {

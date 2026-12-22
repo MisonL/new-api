@@ -220,6 +220,8 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
   - `docs/reviews/CR-REVIEW-AND-FIX-2026-12-13.md`（第八/九轮复审修复收口与精炼经验）
   - `docs/reviews/CR-AI-TOOLS-SEARCH-PHASE-2-3-2026-12-18.md`（内置搜索阶段 2 通道 A、阶段 3 Claude 边车、阶段 4 流式计数与 web/default 搜索设置页/引擎诊断、未覆盖项）
   - `docs/reviews/CR-AI-TOOLS-SEARCH-PHASE-5-2026-12-18.md`（内置搜索阶段 5：付费 15 与模型内置 4 搜索后端适配器、credential_env 修复、29 个 id 全部注册、契约测试、隔离环境集成验收与未覆盖边界）
+  - `docs/reviews/CR-SIDECAR-DSH-SHAPE-2026-12-20.md`（Claude 边车接纳 dsh 内置 web 搜索：缺省 tool_choice 的第二种形态、缺省而消息不匹配仍透传的保守选择、dsh 自家 provider 隔离环境实测与计费证据）
+  - `docs/reviews/CR-SEARCH-REVIEW-ROUND-2026-12-21.md`（搜索与 classic 设置页补评回合：后端 P3 6、前端 P1 1/P2 3/P3 8 修复后复评各再发现一条并清零，含 stripQueryEcho rune 化、P3-2 冷却级别与 P3-5 测试栈取舍）
   - `docs/reviews/CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md`（升级后真实渠道真实 Agent 复验：两模型 × 四协议 × type 1/14 上游，10 个 Agent CLI）
   - `docs/reviews/CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md`（MyGo 壳层服务管理、崩溃日志、更新器与 Linux/macOS 真机验证；Windows 待验证）
   - `docs/reviews/CR-BACKLOG-CLOSURE-2026-12-16.md`（依赖更新、仓库告警面板、CodeQL 两轮收口、桌面发布与 Tauri 移除）

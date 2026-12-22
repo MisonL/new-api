@@ -172,7 +172,7 @@ AI 工具客户端
   Grok/Codex    /v1/responses hosted web_search               -> 通道 C 透传(本次不改)
   xAI           /v1/chat/completions *-search 模型            -> 既有厂商透传(本次不改)
   omp           TAVILY 直连(不经网关)                          -> 不涉及(边车未覆盖)
-  dsh           待断链修复                                     -> 未覆盖
+  dsh           内置 web 搜索(同前缀、无 tool_choice)            -> 通道 B 本地仿真(endpoint 指向网关)
 
   +-----------------------------+-------------------------------+
   | 通道 A 显式 JSON 端点        | 通道 B 边车仿真                |
@@ -228,7 +228,7 @@ AI 工具客户端
 | xAI `-search` 模型 | `/v1/chat/completions` | 既有厂商透传，本次不改 | 不改 |
 | 真 Claude 渠道 | `/v1/messages` 内置搜索工具 | 协议透传（现状）；流式搜索计数在阶段 4 补齐 | 4 |
 | 非 Claude 渠道 + 内置工具 | `/v1/messages` | 现状拒绝（C4）；本方案不改，仅在错误文案上加指引 | 不改 |
-| dsh | 断链修复后再评估 | 未覆盖 | — |
+| dsh | 内置 web 搜索（`dsh-web-search-deepseek`，同前缀、无 `tool_choice`）| 通道 B 本地仿真（把其 endpoint 指向网关 `/v1/messages`）| — |
 | 管理员 | `POST /api/option/search/test` | 引擎测试（RootAuth，不计费） | 1b |
 
 ---
@@ -477,7 +477,7 @@ GET /api/option/search/manual?topic=   // RootAuth；engines 主题动态读当�
 **识别条件**（`relay/claude_search_sidecar.go`，保守判定，宁漏勿误）：
 
 1. `len(req.GetTools()) == 1`，且该工具 `type` 以 `web_search` 开头（覆盖 `web_search_20250305`）；
-2. `tool_choice` 反序列化后 `Type == "tool"` 且 `Name` 等于该工具 `name`；
+2. `tool_choice` 反序列化后 `Type == "tool"` 且 `Name` 等于该工具 `name`；或者 **`tool_choice` 缺省且下面的消息条件也命中**（dsh 的内置 web 搜索 `dsh-web-search-deepseek` 不发该字段）。缺省 `tool_choice` 而消息不匹配时保持非边车放行，不改走 `unmatched_tool_policy`；显式给了其它选择（`auto`/`any`/其它工具）一律非边车；
 3. `len(Messages) == 1`、`Role == "user"`、正文以 `Perform a web search for the query:` 开头（用于提取 query）。
 
 三条全中 → 本地应答。**1、2 命中而 3 不中**（客户端换措辞）：按目标渠道分两类——**目标渠道的适配器原样保留 Anthropic 搜索工具时透传**（基线行为、非静默降级）；**其余渠道**按 `unmatched_tool_policy` 处理（默认 400，文案注明"内置搜索工具只支持边车形态"）。**不依赖 system 提示词**（C3）。
@@ -733,15 +733,15 @@ id 用 snake_case（dsh 的 `ddg-lite`/`deepseek-official` 在实现时映射）
 | `github` | `GET https://api.github.com/search/repositories?q=&per_page=`（`Accept: application/vnd.github+json`）；`items[]` 的 `html_url`/`full_name`/`description`，摘要附星数 | 未认证限流 |
 | `v2ex` | `GET https://www.v2ex.com/api/topics/hot.json`；本地按 `title`/`content` 包含 query 过滤；URL `https://www.v2ex.com/t/{id}`，摘要取 content 前 200 | 只过滤热帖流，不是站内搜索，note 说明 |
 | `bilibili` | `GET https://api.bilibili.com/x/web-interface/search/all/v2?keyword=`；`code==0`；遍历 `data.result[].data[]` 取 `arcurl`、标题去标签、`desc` 前 200 | 风控可能失败 |
-| `reddit` | `GET https://old.reddit.com/search.json?q=&limit=&sort=relevance`；`data.children[].data` 取 `url`/`title`/`selftext` 前 200 | UA 含来源说明 |
+| `reddit` | `GET https://old.reddit.com/search.json?q=&limit=&sort=relevance`；`data.children[].data` 取 `url`/`title`/`selftext` 前 200 | UA 含来源说明；**上游不可用时回落** `site:reddit.com` 网页搜索（只保留 reddit.com host），note 说明 |
 | `hn` | `GET https://hn.algolia.com/api/v1/search?query=&hitsPerPage=`；`hits[]` 取 `title\|story_title`、`url` 或 HN 讨论页、摘要 `HN discussion · N points · M comments` | — |
 | `stackoverflow` | `GET https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=&site=stackoverflow&pagesize=&filter=!nNPvSNVZJS`；`items[]` `link`/`title`/`score`/`answer_count`/`is_answered`；`error_message` 判错 | — |
 | `wikipedia` | `GET https://{en\|zh}.wikipedia.org/w/api.php?action=query&list=search&srsearch=&format=json&srlimit=`；`query.search[]` 的 `title`/`snippet`（剥高亮标签，前 200），URL 为 `/wiki/<title>` | 语言见 §3.9.5 |
 | `npm` | `GET https://registry.npmjs.com/-/v1/search?text=&size=`；`objects[].package` 取 `name`/`description`/`version`/`links.npm` | — |
 | `youtube` | `GET https://www.youtube.com/results?search_query=`（`Accept-Language: en-US,en;q=0.9`）；截取 `ytInitialData` 平衡花括号 JSON，递归收集 `videoRenderer`；`videoId`/标题/频道/时长/观看数/发布时间，URL `watch?v=` | 页面结构可能变化 |
-| `vimeo` | `GET https://vimeo.com/search?q=`（英文 Accept-Language）；正则 `"uri":"/videos/{id}"`，附近取 `name`；URL `https://vimeo.com/{id}` | 空结果时回落 `provider.search("site:vimeo.com <q>")` 并只保留 vimeo.com host，note 说明 |
+| `vimeo` | `GET https://vimeo.com/search?q=`（英文 Accept-Language）；正则 `"uri":"/videos/{id}"`，附近取 `name`；URL `https://vimeo.com/{id}` | **搜索页为空或上游不可用时回落** `provider.search("site:vimeo.com <q>")` 并只保留 vimeo.com host，note 说明 |
 
-平台结果统一 `{title,url,snippet}`；未知平台或未在 `platforms` 内返回 400（`platforms=[]` 时全部平台均 400），上游错误统一 502；每个平台请求统一 `context.WithTimeout(15s)`，不依赖 `GetHttpClient` 的客户端超时。`v2ex`/`vimeo`/无结果在 `Response.Note` 说明局限。
+平台结果统一 `{title,url,snippet}`；未知平台或未在 `platforms` 内返回 400（`platforms=[]` 时全部平台均 400），上游错误统一 502；每个平台请求统一 `context.WithTimeout(15s)`，不依赖 `GetHttpClient` 的客户端超时。`v2ex`/`vimeo`/无结果在 `Response.Note` 说明局限。**平台响应体上限按形态分档**：JSON API（github/v2ex/bilibili/reddit/hn/stackoverflow/wikipedia/npm）沿用 1MB；HTML 整页（youtube/vimeo）用 4MB——YouTube 桌面结果页实测 1.2-1.9MB，1MB 会让 youtube 平台恒定返回 `invalid-response`；超限仍由 `common.ReadAllWithLimit` 报错，不静默截断。**平台级 site: 回落**：`reddit`/`vimeo` 的匿名上游端点已对网关出口直接拒绝（reddit `search.json` → 403 Blocked，vimeo 搜索页 → 403 CAPTCHA Challenge），这两个平台在**上游错误**或**上游返回空结果**时同样回落 `site:<host> <q>` 网页搜索（走网关自己的回退链，只保留该 host 的结果，note 说明）；回落本身失败时返回上游错误，不伪造空结果。回落 note 按成因分开（上游直接拒绝 vs 上游返回空结果），两者排障方向相反，不混用同一句文案：vimeo 空页为 `search page was empty`、vimeo 上游拒绝为 `upstream search was unavailable`、reddit 上游无匹配为 `returned no results`、reddit 上游拒绝为 `search api was unavailable`。回落查询的语言固定为 `en`（与平台自身上游请求的 `en-US Accept-Language` 一致）：英文站点按部署语言（默认 `zh-CN`）检索会 0 结果（searxng 实测 `site:vimeo.com` + `zh-CN` 0 条、`+ en` 20 条）。
 
 **视频搜索**（`enable_video_search=true` 才启用；`source` 缺省依次 `bing`→`ddg`，合并到上限即停；URL 去重；缺源记 note；全空报 502）：
 
@@ -978,7 +978,7 @@ go.mod / go.sum                         新增 cascadia 与 html-to-markdown v2�
 4. **`use_responses_lite` 跳过 hosted 工具**：属客户端行为，本仓源码查无实现（C10），网关侧不做判定。
 5. **Kimi fetch 对 200 不校验 Content-Type**：已由二进制证实（客户端直接 `response.text()`）。
 6. **Anthropic "search backend 不可配置"**：无官方出处（C7），不作为方案约束。
-7. **dsh**：断链修复（2026-12-16 实测 316 个）不在本计划范围。
+7. **dsh**：dsh 的断链修复（2026-12-16 实测 316 个）不在本计划范围；**内置 web 搜索已按边车形态覆盖**（缺省 `tool_choice` 的第二形态，见 §3.4），把 `dsh-web-search-deepseek` 的 endpoint 指向网关即可。
 8. **上游 `/v1/alpha/search` 的吸收**：本方案不吸收上游的渠道透传实现（C1），而是自建本地搜索端点。
 9. **非流式边车**：客户端支持 `type=="assistant"` 非流式响应，但网关侧的非流式错误信封与真实客户端未验证（§3.4 已定义成功形态）。
 10. **omp 边车形态**：无证据表明其边车满足 §3.4 三条识别条件——归未覆盖；架构图与矩阵均已标注。

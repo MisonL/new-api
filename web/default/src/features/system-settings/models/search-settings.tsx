@@ -427,7 +427,7 @@ export function SearchSettings({ defaultValues }: SearchSettingsProps) {
                 </FormControl>
                 <FormDescription>
                   {t(
-                    'Per-backend settings keyed by backend id: credential_env (all), endpoint/endpoints/searxng_mode/searxng_language (searxng), bing_market (bing), region/safe_search, model/base_url (built-in engines and kimi), zhipu_engine, metaso_scope. Secret values never go here — only environment variable names.'
+                    'Per-backend settings keyed by backend id: credential_env (all), endpoint/endpoints/searxng_mode/searxng_language (searxng), bing_market (bing), region/safe_search, model/base_url (built-in engines and kimi), zhipu_engine, metaso_scope, search_type/country/search_language_filter (perplexity). Secret values never go here — only environment variable names.'
                   )}
                 </FormDescription>
                 <FormMessage />

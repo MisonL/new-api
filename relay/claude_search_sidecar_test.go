@@ -219,6 +219,38 @@ func TestMatchClaudeSearchSidecar(t *testing.T) {
 		require.Equal(t, claudeSidecarNoMatch, match)
 	})
 
+	// dsh 的内置 web 搜索（dsh-web-search-deepseek）发的是同一条固定前缀 +
+	// 单个 web_search 工具，但不带 tool_choice。缺省 tool_choice 且消息命中时
+	// 视为边车形态；消息不匹配时仍按非边车放行（不改成 unmatched_tool_policy）。
+	t.Run("缺省 tool_choice 且消息命中视为边车形态", func(t *testing.T) {
+		missing := sidecarClaudeRequest(false, "dsh query")
+		missing.ToolChoice = nil
+		match, query := matchClaudeSearchSidecar(missing)
+		require.Equal(t, claudeSidecarFullMatch, match)
+		require.Equal(t, "dsh query", query)
+
+		// 消息不匹配：缺省 tool_choice 的普通请求保持透传，不算 partial。
+		missingReworded := sidecarClaudeRequest(false, "q")
+		missingReworded.ToolChoice = nil
+		missingReworded.Messages[0].Content = "please search the web for q"
+		match, _ = matchClaudeSearchSidecar(missingReworded)
+		require.Equal(t, claudeSidecarNoMatch, match)
+	})
+
+	// dsh CLI 的 tool-web 路径实际发出的形状（2026-12-21 本机抓包）：content
+	// 为 text 块数组、thinking disabled、无 tool_choice。用原始 JSON 走一遍
+	// dto 解码，钉住解码后仍被识别为边车全匹配。
+	t.Run("dsh CLI 抓包形状（content 块 + thinking disabled + 缺省 tool_choice）", func(t *testing.T) {
+		raw := `{"model":"deepseek-v4.1-flash","max_tokens":4096,"thinking":{"type":"disabled"},` +
+			`"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":5}],` +
+			`"messages":[{"role":"user","content":[{"type":"text","text":"Perform a web search for the query: Hello World wikipedia"}]}]}`
+		req := &dto.ClaudeRequest{}
+		require.NoError(t, common.Unmarshal([]byte(raw), req))
+		match, query := matchClaudeSearchSidecar(req)
+		require.Equal(t, claudeSidecarFullMatch, match)
+		require.Equal(t, "Hello World wikipedia", query)
+	})
+
 	t.Run("消息条件不满足为 partial", func(t *testing.T) {
 		twoMessages := sidecarClaudeRequest(true, "q")
 		twoMessages.Messages = append(twoMessages.Messages, dto.ClaudeMessage{Role: "assistant", Content: "ok"})

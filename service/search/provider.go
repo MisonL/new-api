@@ -79,6 +79,11 @@ type ProviderConfig struct {
 	BaseURL         string
 	ZhipuEngine     string
 	MetasoScope     string
+	// perplexity 专用可选参数（方案 §3.9.1）：search_type 默认 web；country 是大写
+	// ISO 3166-1 alpha-2；SearchLanguageFilter 是小写 ISO 639-1 语言码。
+	SearchType           string
+	Country              string
+	SearchLanguageFilter []string
 	// MaxResults/Timeout/Language 由编排层按 min(后端默认, timeout_ms, 剩余预算)
 	// 与配置语言下发，适配器不得自行放大。
 	MaxResults int
@@ -144,10 +149,56 @@ func newProviderError(provider string, class FailureClass, status int, message s
 	return &ProviderError{Provider: provider, Class: class, Status: status, Message: message}
 }
 
+// backendPayloadFailure 把上游正文里的业务错误（HTTP 200 但带 error 字段）
+// 归一成 ProviderError。分类只看归一后的错误文案，不把上游原文写进 Message。
 func backendPayloadFailure(provider string, class FailureClass, status int) *ProviderError {
 	failure := newProviderError(provider, class, status, "")
 	failure.Message = failure.Error()
 	return failure
+}
+
+// normalizeErrorText 把上游错误文案归一为可匹配信号的小写文本。下划线与连字符
+// 转空格，让 "insufficient_quota"、"invalid_api_key" 这类机器码也能命中 §3.9.3
+// 的信号表（信号表按散文形态书写）。
+func normalizeErrorText(text string) string {
+	normalized := strings.ToLower(text)
+	normalized = strings.ReplaceAll(normalized, "_", " ")
+	normalized = strings.ReplaceAll(normalized, "-", " ")
+	return normalized
+}
+
+// bodyErrorFailure 把 HTTP 200 正文里的业务错误按 §3.9.3 归类。判定顺序与
+// failureFromResponse 一致（quota → auth → bot-wall → transient），差别在于：
+// 200 正文的 error 是上游明确报出的失败而不是响应异常，命中限流文案时置
+// RateLimited（同后端不重试、直接回退）。未命中任何信号时为 unknown。
+func bodyErrorFailure(id string, status int, errorText string) *ProviderError {
+	class, rateLimited := classifyBodyErrorText(errorText)
+	failure := backendPayloadFailure(id, class, status)
+	failure.RateLimited = rateLimited
+	return failure
+}
+
+// classifyBodyErrorText 按 §3.9.3 的信号表给一段上游错误文案归类，返回类别与
+// 是否命中限流。原文小写与归一文本（下划线/连字符视作空格）都参与匹配：机器码
+// （insufficient_quota）命中散文形态的信号，带下划线的信号（no_more_credits、
+// rate-limited）则由原文命中。
+func classifyBodyErrorText(errorText string) (FailureClass, bool) {
+	lower := strings.ToLower(errorText)
+	normalized := normalizeErrorText(errorText)
+	hit := func(signals []string) bool {
+		return hasAny(lower, signals) || hasAny(normalized, signals)
+	}
+	switch {
+	case hit(quotaSignals):
+		return ClassQuota, false
+	case hit(authSignals):
+		return ClassAuth, false
+	case hit(botWallSignals):
+		return ClassBotWall, false
+	case hit(rateLimitSignals):
+		return ClassTransient, true
+	}
+	return ClassUnknown, false
 }
 
 // asProviderError 把任意错误归一为 ProviderError。适配器若返回普通错误，说明它
@@ -365,7 +416,7 @@ func failureFromResponse(id string, status int, header http.Header, body string)
 }
 
 var (
-	quotaSignals     = []string{"no_more_credits", "insufficient quota", "quota exceeded", "out of quota", "billing", "credits", "balance", "欠费", "余额不足"}
+	quotaSignals     = []string{"no_more_credits", "insufficient quota", "quota exceeded", "out of quota", "resource exhausted", "billing", "credits", "balance", "欠费", "余额不足"}
 	authSignals      = []string{"key invalid", "invalid api key", "unauthorized", "authentication", "permission denied", "apikey"}
 	botWallSignals   = []string{"captcha", "unusual traffic", "robot check", "are you a robot", "access denied by site", "请完成安全验证", "验证码", "just a moment", "checking your browser", "anomaly"}
 	rateLimitSignals = []string{"rate limit", "too many requests", "overloaded", "slow down", "限流", "rate-limited"}
