@@ -18,7 +18,7 @@
 | 记录 | 内容 |
 | --- | --- |
 | [CR-DEV-BRANCH-CHANGE-INVENTORY-2026-09-20.md](CR-DEV-BRANCH-CHANGE-INVENTORY-2026-09-20.md) | dev 分支已提交与未提交改动清单、提交拆分建议 |
-| [CR-CODEX-HEADER-PASSTHROUGH-PHASE1-2026-12-20.md](CR-CODEX-HEADER-PASSTHROUGH-PHASE1-2026-12-20.md) | Codex 动态头三档透传阶段一：来源标记、运行时注入、存量拆分迁移、两前端与全量门禁；未发布、未升级生产 |
+| [CR-CODEX-HEADER-PASSTHROUGH-PHASE1-2026-12-20.md](CR-CODEX-HEADER-PASSTHROUGH-PHASE1-2026-12-20.md) | Codex 动态头三档透传阶段一：来源标记、运行时注入、存量拆分迁移、两前端与全量门禁；2026-12-22 合入 origin/dev 后重跑门禁并完成隔离环境真实浏览器验收；未发布、未升级生产 |
 | [CR-CURRENT-WORKTREE-CLOSEOUT-2026-09-14.md](CR-CURRENT-WORKTREE-CLOSEOUT-2026-09-14.md) | 工作区收口状态 |
 | [CR-DOC-CODE-CONSISTENCY-2026-09-20.md](CR-DOC-CODE-CONSISTENCY-2026-09-20.md) | 文档与代码一致性复核与修复 |
 | [CR-DOCKER-CLEANUP-PERF-2026-09-21.md](CR-DOCKER-CLEANUP-PERF-2026-09-21.md) | Docker 资源清理与性能排查（日志/备份/索引/参数） |
