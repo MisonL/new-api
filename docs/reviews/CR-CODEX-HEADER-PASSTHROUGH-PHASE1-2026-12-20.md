@@ -130,7 +130,7 @@
 | 迁移仅用 SQLite 内存库证明；MySQL/PostgreSQL 上 `DB.Save(&Option{})` 的冲突回退、新表 DDL、游标读取未实测；触发器用例本身不可移植 | 已补真实 PostgreSQL（临时库 + plpgsql 触发器，覆盖 marker 落库与批内写失败整批回滚）与 MySQL 用例 `model/channel_header_passthrough_migration_dialect_test.go`（提交 `48fb04c06`），两库均用环境变量门控；见「2026-12-22 开发环境全量回归」 | 已解决 |
 | 异步任务路由快照在 `usePersistedRoutePolicy && !useCapturedHeaderPolicy` 分支仍按当前预设注入，与"提交时固化头集"的语义可能不符 | **2026-12-23 复核推翻：该分支不可达**。`model/task.go:212-213` 定 `TaskRouteSnapshotHeaderPolicySchemaVersion = 5`、`TaskRouteSnapshotSchemaVersion = 6`，故 `SchemaVersion >= 6` 蕴含 `>= 5`，两旗标不可能一真一假。当前预设的注入条件实为 `!useSnapshotRoutePolicy`（`middleware/distributor.go:808` 定义、`:904` 的 `PrepareChannelRuntimeHeaderProfileSelection`、`:918` 的 `channel.GetParamOverride()`），即只有既无固化路由又无固化头集的旧快照才回读实时渠道；schema 5 已冻结 Header Profile 选取与 param_override 读取，schema 6 再冻结 provider runtime。真正存在的差异是有意分级：5 不冻结非头集运行时（apiVersion/statusCodeMapping/organization 等），这正是 6 存在的原因 | 已结案（非缺陷，无需开单） |
 | 批量入口未标注来源的预设清单不被升级为 `template`（保存期只做降级） | 收紧会把管理员手写的同名清单交给三档模式接管，属 spec §7 已登记的同名归属歧义 | 用户 |
-| `resetSelectedChannelContext` 的注入旗标复位仍是形式测试（只调 `SetContextKey`/`GetContextKeyType`）；`channel == nil` 的早退窗口在 SkipRetry 分支，不会进入下一轮 | 复核认为评审描述的"残留导致误判"不成立，但断言确实没有牙 | 待补中间件级用例 |
+| `resetSelectedChannelContext` 的注入旗标复位仍是形式测试（只调 `SetContextKey`/`GetContextKeyType`）；`channel == nil` 的早退窗口在 SkipRetry 分支，不会进入下一轮 | 复核认为评审描述的"残留导致误判"不成立，但断言确实没有牙 | 已解决（2026-12-24，`44164096b`，见「2026-12-24 遗留收口」） |
 | `X-Codex-Beta-Features` 由 OpenAI 适配器直连转发、不受三档模式与来源校验（`relay/channel/openai/adaptor.go:599-618`）；渠道测试入口的敏感头清单与 `relaycommon.IsCredentialHeader` 是两份拷贝；日志里客户端可控字符串无白名单与截断；`auto` 档 `codex_dynamic_headers_status=passed` 语义过宽（阶段二判据需联表）；cursor 选项完成后不清理；`MissingCodexDynamicRequestHeaders` 生产调用方已清零 | 均为既有实现或前端展示层问题，与本次三档语义不直接相关 | 逐条另开 |
 
 ## 2026-12-22 出站头替身端到端验收（mock 上游）
@@ -221,6 +221,29 @@ none|false|passed   passthrough|true|passed   auto|true|passed   auto|false|pass
 - 探针渠道 273/274/275 及调试期间产生的重复渠道、3 个 `verify-eg-token` 令牌、探针日志行、`ModelRatio` 临时键均删除/还原；mock 上游、抓包、脚本、Cookie、临时口令文件清理；验证容器与临时 MySQL 容器（`new-api-codex-mig-mysql`）已停止删除；仓库内 `.verify-build/` 与 dist 元数据文件已删除。
 - 隔离自动化账号（用户 61）的密码在验证期间改成了临时值，结束后再次随机化且不留存（原密码哈希不可恢复，已按同等的未知随机口令状态收尾）。
 - 隔离栈已用镜像容器恢复到 3001（`new-api-local:dev`，`build-info` 仍是旧提交 `d0e77bdfa`）；本机暂无能重建该镜像的通道（见「网关进程」），当前 HEAD 的验证结论来自上述 3011 临时容器。
+
+## 2026-12-24 遗留收口：注入旗标换渠道复位
+
+提交 `44164096b`：
+
+- 删除 `relay/channel/api_request_codex_headers_test.go` 中只重复
+  `SetContextKey`/`GetContextKeyType` 的
+  `TestCodexDynamicHeaderInjectionFlagResetsBetweenAttempts`。
+- `middleware/distributor_header_passthrough_test.go` 新增两条中间件级用例，
+  经 `SetupContextForSelectedChannel` 走真实 setup/reset：
+  - 成功换渠道：`passthrough` 渠道切到 `none` 渠道，断言注入旗标变为 false、
+    上一渠道模板操作不残留、`ChannelId` 切到新渠道。
+  - 第二次 setup 在注入结论写入之前失败（不存在的模板 profile），断言 reset
+    已清掉注入旗标与 `param_override`，不保留上一渠道的 true。
+- 验证：`gofmt -l` 两文件无输出；`go vet ./middleware ./relay/channel` exit 0；
+  `go test ./middleware -run` 覆盖两个新用例与同文件原有用例，exit 0（0.093s）；
+  `go test ./relay/channel -run 'TestCodex' -count=1` exit 0（0.064s）。
+- 反向验证：`go test -overlay` 去掉 `resetSelectedChannelContext` 的
+  `ContextKeyChannelCodexPassthroughInjected: false` 行后，失败 setup 用例在旗标
+  断言处变红（expected false, actual true）；成功换渠道用例仍绿，因为该路径随后
+  会写入本次注入结论。恢复当前实现后两条均绿。
+- 边界：未改运行时代码；`channel == nil` 早退窗口仍在（复核已判定为 SkipRetry
+  分支，不会进入下一轮）；只跑 middleware 与 relay/channel 的定向用例。
 
 ## 未覆盖边界
 
