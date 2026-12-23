@@ -394,6 +394,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			recordResponsesEncryptedReplayObservation(c, relayInfo, newAPIError)
 
+			// Record the failed attempt before any compact fallback can replace
+			// newAPIError. A compact-attributable 400 stays a terminal candidate
+			// even when the synthetic retry fails with a different error; the
+			// final error is recorded separately below when it differs.
+			attemptError := newAPIError
+			recordRelayErrorAttempt(c, relayInfo, channel.Id, attemptError)
+
 			if !opaqueResponsesReplay && shouldFallbackResponsesCompactNativeContext(c, relayInfo, newAPIError) {
 				fallbackSnapshot := snapshotResponsesCompactFallbackContext(c)
 				c.Set("responses_compact_context_fallback_attempted", true)
@@ -508,7 +515,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				relayInfo.LastError = newAPIError
 			}
 
-			recordRelayErrorAttempt(c, relayInfo, channel.Id, newAPIError)
+			if newAPIError != attemptError {
+				recordRelayErrorAttempt(c, relayInfo, channel.Id, newAPIError)
+			}
 			completeResponsesRoutingAttempt(c, attemptIndex, newAPIError)
 
 			channelError := *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan())
@@ -797,8 +806,10 @@ const relayAttemptChannelIdKey constant.ContextKey = "relay_attempt_channel_id"
 // unrelated 5xx retries). Billing and refunds never read this list: they are
 // keyed to the last attempt, which is what actually ran last.
 type relayErrorAttempt struct {
-	// sequence is the 1-based order in which the attempt failed within this
-	// request (equal to relayInfo.RetryIndex+1 for loop attempts).
+	// sequence is the 1-based order in which attempt errors were recorded
+	// within this request. Loop attempts normally advance with RetryIndex, and
+	// a compact fallback that fails after replacing the trigger error records
+	// both the trigger and the final fallback error.
 	sequence          int
 	channelID         int
 	statusCode        int
@@ -898,6 +909,74 @@ func preservedModelNotFoundError(state *relayUpstreamErrorState) *types.NewAPIEr
 	return state.lastModelNotFoundError
 }
 
+// relayErrorAttemptRecorded reports whether err is one of the recorded
+// upstream attempt errors (by pointer identity: recordRelayErrorAttempt stores
+// the exact error each attempt returned).
+func relayErrorAttemptRecorded(state *relayUpstreamErrorState, err *types.NewAPIError) bool {
+	if state == nil || err == nil {
+		return false
+	}
+	for _, attempt := range state.attempts {
+		if attempt.err == err {
+			return true
+		}
+	}
+	return false
+}
+
+// lastRecordedUpstreamError returns the most recent recorded attempt error
+// that came from an upstream exchange. Protocol preflight skips overwrite
+// info.LastError with a local capability sentinel, so exhaustion summaries
+// read this ledger instead to keep the last real upstream failure.
+func lastRecordedUpstreamError(c *gin.Context) *types.NewAPIError {
+	if c == nil {
+		return nil
+	}
+	state, ok := common.GetContextKeyType[*relayUpstreamErrorState](c, relayUpstreamErrorStateKey)
+	if !ok || state == nil {
+		return nil
+	}
+	return lastUpstreamError(state)
+}
+
+// exhaustionLastError prefers the ledger's last real upstream failure over
+// info.LastError because protocol preflight skips overwrite the latter with a
+// local capability sentinel. When no upstream attempt was recorded, a
+// non-protocol info.LastError still describes the local failure in summaries.
+func exhaustionLastError(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	if last := lastRecordedUpstreamError(c); last != nil {
+		return last
+	}
+	if info == nil || info.LastError == nil || isProtocolIncompatibleSkip(info.LastError) {
+		return nil
+	}
+	return info.LastError
+}
+
+func lastUpstreamError(state *relayUpstreamErrorState) *types.NewAPIError {
+	if index := lastUpstreamErrorAttemptIndex(state); index >= 0 {
+		return state.attempts[index].err
+	}
+	return nil
+}
+
+func lastUpstreamErrorAttemptIndex(state *relayUpstreamErrorState) int {
+	if state == nil {
+		return -1
+	}
+	for i := len(state.attempts) - 1; i >= 0; i-- {
+		attempt := state.attempts[i]
+		if attempt.err == nil {
+			continue
+		}
+		switch attempt.category {
+		case "upstream_4xx", "upstream_5xx", "upstream_timeout", "upstream_transport":
+			return i
+		}
+	}
+	return -1
+}
+
 func terminalRelayErrorAfterChannelExhaustion(c *gin.Context, fallback *types.NewAPIError) *types.NewAPIError {
 	if c == nil {
 		return fallback
@@ -963,7 +1042,10 @@ func terminalErrorTierName(tier int) string {
 // request body is deterministically invalid, which outranks a timing hint:
 // resending the same body after waiting would fail again. When nothing ranks
 // (only 5xx/transport failures), the last attempt is returned unchanged.
-// Fewer than two attempts never reorder anything.
+// Fewer than two attempts never reorder anything. Locally synthesized
+// terminal errors (limit summary, no channel, concurrency, bootstrap wait)
+// are returned unchanged; a protocol-preflight skip sentinel yields to the
+// recorded upstream attempts when at least two attempts exist.
 func pickTerminalRelayError(c *gin.Context, fallback *types.NewAPIError) *types.NewAPIError {
 	if c == nil || fallback == nil {
 		return fallback
@@ -1005,6 +1087,19 @@ func pickTerminalRelayError(c *gin.Context, fallback *types.NewAPIError) *types.
 		}
 		return preserved
 	}
+	// A terminal error synthesized after the retry loop (no available channel,
+	// prompt-token limit, concurrency exhaustion, bootstrap recovery wait) is
+	// not one of the recorded upstream attempts. It is the reason the request
+	// actually stopped, so tier selection must not swap it for an earlier
+	// attempt's 400. Protocol preflight skip sentinels are the exception: they
+	// are local stand-ins produced after real upstream attempts, so with at
+	// least two attempts the ledger still decides which upstream error
+	// describes the request (single-attempt failover keeps the documented 503
+	// sentinel through the early return above).
+	fallbackRecorded := relayErrorAttemptRecorded(state, fallback)
+	if !fallbackRecorded && !isProtocolIncompatibleSkip(fallback) {
+		return fallback
+	}
 	bestTier := tierTerminalErrorLast
 	bestIndex := len(state.attempts) - 1
 	for i, attempt := range state.attempts {
@@ -1015,7 +1110,16 @@ func pickTerminalRelayError(c *gin.Context, fallback *types.NewAPIError) *types.
 		}
 	}
 	picked := state.attempts[bestIndex]
-	if bestTier == tierTerminalErrorLast || picked.err == fallback {
+	if bestTier == tierTerminalErrorLast {
+		if fallbackRecorded {
+			return fallback
+		}
+		upstreamIndex := lastUpstreamErrorAttemptIndex(state)
+		if upstreamIndex < 0 {
+			return fallback
+		}
+		picked = state.attempts[upstreamIndex]
+	} else if picked.err == fallback {
 		return fallback
 	}
 	logger.LogInfo(c, fmt.Sprintf(
@@ -1385,7 +1489,8 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 				protocolIncompatiblePriorityAdvances++
 				continue
 			}
-			if (skippedProtocolIncompatibleInThisCall || hasResponsesRoutingPreflightSkip(c) || endpointProtocolSkips > 0) && info.LastError != nil && isProtocolIncompatibleSkip(info.LastError) {
+			promptLimitSkips := common.GetContextKeyInt(c, constant.ContextKeyChannelPromptTokenLimitSkips)
+			if promptLimitSkips == 0 && (skippedProtocolIncompatibleInThisCall || hasResponsesRoutingPreflightSkip(c) || endpointProtocolSkips > 0) && info.LastError != nil && isProtocolIncompatibleSkip(info.LastError) {
 				restoreRetryAfterProtocolIncompatibleSkip()
 				return nil, info.LastError
 			}
@@ -1393,13 +1498,14 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 				restoreRetryAfterProtocolIncompatibleSkip()
 				return nil, channelConcurrencyExhaustedError(concurrencySkips)
 			}
-			if promptLimitSkips := common.GetContextKeyInt(c, constant.ContextKeyChannelPromptTokenLimitSkips); promptLimitSkips > 0 {
+			lastUpstreamErr := exhaustionLastError(c, info)
+			if promptLimitSkips > 0 {
 				restoreRetryAfterProtocolIncompatibleSkip()
-				return nil, terminalRelayErrorAfterChannelExhaustion(c, promptTokenLimitExhaustedError(selectGroup, info.OriginModelName, promptLimitSkips, info.LastError))
+				return nil, terminalRelayErrorAfterChannelExhaustion(c, promptTokenLimitExhaustedError(selectGroup, info.OriginModelName, promptLimitSkips, lastUpstreamErr))
 			}
 			restoreRetryAfterProtocolIncompatibleSkip()
 			return nil, terminalRelayErrorAfterChannelExhaustion(c, types.NewError(
-				errors.New(formatNoAvailableChannelErrorMessage(selectGroup, info.OriginModelName, info.LastError)),
+				errors.New(formatNoAvailableChannelErrorMessage(selectGroup, info.OriginModelName, lastUpstreamErr)),
 				types.ErrorCodeGetChannelFailed,
 				types.ErrOptionWithSkipRetry(),
 			))

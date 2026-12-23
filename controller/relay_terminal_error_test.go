@@ -6,13 +6,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -383,4 +386,236 @@ func TestPickTerminalRelayErrorPreservesPureModelNotFoundBatch(t *testing.T) {
 
 	require.Same(t, lastNotFound, pickTerminalRelayError(c, lastNotFound))
 	require.Same(t, lastNotFound, terminalRelayErrorAfterChannelExhaustion(c, lastNotFound))
+}
+
+// 混合场景：多次真实上游失败（>=2，tier 选择才会介入）之后，终态错误是
+// 循环外本地合成的（无可用渠道 / max_prompt_tokens 限额摘要等，不来自任何
+// 上游尝试）。tier 选择不得用先前的上游 400 替换它，否则客户端看不到真正
+// 挡住请求的本地原因，限额摘要一并丢失。回归钉住本地合成错误本身。
+func TestPickTerminalRelayErrorKeepsLocalSynthesizedTerminalError(t *testing.T) {
+	c := newTerminalErrorSelectContext()
+	transient := upstreamAttemptError(t, http.StatusInternalServerError, "first-5xx")
+	upstream400 := upstreamAttemptError(t, http.StatusBadRequest, "upstream body rejection sentinel")
+	recordRelayErrorAttempt(c, nil, 101, transient)
+	recordRelayErrorAttempt(c, nil, 102, upstream400)
+
+	localTerminal := types.NewError(errors.New("group x has no channel within max_prompt_tokens limit (1 skipped)"),
+		types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+
+	selected := pickTerminalRelayError(c, localTerminal)
+	require.Same(t, localTerminal, selected,
+		"local synthesized terminal error must win over earlier upstream attempt errors")
+}
+
+func terminalErrorProtocolSkipSentinel(t *testing.T) *types.NewAPIError {
+	t.Helper()
+	return unsupportedResponsesProtocolChannelError(newProtocolGateChannel(9001, constant.ChannelTypeAnthropic))
+}
+
+// 协议预检跳过会把本地 503 哨兵写进 info.LastError，但账本里仍保留真实
+// 上游尝试。多次真实尝试后终态按账本合成：有 4xx 按既有档位选择，全 5xx
+// 时取最后一次真实尝试；单次尝试与纯跳过仍保持协议闸门文档规定的哨兵。
+func TestPickTerminalRelayErrorUsesLedgerOverProtocolSkipSentinel(t *testing.T) {
+	t.Run("prefers recorded body rejection 400", func(t *testing.T) {
+		c := newTerminalErrorSelectContext()
+		transient := upstreamAttemptError(t, http.StatusInternalServerError, "first-5xx")
+		bodyRejection := upstreamAttemptError(t, http.StatusBadRequest, "upstream-body-400")
+		recordRelayErrorAttempt(c, nil, 101, transient)
+		recordRelayErrorAttempt(c, nil, 102, bodyRejection)
+
+		sentinel := terminalErrorProtocolSkipSentinel(t)
+		require.Same(t, bodyRejection, pickTerminalRelayError(c, sentinel))
+	})
+
+	t.Run("keeps last recorded upstream attempt for all 5xx", func(t *testing.T) {
+		c := newTerminalErrorSelectContext()
+		first := upstreamAttemptError(t, http.StatusInternalServerError, "first-5xx")
+		last := upstreamAttemptError(t, http.StatusServiceUnavailable, "last-503")
+		recordRelayErrorAttempt(c, nil, 101, first)
+		recordRelayErrorAttempt(c, nil, 102, last)
+
+		sentinel := terminalErrorProtocolSkipSentinel(t)
+		require.Same(t, last, pickTerminalRelayError(c, sentinel))
+	})
+
+	t.Run("ignores trailing local attempt error", func(t *testing.T) {
+		c := newTerminalErrorSelectContext()
+		upstream := upstreamAttemptError(t, http.StatusServiceUnavailable, "upstream-503")
+		recordRelayErrorAttempt(c, nil, 101, upstream)
+		localErr := types.NewErrorWithStatusCode(
+			errors.New("local conversion failed"),
+			types.ErrorCodeConvertRequestFailed,
+			http.StatusBadRequest,
+		)
+		recordRelayErrorAttempt(c, nil, 102, localErr)
+
+		sentinel := terminalErrorProtocolSkipSentinel(t)
+		require.Same(t, upstream, pickTerminalRelayError(c, sentinel))
+	})
+
+	t.Run("single real attempt keeps protocol sentinel", func(t *testing.T) {
+		c := newTerminalErrorSelectContext()
+		only := upstreamAttemptError(t, http.StatusForbidden, "quota-exhausted")
+		recordRelayErrorAttempt(c, nil, 101, only)
+
+		sentinel := terminalErrorProtocolSkipSentinel(t)
+		require.Same(t, sentinel, pickTerminalRelayError(c, sentinel),
+			"single-attempt protocol failover keeps the documented 503 sentinel")
+	})
+
+	t.Run("no real attempt keeps protocol sentinel", func(t *testing.T) {
+		c := newTerminalErrorSelectContext()
+		sentinel := terminalErrorProtocolSkipSentinel(t)
+		require.Same(t, sentinel, pickTerminalRelayError(c, sentinel))
+	})
+}
+
+func newResponsesTerminalErrorContext(t *testing.T, initialChannel *model.Channel, path string, body string, relayMode int) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	ctx.Set("relay_mode", relayMode)
+	common.SetContextKey(ctx, constant.ContextKeyUserId, 1)
+	common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(ctx, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(ctx, constant.ContextKeyTokenGroup, "default")
+	common.SetContextKey(ctx, constant.ContextKeyTokenId, 1)
+	common.SetContextKey(ctx, constant.ContextKeyTokenKey, "test-token-1")
+	common.SetContextKey(ctx, constant.ContextKeyUserSetting, dto.UserSetting{
+		AcceptUnsetRatioModel: true,
+		BillingPreference:     "wallet_only",
+	})
+	require.Nil(t, middleware.SetupContextForSelectedChannel(ctx, initialChannel, responsesProtocolGateModel))
+	return ctx, recorder
+}
+
+// 真实上游 429 之后又发生 max_prompt_tokens 跳过与协议预检跳过：协议哨兵
+// 覆盖 info.LastError 不能让限额摘要消失，也不能把上一错误换成哨兵；终态
+// 应采用账本里的最后一次真实上游错误，并沿用其状态码与 Retry-After。
+func TestRelayTerminalErrorPromptLimitSummarySurvivesProtocolSkip(t *testing.T) {
+	db := setupChannelControllerTestDB(t)
+	disableResponsesProtocolConversionPolicy(t)
+	configureResponsesReadBodyRetryRelay(t)
+	withTerminalErrorRetrySettings(t, 2)
+	constant.CountToken = true
+	seedProtocolGateBilling(t, db)
+
+	upstream429 := newTerminalErrorUpstream(t, http.StatusTooManyRequests, "real-upstream-429-sentinel", "5")
+	limitUpstream := newTerminalErrorUpstream(t, http.StatusOK, "limit-channel-must-not-run", "")
+	protocolUpstream := newTerminalErrorUpstream(t, http.StatusOK, "protocol-channel-must-not-run", "")
+
+	initial := newProtocolGateChannel(5301, constant.ChannelTypeOpenAI)
+	initialPriority := int64(30)
+	initial.Priority = &initialPriority
+	initial.BaseURL = &upstream429.server.URL
+	seedProtocolGateChannel(t, db, initial)
+
+	limitChannel := newProtocolGateChannel(5302, constant.ChannelTypeOpenAI)
+	limitPriority := int64(20)
+	limitChannel.Priority = &limitPriority
+	limitChannel.BaseURL = &limitUpstream.server.URL
+	limitChannel.OtherSettings = `{"max_prompt_tokens":1}`
+	seedProtocolGateChannel(t, db, limitChannel)
+
+	protocolChannel := newProtocolGateChannel(5303, constant.ChannelTypeAnthropic)
+	protocolPriority := int64(10)
+	protocolChannel.Priority = &protocolPriority
+	protocolChannel.BaseURL = &protocolUpstream.server.URL
+	seedProtocolGateChannel(t, db, protocolChannel)
+
+	body := `{"model":"` + responsesProtocolGateModel + `","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"` +
+		strings.Repeat("protocol gate payload ", 50) + `"}]}]}`
+	ctx, recorder := newResponsesTerminalErrorContext(t, initial, "/v1/responses", body, relayconstant.RelayModeResponses)
+	Relay(ctx, types.RelayFormatOpenAIResponses)
+
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+	require.Equal(t, "5", recorder.Header().Get("Retry-After"))
+	require.Contains(t, recorder.Body.String(), "因最大提示词令牌限制被跳过")
+	require.Contains(t, recorder.Body.String(), "real-upstream-429-sentinel")
+	require.NotContains(t, recorder.Body.String(), "responses protocol unsupported by channel type")
+	require.Zero(t, limitUpstream.callCount())
+	require.Zero(t, protocolUpstream.callCount())
+}
+
+// 两次真实上游 5xx 之后只剩协议不兼容渠道：本地协议哨兵覆盖了 info.LastError，
+// 但终态应回账本里的最后一次真实上游错误（而非 503 协议哨兵）。
+func TestRelayTerminalErrorKeepsLastUpstreamErrorOverProtocolSkip(t *testing.T) {
+	db := setupChannelControllerTestDB(t)
+	disableResponsesProtocolConversionPolicy(t)
+	configureResponsesReadBodyRetryRelay(t)
+	withTerminalErrorRetrySettings(t, 2)
+	seedProtocolGateBilling(t, db)
+
+	firstUpstream := newTerminalErrorUpstream(t, http.StatusInternalServerError, "first-5xx-sentinel", "")
+	secondUpstream := newTerminalErrorUpstream(t, http.StatusBadGateway, "second-5xx-sentinel", "")
+	protocolUpstream := newTerminalErrorUpstream(t, http.StatusOK, "protocol-channel-must-not-run", "")
+
+	first := newProtocolGateChannel(5501, constant.ChannelTypeOpenAI)
+	firstPriority := int64(30)
+	first.Priority = &firstPriority
+	first.BaseURL = &firstUpstream.server.URL
+	seedProtocolGateChannel(t, db, first)
+
+	second := newProtocolGateChannel(5502, constant.ChannelTypeOpenAI)
+	secondPriority := int64(20)
+	second.Priority = &secondPriority
+	second.BaseURL = &secondUpstream.server.URL
+	seedProtocolGateChannel(t, db, second)
+
+	protocolChannel := newProtocolGateChannel(5503, constant.ChannelTypeAnthropic)
+	protocolPriority := int64(10)
+	protocolChannel.Priority = &protocolPriority
+	protocolChannel.BaseURL = &protocolUpstream.server.URL
+	seedProtocolGateChannel(t, db, protocolChannel)
+
+	ctx, recorder := newResponsesTerminalErrorContext(t, first, "/v1/responses", protocolGateResponsesBody(), relayconstant.RelayModeResponses)
+	Relay(ctx, types.RelayFormatOpenAIResponses)
+
+	require.Equal(t, http.StatusBadGateway, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "second-5xx-sentinel")
+	require.NotContains(t, recorder.Body.String(), "responses protocol unsupported by channel type")
+	require.Equal(t, 1, firstUpstream.callCount())
+	require.Equal(t, 1, secondUpstream.callCount())
+	require.Zero(t, protocolUpstream.callCount())
+}
+
+// compact 合成回退会用回退请求的错误替换触发错误；触发的 compact 可归因
+// 400 必须留在账本终态候选里，不能被回退失败后的 5xx 挤出。
+func TestRelayTerminalErrorKeepsCompactTrigger400OverFallbackFailure(t *testing.T) {
+	db := setupChannelControllerTestDB(t)
+	configureResponsesReadBodyRetryRelay(t)
+	withTerminalErrorRetrySettings(t, 0)
+	disableResponsesProtocolConversionPolicy(t)
+	seedProtocolGateBilling(t, db)
+
+	var calls int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		if calls == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"context_length_exceeded: input too large for context window","type":"invalid_request_error"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"fallback-5xx-sentinel","type":"server_error"}}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	channel := newProtocolGateChannel(5401, constant.ChannelTypeOpenAI)
+	channel.BaseURL = &upstream.URL
+	channel.OtherSettings = `{"responses_compact_mode":"synthetic_summary","responses_compact_summary_model_fallback":false}`
+	seedProtocolGateChannel(t, db, channel)
+
+	body := `{"model":"` + responsesProtocolGateModel + `","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"ping"}]}]}`
+	ctx, recorder := newResponsesTerminalErrorContext(t, channel, "/v1/responses/compact", body, relayconstant.RelayModeResponsesCompact)
+	Relay(ctx, types.RelayFormatOpenAIResponsesCompaction)
+
+	require.Equal(t, 2, calls, "trigger request plus one synthetic compact fallback retry")
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "context_length_exceeded")
+	require.NotContains(t, recorder.Body.String(), "fallback-5xx-sentinel")
 }
