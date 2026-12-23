@@ -230,25 +230,6 @@ func TestCodexDynamicHeaderExplicitModeWinsOverAllowMissing(t *testing.T) {
 	require.Contains(t, err.Error(), "x-codex-window-id")
 }
 
-// 注入结论由选渠后的注入点写入，重试换渠道时必须被重置。
-func TestCodexDynamicHeaderInjectionFlagResetsBetweenAttempts(t *testing.T) {
-	t.Parallel()
-
-	recorder := httptest.NewRecorder()
-	ctx, _ := gin.CreateTestContext(recorder)
-	require.NotNil(t, ctx)
-
-	common.SetContextKey(ctx, constant.ContextKeyChannelCodexPassthroughInjected, true)
-	value, ok := common.GetContextKeyType[bool](ctx, constant.ContextKeyChannelCodexPassthroughInjected)
-	require.True(t, ok)
-	require.True(t, value)
-
-	common.SetContextKey(ctx, constant.ContextKeyChannelCodexPassthroughInjected, false)
-	value, ok = common.GetContextKeyType[bool](ctx, constant.ContextKeyChannelCodexPassthroughInjected)
-	require.True(t, ok)
-	require.False(t, value)
-}
-
 func normalizeTestHeaderName(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }

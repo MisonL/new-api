@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -241,4 +242,63 @@ func TestSetupContextLeavesNonCodexChannelUntouched(t *testing.T) {
 	require.Len(t, operations, 1)
 	require.False(t, operations[0].IsTemplateSourced())
 	require.Equal(t, []string{"thread-id", "x-codex-window-id"}, passedHeaderNames(t, operations[0]))
+}
+
+// 中间件级回归：换渠道重试时 SetupContextForSelectedChannel 必须清掉上一
+// 次尝试的注入结论与模板操作，而不只是测试里手写 SetContextKey。
+func TestSetupContextForSelectedChannelResetsCodexInjectedFlagBetweenChannels(t *testing.T) {
+	const staleSnapshot = `{"operations":[{"mode":"pass_headers","source":"template","value":["X-Codex-Old-Snapshot"],"keep_origin":true}]}`
+	first := buildCodexPassthroughChannel(t, 1810, dto.HeaderProfilePassthroughModePassthrough, false, staleSnapshot)
+	ctx := setupCodexPassthroughChannel(t, first)
+
+	injected, ok := common.GetContextKeyType[bool](ctx, constant.ContextKeyChannelCodexPassthroughInjected)
+	require.True(t, ok)
+	require.True(t, injected)
+	require.NotEmpty(t, effectiveParamOperations(t, ctx))
+
+	second := buildCodexPassthroughChannel(t, 1811, dto.HeaderProfilePassthroughModeNone, false, staleSnapshot)
+	require.Nil(t, SetupContextForSelectedChannel(ctx, second, "gpt-5-codex"))
+	require.Equal(t, second.Id, common.GetContextKeyInt(ctx, constant.ContextKeyChannelId))
+
+	injected, ok = common.GetContextKeyType[bool](ctx, constant.ContextKeyChannelCodexPassthroughInjected)
+	require.True(t, ok)
+	require.False(t, injected, "换到 none 档渠道后必须写入本次结论 false")
+	for _, operation := range effectiveParamOperations(t, ctx) {
+		require.False(t, operation.IsTemplateSourced(), "上一渠道注入的模板操作不得残留")
+		require.NotContains(t, passedHeaderNames(t, operation), "x-codex-old-snapshot")
+	}
+}
+
+// 换渠道 setup 在注入结论写入之前失败（模板选择报错）时，也必须先清掉上一
+// 次尝试的注入旗标。若 resetSelectedChannelContext 漏清该键，这里会看到 true。
+func TestSetupContextForSelectedChannelClearsCodexInjectedFlagBeforeSetupFailure(t *testing.T) {
+	const staleSnapshot = `{"operations":[{"mode":"pass_headers","source":"template","value":["X-Codex-Old-Snapshot"],"keep_origin":true}]}`
+	first := buildCodexPassthroughChannel(t, 1820, dto.HeaderProfilePassthroughModePassthrough, false, staleSnapshot)
+	ctx := setupCodexPassthroughChannel(t, first)
+
+	injected, ok := common.GetContextKeyType[bool](ctx, constant.ContextKeyChannelCodexPassthroughInjected)
+	require.True(t, ok)
+	require.True(t, injected)
+
+	invalidSettings, err := common.Marshal(dto.ChannelOtherSettings{
+		HeaderProfileStrategy: &dto.HeaderProfileStrategy{
+			Enabled:            true,
+			Mode:               dto.HeaderProfileModeFixed,
+			SelectedProfileIDs: []string{"missing-profile-for-reset-test@latest"},
+			PassthroughMode:    dto.HeaderProfilePassthroughModePassthrough,
+		},
+	})
+	require.NoError(t, err)
+	invalid := buildCodexPassthroughChannel(t, 1821, dto.HeaderProfilePassthroughModePassthrough, false, staleSnapshot)
+	invalid.OtherSettings = string(invalidSettings)
+
+	setupErr := SetupContextForSelectedChannel(ctx, invalid, "gpt-5-codex")
+	require.NotNil(t, setupErr)
+	require.Equal(t, types.ErrorCodeChannelHeaderOverrideInvalid, setupErr.GetErrorCode())
+
+	injected, ok = common.GetContextKeyType[bool](ctx, constant.ContextKeyChannelCodexPassthroughInjected)
+	require.True(t, ok)
+	require.False(t, injected, "失败的第二次 setup 也必须在 reset 阶段清掉上一渠道的注入旗标")
+	require.Nil(t, common.GetContextKeyStringMap(ctx, constant.ContextKeyChannelParamOverride),
+		"reset 必须同时丢弃上一渠道已生效的 param_override")
 }
