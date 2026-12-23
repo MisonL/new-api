@@ -2,6 +2,8 @@
 
 > **本文件与 `ai-tools-search-support-plan.md` 的关系**：后者是前序会话产出的初稿（1040 行，已入库），只作调研记录，**不得据其实现**（其旧协议、旧计费、旧安全结论已被本文件取代）。本文件是执行依据；交接单 `ai-tools-search-support-handoff.md` 是作业单。
 >
+> **实施状态回填（2026-12-23）**：本文件页首「第 3 轮复评（2026-12-17，v2.1 修订）」那句「生产与隔离容器仍为 `v1.2.1` / `bce3ba8f5`（2026-12-16 采样）」已过期——生产现为 `v1.3.0` / `26a29f38123af83f242355ee9733a1396ca04229`（`CR-PROD-UPGRADE-V1.3.0-2026-12-19.md` §build-info，2026-12-23 只读复核容器 env 一致）。阶段 0-5 已合入 dev 并随 v1.3.0 发布：`git ls-tree -r v1.3.0 service/search/` 实测 140 个文件，首个新增提交 `8a33f34dc` 是 `v1.3.0` 的祖先。生产 `options` 表按 `key ilike '%search%'` 查询为 0 行，即内置搜索在生产未配置、按默认关闭。本节以下各轮复评记录保留原采样日期，不改写。
+>
 > **同类插件吸收（2026-12-17，v2.4）**：按用户要求评估第二个聚合搜索实现 `guotree/magpie-websearch`（v0.7.3，MIT，21 个通道），只吸收与现有方案冲突或明显更优的部分（M17）：`perplexity` 改用独立 Search API、`kimi` 增加 `base_url` 覆盖国际站、新增免 Key 的 `tinyfish`（注册表 29 个后端）；并补上搜索请求拒绝重定向、结果 URL 严格校验、`base_url` 校验（拒绝 userinfo、查询串与 fragment，只追加固定接口路径）、429 按 `Retry-After` 冷却四项防护。其余通道（Jina/Kagi/Linkup/Ollama/Querit/SerpApi/Serper/StepFun/Moonshot 国际站/Z.ai 与两个 Coding Plan MCP）未纳入，理由见调研 CR §8。
 >
 > **全量移植扩展（2026-12-17，v2.3）**：按用户要求把 `dsh-union-search` 的全部能力纳入方案，不再保留"不移植"清单：28 个引擎全部（首批 10 个 + 付费 14 个 + 模型内置 4 个显式专用）、`auto`/`multi`、平台搜索 10 个、视频搜索、`advance_fetch` 全功能、跨请求缓存（按用户隔离、默认关闭）、SearXNG 三态多实例、snippet 清洗、管理端引擎测试与手册端点。为承载没有客户端协议契约的插件能力，新增网关原生搜索 API 族 `/v1/search*`（M10）。安全约束不变：密钥与 Cookie 表只从环境变量读、SSRF fail-closed、缓存默认关闭且按用户隔离。变更见 §0.3 M8-M16、§3.3 网关原生 API 与 §3.9。

@@ -58,7 +58,7 @@ Task 1（生产 `SQL_MAX_LIFETIME`）是配置级建议，**未动生产，等�
 | token 缓存 | MONITOR 配对窗口证实 miss→回填→命中正常；miss 与建连同窗 | 无需动作 |
 | syscall ~15% | 网络读写与 PG/Redis I/O 本体 | 不动作 |
 
-## 3. Task 1：SQL_MAX_LIFETIME 配置建议（待授权，未执行）
+## 3. Task 1：SQL_MAX_LIFETIME 配置建议（2026-12-11 记录为待授权；2026-12-23 回填为已执行）
 
 - 现状：`SQL_MAX_LIFETIME` 默认 60s（model/main.go:363/408）。生产（prod-665e2b9dd）
   同样每 60s 回收 PG 池全部连接；每连接 SCRAM-pbkdf2 ≈5ms CPU，>60s 空闲后的首个
@@ -68,6 +68,12 @@ Task 1（生产 `SQL_MAX_LIFETIME`）是配置级建议，**未动生产，等�
 - 边界：`.env` 变更 + 容器重启才生效，属生产变更，**未获授权不执行**。预期收益 =
   mixed 5.79% / stream 17.07% 的 DB.conn 份额消除（含其间的 TLS 握手重连放大），
   以授权后复测为准。
+
+**2026-12-23 回填（只读复核）**：该项已在生产执行，不再是待授权状态。证据：`deploy/compose/prod-env-exact.yml:28` 写有
+`SQL_MAX_LIFETIME: "1800"`，由提交 `59d306cf5 chore(deploy): SQL_MAX_LIFETIME 显式化（生产 1800s 生效，dev 对齐）` 引入；
+生产容器 `new-api` 的 `docker inspect` env 现网值实测为 `SQL_MAX_LIFETIME=1800`。上文「默认 60s、每 60s 回收全池」的描述
+仅对未设该变量的部署成立，2026-11-12 起的正式部署不再成立。本节原收益估算（mixed 5.79% / stream 17.07% 的 DB.conn 份额）
+未按新配置复测，仍视为未验证。
 
 ## 4. 逐项实施与验收
 
