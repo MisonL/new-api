@@ -73,6 +73,7 @@
 | [CR-SIDECAR-DSH-SHAPE-2026-12-20.md](CR-SIDECAR-DSH-SHAPE-2026-12-20.md) | Claude 边车接纳 dsh 内置 web 搜索形态：dsh 的 `dsh-web-search-deepseek` 与边车同形但不发 `tool_choice`，识别条件 2 放宽为「显式指向该工具，或缺省且消息条件也命中」，缺省而消息不匹配仍透传（不改成 `unmatched_tool_policy`）；单测先红后绿，dsh 自家 provider 打隔离网关实测 8 条来源、计费日志 0 模型 token 按工具按次计费 |
 | [CR-SEARCH-REVIEW-ROUND-2026-12-21.md](CR-SEARCH-REVIEW-ROUND-2026-12-21.md) | PR #32/#33/#34/#41 合并后的补评回合：后端初评 P3 6、前端 P1 1/P2 3/P3 8，修复后复评又各发现 1 条（后端新 P1：`stripQueryEcho` 字节偏移越界 panic，改 rune 切片后通过；前端新 P2：loading+disabled 吞加载态）；最终 P0-P3 清零，含 P3-2 冷却级别、P3-5 组件测试栈、P3-7 首加载合并三处取舍 |
 | [CR-THINK-TAG-RELAY-CONVERSION-2026-10-09.md](CR-THINK-TAG-RELAY-CONVERSION-2026-10-09.md) | think 标签在跨协议中继中的转换与外泄控制 |
+| [CR-THINK-TAG-BLOCK-THINKING-2026-12-23.md](CR-THINK-TAG-BLOCK-THINKING-2026-12-23.md) | 渠道 222 把整段思考以块级 `<thinking>` 写进 `content` 导致 OpenAI 协议客户端显示原始标签：新增块级标记识别（开头/连续块、正文引用保持可见、未闭合回吐）并接入 OpenAI 流式（含末帧 flush）与非流式路径；单测先红后绿，另用私有网关实例 + 本地上游替身跑通非流式/流式/Claude 入站三条链路的端到端对照（直连含字面标签、经网关全部转入 reasoning 字段）；真实 222 的 A/B 待发布 |
 | [CR-RETRY-STATUS-CODES-2026-10-30.md](CR-RETRY-STATUS-CODES-2026-10-30.md) | 402/400 纳入自动重试 |
 | [CR-RETRY-RELEASE-AUDIT-2026-11-01.md](CR-RETRY-RELEASE-AUDIT-2026-11-01.md) | 重试链路改造批次的全维度审查（5 个并行只读 agent + 主代理复核）：重试端到端、启动迁移与三库兼容、变更影响面、开发服务运行态、前端双端一致性 |
 | [CR-EMPTY-REPLY-218-224-2026-11-02.md](CR-EMPTY-REPLY-218-224-2026-11-02.md) | 渠道 218/224 空回复定位：首帧后立即断流被计为 200 空流；修复 `00a691d22`、`222876349`，生产二进制 `4527d7666` 未含 |
@@ -131,6 +132,7 @@
 | [CR-MULTI-AGENT-REVIEW-2026-11-14.md](CR-MULTI-AGENT-REVIEW-2026-11-14.md) | 2 个本地只读子代理 + 7 个 Orca Codex worker 的全维度审查：主代理逐条复核后修复中继正文前缀判定、Opus 4.7 adaptive、cache_control 透传、Gemini 多候选工具身份、QuotaRound 饱和、订阅补充预扣回滚退款、验证码重放与绑定并发、跨源重定向凭据、用户缓存世代缺失、price_amount 迁移失败、logs 补列建索引、冗余索引、隔离环境资源上限；记录复核推翻的 9 条与未修的 10 项边界 |
 | [CR-REMAINING-ITEMS-2026-11-14.md](CR-REMAINING-ITEMS-2026-11-14.md) | 上一轮记录的三项收口：classic 套餐总额度两位小数往返丢精度（未修改时提交原始额度，含反向验证）、quota_data 唯一索引改 PostgreSQL 并发创建并对 INVALID 残留重建（真实 PG 15 一次性库验证）、repo-gates 新增受限范围的 `-race` job；另复核推翻「任务日志额度与扣费分叉」「usage 重算漏控制后缀」两条只读结论 |
 | [CR-MACOS-DOCKER-TUN-HARDENING-2026-08-23.md](CR-MACOS-DOCKER-TUN-HARDENING-2026-08-23.md) | macOS Docker TUN 加固 |
+| [CR-PROD-ANOMALY-RECHECK-2026-12-23.md](CR-PROD-ANOMALY-RECHECK-2026-12-23.md) | 正式服务异常只读复核：114/189/213 的 Codex 动态头 `pass_headers` 缓解已生效（503 签名 20 小时归零）、渠道 114 `prune_objects` 判定保留（三个模型均有其他启用渠道承接）、12:00 第二次数据库停顿定因为宿主机 swap 耗尽（load 736、swap 余 334M，PG 仅 29/100 连接），28 笔结算失败逐笔对账为少收 ＄0.134974 且全在本人账号，裁决不写库补账；列出发布待授权、日志窗口仅 12 小时、生产弱口令与本轮一次凭据外显输出的轮换建议 |
 
 ### 安全与认证
 

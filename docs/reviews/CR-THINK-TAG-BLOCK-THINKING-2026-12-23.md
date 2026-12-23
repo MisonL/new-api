@@ -47,8 +47,27 @@ go test -count=1 ./relay/common ./service ./relay/channel/openai
 - `service/convert_claude_request_test.go`：Claude 历史中的块级 `<thinking>` 提取与正文引用保留。
 - `relay/channel/openai/think_tag_openai_format_test.go`：OpenAI 协议流式提取（跨帧）、未闭合块末帧 flush、非流式提取与两条 `thinking_to_content` 开关用例。
 
+## 端到端验收（2026-12-23 补）
+
+一次性私有网关实例 + 本地上游替身，跑通了从 HTTP 入站到上游回包的完整链路。
+
+环境（验证后已全部清理：临时进程、临时端口 3002/3999、临时 SQLite 库与令牌、`dist` 临时元数据文件）：
+
+- 二进制由 `go build` 自当前 HEAD `9ee8dc4ba` 产出，`--build-info` 实测 `version=v1.3.0 commit=9ee8dc4ba115215ceafa2a9f0aa216d00bdabdc6`。
+- 独立 SQLite 库（`SQL_DSN` 与 `REDIS_CONN_STRING` 置空），不复用隔离开发环境的 PostgreSQL/Redis，避免影响其他会话；渠道与令牌通过管理端接口创建。
+- 上游替身是本地 OpenAI 兼容服务，把整段思考写进 `content`：`<thinking>reasoning</thinking>answer`，且不返回 `reasoning_content`，与渠道 222 的上游形态一致。
+- 基线 A（直连替身，绕过网关）：`content='<thinking>reasoning</thinking>answer'`、`reasoning_content` 缺失、响应含字面标签。这就是用户报的现象。
+
+结果 B（经网关，同一条上游回包）：
+
+- `POST /v1/chat/completions` 非流式：HTTP 200，`content='answer'`、`reasoning_content='reasoning'`，整个响应 JSON 中不再出现 `<thinking>` 字面量，usage 与 `finish_reason` 正常。
+- `POST /v1/chat/completions` 流式：共 6 帧，`content` 增量合计 `'answer'`、`reasoning_content` 增量合计 `'reasoning'`，原始 SSE 文本无字面标签；`finish_reason=stop` 帧与 usage 终止帧顺序未变。上游替身刻意把开标签拆成 `<thinking>re` 与 `asoning</thinking>answer` 两帧，验证了跨帧重装。
+- `POST /v1/messages` 流式（Claude 入站协议）：`content_block_start` 依次为 `thinking`、`text`，`thinking_delta` 为 `reasoning`、`text_delta` 为 `answer`，原始 SSE 无字面标签。
+
+未覆盖：真实渠道 222 的 A/B 需生产发布后复测；本轮上游是本地替身，不等于真渠道契约验收；`thinking_to_content` 渠道与 dsh/Claude Code 真机客户端只在单测层面覆盖，未在端到端复测。
+
 ## 边界
 
-- 未在生产或隔离环境做真实上游端到端验收；本轮为单元与 handler 级验证，生产发布需用户明确授权。
+- 端到端用的是本地替身上游与私有实例，真实 222 渠道的复验要等发布；生产发布需用户明确授权。
 - 只处理完整成对的 `<thinking>`；未闭合块按原文保留（与既有 ` think` 规则一致），客户端仍会看到未闭合标记。
 - 未改动 Claude/Gemini 路径已有的逐帧提取与终端 flush 逻辑。
