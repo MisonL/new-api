@@ -121,6 +121,9 @@ controller 全量包含既有 Responses 预检/路由/重试全部用例，均�
   `pickTerminalRelayError` 不重排（attempts<2），客户端得到 503 哨兵。若
   此前已有多次真实失败尝试，终态仍按既有规则选择（例如带 Retry-After 的
   429 或 4xx），本改动不改变该选择逻辑。
+  （2026-12-24 补充：多次真实尝试后，协议哨兵让位给尝试账本——有 4xx 仍按
+  既有档位选择，全 5xx/超时/传输类改取最后一次真实上游尝试，不再返回本地
+  协议哨兵；见 `CR-TERMINAL-ERROR-LEDGER-2026-12-24.md`。）
 - F4：未知渠道类型静默回退 OpenAI 协议的问题仍存在，见
   `CR-PROTOCOL-PATH-EVALUATION-2026-11-27.md` §F4；本批次不修。
 - F2（Anthropic 渠道不支持的其它原生端点）、F5（模型映射可改变上游子协议）
