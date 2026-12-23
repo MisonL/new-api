@@ -305,6 +305,13 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	// 处理最后的响应
+	// OpenAI 协议客户端的末帧在扫描期间不会经过 HandleStreamFormat（被压后到
+	// 流结束才下发），这里补一次提取，并把流中仍被 splitter 缓冲的字节（标签
+	// 跨帧、未闭合标签、标签前缀）并入末帧，避免按原文丢失或被当作标签吞掉。
+	if info.RelayFormat == types.RelayFormatOpenAI && !info.ChannelSetting.ThinkingToContent {
+		lastStreamData = relaycommon.ExtractThinkTagsFromChatChunk(info, lastStreamData)
+		lastStreamData = relaycommon.FinishThinkTagStream(info, lastStreamData)
+	}
 	shouldSendLastResp := true
 	processedLastStreamData, err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
 		&containStreamUsage, info, &shouldSendLastResp)
@@ -446,6 +453,13 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		forceFormat = true
 	}
 
+	// 非流式 OpenAI 协议客户端同样要拿掉 content 里的 think 标签：只在被
+	// 改写时重新序列化正文（见下方 RelayFormatOpenAI 分支）。
+	thinkTagsExtracted := false
+	if info.RelayFormat == types.RelayFormatOpenAI && !info.ChannelSetting.ThinkingToContent {
+		thinkTagsExtracted = relaycommon.ExtractThinkTagsFromTextResponse(&simpleResponse)
+	}
+
 	usageModified := false
 	if simpleResponse.Usage.PromptTokens == 0 {
 		completionTokens := simpleResponse.Usage.CompletionTokens
@@ -476,7 +490,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 			bodyMap["usage"] = simpleResponse.Usage
 			responseBody, _ = common.Marshal(bodyMap)
 		}
-		if forceFormat {
+		if forceFormat || thinkTagsExtracted {
 			responseBody, err = common.Marshal(simpleResponse)
 			if err != nil {
 				return nil, types.NewError(err, types.ErrorCodeBadResponseBody)

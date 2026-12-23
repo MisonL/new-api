@@ -20,6 +20,15 @@ const (
 // FULLWIDTH VERTICAL LINE and BOX DRAWINGS LIGHT VERTICAL, not ASCII.
 const tCloseFull = "\x3c｜▁end▁of▁thinking｜\x3e"
 
+// tBlockOpen/tBlockClose are the whole-word form some DeepSeek-compatible
+// aggregators emit when they pack the reasoning into content instead of the
+// reasoning_content field. It is recognised only at the start of the content
+// (or immediately after a previous block), never mid-sentence.
+const (
+	tBlockOpen  = "\x3cthinking\x3e"
+	tBlockClose = "\x3c/thinking\x3e"
+)
+
 func TestSplitThinkTaggedContent(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -43,6 +52,10 @@ func TestSplitThinkTaggedContent(t *testing.T) {
 			"\nreasoning\n",
 			true,
 		},
+		{"block thinking pair at start", tBlockOpen + "reasoning" + tBlockClose + "answer", "answer", "reasoning", true},
+		{"block thinking pairs chained with whitespace", tBlockOpen + "a" + tBlockClose + "\n" + tBlockOpen + "b" + tBlockClose, "\n", "ab", true},
+		{"block thinking reference inside prose is untouched", "use " + tBlockOpen + "x" + tBlockClose + " to mark reasoning", "use " + tBlockOpen + "x" + tBlockClose + " to mark reasoning", "", false},
+		{"unterminated block thinking is untouched", "say " + tBlockOpen + "dangling", "say " + tBlockOpen + "dangling", "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -307,4 +320,62 @@ func TestExtractThinkTagsFromTextResponseCoversEveryChoice(t *testing.T) {
 	require.Equal(t, "x", resp.Choices[0].Message.StringContent())
 	require.Equal(t, "\na\n", resp.Choices[0].Message.GetReasoningContent())
 	require.Equal(t, "plain", resp.Choices[1].Message.StringContent())
+}
+
+func TestThinkTagStreamSplitterBlockThinking(t *testing.T) {
+	in := tBlockOpen + "reason" + tBlockClose + "answer"
+	wantVisible, wantReasoning, wantFound := SplitThinkTaggedContent(in)
+	require.True(t, wantFound)
+
+	s := &ThinkTagStreamSplitter{}
+	var vis, rea strings.Builder
+	for _, delta := range []string{"<thin", "king>reason</thi", "nking>answer"} {
+		v, r := s.Feed(delta)
+		vis.WriteString(v)
+		rea.WriteString(r)
+	}
+	v, r := s.Flush()
+	vis.WriteString(v)
+	rea.WriteString(r)
+
+	require.Equal(t, wantVisible, vis.String())
+	require.Equal(t, wantReasoning, rea.String())
+	require.True(t, s.SawTag())
+}
+
+func TestThinkTagStreamSplitterUnterminatedBlockThinkingReturnsOriginalBytes(t *testing.T) {
+	s := &ThinkTagStreamSplitter{}
+	v1, r1 := s.Feed("<thin")
+	require.Equal(t, "", v1, "a partial block marker must be withheld")
+	require.Equal(t, "", r1)
+
+	v2, r2 := s.Feed("king>partial")
+	require.Equal(t, "", v2, "in-tag text stays held until close or flush")
+	require.Equal(t, "", r2)
+
+	v3, r3 := s.Flush()
+	require.Equal(t, tBlockOpen+"partial", v3, "unterminated block must return its original bytes, including the open marker")
+	require.Equal(t, "", r3)
+	require.False(t, s.SawTag())
+}
+
+func TestThinkTagStreamSplitterKeepsMidTextBlockThinkingVisible(t *testing.T) {
+	in := "answer " + tBlockOpen + "x" + tBlockClose + " tail"
+	s := &ThinkTagStreamSplitter{}
+	v, r := s.Feed(in)
+	require.Equal(t, in, v)
+	require.Equal(t, "", r)
+	require.False(t, s.SawTag())
+}
+
+func TestExtractThinkTagsFromChatChunkBlockThinking(t *testing.T) {
+	info := &RelayInfo{}
+	frame := chatChunkFrame(t, tBlockOpen+"reason"+tBlockClose+"answer")
+	out := ExtractThinkTagsFromChatChunk(info, frame)
+
+	var chunk dto.ChatCompletionsStreamResponse
+	require.NoError(t, common.UnmarshalJsonStr(out, &chunk))
+	require.Equal(t, "answer", chunk.Choices[0].Delta.GetContentString())
+	require.Equal(t, "reason", chunk.Choices[0].Delta.GetReasoningContent())
+	require.True(t, ThinkTagsExtracted(info))
 }

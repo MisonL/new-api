@@ -2,6 +2,7 @@ package common
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -57,6 +58,18 @@ var (
 	thinkCloseTags = []string{thinkTagCloseFull, thinkTagClose}
 )
 
+// Block-level wrapper spelling: some DeepSeek-compatible aggregators (seen on
+// straitapi's deepseek-v4.1-flash) pack a whole reasoning turn into content as
+// <thinking>...</thinking> instead of returning reasoning_content. The tag
+// pair is recognised only at the start of the content (whitespace allowed), or
+// chained immediately after a preceding block tag: an answer that mentions the
+// tags in prose or code ("wrap it in <thinking> and </thinking>") and has text
+// before them must stay byte-for-byte visible.
+const (
+	thinkTagOpenThinking  = "\x3cthinking\x3e"
+	thinkTagCloseThinking = "\x3c/thinking\x3e"
+)
+
 // SplitThinkTaggedContent splits a complete content string into the text the
 // user should see and the reasoning that was wrapped in think tags.
 //
@@ -65,14 +78,35 @@ var (
 // keeps its raw text, because treating ordinary prose as the start of a tag
 // would rewrite it.
 func SplitThinkTaggedContent(content string) (visible string, reasoning string, found bool) {
-	if !hasAnyTag(content, thinkOpenTags) {
+	if !hasAnyTag(content, thinkOpenTags) && !strings.Contains(content, thinkTagOpenThinking) {
 		return content, "", false
 	}
 
 	var visibleBuilder strings.Builder
 	var reasoningBuilder strings.Builder
 	cursor := 0
+	blockStart := true
 	for {
+		if blockStart {
+			rest := content[cursor:]
+			trimmed := strings.TrimLeftFunc(rest, unicode.IsSpace)
+			if strings.HasPrefix(trimmed, thinkTagOpenThinking) {
+				openIdx := len(content) - len(trimmed)
+				reasoningStart := openIdx + len(thinkTagOpenThinking)
+				closeRel := strings.Index(content[reasoningStart:], thinkTagCloseThinking)
+				if closeRel < 0 {
+					// 未闭合的块级标记按"不是标签"处理：原样输出余下部分。
+					visibleBuilder.WriteString(content[cursor:])
+					break
+				}
+				closeIdx := reasoningStart + closeRel
+				visibleBuilder.WriteString(content[cursor:openIdx])
+				reasoningBuilder.WriteString(content[reasoningStart:closeIdx])
+				cursor = closeIdx + len(thinkTagCloseThinking)
+				found = true
+				continue
+			}
+		}
 		openIdx, openLen := indexAnyTag(content, cursor, thinkOpenTags)
 		if openIdx < 0 {
 			visibleBuilder.WriteString(content[cursor:])
@@ -86,6 +120,9 @@ func SplitThinkTaggedContent(content string) (visible string, reasoning string, 
 			break
 		}
 		visibleBuilder.WriteString(content[cursor:openIdx])
+		if strings.TrimSpace(content[cursor:openIdx]) != "" {
+			blockStart = false
+		}
 		reasoningBuilder.WriteString(content[reasoningStart:closeIdx])
 		cursor = closeIdx + closeLen
 		found = true
@@ -118,6 +155,13 @@ type ThinkTagStreamSplitter struct {
 	searched int
 	inTag    bool
 	sawTag   bool
+	// openTag records which open marker started the current tag pair, so an
+	// unterminated block can be flushed with its original bytes.
+	openTag string
+	// visibleHasText is set once non-whitespace visible text has been released.
+	// The block-level <thinking> marker is recognised only while it is false,
+	// matching SplitThinkTaggedContent's block-start rule.
+	visibleHasText bool
 }
 
 // SawTag reports whether at least one complete think tag pair has been seen.
@@ -142,25 +186,62 @@ func (s *ThinkTagStreamSplitter) Feed(delta string) (visible string, reasoning s
 	var reasoningBuilder strings.Builder
 	for {
 		if s.inTag {
-			closeIdx, closeLen := indexAnyTagBytes(s.pending, s.searched, thinkCloseTags)
+			closeTags := thinkCloseTags
+			if s.openTag == thinkTagOpenThinking {
+				closeTags = []string{thinkTagCloseThinking}
+			}
+			closeIdx, closeLen := indexAnyTagBytes(s.pending, s.searched, closeTags)
 			if closeIdx >= 0 {
 				reasoningBuilder.WriteString(string(s.pending[:closeIdx]))
 				s.pending = s.pending[closeIdx+closeLen:]
 				s.inTag = false
 				s.sawTag = true
 				s.searched = 0
+				s.openTag = ""
 				continue
 			}
 			// Complete pair has not arrived yet: hold everything as in-tag.
-			s.searched = closeSearchFloor(len(s.pending), longestTagLen(thinkCloseTags))
+			s.searched = closeSearchFloor(len(s.pending), longestTagLen(closeTags))
 			break
 		}
 
+		if !s.visibleHasText {
+			leading := leadingThinkWhitespaceLen(s.pending)
+			rest := s.pending[leading:]
+			if len(rest) == 0 {
+				// 只收到空白：原样吐出，仍处于块首。
+				visibleBuilder.WriteString(string(s.pending))
+				s.pending = nil
+				s.searched = 0
+				break
+			}
+			restStr := string(rest)
+			if strings.HasPrefix(restStr, thinkTagOpenThinking) {
+				visibleBuilder.WriteString(string(s.pending[:leading]))
+				s.pending = s.pending[leading+len(thinkTagOpenThinking):]
+				s.inTag = true
+				s.openTag = thinkTagOpenThinking
+				s.searched = 0
+				continue
+			}
+			if len(restStr) < len(thinkTagOpenThinking) && strings.HasPrefix(thinkTagOpenThinking, restStr) {
+				// 可能补成块级开标签的前缀：先押住，等下一帧。
+				visibleBuilder.WriteString(string(s.pending[:leading]))
+				s.pending = append([]byte(nil), rest...)
+				s.searched = 0
+				break
+			}
+			s.visibleHasText = true
+		}
 		openIdx, openLen := indexAnyTagBytes(s.pending, s.searched, thinkOpenTags)
 		if openIdx >= 0 {
 			visibleBuilder.WriteString(string(s.pending[:openIdx]))
+			if strings.TrimSpace(string(s.pending[:openIdx])) != "" {
+				s.visibleHasText = true
+			}
 			s.pending = s.pending[openIdx+openLen:]
 			s.inTag = true
+			s.openTag = thinkTagOpen
 			s.searched = 0
 			continue
 		}
@@ -172,7 +253,11 @@ func (s *ThinkTagStreamSplitter) Feed(delta string) (visible string, reasoning s
 			s.searched = 0
 			break
 		}
-		visibleBuilder.WriteString(string(s.pending[:len(s.pending)-hold]))
+		emitted := s.pending[:len(s.pending)-hold]
+		visibleBuilder.WriteString(string(emitted))
+		if strings.TrimSpace(string(emitted)) != "" {
+			s.visibleHasText = true
+		}
 		s.pending = s.pending[len(s.pending)-hold:]
 		// Scan the withheld suffix from its start next time: the marker may
 		// begin inside those bytes, and searched is an offset into the buffer
@@ -199,7 +284,12 @@ func (s *ThinkTagStreamSplitter) Flush() (visible string, reasoning string) {
 		// marker itself was consumed on entry and is re-emitted here so the
 		// visible text stays byte-for-byte identical to the upstream content.
 		s.inTag = false
-		return thinkTagOpen + held, ""
+		open := s.openTag
+		s.openTag = ""
+		if open == "" {
+			open = thinkTagOpen
+		}
+		return open + held, ""
 	}
 	return held, ""
 }
@@ -358,7 +448,7 @@ func ExtractThinkTagsFromMessage(message *dto.Message) bool {
 		return false
 	}
 	content := message.StringContent()
-	if !hasAnyTag(content, thinkOpenTags) {
+	if !hasAnyTag(content, thinkOpenTags) && !strings.Contains(content, thinkTagOpenThinking) {
 		return false
 	}
 	visible, reasoning, found := SplitThinkTaggedContent(content)
@@ -480,4 +570,12 @@ func partialAnyTagSuffixLen(b []byte, tags []string) int {
 		}
 	}
 	return best
+}
+
+// leadingThinkWhitespaceLen returns the number of leading bytes of b that are
+// Unicode whitespace, using the same predicate as strings.TrimSpace so the
+// streaming block-start rule matches SplitThinkTaggedContent byte for byte.
+func leadingThinkWhitespaceLen(b []byte) int {
+	s := string(b)
+	return len(s) - len(strings.TrimLeftFunc(s, unicode.IsSpace))
 }

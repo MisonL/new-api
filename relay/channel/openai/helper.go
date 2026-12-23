@@ -25,6 +25,12 @@ func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
+		// OpenAI 协议客户端（dsh/dsh-tui、pi-ai 一类）此前没有接提取，上游把
+		// think 标签塞进 content 时原文会直接显示在界面上。thinking_to_content
+		// 是运维显式要求把推理写成带标签的正文，抽取会与之相抵，跳过。
+		if !thinkToContent {
+			data = relaycommon.ExtractThinkTagsFromChatChunk(info, data)
+		}
 		return sendStreamData(c, info, data, forceFormat, thinkToContent)
 	case types.RelayFormatClaude:
 		return handleClaudeFormat(c, data, info)
@@ -383,6 +389,20 @@ func HandleFinalResponseWithError(c *gin.Context, info *relaycommon.RelayInfo, l
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
+		// 常规 OaiStreamHandler 的末帧已在 sendStreamData 之前完成提取与 flush
+		// （见 relay-openai.go），这里通常无残留；仍有缓冲的路径是把末帧交给
+		// HandleStreamFormat 循环处理的渠道（如 Gemini 渠道转 OpenAI 客户端），
+		// 以独立帧在 usage/[DONE] 之前释放，字节不能丢也不能排在 [DONE] 之后。
+		if !info.ChannelSetting.ThinkingToContent {
+			if visible, reasoning := relaycommon.FlushThinkTagStream(info); visible != "" || reasoning != "" {
+				flushFrame := flushThinkTagFrame(visible, reasoning)
+				if out, marshalErr := common.Marshal(flushFrame); marshalErr == nil {
+					if err := sendStreamData(c, info, string(out), info.ChannelSetting.ForceFormat, false); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		if info.ShouldIncludeUsage && !containStreamUsage {
 			response := helper.GenerateFinalUsageResponse(responseId, createAt, model, *usage)
 			response.SetSystemFingerprint(systemFingerprint)

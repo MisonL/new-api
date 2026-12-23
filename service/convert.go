@@ -644,11 +644,35 @@ func HasDeepSeekModelName(model string, info *relaycommon.RelayInfo) bool {
 func splitThinkTaggedText(text string) (string, []string, bool) {
 	const startTag = "<think>"
 	const endTag = "</think>"
+	// 块级形式（与 relay/common/think_tag.go 的 thinkTagOpenThinking 一致）：
+	// 只认内容开头（允许前导空白）或紧接上一个块之后的整对标签；正文里对标签
+	// 的引用（前面已有可见文本）原样保留。
+	const blockStartTag = "\x3cthinking\x3e"
+	const blockEndTag = "\x3c/thinking\x3e"
 
 	var visibleBuilder strings.Builder
 	var reasoningTexts []string
 	cursor := 0
+	blockStart := true
 	for {
+		if blockStart {
+			trimmed := strings.TrimLeftFunc(text[cursor:], unicode.IsSpace)
+			if len(trimmed) >= len(blockStartTag) && equalASCIIFold(trimmed[:len(blockStartTag)], blockStartTag) {
+				openIdx := len(text) - len(trimmed)
+				reasoningStart := openIdx + len(blockStartTag)
+				endRel := indexASCIIFold(text[reasoningStart:], blockEndTag)
+				if endRel < 0 {
+					appendVisibleThinkText(&visibleBuilder, text[cursor:])
+					break
+				}
+				end := reasoningStart + endRel
+				appendVisibleThinkText(&visibleBuilder, text[cursor:openIdx])
+				reasoningTexts = append(reasoningTexts, text[reasoningStart:end])
+				cursor = end + len(blockEndTag)
+				continue
+			}
+		}
+
 		startRel := indexASCIIFold(text[cursor:], startTag)
 		if startRel < 0 {
 			appendVisibleThinkText(&visibleBuilder, text[cursor:])
@@ -656,6 +680,9 @@ func splitThinkTaggedText(text string) (string, []string, bool) {
 		}
 
 		start := cursor + startRel
+		if strings.TrimSpace(text[cursor:start]) != "" {
+			blockStart = false
+		}
 		reasoningStart := start + len(startTag)
 		endRel := indexASCIIFold(text[reasoningStart:], endTag)
 		if endRel < 0 {

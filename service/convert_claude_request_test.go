@@ -525,8 +525,34 @@ func TestClaudeToOpenAIRequestKeepsEmptyThinkTagsVisible(t *testing.T) {
 	require.Empty(t, openAIRequest.Messages[0].GetReasoningContent())
 }
 
-func TestClaudeToOpenAIRequestKeepsNonThinkAngleTagsVisibleForDeepSeek(t *testing.T) {
-	content := "<thinking>model-visible text</thinking>\nhello"
+func TestClaudeToOpenAIRequestExtractsBlockThinkingTagsFromAssistantHistory(t *testing.T) {
+	const blockOpen = "\x3cthinking\x3e"
+	const blockClose = "\x3c/thinking\x3e"
+	claudeRequest := dto.ClaudeRequest{
+		Model: "deepseek-v4-flash",
+		Messages: []dto.ClaudeMessage{
+			{
+				Role:    "assistant",
+				Content: blockOpen + "Need to preserve DeepSeek reasoning." + blockClose + "\nVisible answer.",
+			},
+		},
+	}
+
+	openAIRequest, err := ClaudeToOpenAIRequest(claudeRequest, &relaycommon.RelayInfo{
+		OriginModelName: "deepseek-v4-flash",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType: constant.ChannelTypeOpenAI,
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, openAIRequest.Messages, 1)
+	require.Equal(t, "Visible answer.", openAIRequest.Messages[0].StringContent())
+	require.Equal(t, "Need to preserve DeepSeek reasoning.", openAIRequest.Messages[0].GetReasoningContent())
+}
+
+// 块级 <thinking> 只在内容开头识别；正文里对这对标签的引用必须原样保留。
+func TestClaudeToOpenAIRequestKeepsMidTextBlockThinkingVisibleForDeepSeek(t *testing.T) {
+	content := "hello <thinking>model-visible text</thinking>"
 	claudeRequest := dto.ClaudeRequest{
 		Model: "deepseek-v4-flash",
 		Messages: []dto.ClaudeMessage{
