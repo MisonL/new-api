@@ -22,7 +22,7 @@ import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
 
 import zhCNTranslation from './locales/zh-CN.json';
-import { normalizeLanguage, supportedLanguages } from './language';
+import { resolveLocaleBundleCode, supportedLanguages } from './language';
 import { createLocaleLoader } from './locale-loaders';
 
 // zh-CN 是 fallbackLng，随入口一起打包；其余语言改成动态 import，首屏 JS
@@ -44,8 +44,10 @@ const localeLoader = createLocaleLoader({
   onError: (code, error) => {
     console.error(`[i18n] 语言包 ${code} 加载失败，界面回退到 zh-CN：`, error);
   },
-  // 经典前端的语言带地区后缀（zh-CN / zh-TW），复用既有归一化规则
-  resolveCode: (lng) => normalizeLanguage(lng),
+  // 经典前端的语言带地区后缀（zh-CN / zh-TW），复用既有归一化规则；
+  // 归一化后仍没有对应语言包（如 en-US）时退回基础语言，否则切过去只有
+  // 兜底词条可用。
+  resolveCode: (lng) => resolveLocaleBundleCode(lng, localeLoaders),
 });
 
 /** 确保该语言的词条已进入 i18n 实例；zh-CN 随入口打包，直接返回 */

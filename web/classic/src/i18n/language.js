@@ -59,3 +59,21 @@ export const normalizeLanguage = (language) => {
 
   return matchedLanguage || normalized;
 };
+
+/**
+ * 按需加载的语言包用哪个代码：优先归一化后的完整代码（zh-TW 这类带地区
+ * 后缀的语言包），没有对应语言包时退回基础语言（en-US 归到 en，i18next 的
+ * currentOnly 会把 en-US 解析成 en）。兜底语言 zh-CN 在入口静态打包，返回
+ * undefined 表示无需加载。
+ */
+export const resolveLocaleBundleCode = (language, loaders) => {
+  const normalized = normalizeLanguage(language);
+  if (!normalized) {
+    return undefined;
+  }
+  if (loaders[normalized]) {
+    return normalized;
+  }
+  const base = normalized.split('-')[0];
+  return loaders[base] ? base : undefined;
+};
