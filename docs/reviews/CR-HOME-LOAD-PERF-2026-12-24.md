@@ -7,7 +7,7 @@
 - 第一批：首屏请求路径（低风险，6 个提交）。
 - 第二批：两前端语言包按需加载（需重新构建两前端并核对产物）。
 
-只动 `web/default`（Rsbuild + React 19）、`web/classic`（Vite + Semi Design）与 `web/tests` 的接线契约测试；未改后端接口、计费与鉴权链路。本轮未部署生产、未 push，dev 领先 `origin/dev` 45 个提交。
+只动 `web/default`（Rsbuild + React 19）、`web/classic`（Vite + Semi Design）与 `web/tests` 的接线契约测试；未改后端接口、计费与鉴权链路。本轮未部署生产、未 push，dev 领先 `origin/dev` 48 个提交。
 
 ## 结论
 
@@ -21,6 +21,8 @@
 | 首屏请求路径 | `b28eb3f39` | default 首屏系统配置复用同一次 `/api/status`，首屏该接口由 2 次降为 1 次 |
 | 语言包按需加载 | `365dfbca4` | classic 首屏关键 JS gz 1,851,919 降到 1,010,091（-45.5%），入口 gz 975,995 降到 134,167（-86.2%）；default 入口不再打包 5 个非兜底语言包 |
 | 格式修正 | `b457ff750` | 补 `a84581a41` 漏跑的 `format:check`，两前端 CI 格式门禁恢复可通过 |
+| 复核修复 | `4b72d16ae` | classic 带地区后缀的语言码（`en-US`）也能取到按需语言包 |
+| 复核修复 | `44c01860a` | default 完成初始化后不再被旧的 `['status']` 缓存弹回 `/setup` |
 
 ## 测量口径
 
@@ -82,9 +84,36 @@
 - default 首访：FCP 3332ms，10 个 JS，传输 858,765 字节，按浏览器语言动态取回 zh chunk 渲染中文；顶栏切到 Français 只新增 1 个 chunk（`1r.48d7294351.js`）且界面转法语，切回中文正常；刷新后 0 控制台错误。
 - 临时服务器与 ego-browser 任务空间已关闭，端口 4178/4179 已确认无监听。
 
+## 复核（同日第二轮）
+
+对上述提交逐处复核，发现两条并修掉：
+
+| 编号 | 问题 | 影响 | 修复 |
+| --- | --- | --- | --- |
+| R2-1 | default 完成初始化后仍被弹回 `/setup` | 根组件读的是缓存的 `['status']`——那是向导完成前取的（`setup:false`，5 分钟内算新鲜）：向导成功 → `navigate('/')` → 根组件按旧缓存 replace 回 `/setup` → `/setup` 的 beforeLoad 按最新状态又 `redirect('/')`，来回弹跳直到缓存过期或用户手动刷新。改动前根路由 beforeLoad 每次现取 `/api/setup`，没有这个问题 | 新增 `markSetupCompletedInStatusCache`（把 `['status']` 缓存置 `setup:true` 并 invalidate 触发后台刷新），在向导成功回调、向导查到已初始化的分支、`/setup` 路由 beforeLoad 三处调用 |
+| R2-2 | classic 显式切到带地区后缀的语言时不预取语言包 | 改动前七种语言静态打包，`changeLanguage('en-US')` 经 i18next `currentOnly` 解析成 `en` 就能显示英文；改动后 `ensureLocale('en-US')` 归一化仍是 `en-US`，没有这个语言包 → 不加载 → 切过去只剩兜底中文 | 新增 `resolveLocaleBundleCode`：归一化后没有对应语言包时退回基础语言（`en-US` → `en`），兜底语言与未知语言返回不加载 |
+
+复核轮的测试与门禁：
+
+- `web/default/src/features/setup/setup-redirect.test.ts` 加两条（补丁保留其它字段并使 `shouldRedirectToSetup` 变 false；缓存为空时不凭空写数据）：3 通过 exit 0；反向验证删掉 `setQueryData` 补丁后目标用例转红（exit 1，2 通过 1 失败），还原后 exit 0。
+- `web/classic/src/i18n/language.test.js` 新增 3 条：`bun test src/i18n/` 6 通过 exit 0；反向验证去掉「退回基础语言」后第 2 条转红（exit 1），还原后 exit 0。
+- classic 修复后全量重跑：`bun run lint` 0、`bun test` 0、`bun run test:node` 0、`bun run build` 0（9m14s，Safari 兼容检查通过）。重建后首屏关键 JS raw 3,584,494 / gz 1,010,133（入口 `assets/index-Uudw7e_R.js` raw 523,811），比修复前的 3,584,384 / 1,010,091 只多这个解析函数本身。
+- default 修复后全量重跑：`bun run typecheck` 0、`bun test` 0（369 用例，比修复前多 2 条）、`bun run format:check` 0、`bun run lint` 0、`bun run build` 0（Safari 兼容检查通过）。重建后首屏关键 JS raw 2,464,624 / gz 664,414（入口 `static/js/index.7c41e56670.js` gz 238,977，只含 en），修复前为 2,464,382 / 664,334。
+- 端到端验收（default 修复）：用当前源码编一份 throwaway 二进制（内嵌刚构建的两个 dist，`-X common.Version` 对齐 dist 的 release 元数据），SQLite 与日志都落在 `/tmp/na-setup/run`，`NEW_API_SKIP_DOTENV=true`、独立 `SESSION_SECRET`/`CRYPTO_SECRET`、端口 3009，未碰 dev 容器与生产；因为主题选项 `theme.frontend` 默认 classic，先跑一次建库再写入 `theme.frontend=default` 后重启，`GET /` 确认返回 default 产物。
+  - 未初始化实例访问 `/`：5 秒后 URL 为 `/setup`（去掉 beforeLoad 之后重定向仍生效），服务端 `GET /api/setup?t=...` 两次（页面加载与路由跳转各一次）。
+  - 走完向导提交：`POST /api/setup` 200（20:13:59）→ 紧接着两次 `GET /api/status`（`invalidateQueries` 触发的后台刷新）→ 服务端 `/api/status` 返回 `setup:true`，users 表出现 root（role 100）。
+  - 提交后 14 秒内每 700ms 采一次 URL，20 次全部停在 `/`，没有出现 `/setup` 与 `/` 来回弹跳。
+  - 现场已收：进程由我启动并 kill（3009 已确认无监听），`/tmp/na-setup` 已删除，ego-browser 任务空间已 finish。
+- 未做：修复前的反向端到端复现（需要另建 worktree 重新构建 dist 与二进制两遍）。本轮的「修复前会弹跳」依据是代码路径与单元级反向验证（删掉缓存补丁后 `shouldRedirectToSetup` 仍为 true，用例转红）。
+
+## 遗留与建议
+
+- classic 首屏仍 `modulepreload` 了 `markdown-core`（gz 189,085、raw 626,359，含 marked/katex/highlight 相关），因为 `marked` 被 `pages/Home`、`layout/NoticeModal`、`pages/About`、dashboard 面板静态导入；多数部署没有自定义首页与公告。把这些调用点改成解析时动态导入，可再砍掉这一份首屏体积。本轮未做。
+- classic 首屏最大的剩余项是 `semi-ui`（gz 492,793），属组件库本体，收益要等按路由拆分入口才谈得上。
+
 ## 边界与未覆盖
 
-- 现网容器对静态 JS 不做压缩（响应无 `Content-Encoding`，`assets/index-BMjscIoP.js` 以 3,329,067 原始字节下发）；本次减少的是原始体积，开启 gzip/br 是另一项独立改动，本轮未做。
+- 现网容器对静态资源启用 gzip（`router/web-router.go:62` 的 gin-contrib/gzip；探针 `curl -H 'Accept-Encoding: gzip'` 返回 `Content-Encoding: gzip`、`Vary: Accept-Encoding`，旧入口实测传输 1,009,792 字节）。本文的 gz 数字是 `zlib.gzipSync` 默认级别（与 gin 的 `DefaultCompression` 同级别），对新旧两侧用同一算法，可近似当作传输量。本节此前写作「容器不压缩静态 JS」，来源是一次 `curl -sI`（HEAD）探测——HEAD 不返回该头，判断有误，已在 2026-12-24 的更正提交里改写；`365dfbca4` 的提交信息里同样这句话是错的，历史记录不改。
 - classic 切换语言后会被 `PageLayout` 的用户偏好回弹逻辑改回原语言；改动前（旧构建）同样如此，属既有行为，本轮未改，已确认语言包本身能加载且译文可取到。
 - 临时静态服务器的 `/api` 代理对 `/api/notice`、`/api/home_page_content` 有约 6 秒额外延迟（直连 3001 为 74ms），属代理脚本问题，不是产品缺陷。
 - 浏览器 FCP 数字受本机负载与冷缓存影响，只用于确认「不阻塞、不闪、无报错」，不作为前后对比指标；体积对比以产物字节为准。
