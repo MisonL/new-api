@@ -13,6 +13,7 @@ import i18next from 'i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { getStatus, setSessionExpiredHandler } from '@/lib/api'
+import { syncStatusToSystemConfig } from '@/hooks/use-system-config'
 import { resetSessionVerified } from '@/routes/_authenticated/route'
 import '@/lib/dayjs'
 import { applyFaviconToDom } from '@/lib/dom-utils'
@@ -138,6 +139,7 @@ const rootElement = document.getElementById('root')!
     getStatus()
       .then((s) => {
         queryClient.setQueryData(['status'], s)
+        syncStatusToSystemConfig(s)
         if (s?.system_name) {
           apply(s.system_name as string)
           try {
@@ -149,7 +151,8 @@ const rootElement = document.getElementById('root')!
         if (s?.logo) applyFaviconToDom(s.logo as string)
       })
       .catch(() => {
-        /* empty */
+        // 请求失败也要结束顶栏骨架，退回默认配置而不是一直挂骨架。
+        syncStatusToSystemConfig(undefined)
       })
   } catch {
     /* empty */

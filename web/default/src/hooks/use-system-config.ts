@@ -1,4 +1,4 @@
-import { useEffect, useCallback } from 'react'
+import { useEffect } from 'react'
 import {
   useSystemConfigStore,
   selectSystemConfigLoading,
@@ -9,11 +9,6 @@ import {
 } from '@/stores/system-config-store'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
 import { applyFaviconToDom } from '@/lib/dom-utils'
-
-interface UseSystemConfigOptions {
-  /** Automatically fetch config from backend (use only in root component) */
-  autoLoad?: boolean
-}
 
 interface StatusApiResponse {
   success: boolean
@@ -86,15 +81,18 @@ export function mapStatusDataToConfig(
   }
 }
 
-// Fetch system config from API
-async function fetchSystemConfig(): Promise<Partial<SystemConfig>> {
-  const response = await fetch('/api/status')
-  if (!response.ok) throw new Error('Failed to fetch status')
-
-  const data: StatusApiResponse = await response.json()
-  if (!data.success) throw new Error('API returned error')
-
-  return mapStatusDataToConfig(data.data)
+/**
+ * 把 /api/status 的返回同步进 system config store，并结束顶栏骨架。
+ * 启动引导与 useStatus 查询共用，避免各自再请求一次 /api/status。
+ */
+export function syncStatusToSystemConfig(
+  status: Record<string, unknown> | undefined
+): void {
+  const { setConfig, markLoaded } = useSystemConfigStore.getState()
+  if (status) {
+    setConfig(mapStatusDataToConfig(status))
+  }
+  markLoaded()
 }
 
 // Preload image and return cleanup function
@@ -115,45 +113,14 @@ function preloadImage(
 }
 
 /**
- * System configuration hook with auto-loading and logo preloading
+ * System configuration hook with logo preloading
  *
  * @example
- * // Root component - auto-load from backend
- * useSystemConfig({ autoLoad: true })
- *
- * @example
- * // Other components - use cached config
  * const { systemName, logo, loading } = useSystemConfig()
  */
-export function useSystemConfig(options: UseSystemConfigOptions = {}) {
-  const { autoLoad = false } = options
-  const {
-    config,
-    loaded,
-    loadedLogoUrl,
-    setConfig,
-    setLoadedLogoUrl,
-    markLoaded,
-  } = useSystemConfigStore()
-
-  // Load config from backend. `loaded` is not reset here: a background refresh
-  // must not put the header back into its skeleton state when cached config is
-  // already on screen.
-  const loadConfig = useCallback(async () => {
-    try {
-      const newConfig = await fetchSystemConfig()
-      setConfig(newConfig)
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to load system config:', error)
-    } finally {
-      markLoaded()
-    }
-  }, [setConfig, markLoaded])
-
-  useEffect(() => {
-    if (autoLoad) loadConfig()
-  }, [autoLoad, loadConfig])
+export function useSystemConfig() {
+  const { config, loaded, loadedLogoUrl, setLoadedLogoUrl } =
+    useSystemConfigStore()
 
   // Preload logo image when URL changes
   useEffect(() => {
