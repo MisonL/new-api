@@ -85,6 +85,10 @@ test('hydrated system config renders without a header skeleton and keeps loaded 
     const { useSystemConfigStore, selectSystemConfigLoading } =
       await import('./system-config-store')
 
+    // 显式 rehydrate：bun test 在同一进程里跑多个文件，store 模块可能在本文件
+    // 之前就被别的用例加载，模块加载时的自动水合拿不到这里写入的种子数据。
+    await useSystemConfigStore.persist.rehydrate()
+
     const hydrated = useSystemConfigStore.getState()
     assert.equal(hydrated.config.systemName, 'Cached Site')
     assert.equal(

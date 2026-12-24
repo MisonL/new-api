@@ -1,6 +1,24 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import {
+  createJSONStorage,
+  persist,
+  type StateStorage,
+} from 'zustand/middleware'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '../lib/constants.ts'
+
+// localStorage 延迟到每次读写时再取：模块可能在 window 还不存在的环境里先被
+// 加载（例如 node 侧测试），zustand 默认的 createJSONStorage(() => window.localStorage)
+// 在初始化时就抛错，之后这个 store 会永久失去持久化。
+const browserLocalStorage: StateStorage = {
+  getItem: (name) =>
+    typeof window === 'undefined' ? null : window.localStorage.getItem(name),
+  setItem: (name, value) => {
+    if (typeof window !== 'undefined') window.localStorage.setItem(name, value)
+  },
+  removeItem: (name) => {
+    if (typeof window !== 'undefined') window.localStorage.removeItem(name)
+  },
+}
 
 export type CurrencyDisplayType = 'USD' | 'CNY' | 'TOKENS' | 'CUSTOM'
 
@@ -89,6 +107,7 @@ export const useSystemConfigStore = create<SystemConfigState>()(
     }),
     {
       name: 'system-config-storage',
+      storage: createJSONStorage(() => browserLocalStorage),
       partialize: (state) => ({
         config: state.config,
         loaded: state.loaded,
