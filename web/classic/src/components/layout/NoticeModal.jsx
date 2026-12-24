@@ -44,6 +44,7 @@ const NoticeModal = ({
   isMobile,
   defaultTab = 'inApp',
   unreadKeys = [],
+  prefetchedNotice = undefined,
 }) => {
   const { t } = useTranslation();
   const [noticeContent, setNoticeContent] = useState('');
@@ -85,6 +86,13 @@ const NoticeModal = ({
   };
 
   const displayNotice = async () => {
+    // 自动弹出场景下，首页已经拉过 /api/notice 并用返回值决定是否弹出；
+    // 直接复用该结果，不再为同一份公告多打一次请求。
+    if (typeof prefetchedNotice === 'string') {
+      setNoticeContent(prefetchedNotice ? marked.parse(prefetchedNotice) : '');
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await API.get('/api/notice');

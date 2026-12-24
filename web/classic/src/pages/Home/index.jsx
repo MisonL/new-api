@@ -98,6 +98,7 @@ const Home = () => {
     cachedHomePageContent.content,
   );
   const [noticeVisible, setNoticeVisible] = useState(false);
+  const [prefetchedNotice, setPrefetchedNotice] = useState(undefined);
   const isMobile = useIsMobile();
   const isDemoSiteMode = statusState?.status?.demo_site_enabled || false;
   const docsLink = statusState?.status?.docs_link || '';
@@ -242,6 +243,7 @@ const Home = () => {
           const res = await API.get('/api/notice');
           const { success, data } = res.data;
           if (success && data && data.trim() !== '') {
+            setPrefetchedNotice(data);
             setNoticeVisible(true);
           }
         } catch (error) {
@@ -322,6 +324,7 @@ const Home = () => {
           visible={noticeVisible}
           onClose={() => setNoticeVisible(false)}
           isMobile={isMobile}
+          prefetchedNotice={prefetchedNotice}
         />
       ) : null}
       {homeRenderMode === 'pending' ? (
