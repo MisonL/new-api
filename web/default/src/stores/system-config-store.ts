@@ -41,11 +41,22 @@ export const DEFAULT_CURRENCY_CONFIG: CurrencyConfig = {
 
 interface SystemConfigState {
   config: SystemConfig
-  loading: boolean
+  /**
+   * True once configuration has been fetched at least once. Persisted so a
+   * returning visitor renders the cached branding immediately instead of a
+   * header skeleton during the background refresh.
+   */
+  loaded: boolean
   loadedLogoUrl: string
   setConfig: (config: Partial<SystemConfig>) => void
   setLoadedLogoUrl: (url: string) => void
-  setLoading: (loading: boolean) => void
+  markLoaded: () => void
+}
+
+export function selectSystemConfigLoading(
+  state: Pick<SystemConfigState, 'loaded'>
+): boolean {
+  return !state.loaded
 }
 
 /**
@@ -60,7 +71,7 @@ export const useSystemConfigStore = create<SystemConfigState>()(
         logo: DEFAULT_LOGO,
         currency: { ...DEFAULT_CURRENCY_CONFIG },
       },
-      loading: true,
+      loaded: false,
       loadedLogoUrl: DEFAULT_LOGO,
       setConfig: (newConfig) =>
         set((state) => ({
@@ -74,12 +85,13 @@ export const useSystemConfigStore = create<SystemConfigState>()(
           },
         })),
       setLoadedLogoUrl: (url) => set({ loadedLogoUrl: url }),
-      setLoading: (loading) => set({ loading }),
+      markLoaded: () => set({ loaded: true }),
     }),
     {
       name: 'system-config-storage',
       partialize: (state) => ({
         config: state.config,
+        loaded: state.loaded,
         loadedLogoUrl: state.loadedLogoUrl,
       }),
     }

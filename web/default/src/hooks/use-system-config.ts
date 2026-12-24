@@ -1,6 +1,7 @@
 import { useEffect, useCallback } from 'react'
 import {
   useSystemConfigStore,
+  selectSystemConfigLoading,
   type CurrencyConfig,
   type CurrencyDisplayType,
   type SystemConfig,
@@ -128,26 +129,27 @@ export function useSystemConfig(options: UseSystemConfigOptions = {}) {
   const { autoLoad = false } = options
   const {
     config,
-    loading,
+    loaded,
     loadedLogoUrl,
     setConfig,
     setLoadedLogoUrl,
-    setLoading,
+    markLoaded,
   } = useSystemConfigStore()
 
-  // Load config from backend
+  // Load config from backend. `loaded` is not reset here: a background refresh
+  // must not put the header back into its skeleton state when cached config is
+  // already on screen.
   const loadConfig = useCallback(async () => {
     try {
-      setLoading(true)
       const newConfig = await fetchSystemConfig()
       setConfig(newConfig)
     } catch (error) {
       // eslint-disable-next-line no-console
       console.error('Failed to load system config:', error)
     } finally {
-      setLoading(false)
+      markLoaded()
     }
-  }, [setConfig, setLoading])
+  }, [setConfig, markLoaded])
 
   useEffect(() => {
     if (autoLoad) loadConfig()
@@ -181,7 +183,7 @@ export function useSystemConfig(options: UseSystemConfigOptions = {}) {
 
   return {
     ...config,
-    loading,
+    loading: selectSystemConfigLoading({ loaded }),
     logoLoaded: config.logo === loadedLogoUrl && !!loadedLogoUrl,
   }
 }
