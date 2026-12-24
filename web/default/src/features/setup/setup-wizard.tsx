@@ -25,6 +25,7 @@ import { CompleteStep } from './components/complete-step'
 import { DatabaseStep } from './components/database-step'
 import { StepNavigation } from './components/step-navigation'
 import { UsageModeStep } from './components/usage-mode-step'
+import { markSetupCompletedInStatusCache } from './setup-redirect'
 import type { SetupFormValues, SetupStatus } from './types'
 
 const STEPS = [
@@ -85,6 +86,8 @@ export function SetupWizard() {
     mutationFn: submitSetup,
     onSuccess: async (response) => {
       if (response.success) {
+        // 先让 ['status'] 缓存与根组件看到已初始化，否则跳回 / 会被旧缓存弹回 /setup
+        markSetupCompletedInStatusCache(queryClient)
         toast.success(t('System initialized successfully! Redirecting…'))
         await queryClient.invalidateQueries({ queryKey: ['setup-status'] })
         setTimeout(() => {
@@ -113,6 +116,7 @@ export function SetupWizard() {
     if (!status) return
 
     if (status.status) {
+      markSetupCompletedInStatusCache(queryClient)
       navigate({ to: '/' })
       return
     }
@@ -141,7 +145,7 @@ export function SetupWizard() {
       })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusResponse, navigate, form])
+  }, [statusResponse, navigate, form, queryClient])
 
   useEffect(() => {
     if (!setupStatus) return
