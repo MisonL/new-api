@@ -581,6 +581,45 @@ func TestRelayTerminalErrorKeepsLastUpstreamErrorOverProtocolSkip(t *testing.T) 
 	require.Zero(t, protocolUpstream.callCount())
 }
 
+// 无真实上游尝试（账本为空）时，限额跳过与协议跳过同时存在：终态给限额
+// 摘要（400），不返回协议哨兵，摘要也不引用协议哨兵作为上一错误。
+func TestRelayTerminalErrorPromptLimitSummaryWithoutRealAttempt(t *testing.T) {
+	db := setupChannelControllerTestDB(t)
+	disableResponsesProtocolConversionPolicy(t)
+	configureResponsesReadBodyRetryRelay(t)
+	withTerminalErrorRetrySettings(t, 2)
+	constant.CountToken = true
+	seedProtocolGateBilling(t, db)
+
+	limitUpstream := newTerminalErrorUpstream(t, http.StatusOK, "limit-channel-must-not-run", "")
+	protocolUpstream := newTerminalErrorUpstream(t, http.StatusOK, "protocol-channel-must-not-run", "")
+
+	limitChannel := newProtocolGateChannel(5601, constant.ChannelTypeOpenAI)
+	limitPriority := int64(30)
+	limitChannel.Priority = &limitPriority
+	limitChannel.BaseURL = &limitUpstream.server.URL
+	limitChannel.OtherSettings = `{"max_prompt_tokens":1}`
+	seedProtocolGateChannel(t, db, limitChannel)
+
+	protocolChannel := newProtocolGateChannel(5602, constant.ChannelTypeAnthropic)
+	protocolPriority := int64(10)
+	protocolChannel.Priority = &protocolPriority
+	protocolChannel.BaseURL = &protocolUpstream.server.URL
+	seedProtocolGateChannel(t, db, protocolChannel)
+
+	body := `{"model":"` + responsesProtocolGateModel + `","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"` +
+		strings.Repeat("protocol gate payload ", 50) + `"}]}]}`
+	ctx, recorder := newResponsesTerminalErrorContext(t, limitChannel, "/v1/responses", body, relayconstant.RelayModeResponses)
+	Relay(ctx, types.RelayFormatOpenAIResponses)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "因最大提示词令牌限制被跳过")
+	require.NotContains(t, recorder.Body.String(), "responses protocol unsupported by channel type")
+	require.NotContains(t, recorder.Body.String(), "cannot serve the OpenAI Responses protocol")
+	require.Zero(t, limitUpstream.callCount())
+	require.Zero(t, protocolUpstream.callCount())
+}
+
 // compact 合成回退会用回退请求的错误替换触发错误；触发的 compact 可归因
 // 400 必须留在账本终态候选里，不能被回退失败后的 5xx 挤出。
 func TestRelayTerminalErrorKeepsCompactTrigger400OverFallbackFailure(t *testing.T) {
