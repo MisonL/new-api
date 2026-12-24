@@ -19,6 +19,8 @@
 
 - 渠道 Header Profile 的 Codex 动态请求头透传拆成 `none` / `passthrough` / `auto` 三档；预设清单不再由前端写回 `param_override`，改为运行时按模式与当前内置预设注入，存量 `pass_headers` 按来源标记拆分。
 - 行为变更：`allow_missing_codex_dynamic_request_headers` 不再短路渠道的显式档位——显式 `none` / `passthrough` 优先于该开关，只有未设置或 `auto` 且开关为 `true` 时才等价于 `none`（对已把模板头迁移为 `source=template` 的渠道，开启该开关会停止透传动态头）。
+- 两个前端的语言包改为按需加载：入口只打包各自的兜底语言（classic 中文、default 英文），其余语言在首次使用时用动态 import 取回，语言包加载失败会记录日志并在下次切换重试。classic 首屏关键 JS（`index.html` 直接引用的 19 个脚本）由 6,389,750 字节降到 3,584,384 字节（gzip 后 1,851,919 → 1,010,091），入口脚本从含 7 种语言缩到只含中文；default 入口不再打包 zh / fr / ru / ja / vi 五个语言包（语言文件本身 gzip 合计 572,638 字节）。
+- 首页首屏不再等内容类接口：classic 首访直接渲染内置落地页，系统名称与自定义首页文案在后台补齐；default 根路由不再 `await /api/setup`，并只发一次 `/api/status` 同时供路由判定与系统配置使用，回访时品牌配置从持久化状态直接渲染、不再先出骨架；classic 首页已预取的公告直接交给公告弹窗，不再重复请求 `/api/notice`。
 
 ### Fixed
 

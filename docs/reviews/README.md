@@ -123,6 +123,7 @@
 | [CR-DEFAULT-VIEW-OPTIONS-ACTIONS-COLUMN-2026-09-20.md](CR-DEFAULT-VIEW-OPTIONS-ACTIONS-COLUMN-2026-09-20.md) | Default 视图选项暴露行操作列 |
 | [CR-DEFAULT-PERSISTED-VISIBILITY-REQUIRED-COLUMN-2026-09-20.md](CR-DEFAULT-PERSISTED-VISIBILITY-REQUIRED-COLUMN-2026-09-20.md) | 隐藏列持久化会永久隐藏必需列 |
 | [CR-CHANNELS-BATCH-TOGGLE-DEFAULT-2026-09-20.md](CR-CHANNELS-BATCH-TOGGLE-DEFAULT-2026-09-20.md) | 渠道批量操作开关默认值 |
+| [CR-HOME-LOAD-PERF-2026-12-24.md](CR-HOME-LOAD-PERF-2026-12-24.md) | 新旧前端首页加载性能优化：首屏请求路径（首页内容不阻塞首帧、根路由不 await setup、公告不重复请求、首屏 /api/status 合并为一次）与语言包按需加载（classic 首屏关键 JS gz 1,851,919→1,010,091、入口 975,995→134,167；default 入口不再打包 5 个非兜底语言包）；两前端门禁与构建、反向验证、隔离环境真实浏览器验收；现网静态资源无 gzip 与 classic 切语言回弹为既有行为 |
 
 ### 部署与运维
 
