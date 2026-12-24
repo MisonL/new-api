@@ -48,3 +48,38 @@ export function clearCachedHomePageContent(
     /* storage may be disabled */
   }
 }
+
+export type HomeRenderMode = 'custom' | 'builtin' | 'pending'
+
+/**
+ * Decides what the home page body should paint.
+ *
+ * 'pending' is the first-visit window: the request has not answered and
+ * nothing is cached. Painting a bare loading label there hides a landing page
+ * that needs no server data at all.
+ */
+export function resolveHomeRenderMode({
+  loaded,
+  content,
+}: {
+  loaded: boolean
+  content: string
+}): HomeRenderMode {
+  if (content) return 'custom'
+  if (!loaded) return 'pending'
+  return 'builtin'
+}
+
+/**
+ * Maps a /api/home_page_content response to the value to persist, or null
+ * when storage must stay untouched. A successful but empty answer is stored
+ * as the empty string so a site without custom home content is recognised on
+ * the next visit instead of clearing the key and blocking every first paint.
+ */
+export function resolveHomePageContentCacheWrite(
+  success: boolean,
+  data: unknown
+): string | null {
+  if (!success) return null
+  return typeof data === 'string' ? data : ''
+}

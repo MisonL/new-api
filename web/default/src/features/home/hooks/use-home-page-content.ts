@@ -3,8 +3,9 @@ import i18next from 'i18next'
 import { toast } from 'sonner'
 import { getHomePageContent } from '../api'
 import {
-  clearCachedHomePageContent,
   readCachedHomePageContent,
+  resolveHomePageContentCacheWrite,
+  resolveHomeRenderMode,
   writeCachedHomePageContent,
 } from '../lib/home-page-content-cache'
 import type { HomePageContentResult } from '../types'
@@ -15,7 +16,10 @@ import type { HomePageContentResult } from '../types'
  *
  * Cached content is rendered on the first paint; the API refresh happens in
  * the background so a slow or unavailable endpoint never blocks the landing
- * page once a previous response is cached.
+ * page once a previous response is cached. An empty answer is cached as well:
+ * most deployments never configure custom home content, and treating "none"
+ * as "nothing known" would put a network round trip back on the critical path
+ * of every visit.
  */
 export function useHomePageContent(): HomePageContentResult {
   const [cached] = useState(readCachedHomePageContent)
@@ -32,14 +36,13 @@ export function useHomePageContent(): HomePageContentResult {
 
         if (!mounted) return
 
-        if (success && data) {
-          setContent(data)
-          writeCachedHomePageContent(data)
-        } else {
-          // Clear content if API returns empty
-          setContent('')
-          clearCachedHomePageContent()
+        const stored = resolveHomePageContentCacheWrite(success, data)
+        if (stored !== null) {
+          setContent(stored)
+          writeCachedHomePageContent(stored)
         }
+        // A failed answer must not erase what is on screen: keep the cached
+        // page (or the built-in landing) and say so once.
         setIsLoaded(true)
       } catch (error) {
         if (!mounted) return
@@ -68,5 +71,10 @@ export function useHomePageContent(): HomePageContentResult {
     // not a URL
   }
 
-  return { content, isLoaded, isUrl }
+  return {
+    content,
+    isLoaded,
+    isUrl,
+    renderMode: resolveHomeRenderMode({ loaded: isLoaded, content }),
+  }
 }

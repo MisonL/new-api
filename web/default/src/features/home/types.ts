@@ -2,6 +2,8 @@
 // Home Page Types
 // ============================================================================
 
+import type { HomeRenderMode } from './lib/home-page-content-cache'
+
 /**
  * Response from home page content API
  */
@@ -23,4 +25,5 @@ export interface HomePageContentResult {
   content: string
   isLoaded: boolean
   isUrl: boolean
+  renderMode: HomeRenderMode
 }

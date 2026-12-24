@@ -69,3 +69,33 @@ export function clearCachedHomePageContent(storage = resolveStorage()) {
     // Storage may be disabled.
   }
 }
+
+/**
+ * Decides what the home page body should paint.
+ *
+ * 'pending' is the first-visit window: the request has not answered and
+ * nothing is cached. Painting the custom branch then renders an empty
+ * container, which reads as a blank page until the round trip finishes.
+ */
+export function resolveHomeRenderMode({ loaded, content }) {
+  if (content) {
+    return 'custom';
+  }
+  if (!loaded) {
+    return 'pending';
+  }
+  return 'builtin';
+}
+
+/**
+ * Maps a /api/home_page_content response to the value to persist, or null
+ * when storage must stay untouched. A successful but empty answer is stored
+ * as the empty string so a site without custom home content is recognised on
+ * the next visit instead of clearing the key and blocking every first paint.
+ */
+export function resolveHomePageContentCacheWrite(success, data) {
+  if (!success) {
+    return null;
+  }
+  return typeof data === 'string' ? data : '';
+}

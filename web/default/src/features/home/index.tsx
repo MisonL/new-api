@@ -3,6 +3,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { Markdown } from '@/components/ui/markdown'
 import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
+import { Skeleton } from '@/components/ui/skeleton'
 import { CTA, Features, Hero, HowItWorks, Stats } from './components'
 import { useHomePageContent } from './hooks'
 
@@ -10,13 +11,23 @@ export function Home() {
   const { t } = useTranslation()
   const { auth } = useAuthStore()
   const isAuthenticated = !!auth.user
-  const { content, isLoaded, isUrl } = useHomePageContent()
+  const { content, isUrl, renderMode } = useHomePageContent()
 
-  if (!isLoaded) {
+  if (renderMode === 'pending') {
     return (
       <PublicLayout showMainContainer={false}>
-        <main className='flex min-h-screen items-center justify-center'>
-          <div className='text-muted-foreground'>{t('Loading...')}</div>
+        <main className='overflow-x-hidden'>
+          <div aria-busy='true' className='container mx-auto space-y-6 py-16'>
+            <Skeleton className='h-12 w-2/3 max-w-xl' />
+            <Skeleton className='h-5 w-1/2 max-w-lg' />
+            <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
+              <Skeleton className='h-24' />
+              <Skeleton className='h-24' />
+              <Skeleton className='h-24' />
+              <Skeleton className='h-24' />
+            </div>
+            <Skeleton className='h-5 w-3/4' />
+          </div>
         </main>
       </PublicLayout>
     )

@@ -24,7 +24,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Button, Typography, Input } from '@douyinfe/semi-ui';
+import { Button, Typography, Input, Skeleton } from '@douyinfe/semi-ui';
 import {
   API,
   showError,
@@ -33,8 +33,9 @@ import {
   getEffectiveServerAddress,
   postMessageToIframe,
   readCachedHomePageContent,
+  resolveHomePageContentCacheWrite,
+  resolveHomeRenderMode,
   writeCachedHomePageContent,
-  clearCachedHomePageContent,
 } from '../../helpers';
 import { useIsMobile } from '../../hooks/common/useIsMobile';
 import { API_ENDPOINTS } from '../../constants/common.constant';
@@ -192,22 +193,23 @@ const Home = () => {
     try {
       const res = await API.get('/api/home_page_content');
       const { success, message, data } = res.data;
-      if (success) {
-        const rawContent = typeof data === 'string' ? data : '';
+      const rawContent = resolveHomePageContentCacheWrite(success, data);
+      if (rawContent !== null) {
         const content = rawContent.startsWith('https://')
           ? rawContent
           : marked.parse(rawContent);
         setHomePageContent(content);
         writeCachedHomePageContent(content);
       } else if (!cachedHomePageContent.found) {
+        // A failed answer must not replace the landing page: report it and let
+        // the built-in page render, otherwise one flaky request turns the home
+        // page into a single line of error text.
         showError(message);
-        setHomePageContent(t('加载首页内容失败...'));
-        clearCachedHomePageContent();
       }
     } catch (error) {
       console.error('获取首页内容失败:', error);
       if (!cachedHomePageContent.found) {
-        setHomePageContent(t('加载首页内容失败...'));
+        showError(t('加载首页内容失败...'));
       }
     } finally {
       setHomePageContentLoaded(true);
@@ -308,6 +310,11 @@ const Home = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  const homeRenderMode = resolveHomeRenderMode({
+    loaded: homePageContentLoaded,
+    content: homePageContent,
+  });
+
   return (
     <div className='w-full overflow-x-hidden'>
       {noticeVisible ? (
@@ -317,7 +324,37 @@ const Home = () => {
           isMobile={isMobile}
         />
       ) : null}
-      {homePageContentLoaded && homePageContent === '' ? (
+      {homeRenderMode === 'pending' ? (
+        <div className='w-full px-4 pt-10 md:pt-12'>
+          <div className='mx-auto max-w-3xl'>
+            <Skeleton
+              loading
+              active
+              placeholder={
+                <>
+                  <Skeleton.Paragraph
+                    active
+                    rows={1}
+                    style={{ width: '45%', height: '36px' }}
+                  />
+                  <Skeleton.Paragraph
+                    active
+                    rows={2}
+                    style={{ marginTop: '16px' }}
+                  />
+                  <Skeleton.Paragraph
+                    active
+                    rows={4}
+                    style={{ marginTop: '24px' }}
+                  />
+                </>
+              }
+            >
+              <div className='h-[240px]' />
+            </Skeleton>
+          </div>
+        </div>
+      ) : homeRenderMode === 'builtin' ? (
         <div className='w-full overflow-x-hidden'>
           {/* Banner 部分 */}
           <div
