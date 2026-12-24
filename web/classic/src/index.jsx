@@ -37,7 +37,7 @@ import 'react-toastify/dist/ReactToastify.css';
 import { StatusProvider } from './context/Status';
 import { ThemeProvider } from './context/Theme';
 import PageLayout from './components/layout/PageLayout';
-import './i18n/i18n';
+import { localeReady } from './i18n/i18n';
 import './index.css';
 import { LocaleProvider } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
@@ -67,24 +67,29 @@ function SemiLocaleWrapper({ children }) {
 
 const RootWrapper = import.meta.env.DEV ? React.Fragment : React.StrictMode;
 
-const root = ReactDOM.createRoot(document.getElementById('root'));
-root.render(
-  <RootWrapper>
-    <StatusProvider>
-      <UserProvider>
-        <BrowserRouter
-          future={{
-            v7_startTransition: true,
-            v7_relativeSplatPath: true,
-          }}
-        >
-          <ThemeProvider>
-            <SemiLocaleWrapper>
-              <PageLayout />
-            </SemiLocaleWrapper>
-          </ThemeProvider>
-        </BrowserRouter>
-      </UserProvider>
-    </StatusProvider>
-  </RootWrapper>,
-);
+function renderApp() {
+  const root = ReactDOM.createRoot(document.getElementById('root'));
+  root.render(
+    <RootWrapper>
+      <StatusProvider>
+        <UserProvider>
+          <BrowserRouter
+            future={{
+              v7_startTransition: true,
+              v7_relativeSplatPath: true,
+            }}
+          >
+            <ThemeProvider>
+              <SemiLocaleWrapper>
+                <PageLayout />
+              </SemiLocaleWrapper>
+            </ThemeProvider>
+          </BrowserRouter>
+        </UserProvider>
+      </StatusProvider>
+    </RootWrapper>,
+  );
+}
+
+// 语言包按需加载：先等当前语言的词条就绪再渲染，避免首屏先闪一下中文。
+void localeReady.then(renderApp);

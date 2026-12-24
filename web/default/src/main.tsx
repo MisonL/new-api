@@ -21,7 +21,7 @@ import { handleServerError, wasToastShown } from '@/lib/handle-server-error'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
-import './i18n/config'
+import { localeReady } from './i18n/config'
 // Generated Routes
 import { routeTree } from './routeTree.gen'
 // Styles
@@ -158,7 +158,8 @@ const rootElement = document.getElementById('root')!
     /* empty */
   }
 })()
-if (!rootElement.innerHTML) {
+function renderApp() {
+  if (rootElement.innerHTML) return
   const root = ReactDOM.createRoot(rootElement)
   root.render(
     <StrictMode>
@@ -174,3 +175,7 @@ if (!rootElement.innerHTML) {
     </StrictMode>
   )
 }
+
+// 语言包按需加载：先等当前语言的词条就绪再渲染，避免首屏先闪一下英文。
+// 状态接口的引导请求已在上面同步发出，不被这里阻塞。
+void localeReady.then(renderApp)
