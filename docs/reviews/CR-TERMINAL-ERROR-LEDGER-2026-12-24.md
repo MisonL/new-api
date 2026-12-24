@@ -58,12 +58,32 @@
     compact 触发 400 expected 400 / actual 500。
   - 注入 HEAD：exit 1；`TestPickTerminalRelayErrorKeepsLocalSynthesizedTerminalError`
     及上述 2 个单元子例与 3 个集成用例失败。恢复当前实现后全部通过。
+- 交付后自查发现一处行为变化未被钉住（`0fbe902a8` 补测）：限额跳过与协议预检跳过同时
+  发生、账本里没有任何真实上游尝试时，终态由旧实现的 503 协议哨兵变为限额摘要 400，
+  且摘要不再引用哨兵作为「上一错误」。新增
+  `TestRelayTerminalErrorPromptLimitSummaryWithoutRealAttempt`（渠道 5601 OpenAI 带
+  `max_prompt_tokens:1`、5602 Anthropic，两个上游均断言零调用）钉住该分支。
+  - 反向验证：单文件 `go test -overlay` 指向 `origin/dev:controller/relay.go` 编译失败
+    （origin/dev 早于本包后加的 helper，如 `cachedResponsesChannelParamOverride`），
+    整包需要成套文件；改用 `git worktree add --detach /tmp/new-api-item5-revorigin origin/dev`
+    检出旧实现、复制该测试文件后运行，按预期变红：expected 400 / actual 503
+    （`relay_terminal_error_test.go:615`），用完 `git worktree remove --force` 清掉。
+  - 当前 dev：`gofmt -l` 0 行；`go test ./controller -run 'TestPickTerminalRelayError|TestRelayTerminalError'
+    -count=1 -v` exit 0，27 条 PASS（含子例）。
 
 ## 4. 边界与未覆盖
 
 - 单次真实尝试后进入全协议不兼容渠道，客户端仍得到 503 哨兵（协议闸门 §4 契约未变）；
   固定 `specific_channel_id` 路径未改。
 - `param_override` 的 `last_error` 系列变量仍读 `info.LastError`，不在本项终态错误范围内。
+- 账本为空时限额摘要不再带上协议哨兵文本，这是有意取舍：限额摘要是本地合成终态，
+  「上一错误」为空比引用一个 503 预检哨兵更贴近客户端能采取的动作。
+- compact 触发错误与回退失败错误会在同一次渠道访问里各记一条，因此
+  `len(state.attempts)` 可能大于实际打上游的渠道数：日志里的 `attempts=N` 是记账条数、
+  不是渠道数，`len(state.attempts) < 2` 不重排门槛也会在「单渠道 + compact 回退失败」
+  时进入账本选择（这是保留 compact 可归因 400 的预期效果）。
+  `model_not_found` 保留分支的 `attempts=%d` 打印的是 `modelNotFoundAttempts`，
+  不受该双重记录影响（compact 触发条件是 context-length 类 400，不计入 model_not_found）。
 - 宿主当时 load average 40.35、swap 已用 12471.75/13312MB，未跑全量 `./controller`
   包测试，只跑上述定向回归；未连接真实上游、生产环境或真实数据库。
 - 无数据库、API、前端或配置变更。
