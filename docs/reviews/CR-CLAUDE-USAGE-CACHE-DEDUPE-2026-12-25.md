@@ -76,9 +76,11 @@ go test -count=1 -timeout 900s ./relay/... ./service ./controller ./model ./dto 
 gofmt -l <改动的 10 个 Go 文件>                            无输出
 ```
 
-新增测试 28 个函数：`dto/claude_usage_cache_scope_test.go` 3 个、
-`relay/channel/claude/usage_cache_dedupe_test.go` 21 个、
-`service/claude_usage_cache_billing_test.go` 4 个。覆盖矩阵：两种上游口径
+新增测试 34 个函数：`dto/claude_usage_cache_scope_test.go` 3 个、
+`relay/channel/claude/usage_cache_dedupe_test.go` 22 个、
+`service/claude_usage_cache_billing_test.go` 6 个、
+`web/tests/claudeUsageCacheScopeParity.test.mjs` 3 个（跨语言常量与接线守卫）。
+覆盖矩阵：两种上游口径
 （守规范 / 已折入）× 冷启动无缓存、部分命中、全命中、含 cache_creation ×
 流式与非流式 × `RelayFormatClaude` 与 `RelayFormatOpenAI`，外加透传渠道、
 上游自相矛盾钳位、5m/1h 拆分回退、非 Anthropic 渠道形状不受影响。
@@ -97,7 +99,7 @@ CompletionRatio 5、CacheRatio 0.1）：
 `BuildTieredTokenParams` 另钉住阶梯口径：判重后 `p=1000 / cr=5000 / len=6000`，
 未判重 `p=6000 / len=11000`，虚高的 `len` 还会把请求推过阶梯边界。
 
-反向注入六处，全部如期变红，还原后 `diff -q` 与备份逐字节一致并重新全绿：
+反向注入八处，全部如期变红，还原后 `diff -q` 与备份逐字节一致并重新全绿：
 
 | 注入 | 变红用例 |
 | --- | --- |
@@ -107,8 +109,100 @@ CompletionRatio 5、CacheRatio 0.1）：
 | 删掉 `AppendClaudeUsageCacheAuditInfo` 接线 | `TestGenerateTextOtherInfoCarriesClaudeUsageCacheAudit` |
 | 忽略声明、连 cache_creation 一起扣 | `TestClaudeCacheScopeReadDoesNotDeductCacheCreation` |
 | 改成默认开启 | 5 个「默认不改行为」钉子用例（含逐字节不变断言） |
+| 去掉 OpenRouter 的「已判重」判定 | `TestOpenRouterClaudeBillingSkipsSecondCacheSubtraction` |
+| 去掉归一化后的标记置位（只留读取点） | `TestClaudeCacheScopeReadNormalizesNativeStreamFrames`、`TestClaudeCacheScopeNonStreamRewritesClaudeBody` |
 
-## 5 未覆盖
+第一轮注入「入库点不扣减」时写成让 `dedupe` 变量未使用，Go 直接编译失败而不是
+用例变红——这种红不算反向验证，已改成「只算不扣」重跑，确认是断言失败。
+
+## 5 追加收口（同一轮内做完可优化的部分）
+
+### 5.1 OpenRouter 的二次扣减
+
+`service/text_quota.go` 对 `ChannelTypeOpenRouter` + Claude 语义的 usage 本来就会
+从 prompt 里再减一次缓存与缓存写入（它假定该上游的 prompt 已含缓存段）。渠道声明
+口径后，响应入口已经把缓存移出 prompt，两处都减会把同一笔缓存扣两遍：prompt 被
+夹到 0，从超收翻成漏收。修法是在 `RelayInfo` 上记 `ClaudeUsageCacheNormalized`
+（仅在实际扣减量 > 0 时置位），OpenRouter 分支以该标记为准跳过自己的扣减，而不是
+按渠道类型猜。
+
+- 生产者侧有独立钉子：`TestClaudeCacheScopeReadNormalizesNativeStreamFrames` 与
+  `TestClaudeCacheScopeNonStreamRewritesClaudeBody` 断言标记被置位，开关关闭的用例
+  断言未被置位（只看读取点会漏掉接线断裂）。
+- 消费者侧：`TestOpenRouterClaudeBillingSkipsSecondCacheSubtraction`（2000，与守规范
+  渠道逐 quota 相同）与 `TestOpenRouterClaudeBillingKeepsLegacySubtraction`
+  （1000，未声明的现网 OpenRouter 渠道行为不变）。
+
+### 5.2 非流式 total_tokens
+
+少数上游在 Claude 形状的响应体里额外回报 `usage.total_tokens`。只改
+`input_tokens` 会让客户端看到「input 已扣、total 还是含缓存的旧口径」。现在
+`normalizeClaudeNonStreamUsageBody` 在该键存在时一起归一化，不存在时不新增
+（`TestClaudeCacheScopeNonStreamDoesNotInventFields` 仍钉住不造字段）。
+
+### 5.3 两前端入口
+
+没有表单入口时启用只能 `PUT /api/channel` 提交整份 settings，而后端按提交内容
+重新序列化落库，漏写键会静默清掉其它 other_settings，所以本轮补齐两前端字段：
+
+- classic：`src/helpers/claudeUsageCacheScope.js`（取值表与映射）+
+  `EditChannelModal.jsx` 的默认值、解析、异常回退、无 settings 老数据回退、序列化、
+  提交前清理、下拉控件共 7 处。
+- default：`lib/channel-utils.ts` 取值表 + `lib/channel-form.ts` 的 zod schema、
+  默认值、解析、返回、序列化 + `channel-mutate-drawer.tsx` 的下拉控件。
+- 两端的「不判重」都用非空哨兵（classic `'default'`、Radix 同样）在 UI 层表示，
+  落库前映射回空串：Semi 的 Select 把空串当未选择渲染，Radix 直接禁止空
+  `SelectItem` 值，而后端只接受空值 / `cache_read` / `cache_read_and_creation`。
+- 语言文件：classic 7 份、default 6 份各手工补 5 条（含带重音的法语、俄语、
+  越南语译文），未运行 `i18next-cli extract`。default 侧注意：`bun run i18n:sync`
+  会把该语言缺失的既有键用英文占位写进文件，触发翻译完成度门禁（实测在
+  fr / ja / ru / vi 各写入 60 条），因此本轮改为手工插入 + 事后 `git checkout` 回退
+  该脚本的产物，只保留自己的 5 条（`git diff --numstat` 每份 +5 / -0）。
+- web/default 的两处类型坑（都是先红后绿修掉的，记录以免复发）：
+  - zod 里写 `.default(...)` 会让 `z.infer` 的输入/输出类型分叉，
+    `useForm<ChannelFormValues>` 与 zodResolver 的泛型不再匹配，`tsc -b` 报
+    resolver 不兼容。本仓库同类枚举字段的写法是 `z.enum([...]).optional()` +
+    在默认值表里给值，按这个来。
+  - 把设置值映射成表单哨兵值的 helper 若声明返回 `string`，赋值给枚举字段会报
+    `Type 'string' is not assignable to ...`。需要显式建联合类型
+    （`ClaudeUsageCacheScopeSettingsValue` / `ClaudeUsageCacheScopeOption`）、给
+    `CLAUDE_USAGE_CACHE_SCOPE_OPTIONS` 标类型，并给接收它们的局部变量
+    `let claudeUsageCacheScope: ClaudeUsageCacheScopeOption` 加注解——否则 TS 会把
+    字面量初始化的 `let` 推成 `string`，`tsc` 仍报同一个错。
+
+前端门禁退出码（改完类型标注后重跑的最终一轮）：
+
+```
+web/classic   bun run lint            0
+              bun test                0（293 tests / 0 fail）
+              bun run test:node       0（含本文件 §5.4 的 3 条守卫）
+              bun run i18n:coverage   0
+              bun run build           0
+              grep claude_usage_cache_scope dist/assets/EditChannelModal-*.js   命中 2
+web/default   bun run format:check    0
+              bun run lint            0
+              bun run typecheck       0
+              bun run test            0（369 tests）
+              bun run build           0
+              grep claude_usage_cache_scope dist/static/js/index.*.js           命中
+```
+
+`bun run knip`（web/default）exit 1，报 `Duplicate exports` 于
+`channel-utils.ts` 的 `RESPONSES_COMPACT_MODE_*` 等：在主仓 dev 基线（不含本次改动）
+上跑同一条命令同样 exit 1，属既有状态；该脚本不在 `repo-gates.yml` 的门禁清单里。
+
+classic 的 `i18n:complete` 与 default 的 `i18n:complete` 首轮 exit 1，根因是
+`bun run i18n:sync` 把 fr / ja / ru / vi 里原本缺失的 60 个既有键写成英文占位，触发
+翻译完成度门禁。回退 sync 产物、只保留手工插入的 5 条后，两处均 exit 0（翻译完成度
+检查由 `node scripts/i18nTranslationCompletenessGate.mjs` 覆盖两个前端，复跑 exit 0）。
+
+### 5.4 跨语言常量与接线守卫
+`web/tests/claudeUsageCacheScopeParity.test.mjs` 3 个用例：从
+`dto/channel_settings.go` 读常量字符串，断言两前端提供的取值一致；并逐个断言
+classic / default 的解析、写入 settings、回到不判重时删键、提交前清理都在（少一条
+就会出现「界面上选了、库里没写」或「切回不判重但库里留着旧值」）。
+
+## 6 未覆盖
 
 - 未做真实渠道验收：本轮不许碰生产实例与渠道配置，隔离实例要跑通也需要给某渠道
   开声明，与「不改生产渠道配置」冲突。已覆盖语义与协议层，未覆盖现网真实响应。
@@ -116,26 +210,40 @@ CompletionRatio 5、CacheRatio 0.1）：
   `shape=inclusive_suspected` 的行数与缓存分布得出，这要读 13000 那套生产库，
   需 owner 授权（只读账号即可）。
 - 未跑三库真实环境差异：本轮改动不涉 DDL 与方言 SQL，仅 GORM 无关的纯 Go 计算。
-- 前端无开关入口：本轮按「只改代码」交付。要在现网安全启用，需按第 6 节第 0 步
-  先补两前端的表单字段（否则只能整份 `settings` JSON PUT，漏键会静默清掉其它
-  other_settings）。
+- 前端未做真实浏览器渲染验收：本轮没有可用的管理员会话（不碰 3001 那套现成隔离
+  实例的登录态），改用最接近产物的证据——classic 构建产物里 grep 到
+  `claude_usage_cache_scope` 与中文标签所在 chunk、default 走 typecheck、两端的
+  eslint/typecheck 覆盖未定义标识符与类型。真机要点是渠道编辑弹窗/抽屉打开后下拉
+  三项可选、保存后重开仍显示已存值、切回不判重后 settings 里该键消失。
 
-## 6 上线步骤（写出，未执行，需 owner 批准）
+## 7 上线步骤（写出，未执行，需 owner 批准）
 
-0. （建议）补 `web/classic` 与 `web/default` 渠道表单的该字段，i18n 按仓库口径
-   手工补齐 / `i18n:sync`，两前端 lint + typecheck + build 过门禁。
+0. 两前端表单字段本轮已补（见 §5.3），发布前只需复跑两前端门禁。
 1. 合入 dev 前跑本文件第 4 节命令，并按仓库发布流程过 `make verify-versioning`。
 2. 出镜像、在隔离端口 + 隔离库部署新二进制，用一个测试渠道按上游真实端点跑
    冷启动 / 部分命中 / 全命中三组请求，核对日志行 `claude_usage_cache` 与
    `prompt_tokens`。
-3. 只读方式核对 217 现网形状：按渠道聚合日志 `shape=inclusive_suspected` 占比，
-   与上游控制台账单对账，确认折入的是哪几组缓存。
-4. 给 217 写声明（`cache_read` 或 `cache_read_and_creation`），观察一段窗口内的
-   `quota`、`dsh` 侧上下文与上游账单，再推广到 222。
+3. 现网形状已由 owner 用只读账号统计完毕（近 3 天、`logs.type=2`，判据
+   `other.usage_semantic='anthropic'` 且 `cache_tokens>0`，其中
+   `prompt_tokens >= cache_tokens` 记为 suspected）：
+
+   | 渠道 | rows | claude_cached | suspected | 占比 |
+   | --- | --- | --- | --- | --- |
+   | 217（api.tokenrouter.com） | 3639 | 3269 | 3230 | 98.8% |
+   | 205（api.tokenrouter.com） | 3657 | 3279 | 3229 | 98.5% |
+   | 211（magpie-local） | 95202 | 84663 | 1805 | 2.1% |
+   | 222 | 37882 | 16 | 16 | 0.04% |
+
+   读法：217 / 205 几乎全是已折入形状，211 基本守规范。211 上仍有 1805 行落在
+   suspected —— 这正是 §3 那条「比值判别不能用来扣钱」的经验量级：真按比值自动扣，
+   3 天会在一条合规渠道上误判 1805 笔。默认留空 + 渠道显式声明因此成立。
+4. 给 217 / 205 写声明（`cache_read` 或 `cache_read_and_creation`，按 §3 的形状再定），
+   观察一段窗口内的 `quota`、`dsh` 侧上下文与上游账单；222 当前无可判定的缓存行，
+   保持留空。
 5. 回滚：清空该渠道 `claude_usage_cache_scope` 即恢复旧行为（无库表迁移、无缓存
    结构变更）；渠道缓存未开内存缓存时改库即生效，否则按仓库口径刷新渠道缓存。
 
-## 7 保留项
+## 8 保留项
 
 - 上游 `input_tokens` 与 `total_tokens` 之外的自定义用量字段不在改写范围；若某
   上游另有合计字段，需要按渠道再补口径。

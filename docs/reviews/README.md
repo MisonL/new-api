@@ -108,7 +108,7 @@
 | [CR-CACHE-STATS-CLOSEOUT-2026-09-07.md](CR-CACHE-STATS-CLOSEOUT-2026-09-07.md) | 缓存统计 |
 | [CR-LOG-CACHE-TOKEN-STATS-2026-09-01.md](CR-LOG-CACHE-TOKEN-STATS-2026-09-01.md) | 日志缓存 token 统计 |
 | [CR-AUDIT-FIXES-2026-10-21.md](CR-AUDIT-FIXES-2026-10-21.md) | 计费、方言兼容与 OAuth 回调修复：订阅预扣幂等回退在 PG 上真正生效（ON CONFLICT 分派）、tiered 保留聚合 cache creation、订阅超额结算落账、realtime 逐轮定价改用冻结快照、MySQL prefill 部分唯一索引用生成列等价实现、桌面 OAuth 登录 CSRF、前端 format/bun audit/映射丢焦点/OAuth 回调判定 |
-| [CR-CLAUDE-USAGE-CACHE-DEDUPE-2026-12-25.md](CR-CLAUDE-USAGE-CACHE-DEDUPE-2026-12-25.md) | Anthropic 兼容上游把缓存折进 `input_tokens` 又单列 cache 造成缓存段重复计费（实测约 3.4 倍超收）：新增渠道声明 `claude_usage_cache_scope`（默认留空不改行为），判重移到上游 usage 入库点使计费、日志、转 OpenAI 与原生 Claude 对客 payload 四条出口同源，形状检测只举证不改数并落进日志行 `admin_info.claude_usage_cache`；28 个新用例 + 六处反向注入，未 push、未部署、未改生产渠道 |
+| [CR-CLAUDE-USAGE-CACHE-DEDUPE-2026-12-25.md](CR-CLAUDE-USAGE-CACHE-DEDUPE-2026-12-25.md) | Anthropic 兼容上游把缓存折进 `input_tokens` 又单列 cache 造成缓存段重复计费（实测约 3.4 倍超收，217/205 现网 98.8%/98.5% 命中该形状）：新增渠道声明 `claude_usage_cache_scope`（默认留空不改行为），判重移到上游 usage 入库点使计费、日志、转 OpenAI 与原生 Claude 对客 payload 四条出口同源，OpenRouter 计费分支按「是否已判重」跳过二次扣减，形状检测只举证不改数并落进日志行 `admin_info.claude_usage_cache`；两前端渠道表单补齐入口，34 个新用例 + 八处反向注入，未 push、未部署、未改生产渠道 |
 
 价格维护的现行口径见 `docs/operations/pricing-maintenance.md`，本目录记录只作为过程证据。
 

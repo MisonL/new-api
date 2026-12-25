@@ -44,6 +44,8 @@ CreateCacheRatio = cache_write_usd_per_1M / input_usd_per_1M
 
 已明确为免费层的模型必须显式维护为 `0/0/0/0`，依次对应 `ModelRatio`、`CompletionRatio`、`CacheRatio` 和 `CreateCacheRatio`，不能因为启用兜底而使用保护性倍率。按秒、按字符、按图片或按视频时长计费且当前链路缺少对应计量字段的模型，可以继续使用兜底，但必须在审计记录中标明其价格尚未确认。
 
+核对 Claude 系渠道的缓存费用前，先看该渠道是否声明了 `other_settings.claude_usage_cache_scope`（取值与判定依据见 `docs/channel/other_setting.md`）：Anthropic 口径下 `input_tokens` 不含缓存，个别兼容上游把缓存折进 `input_tokens` 又单列 `cache_read_input_tokens`，会让缓存段按输入原价与 `CacheRatio` 各计一次。声明口径后网关在响应入库点扣回，`cache_tokens` 的含义不变（仍是缓存段本身），且只影响声明之后新产生的账单——历史消费要修正得走下面的金额修正流程，不能指望改配置回溯。
+
 ### 阶梯计费表达式
 
 `ModelBillingExpr` 的表达式系数直接使用供应商真实的美元每百万 token 价格，不做 `/2` 换算。
