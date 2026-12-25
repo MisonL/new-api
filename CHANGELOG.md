@@ -31,6 +31,8 @@
 - 修复保存渠道时旧前端把过时 Codex 动态头清单写回 `param_override` 导致高优先级渠道被选渠预检跳过的问题；参数覆盖编辑器保留 `source=template`，切到 `none` 档可以真正关闭模板头。
 - 修复上游把整段思考以 `<thinking>...</thinking>` 写进 `content` 时 OpenAI 协议客户端直接显示原始标签的问题：识别内容开头或连续块的 `<thinking>` 成对标记（正文中的引用保持可见），并接入 OpenAI 协议流式（含末帧 flush）与非流式路径；Claude 请求历史转换同步识别该变体，`thinking_to_content` 渠道保持原样。
 
+- 修复部分 Anthropic 兼容上游把缓存折进 `usage.input_tokens` 又单列 `cache_read_input_tokens` 时缓存段被计两遍的问题（实测命中渠道客户端上下文约 2 倍、tiered 表达式实收约 3.4 倍）：新增渠道设置 `claude_usage_cache_scope`（留空 / `cache_read` / `cache_read_and_creation`，默认留空即完全不改现有行为），声明后在上游 usage 入库点判重，使计费基数、日志 usage、转 OpenAI 的 `prompt_tokens` 与原生 Claude 客户端读到的 `usage.input_tokens` 同源；不按比例自动识别（守规范上游在「新输入不少于缓存且估算偏低」时形状无法区分），只把判定证据写进日志行 `other.admin_info.claude_usage_cache` 供按渠道核对，渠道开启透传时不改对客响应体、只改计费基数。
+
 ## [1.3.0] - 2026-12-18
 
 ### Added
