@@ -24,6 +24,28 @@
 根因仍未定位（需要 Actions 页面上的 run 级错误文案，API 拿不到）。因此本轮不再让它
 决定 PR 能否合。
 
+**2026-12-25 追加：根因查实，是 `pull_request_target` 这个触发方式，与 anti-slop 无关。**
+在 PR #44 上做对照实验，同一提交 `009e50fc4`、同一时刻：
+
+| run | workflow | 触发 | jobs 数 | 结论 |
+| --- | --- | --- | --- | --- |
+| 51767805113 | Repo Gates | `pull_request` | 8 | 正常执行（仅 frontend-checks 因依赖告警红） |
+| 51767805091 | PR Check（已含新 `baseline` job） | `pull_request_target` | 0 | startup_failure，无日志 |
+
+新加的 `baseline` 是纯 bash + `gh api`，不调任何第三方动作，照样起不了 job——排除掉
+了「anti-slop 动作本身坏了」这条。把触发换成 `pull_request`（`4512b167e`）后，
+run 51774082647 两个 job 都起来了：`anti-slop` **success**、`baseline` 按预期执行。
+也就是说 anti-slop 一直是好的，12-14 起死掉的是整条 `pull_request_target` 通道；
+本仓 PR 全部来自同仓分支（`MisonL/*`、`dependabot/*`），不需要 `pull_request_target`
+才有的「受信任上下文访问 fork 代码」能力，改用 `pull_request` 既不执行不受信任代码，
+也让门禁真正生效。
+
+`baseline` 第一次跑就逮到 PR #44 自己改了 130 个文件（超限 60）——那不是本分支的改动，
+而是 PR 的 base 停在旧的 `origin/dev`，把本地领先的 49 个提交全算进 diff。把 dev 推上去
+（`cf7f75b37..49011eeb3`，fast-forward）后 diff 回落到本分支自身的十余文件，该红灯随
+synchronize 重算消解；这也说明 60 的文件上限对本仓日常原子提交是有效的，但 relaykit
+那种 88 提交的整段合并会被它拦下，届时需按 §3 决定是否给豁免。
+
 ### 1.2 前端 Dependabot 生态配错，静默失效
 
 `.github/dependabot.yml:34`、`:50` 给 `/web/default`、`/web/classic` 配的是
@@ -126,8 +148,10 @@ c3f9539e3f0c）。合并后主检出里同名未跟踪文件会挡住 checkout�
    `security-events: write`，本轮未用 API 改安全告警状态。
 3. **CodeQL 来源**：默认设置 API 404 且无 workflow——要确认是不是被谁在 UI 上开了
    默认设置后没留下痕迹，还是旧的一次性分析。
-4. **PR Check 根因**：Actions 页面点开最近一次 startup_failure 看 run 级错误文案；
-   若短期拿不到，保持观察位，不要再让它带写权限。
+4. **~~PR Check 根因~~** 已查实并修掉（触发方式 `pull_request_target` → `pull_request`，
+   见 §1.1 追加）。剩下的观察项是：anti-slop 在 `pull_request` 下是否仍需要写权限才能
+   做「打标签 / 评论 / 关 PR」——本轮把 `permissions` 收成只读且 `close-pr: false`，
+   若要让这些动作真正生效需单独评审后再放开写权限。
 5. **推送与发布**：本地 dev 49 个提交未 push；生产仍 v1.3.0（`26a29f381`）；6 个
    Dependabot PR 待处理。推送 dev、发 v1.3.1、合 relaykit 的排期见
    `CR-RELAYKIT-MERGE-READINESS-2026-12-23.md`。
