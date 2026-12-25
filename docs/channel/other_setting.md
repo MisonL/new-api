@@ -100,6 +100,10 @@ OpenAI 语义的 `prompt_tokens`、以及原生 Claude 客户端读到的
   提交上来的整份 `settings` 重新序列化落库的，没写进去的键会被静默清掉，等于顺手
   删了该渠道的其它其他设置。请走渠道编辑表单（两前端已提供该字段），或先读回现有
   `settings`、合并后再整体提交。
+- 无论走表单还是走接口，改完都要回读核对键集合：表单在解析该渠道既有 `settings`
+  失败时会退回空对象再提交，同样会清掉其它键。改前先留一份原值（只读账号
+  `SELECT id, other FROM channels WHERE id IN (...)`），保存后用同一条查询回读、
+  逐键比对，缺键按原值回填。
 - 计费侧还有一条重复扣减的要防：`service/text_quota.go` 对 OpenRouter 的
   Claude 语义渠道本来就会从 prompt 里减一次缓存。渠道声明口径后，响应入口已经
   扣过，计费侧会看这笔 usage 自带的 `ClaudeUsageCacheDeduped` 标记跳过自己那次扣减，
