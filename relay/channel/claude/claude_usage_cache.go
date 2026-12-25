@@ -144,15 +144,15 @@ func (d claudeUsageCacheDedupe) apply(usage *dto.Usage) int {
 }
 
 // applyClaudeUsageCacheDedupe 在上游 usage 入库点归一化一次，并留下判重前的
-// 原值快照。实际扣过量大于 0 时在 RelayInfo 上打标记，让 text_quota 的
+// 原值快照。实际扣过量大于 0 时在这笔 usage 上打标记，让 text_quota 的
 // OpenRouter+Claude 分支跳过它对 prompt 的同种扣减（两处都扣会把同一笔缓存
-// 减两遍）。
-func applyClaudeUsageCacheDedupe(info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, dedupe claudeUsageCacheDedupe) {
+// 减两遍）。标记随 usage 走而不是随请求走：选渠循环跨重试复用同一个 RelayInfo。
+func applyClaudeUsageCacheDedupe(claudeInfo *ClaudeResponseInfo, dedupe claudeUsageCacheDedupe) {
 	observation := snapshotClaudeCacheShape(claudeInfo.Usage)
 	observation.deduped = dedupe.apply(claudeInfo.Usage)
 	claudeInfo.lastUpstreamUsage = observation
-	if observation.deduped > 0 && info != nil {
-		info.ClaudeUsageCacheNormalized = true
+	if observation.deduped > 0 {
+		claudeInfo.Usage.ClaudeUsageCacheDeduped = true
 	}
 }
 

@@ -76,9 +76,9 @@ go test -count=1 -timeout 900s ./relay/... ./service ./controller ./model ./dto 
 gofmt -l <改动的 10 个 Go 文件>                            无输出
 ```
 
-新增测试 34 个函数：`dto/claude_usage_cache_scope_test.go` 3 个、
+新增测试 35 个函数：`dto/claude_usage_cache_scope_test.go` 3 个、
 `relay/channel/claude/usage_cache_dedupe_test.go` 22 个、
-`service/claude_usage_cache_billing_test.go` 6 个、
+`service/claude_usage_cache_billing_test.go` 7 个、
 `web/tests/claudeUsageCacheScopeParity.test.mjs` 3 个（跨语言常量与接线守卫）。
 覆盖矩阵：两种上游口径
 （守规范 / 已折入）× 冷启动无缓存、部分命中、全命中、含 cache_creation ×
@@ -86,6 +86,33 @@ gofmt -l <改动的 10 个 Go 文件>                            无输出
 上游自相矛盾钳位、5m/1h 拆分回退、非 Anthropic 渠道形状不受影响。
 `go build ./...` 在本工作树因前端产物未构建而失败于 main 包的
 `all:web/classic/dist` embed，属工作树现状、与本次改动无关。
+
+### 4.1 标记迁移后的重跑门禁
+
+标记从 `RelayInfo` 挪到 `dto.Usage` 后，按同一口径重跑（括号内为退出码）：
+
+```
+go test -count=1 -timeout 300s ./relay/channel/claude/ ./dto/          G1=0
+go test -count=1 -timeout 600s -run Claude ./service/                  G2=0
+go test -count=1 -timeout 300s -run 'OpenRouter|UsageCache|Claude' ./service/  G3=0
+gofmt -l dto relay service controller constant                          G4=0，无输出
+node --test web/tests/claudeUsageCacheScopeParity.test.mjs             G5=0，3/3
+cd web/classic && bun run test:node                                    G6=0，214/214
+node --test web/tests/*.test.mjs                                       G7=0，214/214
+cd web/default && bun run build                                        exit 0
+rg -l claude_usage_cache_scope web/default/dist                        2 个产物命中
+```
+
+`web/default` 没有 `test:node` 脚本，按「构建或 test:node 二选一」取构建；产物里
+能 grep 到该键，说明新字段没被生产打包 tree-shake 掉。`web/tests` 全量在本工作树
+214 项全绿——评审方用 `git archive` 解出的无依赖检出是 185 项 3 条
+`ERR_MODULE_NOT_FOUND`，差异来自这里已 `bun install`，不是代码差异。
+
+故障注入（反向验证）：把 `service/text_quota.go` 的读取点从
+`!usage.ClaudeUsageCacheDeduped` 换成按 `ChannelId` 记账的进程内
+`map[int]bool`（模拟标记残留到下一次渠道尝试），
+`TestOpenRouterClaudeCacheMarkerTravelsWithUsage` 单独运行时在第二次结算处变红
+（`expected: 1000, actual: 2000`），还原后与注入前逐字节相同并重新全绿。
 
 计费口径用真实 `PostTextConsumeQuota` + 真实 sqlite 钉住（ModelRatio 1、
 CompletionRatio 5、CacheRatio 0.1）：
@@ -122,9 +149,15 @@ CompletionRatio 5、CacheRatio 0.1）：
 `service/text_quota.go` 对 `ChannelTypeOpenRouter` + Claude 语义的 usage 本来就会
 从 prompt 里再减一次缓存与缓存写入（它假定该上游的 prompt 已含缓存段）。渠道声明
 口径后，响应入口已经把缓存移出 prompt，两处都减会把同一笔缓存扣两遍：prompt 被
-夹到 0，从超收翻成漏收。修法是在 `RelayInfo` 上记 `ClaudeUsageCacheNormalized`
-（仅在实际扣减量 > 0 时置位），OpenRouter 分支以该标记为准跳过自己的扣减，而不是
-按渠道类型猜。
+夹到 0，从超收翻成漏收。修法是给这笔 usage 记一个「已在入库点判重」的标记
+（`dto.Usage.ClaudeUsageCacheDeduped`，仅在实际扣减量 > 0 时置位），OpenRouter 分支
+以该标记为准跳过自己的扣减，而不是按渠道类型猜。
+
+标记必须随 usage 走，不能挂在 `RelayInfo` 上：`controller/relay.go:291` 的选渠循环
+跨重试复用同一个 `RelayInfo`（它甚至要按轮还原 `relayInfo.IsStream`，因为处理器会改
+共享状态）。挂在该结构上的话，上一条已判重渠道的标记会残留到本轮新尝试，让真正需要
+按 OpenRouter 口径扣缓存的那条渠道少扣一次——方向从超收翻成漏收，且只在「先命中判重
+渠道、再重试到 OpenRouter 渠道」时出现，单渠道测试看不到。首版实现就是这样，已改。
 
 - 生产者侧有独立钉子：`TestClaudeCacheScopeReadNormalizesNativeStreamFrames` 与
   `TestClaudeCacheScopeNonStreamRewritesClaudeBody` 断言标记被置位，开关关闭的用例
@@ -132,6 +165,11 @@ CompletionRatio 5、CacheRatio 0.1）：
 - 消费者侧：`TestOpenRouterClaudeBillingSkipsSecondCacheSubtraction`（2000，与守规范
   渠道逐 quota 相同）与 `TestOpenRouterClaudeBillingKeepsLegacySubtraction`
   （1000，未声明的现网 OpenRouter 渠道行为不变）。
+- 跨尝试泄漏：`TestOpenRouterClaudeCacheMarkerTravelsWithUsage` 用同一条 `RelayInfo`
+  跑两次结算——第一次喂带标记的 usage（2000），第二次喂全新未标记 usage（必须仍是
+  既有的 1000）。故障注入：把读取点换成按 `ChannelId` 记账的进程内 `map[int]bool`
+  （模拟请求级/跨尝试残留的标记），该用例在第 201 行独立变红
+  （`expected: 1000, actual: 2000`），另两条只读标记的用例不受该注入影响。
 
 ### 5.2 非流式 total_tokens
 

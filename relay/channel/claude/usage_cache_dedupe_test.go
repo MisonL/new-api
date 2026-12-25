@@ -141,7 +141,7 @@ func TestClaudeCacheScopeOffKeepsNativeFramesByteIdentical(t *testing.T) {
 			// 内部 usage 也保持既有口径，计费不变。
 			assert.Equal(t, cacheDedupeRealContext, claudeInfo.Usage.PromptTokens)
 			assert.Equal(t, cacheDedupeCacheRead, claudeInfo.Usage.PromptTokensDetails.CachedTokens)
-			assert.False(t, info.ClaudeUsageCacheNormalized, "未判重时不得给计费层打标记")
+			assert.False(t, claudeInfo.Usage.ClaudeUsageCacheDeduped, "未判重时不得给计费层打标记")
 		})
 	}
 }
@@ -185,7 +185,7 @@ func TestClaudeCacheScopeReadNormalizesNativeStreamFrames(t *testing.T) {
 	// 网关侧审计记录：本笔确实扣了缓存。
 	assert.Equal(t, cacheDedupeCacheRead,
 		c.GetInt(claudeUsageCacheDedupedKey), "判重扣减的 token 数要能被日志侧取到")
-	assert.True(t, info.ClaudeUsageCacheNormalized,
+	assert.True(t, claudeInfo.Usage.ClaudeUsageCacheDeduped,
 		"扣减必须通知计费层，否则 text_quota 的 OpenRouter+Claude 分支会对同一笔缓存二次扣减")
 }
 
@@ -320,7 +320,7 @@ func TestClaudeCacheScopeNonStreamRewritesClaudeBody(t *testing.T) {
 	assert.Equal(t, "end_turn", gjson.Get(out, "stop_reason").String(), "其余字段不动")
 	assert.Equal(t, cacheDedupeNewInput, claudeInfo.Usage.PromptTokens)
 	assert.Equal(t, 1100, claudeInfo.Usage.TotalTokens)
-	assert.True(t, info.ClaudeUsageCacheNormalized, "非流式同样要通知计费层已判重")
+	assert.True(t, claudeInfo.Usage.ClaudeUsageCacheDeduped, "非流式同样要通知计费层已判重")
 }
 
 func TestClaudeCacheScopeNonStreamDoesNotInventFields(t *testing.T) {

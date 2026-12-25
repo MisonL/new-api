@@ -132,12 +132,13 @@ func TestOpenRouterClaudeBillingSkipsSecondCacheSubtraction(t *testing.T) {
 
 	info := newClaudeCacheBillingInfo(76, "claude-cache-dedupe-openrouter-normalized")
 	info.ChannelType = constant.ChannelTypeOpenRouter
-	// relay/channel/claude 在入库点已按渠道声明判重。
-	info.ClaudeUsageCacheNormalized = true
+	// relay/channel/claude 在入库点已按渠道声明判重，标记随这笔 usage 走。
+	normalizedUsage := claudeCacheUsage(1000)
+	normalizedUsage.ClaudeUsageCacheDeduped = true
 
 	c, _ := newRealtimeProbeContext()
 	require.Nil(t, PreConsumeBilling(c, 10000, info))
-	PostTextConsumeQuota(c, info, claudeCacheUsage(1000), nil)
+	PostTextConsumeQuota(c, info, normalizedUsage, nil)
 
 	// 与守规范渠道逐 quota 相同：1000 + 5000*0.1 + 100*5 = 2000。
 	require.Equal(t, initial-2000, readUserQuota(t, 76),
@@ -165,6 +166,40 @@ func TestOpenRouterClaudeBillingKeepsLegacySubtraction(t *testing.T) {
 	// 既有口径：prompt 夹到 0 + 缓存 500 + 输出 500 = 1000。
 	require.Equal(t, initial-1000, readUserQuota(t, 77),
 		"未声明判重的 OpenRouter 渠道计费必须保持原样")
+}
+
+// TestOpenRouterClaudeCacheMarkerTravelsWithUsage 钉住「已判重」是这笔 usage 的
+// 属性，不是请求级状态：controller/relay.go 的选渠循环复用同一个 RelayInfo 跨重试
+// （连 IsStream 都要按轮还原），若标记挂在 RelayInfo 上，上一条渠道归一化过的标记
+// 会残留到重试到的 OpenRouter 渠道，让本该按 OpenRouter 口径扣缓存的账单少扣一次。
+func TestOpenRouterClaudeCacheMarkerTravelsWithUsage(t *testing.T) {
+	truncate(t)
+	gin.SetMode(gin.TestMode)
+	model.KeyColumn()
+
+	const initial = 1_000_000
+	seedClaudeCacheUser(t, 78, initial)
+	seedToken(t, 78, 78, "claude-cache-dedupe-retry-leak", initial)
+
+	// 同一条 RelayInfo 服务两次尝试：第一次已判重，第二次是全新 usage。
+	sharedInfo := newClaudeCacheBillingInfo(78, "claude-cache-dedupe-retry-leak")
+	sharedInfo.ChannelType = constant.ChannelTypeOpenRouter
+
+	normalizedUsage := claudeCacheUsage(1000)
+	normalizedUsage.ClaudeUsageCacheDeduped = true
+	c1, _ := newRealtimeProbeContext()
+	require.Nil(t, PreConsumeBilling(c1, 10000, sharedInfo))
+	PostTextConsumeQuota(c1, sharedInfo, normalizedUsage, nil)
+	afterFirst := readUserQuota(t, 78)
+	require.Equal(t, initial-2000, afterFirst, "已判重的 usage 不再二次扣缓存")
+
+	legacyUsage := claudeCacheUsage(1000)
+	c2, _ := newRealtimeProbeContext()
+	require.Nil(t, PreConsumeBilling(c2, 10000, sharedInfo))
+	PostTextConsumeQuota(c2, sharedInfo, legacyUsage, nil)
+	afterSecond := readUserQuota(t, 78)
+	require.Equal(t, 1000, afterFirst-afterSecond,
+		"同一 RelayInfo 复用时，未标记的 usage 必须仍按 OpenRouter 既有口径扣缓存")
 }
 
 func TestBuildTieredTokenParamsClaudeUsesNormalizedInputOnlyOnce(t *testing.T) {

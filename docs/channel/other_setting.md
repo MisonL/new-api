@@ -102,8 +102,10 @@ OpenAI 语义的 `prompt_tokens`、以及原生 Claude 客户端读到的
   `settings`、合并后再整体提交。
 - 计费侧还有一条重复扣减的要防：`service/text_quota.go` 对 OpenRouter 的
   Claude 语义渠道本来就会从 prompt 里减一次缓存。渠道声明口径后，响应入口已经
-  扣过，计费侧会看 `RelayInfo.ClaudeUsageCacheNormalized` 跳过自己那次扣减，
-  避免同一笔缓存被减两遍（那会把 prompt 夹到 0，从超收翻成漏收）。
+  扣过，计费侧会看这笔 usage 自带的 `ClaudeUsageCacheDeduped` 标记跳过自己那次扣减，
+  避免同一笔缓存被减两遍（那会把 prompt 夹到 0，从超收翻成漏收）。标记挂在 usage
+  上而不是 `RelayInfo` 上：选渠重试会复用同一个 `RelayInfo`，请求级状态会串到下一
+  条渠道。
 
 ## Responses 流启动恢复
 

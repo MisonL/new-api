@@ -219,13 +219,7 @@ type RelayInfo struct {
 	RelayFormat                         types.RelayFormat
 	SendResponseCount                   int
 	ReceivedResponseCount               int
-	// ClaudeUsageCacheNormalized 标记本次请求的 usage 已在 Claude/AWS 响应入口
-	// 按渠道声明的 claude_usage_cache_scope 把缓存段从 input_tokens 里扣过。
-	// service/text_quota.go 的 OpenRouter+Claude 分支会对 prompt 再做同样的扣减，
-	// 两处都扣会把同一笔缓存减两遍、prompt 夹到 0，从超收翻成漏收，因此该分支
-	// 以此标记为准而不是按渠道类型猜。
-	ClaudeUsageCacheNormalized bool
-	FinalPreConsumedQuota      int // 最终预消耗的配额
+	FinalPreConsumedQuota               int // 最终预消耗的配额
 	// ForcePreConsume 为 true 时禁用 BillingSession 的信任额度旁路，
 	// 强制预扣全额。用于异步任务（视频/音乐生成等），因为请求返回后任务仍在运行，
 	// 必须在提交前锁定全额。
