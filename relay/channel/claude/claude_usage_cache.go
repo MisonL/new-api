@@ -143,6 +143,19 @@ func (d claudeUsageCacheDedupe) apply(usage *dto.Usage) int {
 	return removed
 }
 
+// applyClaudeUsageCacheDedupe 在上游 usage 入库点归一化一次，并留下判重前的
+// 原值快照。实际扣过量大于 0 时在 RelayInfo 上打标记，让 text_quota 的
+// OpenRouter+Claude 分支跳过它对 prompt 的同种扣减（两处都扣会把同一笔缓存
+// 减两遍）。
+func applyClaudeUsageCacheDedupe(info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, dedupe claudeUsageCacheDedupe) {
+	observation := snapshotClaudeCacheShape(claudeInfo.Usage)
+	observation.deduped = dedupe.apply(claudeInfo.Usage)
+	claudeInfo.lastUpstreamUsage = observation
+	if observation.deduped > 0 && info != nil {
+		info.ClaudeUsageCacheNormalized = true
+	}
+}
+
 // claudeCacheShapeObservation 是判重之前的上游原值快照，用于取证。
 type claudeCacheShapeObservation struct {
 	inputTokens   int
@@ -286,6 +299,17 @@ func setClaudeUsageIntIfPresent(data string, path string, value int) string {
 		return data
 	}
 	return patched
+}
+
+// normalizeClaudeNonStreamUsageBody 归一化非流式响应体里客户端可见的用量字段。
+// total_tokens 只在上游确实回报了它时才改，否则客户端会看到「input 已扣、
+// total 还是含缓存的旧口径」。
+func normalizeClaudeNonStreamUsageBody(data string, usage *dto.Usage) string {
+	data = setClaudeUsageIntIfPresent(data, "usage.input_tokens", usage.PromptTokens)
+	if gjson.Get(data, "usage.total_tokens").Exists() {
+		data = setClaudeUsageIntIfPresent(data, "usage.total_tokens", usage.TotalTokens)
+	}
+	return data
 }
 
 // normalizeClaudeMessageStartData 把 message_start 帧里的 input_tokens 改成

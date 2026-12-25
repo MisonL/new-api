@@ -94,6 +94,17 @@ OpenAI 语义的 `prompt_tokens`、以及原生 Claude 客户端读到的
 与上游控制台或第二家代理对账确认，再决定是否声明。声明后同一渠道的
 `prompt_tokens` 应下降恰好 `cache_read`（或加 `cache_creation`）的量。
 
+注意事项：
+
+- 不要用 `PUT /api/channel` 提交「只有这一个键」的 settings。后端保存渠道时是按
+  提交上来的整份 `settings` 重新序列化落库的，没写进去的键会被静默清掉，等于顺手
+  删了该渠道的其它其他设置。请走渠道编辑表单（两前端已提供该字段），或先读回现有
+  `settings`、合并后再整体提交。
+- 计费侧还有一条重复扣减的要防：`service/text_quota.go` 对 OpenRouter 的
+  Claude 语义渠道本来就会从 prompt 里减一次缓存。渠道声明口径后，响应入口已经
+  扣过，计费侧会看 `RelayInfo.ClaudeUsageCacheNormalized` 跳过自己那次扣减，
+  避免同一笔缓存被减两遍（那会把 prompt 夹到 0，从超收翻成漏收）。
+
 ## Responses 流启动恢复
 
 `responses_stream_bootstrap_recovery_enabled` 控制该渠道是否参与 `/v1/responses` 流式请求首包前的启动恢复窗口。

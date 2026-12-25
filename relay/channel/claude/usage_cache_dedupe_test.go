@@ -141,6 +141,7 @@ func TestClaudeCacheScopeOffKeepsNativeFramesByteIdentical(t *testing.T) {
 			// 内部 usage 也保持既有口径，计费不变。
 			assert.Equal(t, cacheDedupeRealContext, claudeInfo.Usage.PromptTokens)
 			assert.Equal(t, cacheDedupeCacheRead, claudeInfo.Usage.PromptTokensDetails.CachedTokens)
+			assert.False(t, info.ClaudeUsageCacheNormalized, "未判重时不得给计费层打标记")
 		})
 	}
 }
@@ -184,6 +185,8 @@ func TestClaudeCacheScopeReadNormalizesNativeStreamFrames(t *testing.T) {
 	// 网关侧审计记录：本笔确实扣了缓存。
 	assert.Equal(t, cacheDedupeCacheRead,
 		c.GetInt(claudeUsageCacheDedupedKey), "判重扣减的 token 数要能被日志侧取到")
+	assert.True(t, info.ClaudeUsageCacheNormalized,
+		"扣减必须通知计费层，否则 text_quota 的 OpenRouter+Claude 分支会对同一笔缓存二次扣减")
 }
 
 func TestClaudeCacheScopeReadDoesNotDeductCacheCreation(t *testing.T) {
@@ -317,6 +320,7 @@ func TestClaudeCacheScopeNonStreamRewritesClaudeBody(t *testing.T) {
 	assert.Equal(t, "end_turn", gjson.Get(out, "stop_reason").String(), "其余字段不动")
 	assert.Equal(t, cacheDedupeNewInput, claudeInfo.Usage.PromptTokens)
 	assert.Equal(t, 1100, claudeInfo.Usage.TotalTokens)
+	assert.True(t, info.ClaudeUsageCacheNormalized, "非流式同样要通知计费层已判重")
 }
 
 func TestClaudeCacheScopeNonStreamDoesNotInventFields(t *testing.T) {
@@ -329,6 +333,24 @@ func TestClaudeCacheScopeNonStreamDoesNotInventFields(t *testing.T) {
 	assert.False(t, gjson.Get(rec.Body.String(), "usage.input_tokens").Exists(),
 		"上游未上报的字段不得由判重逻辑新增")
 	assert.Equal(t, 0, claudeInfo.Usage.PromptTokens)
+}
+
+func TestClaudeCacheScopeNonStreamRewritesTotalTokensWhenPresent(t *testing.T) {
+	// 少数上游在 Claude 形状的响应体里额外回报 usage.total_tokens。只改
+	// input_tokens 会让客户端看到「input 已扣、total 仍是含缓存的旧口径」，
+	// 因此该键存在时一起归一化；不存在时不新增（见 DoesNotInventFields）。
+	c, rec, info, claudeInfo := newClaudeCacheScopeInfo(t, dto.ClaudeUsageCacheScopeCacheRead, types.RelayFormatClaude)
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4","content":[],` +
+		`"usage":{"input_tokens":6000,"output_tokens":100,"cache_read_input_tokens":5000,"total_tokens":6100}}`
+
+	require.Nil(t, HandleClaudeResponseData(c, info, claudeInfo, nil, []byte(body)))
+
+	out := rec.Body.String()
+	assert.EqualValues(t, cacheDedupeNewInput, gjson.Get(out, "usage.input_tokens").Int())
+	assert.EqualValues(t, 1100, gjson.Get(out, "usage.total_tokens").Int(),
+		"total_tokens 必须跟着 input 一起归一化")
+	assert.EqualValues(t, cacheDedupeCacheRead, gjson.Get(out, "usage.cache_read_input_tokens").Int())
+	assert.Equal(t, 1100, claudeInfo.Usage.TotalTokens, "对客 total 与网关记录同值")
 }
 
 func TestClaudeCacheScopeNonStreamOpenAIUsageKeepsWholePrompt(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -114,6 +115,56 @@ func TestPostTextConsumeQuotaClaudeNormalizedInputMatchesCompliantUpstream(t *te
 	require.Equal(t, 7000, undeclaredQuota)
 	require.Equal(t, 5000, undeclaredQuota-expectedCompliant,
 		"超收量恰等于被重复计入的缓存段按输入原价的费用（7000/2000 = 3.5 倍）")
+}
+
+// TestOpenRouterClaudeBillingSkipsSecondCacheSubtraction 钉住两处扣减不会叠加：
+// text_quota 对 OpenRouter+Claude 语义会从 prompt 里再减一次缓存（它假定该上游的
+// prompt 已含缓存段）。渠道已声明口径并在入库点判重后，这笔缓存已经离开 prompt，
+// 这里必须跳过，否则同一缓存减两遍、prompt 被夹到 0，从超收翻成漏收。
+func TestOpenRouterClaudeBillingSkipsSecondCacheSubtraction(t *testing.T) {
+	truncate(t)
+	gin.SetMode(gin.TestMode)
+	model.KeyColumn()
+
+	const initial = 1_000_000
+	seedClaudeCacheUser(t, 76, initial)
+	seedToken(t, 76, 76, "claude-cache-dedupe-openrouter-normalized", initial)
+
+	info := newClaudeCacheBillingInfo(76, "claude-cache-dedupe-openrouter-normalized")
+	info.ChannelType = constant.ChannelTypeOpenRouter
+	// relay/channel/claude 在入库点已按渠道声明判重。
+	info.ClaudeUsageCacheNormalized = true
+
+	c, _ := newRealtimeProbeContext()
+	require.Nil(t, PreConsumeBilling(c, 10000, info))
+	PostTextConsumeQuota(c, info, claudeCacheUsage(1000), nil)
+
+	// 与守规范渠道逐 quota 相同：1000 + 5000*0.1 + 100*5 = 2000。
+	require.Equal(t, initial-2000, readUserQuota(t, 76),
+		"已归一化的 usage 不能再被 OpenRouter 分支二次扣缓存")
+}
+
+// TestOpenRouterClaudeBillingKeepsLegacySubtraction 反向钉子：未声明口径的
+// OpenRouter 渠道行为不变（prompt 1000 再减 cache 5000 夹到 0，只按缓存与输出计）。
+func TestOpenRouterClaudeBillingKeepsLegacySubtraction(t *testing.T) {
+	truncate(t)
+	gin.SetMode(gin.TestMode)
+	model.KeyColumn()
+
+	const initial = 1_000_000
+	seedClaudeCacheUser(t, 77, initial)
+	seedToken(t, 77, 77, "claude-cache-dedupe-openrouter-legacy", initial)
+
+	info := newClaudeCacheBillingInfo(77, "claude-cache-dedupe-openrouter-legacy")
+	info.ChannelType = constant.ChannelTypeOpenRouter
+
+	c, _ := newRealtimeProbeContext()
+	require.Nil(t, PreConsumeBilling(c, 10000, info))
+	PostTextConsumeQuota(c, info, claudeCacheUsage(1000), nil)
+
+	// 既有口径：prompt 夹到 0 + 缓存 500 + 输出 500 = 1000。
+	require.Equal(t, initial-1000, readUserQuota(t, 77),
+		"未声明判重的 OpenRouter 渠道计费必须保持原样")
 }
 
 func TestBuildTieredTokenParamsClaudeUsesNormalizedInputOnlyOnce(t *testing.T) {
