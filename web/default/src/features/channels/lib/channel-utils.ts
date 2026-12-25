@@ -1006,3 +1006,77 @@ export function deduplicateKeys(keysText: string): {
 export function getKeyPromptForType(type: number): string {
   return TYPE_TO_KEY_PROMPT[type] || 'Enter API key for this channel'
 }
+
+// Channel settings values: must match the ClaudeUsageCacheScope* constants in
+// dto/channel_settings.go, because the backend decides whether to remove cache
+// tokens from upstream input_tokens by this exact string.
+export const CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ = 'cache_read'
+export const CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ_AND_CREATION =
+  'cache_read_and_creation'
+// Radix Select rejects an empty item value, so the off state uses a sentinel
+// that maps back to the empty settings value on save.
+export const CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT = 'default'
+
+// 落库值与表单值分开建模：表单里多一个非空哨兵表示「不判重」，落库时映射回空串。
+export type ClaudeUsageCacheScopeSettingsValue =
+  | ''
+  | typeof CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ
+  | typeof CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ_AND_CREATION
+export type ClaudeUsageCacheScopeOption =
+  | typeof CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT
+  | typeof CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ
+  | typeof CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ_AND_CREATION
+
+export const CLAUDE_USAGE_CACHE_SCOPE_OPTIONS: {
+  value: ClaudeUsageCacheScopeOption
+  label: string
+}[] = [
+  {
+    value: CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT,
+    label: 'No dedupe (spec-compliant upstream)',
+  },
+  {
+    value: CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ,
+    label: 'input_tokens already includes cache reads',
+  },
+  {
+    value: CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ_AND_CREATION,
+    label: 'input_tokens already includes cache reads and writes',
+  },
+]
+
+export function normalizeClaudeUsageCacheScope(
+  raw: unknown
+): ClaudeUsageCacheScopeSettingsValue {
+  const normalized = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/-/g, '_')
+  if (normalized === CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ) {
+    return CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ
+  }
+  if (normalized === CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ_AND_CREATION) {
+    return CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ_AND_CREATION
+  }
+  return ''
+}
+
+export function claudeUsageCacheScopeToUiValue(
+  raw: unknown
+): ClaudeUsageCacheScopeOption {
+  return (
+    normalizeClaudeUsageCacheScope(raw) || CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT
+  )
+}
+
+export function claudeUsageCacheScopeToSettingsValue(
+  raw: unknown
+): ClaudeUsageCacheScopeSettingsValue {
+  const value = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+  if (value === CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT) {
+    return ''
+  }
+  return normalizeClaudeUsageCacheScope(value)
+}
