@@ -641,6 +641,13 @@ func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[stri
 		return nil, err
 	}
 	settings.UserAgentStrategy = strategy
+	// 缓存口径声明只接受已知值：写错字符串既不能让判重静默生效，也不能让它
+	// 静默退回关闭后不留痕迹（保存期报错，运行期另有日志取证）。
+	normalizedCacheScope, err := dto.NormalizeClaudeUsageCacheScope(settings.ClaudeUsageCacheScope)
+	if err != nil {
+		return nil, err
+	}
+	settings.ClaudeUsageCacheScope = normalizedCacheScope
 	if err := normalizeRequestBodyLimitForChannelSettings(&settings); err != nil {
 		return nil, err
 	}

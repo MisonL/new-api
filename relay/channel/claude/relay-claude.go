@@ -1247,6 +1247,10 @@ type ClaudeResponseInfo struct {
 	// 流内唯一，逐帧新建的空表会让后续 input_json_delta 走客户端工具分支，
 	// 产出没有 id/name 的伪 tool_calls。
 	serverToolBlockIndexes map[int]struct{}
+	// lastUpstreamUsage 保存最后一帧「判重之前」的上游 usage 原值，供取证写入
+	// 日志行。只在帧确实上报了 input_tokens 时刷新，否则会把已归一化的值
+	// 当成上游原值，丢掉可疑形状的证据。
+	lastUpstreamUsage claudeCacheShapeObservation
 }
 
 func (info *ClaudeResponseInfo) markServerToolBlock(index int) {
@@ -1404,7 +1408,10 @@ func setMessageDeltaUsageInt(data string, path string, localValue int) string {
 	return patchedData
 }
 
-func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *dto.ChatCompletionsStreamResponse, claudeInfo *ClaudeResponseInfo) bool {
+// FormatClaudeResponseInfo 把上游帧里的 usage 写进 claudeInfo。info 提供渠道
+// 的 claude_usage_cache_scope 声明：已折入缓存的上游在入库点归一化一次，之后
+// 计费、日志、OpenAI 转换与原生 Claude payload 共用同一份数。
+func FormatClaudeResponseInfo(info *relaycommon.RelayInfo, claudeResponse *dto.ClaudeResponse, oaiResponse *dto.ChatCompletionsStreamResponse, claudeInfo *ClaudeResponseInfo) bool {
 	if claudeInfo == nil {
 		return false
 	}
@@ -1426,6 +1433,11 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			claudeInfo.Usage.ClaudeCacheCreation5mTokens = claudeResponse.Message.Usage.GetCacheCreation5mTokens()
 			claudeInfo.Usage.ClaudeCacheCreation1hTokens = claudeResponse.Message.Usage.GetCacheCreation1hTokens()
 			claudeInfo.Usage.CompletionTokens = claudeResponse.Message.Usage.OutputTokens
+			// 上游 usage 入库即归一化，先留判重前的原值快照供取证。
+			dedupe := claudeUsageDedupeFor(info)
+			observation := snapshotClaudeCacheShape(claudeInfo.Usage)
+			observation.deduped = dedupe.apply(claudeInfo.Usage)
+			claudeInfo.lastUpstreamUsage = observation
 		}
 	} else if claudeResponse.Type == "content_block_delta" {
 		if claudeResponse.Delta != nil {
@@ -1458,6 +1470,14 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			}
 			if claudeResponse.Usage.OutputTokens > 0 {
 				claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
+			}
+			// 只有本帧确实上报了 input_tokens 才归一化：沿用 message_start
+			// 已扣过的值再扣一次，会把同一笔缓存扣两遍。
+			if claudeResponse.Usage.InputTokens > 0 {
+				dedupe := claudeUsageDedupeFor(info)
+				observation := snapshotClaudeCacheShape(claudeInfo.Usage)
+				observation.deduped = dedupe.apply(claudeInfo.Usage)
+				claudeInfo.lastUpstreamUsage = observation
 			}
 			claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
 		}
@@ -1525,7 +1545,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		maybeMarkClaudeRefusal(c, *claudeResponse.Delta.StopReason)
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
-		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
+		FormatClaudeResponseInfo(info, &claudeResponse, nil, claudeInfo)
 
 		if claudeResponse.Type == "message_start" {
 			// message_start, 获取usage
@@ -1552,6 +1572,21 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 				data = patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(&claudeResponse, claudeInfo))
 			}
 		}
+		// 渠道声明上游已把缓存折进 input_tokens 时，原生 Claude 客户端读到的
+		// 两帧也要跟着归一化，否则「账单已修正、客户端仍按翻倍上下文算」。
+		// 透传体优先：声明透传的渠道不改对客 payload，只改计费基数。
+		if !shouldSkipClaudeMessageDeltaUsagePatch(info) {
+			cacheDedupe := claudeUsageDedupeFor(info)
+			if cacheDedupe.active() {
+				if claudeResponse.Type == "message_start" {
+					data = normalizeClaudeMessageStartData(data, claudeInfo.Usage)
+				} else if claudeResponse.Type == "message_delta" {
+					// 放在补写之后：补写只填缺失字段，这里覆盖上游那份已折入
+					// 缓存的 input_tokens，钳到 0 也要照写。
+					data = setClaudeUsageIntIfPresent(data, "usage.input_tokens", claudeInfo.Usage.PromptTokens)
+				}
+			}
+		}
 		helper.ClaudeChunkData(c, claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
 		response, conversionErr := StreamResponseClaude2OpenAIWithState(&claudeResponse, claudeInfo)
@@ -1559,7 +1594,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			return types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 		}
 
-		if !FormatClaudeResponseInfo(&claudeResponse, response, claudeInfo) {
+		if !FormatClaudeResponseInfo(info, &claudeResponse, response, claudeInfo) {
 			return nil
 		}
 
@@ -1588,6 +1623,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 }
 
 func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+	// input_tokens 的归一化已在 FormatClaudeResponseInfo 的入库点完成，这里只把
+	// 判重前的原值写成日志证据并记录实际扣减量，让「这笔有没有被判重」可事后统计。
+	recordClaudeCacheShapeAudit(c, info, claudeInfo.lastUpstreamUsage, claudeUsageDedupeFor(info))
 	// Claude 的 input_tokens 不含 cache 读/写，全缓存 prompt 的输入是显式 0；
 	// 只有 input 与 cache 全为 0 才算输入缺失。输出同理：仅在确实流出了内容
 	// 而 token 计数为 0 时才回填估算，拒答等无输出的显式 0 保持原值。
@@ -1686,6 +1724,8 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
+	var responseData []byte
+	cacheDedupe := claudeUsageDedupeFor(info)
 	if claudeResponse.Usage != nil {
 		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
 		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
@@ -1695,8 +1735,19 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens = claudeResponse.Usage.CacheCreationInputTokens
 		claudeInfo.Usage.ClaudeCacheCreation5mTokens = claudeResponse.Usage.GetCacheCreation5mTokens()
 		claudeInfo.Usage.ClaudeCacheCreation1hTokens = claudeResponse.Usage.GetCacheCreation1hTokens()
+		// 归一化放在入库点：后面的 OpenAI 转换、计费与日志都从这份数取。
+		observation := snapshotClaudeCacheShape(claudeInfo.Usage)
+		observation.deduped = cacheDedupe.apply(claudeInfo.Usage)
+		claudeInfo.lastUpstreamUsage = observation
+		recordClaudeCacheShapeAudit(c, info, observation, cacheDedupe)
 	}
-	var responseData []byte
+	var normalizedClaudeBody []byte
+	if claudeResponse.Usage != nil && cacheDedupe.active() &&
+		!shouldSkipClaudeMessageDeltaUsagePatch(info) && info.RelayFormat == types.RelayFormatClaude {
+		// 原生 Claude 客户端也要看到与计费同源的 input_tokens。只改已存在的键，
+		// 上游没上报的字段不新增，响应形状保持不变。
+		normalizedClaudeBody = []byte(setClaudeUsageIntIfPresent(string(data), "usage.input_tokens", claudeInfo.Usage.PromptTokens))
+	}
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		openaiResponse, conversionErr := ResponseClaude2OpenAIWithError(&claudeResponse)
@@ -1709,7 +1760,11 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 	case types.RelayFormatClaude:
-		responseData = data
+		if len(normalizedClaudeBody) > 0 {
+			responseData = normalizedClaudeBody
+		} else {
+			responseData = data
+		}
 	}
 
 	if claudeResponse.Usage != nil && claudeResponse.Usage.ServerToolUse != nil && claudeResponse.Usage.ServerToolUse.WebSearchRequests > 0 {
