@@ -31,9 +31,10 @@ jobs:
       - name: 校验 PR 标题、描述与改动规模
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -uo pipefail
           fail=0
@@ -49,8 +50,14 @@ jobs:
             fail=1
           fi
 
-          changed_files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.changed_files' 2>/dev/null || echo "")
-          if [ -n "$changed_files" ] && [ "$changed_files" -gt 60 ]; then
+          # 不用 pulls API 的 changed_files：GitHub 把 PR 的 base.sha 冻结在建 PR 那一刻，
+          # base 分支前移后它不重算（实测 PR #44 base.sha 停在 cf7f75b37，真实 diff 13 个
+          # 文件却被报成 130）。这里按当前 base 分支头自己算差异。
+          changed_files=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_REF}...${HEAD_SHA}" \
+            --jq '(.files // []) | length' 2>/dev/null || echo "")
+          if [ -z "$changed_files" ] || [ "$changed_files" = "null" ]; then
+            echo "::warning title=改动规模未判定::compare API 没返回文件清单，跳过规模检查。"
+          elif [ "$changed_files" -gt 60 ]; then
             echo "::error title=改动过大::单个 PR 改了 ${changed_files} 个文件，超过 60 个的上限，请按任务拆分（一个 PR 只做一件事）。"
             fail=1
           fi
@@ -59,7 +66,7 @@ jobs:
             echo "基线检查未通过。"
             exit 1
           fi
-          echo "基线检查通过：标题合规、描述 ${body_bytes} 字节、改动 ${changed_files:-未知} 个文件。"
+          echo "基线检查通过：标题合规、描述 ${body_bytes} 字节、改动 ${changed_files:-未判定} 个文件。"
 
   # anti-slop 自 2026-12-14 起 41/41 startup_failure 且无任何 job 日志（最后一次成功
   # 2026-07-09），12-16 两次升级动作未修复。换成本 workflow 的触发方式后它是否能跑尚未

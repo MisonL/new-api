@@ -40,11 +40,13 @@ run 51774082647 两个 job 都起来了：`anti-slop` **success**、`baseline` �
 才有的「受信任上下文访问 fork 代码」能力，改用 `pull_request` 既不执行不受信任代码，
 也让门禁真正生效。
 
-`baseline` 第一次跑就逮到 PR #44 自己改了 130 个文件（超限 60）——那不是本分支的改动，
-而是 PR 的 base 停在旧的 `origin/dev`，把本地领先的 49 个提交全算进 diff。把 dev 推上去
-（`cf7f75b37..49011eeb3`，fast-forward）后 diff 回落到本分支自身的十余文件，该红灯随
-synchronize 重算消解；这也说明 60 的文件上限对本仓日常原子提交是有效的，但 relaykit
-那种 88 提交的整段合并会被它拦下，届时需按 §3 决定是否给豁免。
+`baseline` 第一次跑就逮到 PR #44 自己改了 130 个文件（超限 60）——追下去发现这是**门禁
+自身的缺陷**，不是我的 PR 真超限：`pulls API` 的 `changed_files` 依赖 GitHub 在建 PR 时
+冻结的 `base.sha`（PR #44 停在 `cf7f75b37`），base 分支前移后它不重算，于是把 base 落后
+的 49 个提交全算进 diff；本地 `git diff --name-only origin/dev...HEAD` 是 13 个文件，
+`gh api compare/dev...<head>` 也返回 13。修法是不信 `changed_files`，改按当前 base 分支
+自己比（`compare/${BASE_REF}...${HEAD_SHA}` 的 `.files | length`），并在拿不到清单时
+降级为 warning 而不是判红。关闭再重开 PR 不会刷新这个缓存值，别把它当补救手段。
 
 ### 1.2 前端 Dependabot 生态配错，静默失效
 
