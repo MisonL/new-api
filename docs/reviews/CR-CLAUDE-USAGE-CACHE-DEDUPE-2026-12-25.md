@@ -99,7 +99,7 @@ CompletionRatio 5、CacheRatio 0.1）：
 `BuildTieredTokenParams` 另钉住阶梯口径：判重后 `p=1000 / cr=5000 / len=6000`，
 未判重 `p=6000 / len=11000`，虚高的 `len` 还会把请求推过阶梯边界。
 
-反向注入八处，全部如期变红，还原后 `diff -q` 与备份逐字节一致并重新全绿：
+后端反向注入八处，全部如期变红（前端三处见 §5.4，合计十一处），还原后 `diff -q` 与备份逐字节一致并重新全绿：
 
 | 注入 | 变红用例 |
 | --- | --- |
@@ -201,6 +201,18 @@ classic 的 `i18n:complete` 与 default 的 `i18n:complete` 首轮 exit 1，根�
 `dto/channel_settings.go` 读常量字符串，断言两前端提供的取值一致；并逐个断言
 classic / default 的解析、写入 settings、回到不判重时删键、提交前清理都在（少一条
 就会出现「界面上选了、库里没写」或「切回不判重但库里留着旧值」）。
+
+这三条也各自做过反向注入（`hits=` 先确认扰动真的落到了文件上，再看红）：
+
+| 注入 | 变红用例 |
+| --- | --- |
+| classic 序列化不再写回 settings | classic channel form wires the scope through parse, select and serialize |
+| default 序列化不再写回 settingsObj | default channel form maps the select value to the settings value |
+| classic 选项值改成 `cache_read_creation` | both frontends use the scope values the Go dto accepts |
+
+头一次注入用了 tab 缩进的匹配串（这两个文件是空格缩进、default 还无分号），
+`hits=0` 而测试仍绿——那种绿不算验证，改对匹配串后才拿到预期的红。三处还原后
+`diff -q` 与备份一致、守卫重新全绿。
 
 ## 6 未覆盖
 
