@@ -26,7 +26,10 @@ tiktoken_cache
 .gocache
 .gomodcache/
 .cache
-plans
+# 只忽略仓库根的临时 plans 目录。写成裸 plans 会连任意层级的 plans 一起忽略，
+# 导致 docs/superpowers/plans/ 下的实施计划只存在于本机、CR 文档里的引用对外是死链
+# （docs/reviews/CR-RELAYKIT-MERGE-READINESS-2026-12-23.md §79 记的就是这条）。
+/plans/
 .claude
 backups/
 .deploy-backups/
