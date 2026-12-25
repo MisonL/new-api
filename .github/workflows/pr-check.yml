@@ -2,12 +2,11 @@ name: PR Check
 
 permissions:
   contents: read
-  # anti-slop 的失败动作：打标签/评论/锁会话走 issues API（addLabels、
-  # createComment、lock），关 PR 走 pulls API（pulls.update）。只读 token 执行
-  # 不了这两类操作，而本 workflow 同时启用了 failure-add-pr-labels、
-  # failure-pr-message 与 close-pr，因此两类写权限都必须给。
-  issues: write
-  pull-requests: write
+  # 基线检查只读 PR 元数据；anti-slop 降级为观察位后也不再需要写 issues/pulls。
+  # 原配置给的是 issues: write + pull-requests: write 且 close-pr: true，即第三方
+  # 动作有权直接关本仓 PR——在它被证明能跑起来之前不保留这个权限。
+  issues: read
+  pull-requests: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
@@ -17,9 +16,53 @@ on:
     types: [opened, reopened, synchronize]
 
 jobs:
-  pr-quality:
+  # 本仓自带的基线门禁：只读 PR 元数据，不检出 PR 代码，因此 pull_request_target
+  # 下不会执行不受信任内容。失败即红、日志可读、不依赖第三方动作。
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 校验 PR 标题、描述与改动规模
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -uo pipefail
+          fail=0
+
+          if ! printf '%s' "$PR_TITLE" | grep -Eq '^(feat|fix|docs|refactor|test|chore|perf|ci|security)(\([A-Za-z0-9._/ -]+\))?!?: .+'; then
+            echo "::error title=标题不合规::PR 标题必须用 Conventional Commits 前缀（feat/fix/docs/refactor/test/chore/perf/ci/security），当前：$PR_TITLE"
+            fail=1
+          fi
+
+          body_bytes=$(printf '%s' "$PR_BODY" | wc -c | tr -d '[:space:]')
+          if [ "${body_bytes:-0}" -lt 80 ]; then
+            echo "::error title=描述过短::PR 描述需写清做了什么、为什么、怎么验证（至少 80 字节），当前 ${body_bytes} 字节。"
+            fail=1
+          fi
+
+          changed_files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.changed_files' 2>/dev/null || echo "")
+          if [ -n "$changed_files" ] && [ "$changed_files" -gt 60 ]; then
+            echo "::error title=改动过大::单个 PR 改了 ${changed_files} 个文件，超过 60 个的上限，请按任务拆分（一个 PR 只做一件事）。"
+            fail=1
+          fi
+
+          if [ "$fail" -ne 0 ]; then
+            echo "基线检查未通过。"
+            exit 1
+          fi
+          echo "基线检查通过：标题合规、描述 ${body_bytes} 字节、改动 ${changed_files:-未知} 个文件。"
+
+  # anti-slop 自 2026-12-14 起 41/41 startup_failure，run 没有任何 job 日志
+  # （最后一次成功是 2026-07-09），期间 12-16 两次升级动作（v0.3.0 -> v0.4.0）未修复。
+  # 根因不明期间降级为观察位：不决定 PR 能否合、不自动关 PR、不给写权限。
+  # 查清后再按需恢复门禁语义（见 docs/reviews/CR-CI-GATE-HYGIENE-2026-12-25.md）。
+  anti-slop:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    continue-on-error: true
     steps:
       - uses: peakoss/anti-slop@5de8894f2b5a196bd261fd7a4cdd275218c0284e # v0.4.0
         with:
@@ -34,4 +77,4 @@ jobs:
 
           failure-add-pr-labels: "pr-check-failed"
           failure-pr-message: "该 PR 未通过基础门禁检查。项目接受 AI 协助开发，但提交人必须核对结果并对后续修复负责。/ This PR did not pass the baseline checks. AI-assisted development is allowed, but the submitter must verify the result and remain responsible for follow-up fixes."
-          close-pr: true
+          close-pr: false
