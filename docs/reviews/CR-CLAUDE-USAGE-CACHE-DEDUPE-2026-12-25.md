@@ -126,7 +126,7 @@ CompletionRatio 5、CacheRatio 0.1）：
 `BuildTieredTokenParams` 另钉住阶梯口径：判重后 `p=1000 / cr=5000 / len=6000`，
 未判重 `p=6000 / len=11000`，虚高的 `len` 还会把请求推过阶梯边界。
 
-后端反向注入八处，全部如期变红（前端三处见 §5.4，合计十一处），还原后 `diff -q` 与备份逐字节一致并重新全绿：
+后端反向注入八处，全部如期变红（前端三处见 §5.4，标记迁移那次见 §4.1，合计十二处），还原后 `diff -q` 与备份逐字节一致并重新全绿：
 
 | 注入 | 变红用例 |
 | --- | --- |
@@ -261,10 +261,11 @@ classic / default 的解析、写入 settings、回到不判重时删键、提�
   需 owner 授权（只读账号即可）。
 - 未跑三库真实环境差异：本轮改动不涉 DDL 与方言 SQL，仅 GORM 无关的纯 Go 计算。
 - 前端未做真实浏览器渲染验收：本轮没有可用的管理员会话（不碰 3001 那套现成隔离
-  实例的登录态），改用最接近产物的证据——classic 构建产物里 grep 到
-  `claude_usage_cache_scope` 与中文标签所在 chunk、default 走 typecheck、两端的
-  eslint/typecheck 覆盖未定义标识符与类型。真机要点是渠道编辑弹窗/抽屉打开后下拉
-  三项可选、保存后重开仍显示已存值、切回不判重后 settings 里该键消失。
+  实例的登录态），改用最接近产物的证据——classic 构建产物与 `test:node` 全绿、
+  default `bun run build` 退出码 0 且 `dist` 里 grep 到 `claude_usage_cache_scope`
+  （证明字段没被生产打包 tree-shake 掉）、两端的 eslint/typecheck 覆盖未定义标识符
+  与类型。真机要点是渠道编辑弹窗/抽屉打开后下拉三项可选、保存后重开仍显示已存值、
+  切回不判重后 settings 里该键消失。
 
 ## 7 上线步骤（写出，未执行，需 owner 批准）
 
@@ -295,6 +296,13 @@ classic / default 的解析、写入 settings、回到不判重时删键、提�
 
 ## 8 保留项
 
+- `NormalizeClaudeUsageCacheScope` 的报错把渠道写入的原值回显出来（`%q` 会转义控制
+  字符，不能伪造日志行，但长度不设上限）。同一个 `validateChannelOtherSettings`
+  里 `settings` JSON 解析失败的分支也是原样回显 `err.Error()`，本轮跟了这个既有
+  口径，没单独加截断；要收紧应连同那条一起改，不属本次范围。
+- 两前端组装 `settings` 时都从渠道现有 JSON 起步再增删键，因此本次字段不会被
+  白名单漏掉；但同一个函数里 `JSON.parse` 失败会退回 `{}` 继续提交，等于静默清掉
+  该渠道其它设置。这是既有行为，本次沿用未改。
 - 上游 `input_tokens` 与 `total_tokens` 之外的自定义用量字段不在改写范围；若某
   上游另有合计字段，需要按渠道再补口径。
 - 举证阈值 50% 是本轮拍的常数，`claudeCacheShapeOvershootPercent` 未做全局配置。
