@@ -109,6 +109,23 @@
 ## 遗留与建议
 
 - classic 首屏仍 `modulepreload` 了 `markdown-core`（gz 189,085、raw 626,359，含 marked/katex/highlight 相关），因为 `marked` 被 `pages/Home`、`layout/NoticeModal`、`pages/About`、dashboard 面板静态导入；多数部署没有自定义首页与公告。把这些调用点改成解析时动态导入，可再砍掉这一份首屏体积。本轮未做。
+  - 2026-12-25 归因更正（按 `0a348d5db`/`98bb8045c` 工作树的 `dist` 实测）：这条把
+    承载包写错了。`marked` 不在 `markdown-core` 里，它按 `vite.config.js:225` 归到
+    `tools` 分块（`tools-*.js` raw 113,181，与 `axios`、`history` 同组），且
+    `tools-*.js` 本身也在首屏 preload 列表里。`markdown-core-*.js`（raw 626,359）里是
+    `react-markdown` 与 `katex`（该文件内 `react-markdown` 命中 1、`katex` 命中 4）。
+    入口把它拉进来的直接证据：`index-*.js` 里有一条
+    `import{R as wr}from"./markdown-core-CROwRlKh.js"`，而 `R` 即该块内的
+    `L0=sr(((e,t)=>{t.exports=z0()}))`，`z0` 的函数体是
+    `Symbol.for("react.transitional.element")` 构造 element —— 也就是
+    **React JSX runtime 的 CJS 垫片被 `manualChunks` 归进了 `markdown-core`**，于是
+    入口对这块产生静态依赖，整块 626 KB 进了首屏，而不是因为首页用了 marked。
+  - 因此「把 marked 改成动态导入」并不能砍掉这块：marked 与 `axios` 同组，拆它只影响
+    `tools`。真正的下一步是先确认那个 jsx-runtime 模块的实际 id（`vite.config.js:219`
+    的 `manualChunks` 只按 `\/node_modules\/(react|react-dom|react-router-dom)\/`
+    归类，这个垫片没落进 `react-core`，说明它的路径不在该匹配内），再决定把它并入
+    `react-core` 还是收窄 markdown 组。未做，本轮只更正记录，不改分块配置——分块改动
+    要用浏览器实测首屏请求列表验收，不能用构建通过代替。
 - classic 首屏最大的剩余项是 `semi-ui`（gz 492,793），属组件库本体，收益要等按路由拆分入口才谈得上。
 
 ## 边界与未覆盖
