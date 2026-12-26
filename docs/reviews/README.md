@@ -136,6 +136,7 @@
 | [CR-REMAINING-ITEMS-2026-11-14.md](CR-REMAINING-ITEMS-2026-11-14.md) | 上一轮记录的三项收口：classic 套餐总额度两位小数往返丢精度（未修改时提交原始额度，含反向验证）、quota_data 唯一索引改 PostgreSQL 并发创建并对 INVALID 残留重建（真实 PG 15 一次性库验证）、repo-gates 新增受限范围的 `-race` job；另复核推翻「任务日志额度与扣费分叉」「usage 重算漏控制后缀」两条只读结论 |
 | [CR-MACOS-DOCKER-TUN-HARDENING-2026-08-23.md](CR-MACOS-DOCKER-TUN-HARDENING-2026-08-23.md) | macOS Docker TUN 加固 |
 | [CR-PROD-ANOMALY-RECHECK-2026-12-23.md](CR-PROD-ANOMALY-RECHECK-2026-12-23.md) | 正式服务异常只读复核：114/189/213 的 Codex 动态头 `pass_headers` 缓解已生效（503 签名 20 小时归零）、渠道 114 `prune_objects` 判定保留（三个模型均有其他启用渠道承接）、12:00 第二次数据库停顿定因为宿主机 swap 耗尽（load 736、swap 余 334M，PG 仅 29/100 连接），28 笔结算失败逐笔对账为少收 ＄0.134974 且全在本人账号，裁决不写库补账；列出发布待授权、日志窗口仅 12 小时、生产弱口令与本轮一次凭据外显输出的轮换建议 |
+| [CR-CI-GATE-HYGIENE-2026-12-25.md](CR-CI-GATE-HYGIENE-2026-12-25.md) | 远端仓库门禁与依赖卫生实测：PR Check 自 12-14 起 41/41 startup_failure（最后成功 07-09，无日志）且带 `close-pr: true` 与写权限，已拆成仓内 `baseline` 门禁 + anti-slop 观察位；Dependabot 两个前端误配 `npm`（仓里只有 `bun.lock`）改 `bun`；CodeQL 6 条未关告警（5 条是 testdata 里的 SERP 夹具、1 条 `make` 容量溢出已夹紧）；`.gitignore` 裸 `plans` 吞掉 6 份实施计划已修并入库；dev 领先 origin/dev 49 提交、6 个 Dependabot PR 待处理、main/dev 分叉判定为 main 落后；列 branch protection、告警关闭、PR Check 根因、推送发布、生产凭据等人工项 |
 
 ### 安全与认证
 

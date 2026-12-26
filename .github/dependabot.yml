@@ -31,7 +31,12 @@ updates:
     commit-message:
       prefix: chore(deps)
 
-  - package-ecosystem: npm
+  # 两个前端只有 bun.lock（文本锁），没有 package-lock.json/yarn.lock/pnpm-lock.yaml。
+  # 配成 npm 时 Dependabot 的 npm_and_yarn 更新器无法解析锁文件，每次运行都以
+  # misconfigured_tooling 失败（2026-12-20 两条 Update 即为该失败），前端依赖的
+  # 版本更新与安全补丁因此静默失效。官方文档要求这类仓库用 bun 生态，且要求
+  # Bun >= 1.1.39（本仓 .bun-version 为 1.4.5）、只支持文本 bun.lock。
+  - package-ecosystem: bun
     directory: "/web/default"
     target-branch: dev
     schedule:
@@ -47,7 +52,7 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  - package-ecosystem: npm
+  - package-ecosystem: bun
     directory: "/web/classic"
     target-branch: dev
     schedule:
