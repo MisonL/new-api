@@ -18,6 +18,9 @@ import (
 )
 
 func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dto.Request, err error) {
+	if err := common.SanitizeJSONRequestBody(c); err != nil {
+		return nil, err
+	}
 	relayMode := relayconstant.Path2RelayMode(c.Request.URL.Path)
 
 	switch format {
@@ -50,6 +53,9 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 		request = &dto.BaseRequest{}
 	default:
 		return nil, fmt.Errorf("unsupported relay format: %s", format)
+	}
+	if common.JSONRequestBodyWasSanitized(c) {
+		logger.LogWarn(c, "request JSON contained NUL text; replaced with U+FFFD before relay")
 	}
 	return request, err
 }

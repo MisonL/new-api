@@ -23,6 +23,25 @@ type opaqueValidationRequestBody struct {
 	readCalls int
 }
 
+func TestGetAndValidateClaudeRequestSanitizesNULText(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages",
+		strings.NewReader(`{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"a\u0000b"}]}`),
+	)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+
+	request, err := GetAndValidateRequest(ctx, types.RelayFormatClaude)
+	require.NoError(t, err)
+	claudeRequest, ok := request.(*dto.ClaudeRequest)
+	require.True(t, ok)
+	require.Equal(t, "a�b", claudeRequest.Messages[0].GetStringContent())
+	require.True(t, common.JSONRequestBodyWasSanitized(ctx))
+}
+
 func (b *opaqueValidationRequestBody) Read(_ []byte) (int, error) {
 	b.readCalls++
 	return 0, errors.New("opaque request HTTP body must not be decoded during validation")
