@@ -76,6 +76,25 @@ func (s *opaqueValidationBodyStorage) IsDisk() bool {
 	return true
 }
 
+// count_tokens 直接调 GetAndValidateClaudeRequest、不经 GetAndValidateRequest，
+// 这里按该入口本身钉住清洗下沉，避免以后去掉委派关系时静默丢覆盖。
+func TestGetAndValidateClaudeRequestDirectSanitizesNULText(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages/count_tokens",
+		strings.NewReader(`{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"a`+"\x00"+`b"}]}`),
+	)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+
+	claudeRequest, err := GetAndValidateClaudeRequest(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "a"+string(rune(0xFFFD))+"b", claudeRequest.Messages[0].GetStringContent())
+	require.True(t, common.JSONRequestBodyWasSanitized(ctx))
+}
+
 func TestGetAndValidateResponsesCompactionRequestRequiresInput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

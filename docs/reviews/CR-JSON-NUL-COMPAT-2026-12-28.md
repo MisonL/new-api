@@ -48,7 +48,9 @@
 | 4 | `4d9bd026c` | 同上（delta 复评） | 主路径与内存/上限已确认修好；残留 P1 Responses ingress 与 jimeng、P1 落盘副本、P2 差分测试不成立、P2 错误分类与路径回显、P2 warn 覆盖、P3 若干 |
 | 5 | `773a7a8e2` | 同上（delta 复评） | P0/P1 清零；P2-1 507 分支真实链路不可达、P2-2 ingress raw NUL 大 body 内存放大、P3 6 条 |
 | 6 | `32665c367` | 同上（delta 复评，区间 `773a7a8e2..32665c367`） | P0/P1 无；P2-A 落盘重写配额口径与文档不符、P2-B 上轮两条钉被删、P3 6 条 |
-| 7 | 本轮收尾提交 | 待复评 | 见 §4 末尾 |
+| 7 | `f16132066` | 同上（delta 复评，区间 `32665c367..f16132066`） | P0/P1 无；第 6 轮 P2-A、P2-B、P3-1..6 全部「成立并已修」（7 次注入复核，含 128 MiB 留白实测）；新发现 P3：配额用例隐含要求缓存卷可用 ≥128 MiB |
+| 7b | `f16132066` | CodeRabbit CLI（`--agent --base-commit 510ec4ba8 --fresh --committed`） | 退出码 0、`outcome: completed`、findings 5、reviewedFiles 15/15：3 major、1 minor、1 trivial |
+| 8 | 本轮收尾提交 | 待复评 | 见 §4 末尾 |
 
 CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`（滚动 1 小时
 窗口，23 分钟后回满），按门禁规则记录为未覆盖，不改用其它云端评审顶上。
@@ -87,9 +89,20 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 | 测试假件里的死代码与 `Bytes()` 返回 `(nil, nil)`（P3-5） | 删除 `if false` 分支，`Bytes()` 改为显式报错，假件支持 `failErr` 与 `disk` | 代码核对 |
 | 包装用 `%v` 丢掉内层哨兵身份（P3-6） | 改 `fmt.Errorf("%w: %w", ...)`，已是哨兵或超限的错误直接透传 | 同上测试断言内层原因仍可按 `ErrRequiredDiskBodyStorage*` 分类 |
 
+第 8 轮（CodeRabbit 云端评审 + 第 7 轮复评的 P3）：
+
+| 发现 | 处理 | 钉住它的测试 |
+| --- | --- | --- |
+| Windows 上 reader 仍打开时 `Close` 的 `os.Remove` 会失败（CodeRabbit major） | Go 1.27.5 `syscall/syscall_windows.go:395` 的 sharemode 只有 READ\|WRITE、不含 `FILE_SHARE_DELETE`，属实。记下原路径，reader 关闭后经 `removeBodyCachePath` 补删一次（POSIX 上是 ENOENT 空操作） | `TestRewriteDiskBodyRemovesOriginalCachePath`（接缝断言补删按原路径发生；去掉补删调用即红）。POSIX 上无法用「删掉补删就变红」证明，删掉后其余用例全绿，故加接缝 |
+| 缺省 Content-Type 判定的缓存读失败被当成「非 JSON」静默跳过（CodeRabbit minor） | `bodyStorageLooksLikeJSON` 改为返回 `(bool, error)`，真实读错按存储哨兵上抛（507），只把 EOF/纯空白当非 JSON | `TestSanitizeJSONRequestBodySniffStorageFailureIsNotSilent`（吞掉读错即红） |
+| ingress 清洗失败时是否泄漏落盘文件/句柄（CodeRabbit major） | 核实不泄漏：`router/relay-router.go:16` 与 `router/api-router.go:20` 都在引擎级挂了 `BodyStorageCleanup()`（`c.Next()` 后 `CleanupBodyStorage`），abort 不跳过外层中间件 | `TestCodexResponsesOpaqueReplayIngressAbandonCleansDiskBody`（取消上下文让落盘重写在 ingress 中断，断言缓存目录无残留，且客户端取消不按 507） |
+| `SanitizeAndLogJSONBody` 是否会把 multipart 图片里的 raw NUL 当 JSON 改写（CodeRabbit major） | 核实不成立：显式 multipart 的 Content-Type 前缀检查直接跳过；缺省 Content-Type 时按首个非空白字节判定，PNG 首字节 0x89 不命中 | `TestSanitizeJSONRequestBodySkipsBinaryBodyWithoutContentType`（把判定改真即红） |
+| 缺一条直接调 `GetAndValidateClaudeRequest` 的回归（CodeRabbit trivial） | 补直接入口用例，脱离 `GetAndValidateRequest` 的委派关系 | `TestGetAndValidateClaudeRequestDirectSanitizesNULText` |
+| 配额用例隐含要求可用空间 ≥128 MiB（第 7 轮复评 P3） | 断言改为接受容量不足或预留不足（两者入口都归 507），并排除被误归 413 | `TestSanitizeJSONRequestBodyDiskRewriteRespectsDiskCacheQuota` |
+
 ## 5. 验证记录
 
-采样时间 2026-12-28 03:1x（本机，工作树 `/private/tmp/new-api-nul-final.KKpo9H`，被评稿基线 `32665c367`）。
+采样时间 2026-12-28 03:1x（第 7 轮）/ 03:3x（第 8 轮）（本机独立工作树；第 7 轮在 `/private/tmp/new-api-nul-final.KKpo9H`，第 8 轮在 `/private/tmp/new-api-nul-r8.66967`）。
 
 | 命令 | 退出码 | 结果 |
 | --- | --- | --- |
@@ -102,6 +115,8 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 | `go test ./common ./middleware ./relay ./relay/helper ./controller ./router -count=1` | 0 | 六包全部 ok |
 | `go test ./common ./middleware ./relay/helper ./controller -count=1 -shuffle=on` | 0 | 乱序通过，无跨用例泄漏 |
 | `go test -race ./common -run 'TestJSONNUL\|TestSanitizeJSONRequestBody' -count=1` | 0 | 无 race |
+| `coderabbit review --agent --base-commit 510ec4ba878f01dfea9e931f93c2d8b547774c9c --fresh --committed` | 0 | `outcome: completed`、findings 5、reviewedFiles 15/15（全部改动文件） |
+| `git rev-parse HEAD:.coderabbit.yaml` | 0 | blob `48a106b0b0833ac0a7cd3d04c2c69d70d1e42669`（740 字节，无凭据字段），随冻结提交读入 |
 
 故障注入（每次都还原，收尾 `git status --porcelain` 为空）：
 
@@ -120,6 +135,11 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 13. 落盘分支退回普通重建 -> `TestSanitizeJSONRequestBodyRewritesRealDiskBody` 红（清洗后不再是落盘介质）。
 14. 删 `finish` 的 `emitBackslashes` -> `TestJSONNULScannerFinishKeepsUnclosedEscapePrefix` 红。
 15. `nulBodyStorageFailure` 整体返回原错误 -> `TestSanitizeJSONRequestBodyWrapsStorageFailureWithSentinel` 红。
+16. 放宽断言后恢复 `MaxDiskBytes` 抬升 + 留白 0 -> `TestSanitizeJSONRequestBodyDiskRewriteRespectsDiskCacheQuota` 仍红。
+17. 判定吞掉读错（非 EOF 也返回 false, nil）-> `TestSanitizeJSONRequestBodySniffStorageFailureIsNotSilent` 红。
+18. 判定把首字节一律当 JSON -> `TestSanitizeJSONRequestBodySkipsBinaryBodyWithoutContentType` 红。
+19. 去掉 reader 关闭后的补删调用 -> `TestRewriteDiskBodyRemovesOriginalCachePath` 红。
+20. 停用落盘重写（退回内存重建）-> `TestSanitizeJSONRequestBodyRewritesRealDiskBody` 红。
 
 ## 6. 保留项与未覆盖
 
@@ -134,9 +154,13 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 - 507 只覆盖对**已缓存 body** 的存储操作（读缓存文件、Seek、重写）；第一次
   `GetBodyStorage` 仍可能在读客户端正文，其失败按 400。客户端取消不按 507。
 - 落盘重写会先关闭旧 storage 再写新文件，依赖「unlink 之后已打开的 FD 仍可读」：
-  macOS 实测通过并有真实 `diskStorage` 测试，Linux 同为 POSIX 语义（推断），Windows
-  依赖 Go 打开句柄时的 `FILE_SHARE_DELETE`（推断，未实测）。重写失败的请求已 abort，
-  失败后原 body 不再可读，靠扫描完成标记阻止后续入口重跑。
+  macOS 实测通过并有真实 `diskStorage` 测试，Linux 同为 POSIX 语义（推断）。Windows 上
+  Go 的 `syscall.Open` 不带 `FILE_SHARE_DELETE`（1.27.5 源码第 395 行），早期 unlink 会
+  失败，所以 reader 关闭后按原路径补删一次；该补删在 POSIX 上只拿到 ENOENT，本机无法
+  用注入证明，由接缝测试断言调用。Windows 未实机验证，CI 只在 ubuntu-latest 上跑。
+  重写失败的请求已 abort，失败后原 body 不再可读，靠扫描完成标记阻止后续入口重跑。
+- 配额/留白判定依赖缓存卷可用空间：可用空间不足 128 MiB 时命中「预留不足」而不是
+  「容量不足」，两者入口都归 507。
 - 缺省 Content-Type 的 JSON 判定只看前 4 KiB 空白之后的首字节；前导空白超过 4 KiB
   时按非 JSON 处理（不清洗）。
 - 只含活动 `\u0000` 的落盘 body 不改写，因此这类 body 的 NUL 文本会原样送到上游；
@@ -159,6 +183,9 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
   错、注入抓不住（本轮第 4 轮评审就是这么发现的）。
 - 兼容清洗要保住入口已有的限额判定与 body 介质，否则修一个 400 会顺手造出 413
   或者一次内存放大。
+- 评审者做故障注入的还原动作（`git checkout -- <文件>`）和作者的未提交编辑共用同一工作树时，
+  还原会静默冲掉作者的改动。约定：被评稿冻结提交号后，评审者一律另建 `git worktree add --detach`
+  的独立检出；作者在不同工作树改稿，两边互不写入。
 - 新一轮加的测试不能顶掉上一轮的钉：本轮把两条绝对断言换成新用例后，注入「`finish`
   丢掉未闭合反斜杠」五包全绿——差分测试两侧共用 `finish()`，抓不到自己人。删测试要么
   写明等价替代，要么别删。

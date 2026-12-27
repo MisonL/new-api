@@ -622,7 +622,114 @@ func TestSanitizeJSONRequestBodyDiskRewriteRespectsDiskCacheQuota(t *testing.T) 
 
 	err = SanitizeJSONRequestBody(context)
 	require.Error(t, err)
-	require.ErrorIs(t, err, ErrRequiredDiskBodyStorageCapacity, "清洗后超出磁盘缓存上限必须按容量不足失败，不得绕过限额")
+	// 容量不足（配额）或留白不足（预留）都算数：两者都由入口按 507 归类，且都不会
+	// 把清洗后的 body 写进盘。受限 CI/tmpfs 上可用空间不到 128 MiB 时命中的是预留。
+	require.True(t,
+		errors.Is(err, ErrRequiredDiskBodyStorageCapacity) ||
+			errors.Is(err, ErrRequiredDiskBodyStorageReserve),
+		"清洗后超出磁盘缓存配额或留白必须失败，不得绕过限额，实际错误：%v", err)
+	require.False(t, IsRequestBodyTooLargeError(err), "配额不足不是客户端超限，不得按 413 归类")
 	require.False(t, JSONRequestBodyWasSanitized(context))
 	require.True(t, GetContextKeyBool(context, constant.ContextKeyRequestBodyNULScanComplete))
+}
+
+// readFailureStorage 可读游标但 Read 报错，模拟已缓存 body 的存储不可用；缺省
+// Content-Type 时的 JSON 判定不能把它静默当成「不是 JSON」。
+type readFailureStorage struct {
+	reader *bytes.Reader
+}
+
+func (s *readFailureStorage) Read(_ []byte) (int, error) {
+	return 0, errors.New("read body cache file: input/output error")
+}
+func (s *readFailureStorage) Seek(offset int64, whence int) (int64, error) {
+	return s.reader.Seek(offset, whence)
+}
+func (s *readFailureStorage) Close() error { return nil }
+func (s *readFailureStorage) Bytes() ([]byte, error) {
+	if _, err := s.reader.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(s.reader)
+}
+func (s *readFailureStorage) Size() int64  { return int64(s.reader.Size()) }
+func (s *readFailureStorage) IsDisk() bool { return true }
+
+// 判定阶段的缓存故障必须带存储哨兵（入口按 507），不能静默放过未扫描的 body。
+func TestSanitizeJSONRequestBodySniffStorageFailureIsNotSilent(t *testing.T) {
+	body := `{"model":"m","content":"tail` + "\x00" + `"}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, &readFailureStorage{reader: bytes.NewReader([]byte(body))})
+
+	err := SanitizeJSONRequestBody(context)
+	require.Error(t, err, "缓存读取失败不得按「非 JSON」静默返回")
+	require.ErrorIs(t, err, ErrRequiredDiskBodyStorageWrite)
+	require.False(t, JSONRequestBodyWasSanitized(context))
+}
+
+// 缺省 Content-Type 但首字节不是 { / [ 的二进制 body 不清洗：上传的图片里一定有
+// raw NUL，按 JSON 文本处理会改写文件内容。
+func TestSanitizeJSONRequestBodySkipsBinaryBodyWithoutContentType(t *testing.T) {
+	body := string([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) + "\x00" +
+		strings.Repeat("z", 64)
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/images/edits", strings.NewReader(body))
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	require.False(t, JSONRequestBodyWasSanitized(context), "PNG 首字节不是 JSON，不得被改写")
+	storage, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	content, err := storage.Bytes()
+	require.NoError(t, err)
+	require.Equal(t, body, string(content))
+}
+
+// 补删旧缓存文件的接缝断言：Windows 上 Close 的 os.Remove 会失败（Go 打开句柄不带
+// FILE_SHARE_DELETE），POSIX 上文件此时已 unlink，因此本机无法用「去掉补删就变红」
+// 证明；这里钉住重写结束后确实按原路径补删了一次。
+func TestRewriteDiskBodyRemovesOriginalCachePath(t *testing.T) {
+	previousConfig := GetDiskCacheConfig()
+	previousRemove := removeBodyCachePath
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	ResetDiskCacheUsage()
+	var removed []string
+	removeBodyCachePath = func(path string) error {
+		removed = append(removed, path)
+		return nil
+	}
+	t.Cleanup(func() {
+		removeBodyCachePath = previousRemove
+		SetDiskCacheConfig(previousConfig)
+		SyncDiskCacheStats()
+	})
+
+	body := `{"model":"m","input":"ok ` + "\x00" + ` tail"}`
+	storage, err := CreateRequiredDiskBodyStorageFromReader(strings.NewReader(body), RequiredDiskBodyStorageOptions{
+		MaxBytes:      1 << 20,
+		MaxDiskBytes:  8 << 20,
+		ExpectedBytes: int64(len(body)),
+	})
+	require.NoError(t, err)
+	originalPath := storage.(*diskStorage).filePath
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, storage)
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	updated, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = updated.Close() })
+	require.Equal(t, []string{originalPath}, removed, "落盘重写必须按原路径补删一次")
 }

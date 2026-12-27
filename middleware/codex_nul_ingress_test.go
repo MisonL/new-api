@@ -2,9 +2,11 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -137,6 +139,55 @@ func TestCodexResponsesOpaqueReplayIngressKeepsDiskBodyWithLegalEscape(t *testin
 	require.True(t, stayedDisk, "落盘 body 不该被重建为内存 storage")
 	require.False(t, sanitized, "仅含合法转义的落盘 body 不做改写")
 	require.Equal(t, payload, downstream)
+}
+
+// ingress 清洗失败时不能把落盘 body 留在磁盘上：请求上下文取消会让落盘重写中断，
+// 此时 ingress 直接 abort，body 的释放依赖 router.Use(BodyStorageCleanup())。
+// 这条用例钉住「abort 路径同样回收缓存文件」，并确认客户端取消不按 507 归类。
+func TestCodexResponsesOpaqueReplayIngressAbandonCleansDiskBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cacheDir := t.TempDir()
+	previousConfig := common.GetDiskCacheConfig()
+	common.SetDiskCacheConfig(common.DiskCacheConfig{
+		Enabled:     true,
+		ThresholdMB: 1,
+		MaxSizeMB:   64,
+		Path:        cacheDir,
+	})
+	common.ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		common.SetDiskCacheConfig(previousConfig)
+		common.SyncDiskCacheStats()
+	})
+
+	router := gin.New()
+	router.Use(DecompressRequestMiddleware())
+	router.Use(func(c *gin.Context) {
+		c.Set("token_id", 1)
+		c.Next()
+	})
+	router.Use(CodexResponsesOpaqueReplayIngress())
+	router.Use(BodyStorageCleanup())
+	reached := false
+	router.POST("/*path", func(c *gin.Context) {
+		reached = true
+		c.Status(http.StatusNoContent)
+	})
+
+	payload := []byte(`{"model":"gpt-5.5","input":"tail` + "\x00" + ` head"}`)
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", gin.MIMEJSON)
+	canceled, cancel := context.WithCancel(request.Context())
+	cancel()
+	request = request.WithContext(canceled)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+
+	require.False(t, reached, "落盘重写被取消后请求必须中止")
+	require.NotEqual(t, http.StatusInsufficientStorage, recorder.Code, "客户端取消不得按 507 归类")
+	entries, err := os.ReadDir(common.GetDiskCacheDir())
+	require.NoError(t, err)
+	require.Empty(t, entries, "ingress 中止后不得残留 body 缓存文件：%v", entries)
 }
 
 // jimeng / kling 适配器在 TokenAuth 与 Distribute 之前读 body，raw NUL 会让它们

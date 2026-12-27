@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -272,6 +273,11 @@ func (r *jsonNULSanitizingReader) Read(p []byte) (int, error) {
 	return 0, io.EOF
 }
 
+// removeBodyCachePath 是补删旧缓存文件的接缝。Windows 上 Close 里的 os.Remove 会因
+// reader 未带 FILE_SHARE_DELETE 而失败，POSIX 上此时文件已 unlink、补删只拿到 ENOENT，
+// 所以这条路径在本机无法用「删掉补删就变红」的方式证明，改用接缝断言补删确实发生。
+var removeBodyCachePath = os.Remove
+
 // jsonNULRewriteMinFreeBytes 与 Codex opaque replay 入口的留白一致：重写期间原文
 // 文件的块仍被 reader 占着（未关闭的 FD 在 unlink 后依然占空间），留白保证清洗
 // 不会把盘写满。
@@ -305,12 +311,26 @@ func nulBodyStorageFailure(err error) error {
 // 失败（入口 507），绝不绕过限额。独立 FD 在旧 storage Close（unlink）之后仍可
 // 读完原文，依赖 POSIX unlink 语义与 Go 在 Windows 为打开句柄加的 FILE_SHARE_DELETE。
 func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize, maxBytes int64) (BodyStorage, error) {
+	// Windows 上 os 打开的句柄不带 FILE_SHARE_DELETE（Go 1.27.5 syscall/syscall_windows.go
+	// 第 395 行的 sharemode 只给 READ|WRITE），reader 还开着时 Close 里的 os.Remove 会失败，
+	// 旧缓存文件就滞留到下一次过期清理。先记下路径，等 reader 关闭后补删一次；POSIX 上此时
+	// 文件已 unlink，补删只会得到 ENOENT，忽略即可。
+	var pendingPath string
+	if disk, ok := storage.(*diskStorage); ok {
+		pendingPath = disk.filePath
+	}
+	removePendingOriginal := func() {
+		if pendingPath != "" {
+			_ = removeBodyCachePath(pendingPath)
+		}
+	}
 	reader, err := NewBodyStorageReader(storage)
 	if err != nil {
 		return nil, nulBodyStorageFailure(err)
 	}
-	defer reader.Close()
 	if err := storage.Close(); err != nil {
+		_ = reader.Close()
+		removePendingOriginal()
 		return nil, nulBodyStorageFailure(err)
 	}
 	options := RequiredDiskBodyStorageOptions{
@@ -324,6 +344,8 @@ func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize
 		ctx = c.Request.Context()
 	}
 	newStorage, err := CreateRequiredDiskBodyStorageFromReaderWithContext(ctx, newJSONNULSanitizingReader(reader), options)
+	_ = reader.Close()
+	removePendingOriginal()
 	if err != nil {
 		return nil, nulBodyStorageFailure(err)
 	}
@@ -365,8 +387,15 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 		// 只有后续对已缓存 body 的操作才归存储故障。
 		return err
 	}
-	if contentType == "" && !bodyStorageLooksLikeJSON(storage) {
-		return nil
+	if contentType == "" {
+		// 判定本身要读缓存文件：读失败是存储故障，不能当成「不是 JSON」静默放过。
+		looksLikeJSON, sniffErr := bodyStorageLooksLikeJSON(storage)
+		if sniffErr != nil {
+			return nulBodyStorageFailure(sniffErr)
+		}
+		if !looksLikeJSON {
+			return nil
+		}
 	}
 	source, err := NewBodyStorageReader(storage)
 	if err != nil {
@@ -437,10 +466,11 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 const jsonNULSniffByteLimit = 4096
 
 // bodyStorageLooksLikeJSON 跳过首部空白后按首字节判定 { 或 [，判定完把游标复位，
-// 不改写 body。只读前 4 KiB，纯空白 body 按非 JSON 处理。
-func bodyStorageLooksLikeJSON(storage BodyStorage) bool {
+// 不改写 body。只读前 4 KiB，纯空白或读尽仍未见首字节的 body 按非 JSON 处理；
+// Seek/Read 的真实故障作为 error 返回，由调用方按存储故障归类。
+func bodyStorageLooksLikeJSON(storage BodyStorage) (bool, error) {
 	if _, err := storage.Seek(0, io.SeekStart); err != nil {
-		return false
+		return false, err
 	}
 	defer func() { _, _ = storage.Seek(0, io.SeekStart) }()
 	buffer := make([]byte, 256)
@@ -451,17 +481,20 @@ func bodyStorageLooksLikeJSON(storage BodyStorage) bool {
 			case ' ', '\t', '\n', '\r':
 				continue
 			case '{', '[':
-				return true
+				return true, nil
 			default:
-				return false
+				return false, nil
 			}
 		}
 		scanned += n
 		if err != nil {
-			return false
+			if errors.Is(err, io.EOF) {
+				return false, nil
+			}
+			return false, err
 		}
 	}
-	return false
+	return false, nil
 }
 
 func JSONRequestBodyWasSanitized(c *gin.Context) bool {
