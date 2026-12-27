@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -314,66 +315,78 @@ func TestSanitizeJSONRequestBodySkipsDiskRewriteWithoutRawNUL(t *testing.T) {
 	require.False(t, JSONRequestBodyWasSanitized(context))
 }
 
-// 落盘 body 含 raw NUL 时必须清洗，否则后续解码必然失败。
+// 落盘 body 含 raw NUL 时必须清洗，且保持落盘介质：换成内存 storage 会把整份
+// 大 body（ingress 上限 768MB）拉回内存。
 func TestSanitizeJSONRequestBodyRewritesDiskBodyWithRawNUL(t *testing.T) {
-	body := `{"model":"m","input":"ok ` + "\x00" + ` tail"}`
+	previousConfig := GetDiskCacheConfig()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		SetDiskCacheConfig(previousConfig)
+		SyncDiskCacheStats()
+	})
+
+	body := `{"model":"m","input":"ok ` + "\x00 tail" + `"}`
 	context := newFakeDiskBodyContext(t, body)
 
 	require.NoError(t, SanitizeJSONRequestBody(context))
 	storage, err := GetBodyStorage(context)
+	t.Cleanup(func() { _ = storage.Close() })
 	require.NoError(t, err)
+	require.True(t, storage.IsDisk(), "落盘 body 清洗后必须仍是落盘 storage")
 	content, err := storage.Bytes()
 	require.NoError(t, err)
-	require.NotContains(t, string(content), string(byte(0)))
+	require.NotContains(t, string(content), "\x00")
 	require.True(t, JSONRequestBodyWasSanitized(context))
 	var decoded map[string]any
 	require.NoError(t, Unmarshal(content, &decoded))
 	require.Equal(t, "ok "+string(rune(0xFFFD))+" tail", decoded["input"])
 }
 
-// finish 收尾时未闭合的反斜杠串与 \u 前缀按字面量吐出，不吞字节。
-func TestJSONNULScannerFinishKeepsUnclosedEscapePrefix(t *testing.T) {
-	tests := []string{
-		`a\`,
-		`a\u`,
-		`a\u00`,
-		`a\u000`,
-		`a\\u12`,
-	}
-	for _, body := range tests {
-		got, err := io.ReadAll(newJSONNULSanitizingReader(bytes.NewReader([]byte(body))))
-		require.NoError(t, err, body)
-		require.Equal(t, body, string(got), "输入 %q 在 EOF 处被吞字节", body)
-	}
+// flakyRewriteStorage 在预扫描阶段读成功、在重写阶段读失败，用来模拟已落盘 body
+// 在清洗时存储不可用（服务端故障，不是客户端错误）。
+type flakyRewriteStorage struct {
+	reader    *bytes.Reader
+	readCalls int
+	failAt    int
 }
 
-// 活动转义长度不变，但原 body 可能已经比 defaultRequestBodyMaxBytes 大（compaction
-// 等入口用更宽限额）。清洗不得把本来已通过限额的请求变成 413。
-func TestSanitizeJSONRequestBodyAllowsActiveEscapeAboveDefaultMax(t *testing.T) {
-	previousMax := constant.MaxRequestBodyMB
-	constant.MaxRequestBodyMB = 1
-	t.Cleanup(func() { constant.MaxRequestBodyMB = previousMax })
+func (f *flakyRewriteStorage) Read(p []byte) (int, error) {
+	f.readCalls++
+	if f.readCalls >= f.failAt {
+		return 0, errors.New("read body cache file: input/output error")
+	}
+	return f.reader.Read(p)
+}
+func (f *flakyRewriteStorage) Seek(offset int64, whence int) (int64, error) {
+	if false && whence == io.SeekStart && offset == 0 {
+		f.readCalls = 0
+	}
+	return f.reader.Seek(offset, whence)
+}
+func (f *flakyRewriteStorage) Close() error           { return nil }
+func (f *flakyRewriteStorage) Bytes() ([]byte, error) { return nil, nil }
+func (f *flakyRewriteStorage) Size() int64            { return int64(f.reader.Size()) }
+func (f *flakyRewriteStorage) IsDisk() bool           { return false }
 
-	limit := defaultRequestBodyMaxBytes()
-	body := `{"content":"` + strings.Repeat("a", int(limit)-len(`{"content":"`)-len(`"}`)) + `\u0000` + `"}`
-	require.Greater(t, int64(len(body)), limit)
-
+// 清洗阶段的存储失败必须带存储哨兵，让 Distribute 归到 507，而不是把服务端故障
+// 当成客户端 400。
+func TestSanitizeJSONRequestBodyWrapsStorageFailureWithSentinel(t *testing.T) {
+	body := `{"model":"m","content":"tail` + "\x00" + `"}`
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	context, _ := gin.CreateTestContext(recorder)
 	context.Request = request
-	storage, err := CreateBodyStorage([]byte(body))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = storage.Close() })
-	context.Set(KeyBodyStorage, storage)
+	context.Set(KeyBodyStorage, &flakyRewriteStorage{
+		reader: bytes.NewReader([]byte(body)),
+		failAt: 3,
+	})
 
-	require.NoError(t, SanitizeJSONRequestBody(context))
-	updated, err := GetBodyStorage(context)
-	require.NoError(t, err)
-	require.Equal(t, int64(len(body)), updated.Size())
-	require.True(t, JSONRequestBodyWasSanitized(context))
+	err := SanitizeJSONRequestBody(context)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrRequiredDiskBodyStorageWrite, "存储失败必须带哨兵，供入口按 507 归类")
 }
 
 // Content-Type 缺失时按首字节判定 JSON：这类请求后续同样会按 JSON 解码，

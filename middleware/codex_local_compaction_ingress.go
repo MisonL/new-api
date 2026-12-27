@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
@@ -62,9 +63,11 @@ func CodexResponsesOpaqueReplayIngress() gin.HandlerFunc {
 
 		// NUL 兼容要在 metadata 扫描之前：扫描的字符串跳读把 raw 控制字符直接当错误，
 		// 含 raw NUL 的 Codex turn / compact 请求会在这里就 400，走不到 Distribute 的
-		// 清洗。清洗只在确实含 NUL 时改写；只含合法转义的落盘 body 不改写（见
-		// SanitizeJSONRequestBody 的落盘分支），原文保留口径不变。
+		// 清洗。只含合法转义的落盘 body 不改写，原文保留口径不变；含 raw NUL 的 body
+		// 本就无法作为合法 JSON 回放，会被改写后再扫，此时 HasOpaqueEncryptedContent
+		// 尚未可知，改写是字节级局部替换（只动 NUL 序列）。
 		if err := helper.SanitizeAndLogJSONBody(c); err != nil {
+			logger.LogError(c, "NUL sanitization failed before Responses opaque replay metadata scan: "+err.Error())
 			abortResponsesOpaqueReplayIngress(c, err)
 			return
 		}

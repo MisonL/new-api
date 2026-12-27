@@ -2,6 +2,8 @@ package common
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"strings"
 
@@ -269,13 +271,52 @@ func (r *jsonNULSanitizingReader) Read(p []byte) (int, error) {
 	return 0, io.EOF
 }
 
+// rewriteDiskBackedNULBody 把含 raw NUL 的落盘 body 重写到新的落盘 storage。
+// 磁盘缓存默认关闭时 CreateBodyStorageFromReader 会落到内存：入口上限 768MB 的
+// compaction 通道实测 268MB body 峰值堆增加 808MB。这里用独立 FD 读原文、先关旧
+// storage 释放预占，再按 required-disk 策略写新文件，保持原有落盘介质。
+func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize, maxBytes int64) (BodyStorage, error) {
+	reader, err := NewBodyStorageReader(storage)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	if err := storage.Close(); err != nil {
+		return nil, err
+	}
+	options := RequiredDiskBodyStorageOptions{
+		MaxBytes:      maxBytes,
+		MaxDiskBytes:  GetDiskCacheMaxSizeBytes(),
+		MinFreeBytes:  0,
+		ExpectedBytes: sanitizedSize,
+	}
+	if options.MaxDiskBytes < sanitizedSize {
+		options.MaxDiskBytes = sanitizedSize
+	}
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	newStorage, err := CreateRequiredDiskBodyStorageFromReaderWithContext(ctx, newJSONNULSanitizingReader(reader), options)
+	if err != nil {
+		if IsRequestBodyTooLargeError(err) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %v", ErrRequiredDiskBodyStorageWrite, err)
+	}
+	return newStorage, nil
+}
+
 // SanitizeJSONRequestBody repairs NUL text in a cached JSON relay body before
-// any JSON 扫描：入口有两处必须在它之前拿到干净 body——middleware.Distribute 的
-// 选渠探测（ProbeTopLevelStringFields）与 relay/helper 的协议解码。两处都调用本
-// 函数，靠上下文标记保证一次请求只扫一次、只改一次。 It leaves non-JSON requests untouched and replaces only
-// raw NUL bytes or an active JSON \u0000 escape. A literal \\u0000 remains text.
+// any JSON scan. Every entry that reads the body must call it first: middleware.Distribute
+// (channel-selection probe), CodexResponsesOpaqueReplayIngress (metadata scan),
+// the kling/jimeng adapters and relay/helper (protocol decode). Callers share one
+// scan per request via a context flag.
+// It leaves non-JSON requests untouched and replaces only raw NUL bytes or an
+// active JSON \u0000 escape. A literal \\u0000 remains text.
 // 注意：合法的 \u0000 转义同样被替换成 U+FFFD，这是有意的语义变更（NUL 文本在
-// 上游、日志与计费链路里都会引发问题），发生时会由 GetAndValidateRequest 记一条 warn。
+// 上游、日志与计费链路里都会引发问题），发生时会由
+// relay/helper.SanitizeAndLogJSONBody 记一条 warn（每请求最多一条）。
 func SanitizeJSONRequestBody(c *gin.Context) error {
 	if c == nil || c.Request == nil {
 		return nil
@@ -319,31 +360,43 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	}
 
 	// 落盘 body 且只含活动转义时不做重写：这种 body 本身是合法 JSON，重写只是语义
-	// 改写，而重建 storage 会把整份（可达数百 MB）body 从磁盘拉回内存，峰值翻倍。
-	// 含 raw NUL 的落盘 body 仍要清洗，否则后面必然解码失败。
+	// 改写；268MB 的落盘回放体实测重写会多出约 1.3GB 分配 / 808MB 堆峰值。含 raw NUL
+	// 的落盘 body 仍要清洗，否则后面必然解码失败，重写时保持落盘介质（见
+	// rewriteDiskBackedNULBody）。
 	if rawNULs == 0 && storage.IsDisk() {
 		SetContextKey(c, constant.ContextKeyRequestBodyNULScanComplete, true)
 		return nil
 	}
 
-	source, err = NewBodyStorageReader(storage)
-	if err != nil {
-		return err
-	}
-	defer source.Close()
 	originalSize := storage.Size()
 	sanitizedSize := originalSize + rawNULs*jsonNULRawGrowthPerByte
-	newStorage, err := CreateBodyStorageFromReader(
-		newJSONNULSanitizingReader(source),
-		sanitizedSize,
-		jsonNULSanitizedMaxBytes(defaultRequestBodyMaxBytes(), originalSize, rawNULs),
-	)
-	if err != nil {
-		return err
-	}
-	if err := storage.Close(); err != nil {
-		_ = newStorage.Close()
-		return err
+	maxBytes := jsonNULSanitizedMaxBytes(defaultRequestBodyMaxBytes(), originalSize, rawNULs)
+	var newStorage BodyStorage
+	if storage.IsDisk() {
+		newStorage, err = rewriteDiskBackedNULBody(c, storage, sanitizedSize, maxBytes)
+		if err != nil {
+			return err
+		}
+	} else {
+		source, err = NewBodyStorageReader(storage)
+		if err != nil {
+			return err
+		}
+		newStorage, err = CreateBodyStorageFromReader(newJSONNULSanitizingReader(source), sanitizedSize, maxBytes)
+		_ = source.Close()
+		if err != nil {
+			if IsRequestBodyTooLargeError(err) {
+				return err
+			}
+			// 能走到重写说明 body 已通过入口限额与读取；这里的失败来自存储构造
+			// （磁盘写、内存分配之外的重建），按存储哨兵归类，调用方返回 507 而不是
+			// 把服务端故障当客户端 400。
+			return fmt.Errorf("%w: %v", ErrRequiredDiskBodyStorageWrite, err)
+		}
+		if err := storage.Close(); err != nil {
+			_ = newStorage.Close()
+			return err
+		}
 	}
 	c.Set(KeyBodyStorage, newStorage)
 	setRequestBodySize(c, newStorage)
@@ -354,29 +407,31 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	return nil
 }
 
-// jsonNULSniffBytes 是缺省 Content-Type 时判定 JSON 的前看长度：只需跳过首部空白。
-const jsonNULSniffBytes = 64
+// jsonNULSniffByteLimit 是缺省 Content-Type 时判定 JSON 时允许跳过的首部空白上限。
+const jsonNULSniffByteLimit = 4096
 
-// bodyStorageLooksLikeJSON 按首字节判定 { 或 [，判定后把游标复位，不改写 body。
+// bodyStorageLooksLikeJSON 跳过首部空白后按首字节判定 { 或 [，判定完把游标复位，
+// 不改写 body。只读前 4 KiB，纯空白 body 按非 JSON 处理。
 func bodyStorageLooksLikeJSON(storage BodyStorage) bool {
 	if _, err := storage.Seek(0, io.SeekStart); err != nil {
 		return false
 	}
-	buffer := make([]byte, jsonNULSniffBytes)
-	n, err := storage.Read(buffer)
-	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
-		return false
-	}
-	if err != nil && err != io.EOF {
-		return false
-	}
-	for _, value := range buffer[:n] {
-		switch value {
-		case ' ', '\t', '\n', '\r':
-			continue
-		case '{', '[':
-			return true
-		default:
+	defer func() { _, _ = storage.Seek(0, io.SeekStart) }()
+	buffer := make([]byte, 256)
+	for scanned := 0; scanned < jsonNULSniffByteLimit; {
+		n, err := storage.Read(buffer)
+		for _, value := range buffer[:n] {
+			switch value {
+			case ' ', '\t', '\n', '\r':
+				continue
+			case '{', '[':
+				return true
+			default:
+				return false
+			}
+		}
+		scanned += n
+		if err != nil {
 			return false
 		}
 	}

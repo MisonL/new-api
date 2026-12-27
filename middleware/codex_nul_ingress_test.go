@@ -5,9 +5,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -163,4 +165,63 @@ func TestJimengRequestConvertSanitizesRawNULBody(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, recorder.Code)
 	require.NotContains(t, string(downstream), "\x00")
 	require.Contains(t, string(downstream), "\ufffd")
+}
+
+// KlingRequestConvert 与 jimeng 适配器同样在 TokenAuth、Distribute 之前读 body：
+// raw NUL 请求必须在这里先清洗，否则 UnmarshalBodyReusable 失败后适配器会静默跳过转换。
+func TestKlingRequestConvertSanitizesRawNULBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	reached := false
+	var downstream []byte
+	router := gin.New()
+	router.Use(KlingRequestConvert())
+	router.POST("/*path", func(c *gin.Context) {
+		reached = true
+		body, err := io.ReadAll(c.Request.Body)
+		require.NoError(t, err)
+		downstream = body
+		c.Status(http.StatusNoContent)
+	})
+
+	payload := []byte(`{"model_name":"kling-v2","prompt":"tail` + "\x00" + ` head"}`)
+	request := httptest.NewRequest(http.MethodPost, "/kling/v1/videos/text2video", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", gin.MIMEJSON)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+
+	require.True(t, reached)
+	require.Equal(t, http.StatusNoContent, recorder.Code)
+	require.NotContains(t, string(downstream), "\x00")
+	require.Contains(t, string(downstream), "\ufffd")
+	require.Contains(t, string(downstream), "kling-v2")
+}
+
+// 同一请求多次调用清洗入口（Distribute -> GetAndValidateRequest -> GetAndValidateClaudeRequest）
+// 只记一条 warn，且文案里是字面的 \u0000 而不是被 Go 转义出的 NUL 字符。
+func TestSanitizeAndLogJSONBodyWarnsOncePerRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousWriter := gin.DefaultErrorWriter
+	var logs bytes.Buffer
+	gin.DefaultErrorWriter = &logs
+	t.Cleanup(func() { gin.DefaultErrorWriter = previousWriter })
+
+	body := `{"model":"m","messages":[{"role":"user","content":"tail\u0000"}]}`
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	storage, err := common.CreateBodyStorage([]byte(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
+	context.Set(common.KeyBodyStorage, storage)
+
+	for range 3 {
+		require.NoError(t, helper.SanitizeAndLogJSONBody(context))
+	}
+
+	output := logs.String()
+	require.Equal(t, 1, strings.Count(output, "request JSON contained NUL text"), "每请求只应记一条 warn：%s", output)
+	require.Contains(t, output, `\u0000 escape`, "warn 文案里应是字面的反斜杠 u0000")
+	require.NotContains(t, output, string(byte(0)), "warn 文案里不得出现真 NUL 字符")
 }

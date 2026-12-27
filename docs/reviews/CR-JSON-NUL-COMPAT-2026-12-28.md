@@ -43,7 +43,8 @@
 | 2 | `bee0cd1bb` + `b7efbe609` | 同轮修 | 单状态机统一检测与清洗；补到上游的隔离链路测试 |
 | 3 | `b7efbe609` | 独立评审 subagent | P1 清洗挂在 Distribute 之后、P1 预扫描累积整份 body、P1 落盘 body 拉回内存、P2 上限新增 413、P2 转义改写、P3 若干 |
 | 4 | `4d9bd026c` | 同上（delta 复评） | 主路径与内存/上限已确认修好；残留 P1 Responses ingress 与 jimeng、P1 落盘副本、P2 差分测试不成立、P2 错误分类与路径回显、P2 warn 覆盖、P3 若干 |
-| 5 | 本轮收尾 | 待复评 | 见 §4 |
+| 5 | `773a7a8e2` | 同上（delta 复评） | P0/P1 清零；P2-1 507 分支真实链路不可达、P2-2 ingress raw NUL 大 body 内存放大、P3 6 条 |
+| 6 | 本轮收尾提交 | 待复评 | 见 §4 |
 
 CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`（滚动 1 小时
 窗口，23 分钟后回满），按门禁规则记录为未覆盖，不改用其它云端评审顶上。
@@ -62,6 +63,12 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 | 缺省 Content-Type 的 JSON 不清洗（Magpie P2） | 首字节判定 `{`/`[`，显式非 JSON 类型不碰 | `TestSanitizeJSONRequestBodySniffsMissingContentType` |
 | 回归矩阵缺口（Magpie 一.3） | 补 CJK / emoji / 普通转义不动、`/v1/messages`、`/v1/responses`、count_tokens、MJ 之外的适配路由 | `TestSanitizeJSONRequestBodyKeepsUnicodeAndOrdinaryEscapes` 等 |
 | oversized body 由 400 变 413（P3-A） | 保留（与 controller 口径一致）并补测试与 CHANGELOG | `TestDistributeRejectsOversizedJSONBodyWith413` |
+| 507 分支在真实链路不可达（P2-1） | 重写失败的非超限错误包成 `ErrRequiredDiskBodyStorageWrite`；ingress 侧把底层错误写日志 | `TestSanitizeJSONRequestBodyWrapsStorageFailureWithSentinel`、`TestDistributeMapsBodyStorageFailureWithoutLeakingPaths` |
+| ingress raw NUL 大 body 重写落内存（P2-2） | `rewriteDiskBackedNULBody`：独立 FD 读原文、先关旧 storage 释放预占、required-disk 重写，保持落盘介质 | `TestSanitizeJSONRequestBodyRewritesDiskBodyWithRawNUL`（断言 `IsDisk()`）；32MB 落盘 body 实测 total alloc 约 1 倍 body、堆增量约 1MB |
+| warn 去重与文案无测试（P3-1） | 补捕获 `gin.DefaultErrorWriter` 的用例，断言 1 条且含字面 `\u0000` | `TestSanitizeAndLogJSONBodyWarnsOncePerRequest`（去掉去重判断后该测试红） |
+| kling 适配器清洗无测试（P3-2） | 补用例 | `TestKlingRequestConvertSanitizesRawNULBody` |
+| 缺省 Content-Type 前看窗口只有 64B（P3-3） | 窗口扩到 4 KiB 且逐个空白跳过 | `TestSanitizeJSONRequestBodySniffsMissingContentType` |
+| 注释与文档口径（P3-4/P3-5/P3-6） | 修正注释、CR §6 与 CHANGELOG（落盘介质、盘缓存条件、768MB 规模），ingress 失败补日志 | 文档核对 |
 
 ## 5. 验证记录
 
@@ -73,6 +80,8 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 | `go vet ./common ./constant ./relay/helper ./middleware ./controller ./relay` | 0 | 无输出 |
 | `gofmt -l common constant relay middleware controller` | 0 | 无输出 |
 | `go test ./relay -run TestClaudeRelayNULRequestBodyReachesUpstreamSanitized -v` | 0 | converted / passthrough 两子测试 PASS |
+| `make verify-versioning` | 0 | 版本清单一致、CHANGELOG 结构有效、Unreleased 有条目 |
+| `go test ./router -count=1` | 0 | ok |
 
 故障注入（每次都还原，收尾 `git status --porcelain` 为空）：
 
@@ -82,13 +91,19 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 4. 删 `Distribute` 的清洗调用 -> `TestDistributeSanitizesNULRequestBodyBeforeChannelSelection` 全红。
 5. 中性化 ingress 清洗调用（保序不改位置）-> `TestCodexResponsesOpaqueReplayIngressSanitizesRawNULBeforeMetadataScan` 两子测试红在 `invalid Responses opaque replay request body`。
 6. 去掉 `GetAndValidateClaudeRequest` 的清洗下沉 -> `TestCountClaudeTokensSanitizesNULText` 红（400）。
+7. 去掉 warn 去重判断 -> `TestSanitizeAndLogJSONBodyWarnsOncePerRequest` 红（3 条 warn）。
+8. 恢复「非超限错误不包哨兵」-> `TestSanitizeJSONRequestBodyWrapsStorageFailureWithSentinel` 红。
 
 ## 6. 保留项与未覆盖
 
 - 真实上游未测：Claude / OpenAI 对 U+FFFD 与对 NUL 的接受度未做线上验证，只验证到
   httptest 上游收到的字节；启用前建议在隔离栈跑一次真实渠道回放。
-- 含 raw NUL 的落盘 body 仍会被重建为内存 storage（数百 MB 级别时有内存峰值），
-  要彻底消掉需要 `BodyStorage` 暴露原 spool 的容量参数，属独立改造，未在本补丁做。
+- 落盘 body 的改写保持落盘介质，不再进内存（`rewriteDiskBackedNULBody`）。内存
+  body 的最坏放大是 3 倍（整份 body 都是 raw NUL 时 1 字节变 3 字节），受入口
+  `defaultRequestBodyMaxBytes`（128MB）约束，即单请求最坏约 384MB。落盘重写按
+  `GetDiskCacheMaxSizeBytes()` 做容量判定，容量不够时按 507 失败，不会绕过限额。
+- 缺省 Content-Type 的 JSON 判定只看前 4 KiB 空白之后的首字节；前导空白超过 4 KiB
+  时按非 JSON 处理（不清洗）。
 - 只含活动 `\u0000` 的落盘 body 不改写，因此这类 body 的 NUL 文本会原样送到上游；
   与内存 body 行为不同，是有意的取舍（见 §2）。
 - `ProbeTopLevelStringFields` / `ScanResponsesRequestMetadata` 对控制字符的严格性
