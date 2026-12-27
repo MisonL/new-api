@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test'
 import { AxiosError, type AxiosAdapter, type AxiosRequestConfig } from 'axios'
 import { MutationObserver, QueryClient } from '@tanstack/react-query'
+import { i18nextMock } from './i18next-mock'
 
 // readonly-guard.test.ts 在模块加载时读取这个开关，而 bun 的
 // import.meta.env 只读文件自己的赋值、值不跨文件传播。本文件排在它前面
@@ -18,7 +19,7 @@ mock.module('sonner', () => ({
     info: mock(() => undefined),
   },
 }))
-mock.module('i18next', () => ({ default: { t: (key: string) => key } }))
+mock.module('i18next', i18nextMock((key: string) => key))
 
 const { api } = await import('@/lib/api')
 const { handleServerError } = await import('@/lib/handle-server-error')

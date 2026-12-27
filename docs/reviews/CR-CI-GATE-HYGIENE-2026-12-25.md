@@ -105,6 +105,28 @@ pnpm-lock.yaml）。2026-12-20 两条 `npm_and_yarn in /web/classic|/web/default
   （`git ls-files docs/superpowers/plans` 计数 0），而 `docs/superpowers/specs/` 是
   入库的。
 
+### 1.5 audit 修好后解封的下一层：web/default 单测跨文件 mock 泄漏（2026-12-27）
+
+- dev 在 `49011eeb3` 的 Repo Gates（run 51775779698）只红在
+  `web/default audit (production)`，其后步骤全部 skipped，`web/default unit tests`
+  在 CI 上从没跑到过。PR #45 合入后（run 51961381204、52044366448）audit 通过、
+  单测转红：
+  `SyntaxError: Export named 'keyFromSelector' not found in module .../node_modules/i18next/dist/esm/i18next.js`。
+- 机制：6 个测试文件（`api-get-dedup`、`api-session-expired`、
+  `api-session-expired-redirect`、`error-toast-dedup`、`handle-server-error`、
+  `readonly-guard`）用 `mock.module('i18next', () => ({ default: { t } }))` 只给
+  default。bun 的 `mock.module` 对整个测试进程生效，而
+  `react-i18next/dist/es/useTranslation.js:3` 有
+  `import { keyFromSelector } from 'i18next'`（真实
+  `i18next/dist/esm/i18next.js:2310` 才导出它）。于是 mock 生效之后第一次解析
+  react-i18next 的测试文件在链接期就炸：CI 里炸的是
+  `tests/channel-header-profile-strategy.test.ts` 的加载，报错挂在
+  `tests/error-toast-dedup.test.ts` 组后面。
+- 本地没红的解释：bun 分配测试文件顺序在 CI 与本地不同。修复前用
+  `bun test --randomize --seed=N` 跑 5 个种子，seed 1、4 复现该错误，2、3、5
+  全绿；修复后同样 5 个种子 0 复现。本地全局 bun 是 1.4.4，仓库 `.bun-version`
+  钉 1.4.5，复现与验证都用 1.4.5 的临时二进制（未改全局）。
+
 ## 2 本轮改动
 
 ### 2.1 Dependabot 生态（`6814bc1e6`）
@@ -140,6 +162,14 @@ gomod×2 / bun×2 / github-actions / docker。
 c3f9539e3f0c）。合并后主检出里同名未跟踪文件会挡住 checkout，按 sha256 确认一致后
 删本地副本即可。
 
+### 2.5 统一 i18next 测试 mock（`fix/default-i18next-mock-named-exports`）
+
+新增 `web/default/tests/i18next-mock.ts`：`i18nextMock(t)` 返回
+`() => ({ ...真实 i18next 命名空间, default: { t } })`，§1.5 那 6 个文件改用它，
+不再各写一份只给 default 的部分 mock。新增 `web/default/tests/i18next-mock.test.ts`
+钉住「真实模块的每个具名导出都必须出现在 mock 结果里」；变异注入：把 helper 退回
+`{ default: { t } }` → 该用例转红（0 pass），还原后转绿。
+
 ## 3 需要人来做（本轮未做，也不该由代码提交代劳）
 
 1. **仓库设置**：`main`、`dev` 都没有 branch protection——「主分支只接受 PR 合并」
@@ -168,4 +198,13 @@ ruby -ryaml 解析 .github/dependabot.yml / pr-check.yml           均通过
 标题正则 6 例自测                                                 4 通过 2 拒绝（符合预期）
 反向注入：tools.go 调用点改回裸加法                                exit 1（wiring 用例红）
 还原后 diff -q 与备份一致 + 包内测试                               exit 0
+
+# 2026-12-27，bun 1.4.5 临时二进制，web/default
+修复前 bun test --randomize --seed=1..5                            seed 1、4 报 keyFromSelector，2/3/5 绿
+修复后 bun test --randomize --seed=1..5                            5 个种子全绿（370 pass / 0 fail）
+bun run format:check                                               exit 0
+bun run lint                                                       exit 0
+bun run typecheck                                                  exit 0
+bun run test                                                       exit 0（370 pass / 0 fail / 1142 expect）
+helper 退回部分 mock 的变异                                         i18next-mock.test.ts 转红（0 pass），还原转绿
 ```
