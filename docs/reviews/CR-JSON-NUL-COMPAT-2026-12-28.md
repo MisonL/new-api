@@ -51,7 +51,8 @@
 | 7 | `f16132066` | 同上（delta 复评，区间 `32665c367..f16132066`） | P0/P1 无；第 6 轮 P2-A、P2-B、P3-1..6 全部「成立并已修」（7 次注入复核，含 128 MiB 留白实测）；新发现 P3：配额用例隐含要求缓存卷可用 ≥128 MiB |
 | 7b | `f16132066` | CodeRabbit CLI（`--agent --base-commit 510ec4ba8 --fresh --committed`） | 退出码 0、`outcome: completed`、findings 5、reviewedFiles 15/15：3 major、1 minor、1 trivial |
 | 8 | `dc6bd5cbe` | 同上（delta 复评，独立检出） | P0/P1/P2 无，可合并；P3 6 条（注释矛盾、补删顺序无钉、判定游标复位无钉、§4 两处措辞与 §3 旧句、CI 措辞、接缝并行注意） |
-| 9 | 本轮收尾提交 | 待复评 | 见 §4 末尾 |
+| 9 | `a48f75619` | 同上（delta 复核，独立检出） | P0/P1/P2 清零，可合并；P3 清 5 条，余 1 条：§6 的 CI 措辞与仓库事实有出入（`desktop-build.yml` 在 Windows/macOS 上跑桌面模块测试） |
+| 10 | 本轮收尾提交 | 纯文档修正，不再开评审轮 | §6 CI 措辞按仓库事实改写，见 §4 第 9 轮 P3-5 行 |
 
 CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Remaining 0 of 3`，滚动
 1 小时窗口），当时按规则记为未覆盖；第 7 轮前额度回满 3/3，已在 `f16132066` 上补跑
@@ -110,7 +111,7 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | 补删顺序（在 reader 关闭之后）无测试（P3-2） | 新增 `closeBodyStorageReader` 接缝，用例按事件序断言先关 reader 再补删 | `TestRewriteDiskBodyRemovesOriginalCachePath`（把补删挪到关闭前即红） |
 | 缺省 CT 判定的游标复位无测试（P3-3） | 补直接调用判定函数、随后 `io.ReadAll` 的用例 | `TestBodyStorageLooksLikeJSONRestoresCursor`（去掉 defer 复位即红） |
 | §4 措辞（api-router 是组级；abort 用例注册顺序与生产相反）与 §3 旧句（P3-4） | 更正 §4 措辞、§3 补记 7b/8 行并删掉过时的「未跑」段；abort 用例的 cleanup 改到 ingress 之前 | 文档核对 + 用例顺序改后通过 |
-| 「CI 只在 ubuntu-latest」措辞（P3-5） | §6 限定为「Go 测试作业都在 ubuntu-latest；`release.yml` 有 windows-latest 构建作业但不跑 Go 测试」 | 文档核对 |
+| 「CI 只在 ubuntu-latest」措辞（P3-5） | §6 按仓库事实改写：根模块 Go 测试作业都在 ubuntu-latest；`desktop-build.yml` 在 windows-2022 / macos-15-intel 上跑 `desktop/mygo-app` 独立模块的 vet/test（`paths` 含 `**/*.go`，本补丁会触发），覆盖不到 `common`/`middleware`；`release.yml` 的 windows-latest 只构建 | 文档核对（第 9 轮复评指出首版措辞漏了 desktop-build 的两个 OS） |
 | `removeBodyCachePath` 是包级可变接缝（P3-6） | 注释写明两个接缝只给测试改写、相关用例不得并行 | 代码注释 |
 
 ## 5. 验证记录
@@ -173,8 +174,12 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
   macOS 实测通过并有真实 `diskStorage` 测试，Linux 同为 POSIX 语义（推断）。Windows 上
   Go 的 `syscall.Open` 不带 `FILE_SHARE_DELETE`（1.27.5 源码第 395 行），早期 unlink 会
   失败，所以 reader 关闭后按原路径补删一次；该补删在 POSIX 上只拿到 ENOENT，本机只能
-  靠接缝断言调用与顺序，无法验证 Windows 上的实际效果。Go 测试作业都在 ubuntu-latest；
-  `release.yml` 有 windows-latest 构建作业但不跑 Go 测试。
+  靠接缝断言调用与顺序，无法验证 Windows 上的实际效果。CI 口径：网关根模块的 Go 测试
+  作业（`repo-gates.yml`、`pr-check.yml`）都在 ubuntu-latest；`desktop-build.yml` 会在
+  windows-2022 与 macos-15-intel 上跑 `go vet` / `go test`，但工作目录是 `desktop/mygo-app`
+  这个独立模块，覆盖不到 `common`/`middleware`（它的 `paths` 含 `**/*.go`，本补丁会触发该
+  作业）；`release.yml` 的 windows-latest 只构建不跑测试。桌面 sidecar 在 Windows 上运行的
+  就是这份根模块代码，所以补删路径在真机上会被走到，只是没有 CI 断言。
   重写失败的请求已 abort，失败后原 body 不再可读，靠扫描完成标记阻止后续入口重跑。
 - 配额/留白判定依赖缓存卷可用空间：可用空间不足 128 MiB 时命中「预留不足」而不是
   「容量不足」，两者入口都归 507。128 MiB 留白取值直接沿用 Codex opaque replay
