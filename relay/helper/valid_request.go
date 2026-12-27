@@ -54,8 +54,8 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 	default:
 		return nil, fmt.Errorf("unsupported relay format: %s", format)
 	}
-	if common.JSONRequestBodyWasSanitized(c) {
-		logger.LogWarn(c, "request JSON contained NUL text; replaced with U+FFFD before relay")
+	if err == nil && common.JSONRequestBodyWasSanitized(c) {
+		logger.LogWarn(c, "request JSON contained NUL text (raw NUL byte or legal \u0000 escape); replaced with U+FFFD before relay")
 	}
 	return request, err
 }

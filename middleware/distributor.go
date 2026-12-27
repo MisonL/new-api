@@ -168,6 +168,18 @@ func Distribute() func(c *gin.Context) {
 			bootstrapState   *service.ResponsesBootstrapRecoveryState
 			channelSetupDone bool
 		)
+		// NUL 兼容必须发生在任何 JSON 探测之前：下面 getModelRequest 的字节级
+		// 探测把 JSON 字符串里的控制字符直接当错误，raw NUL 请求若等到
+		// GetAndValidateRequest 才清洗，会在选渠这一步就 400。清洗成功后
+		// 后续入口按上下文标记跳过重复扫描。
+		if err := common.SanitizeJSONRequestBody(c); err != nil {
+			if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
+				abortWithOpenAiMessage(c, http.StatusRequestEntityTooLarge, err.Error())
+			} else {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
+			}
+			return
+		}
 		channelId, ok := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId)
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {

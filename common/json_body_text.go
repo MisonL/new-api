@@ -1,18 +1,18 @@
 package common
 
 import (
-	"bufio"
 	"bytes"
 	"io"
 	"strings"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
 )
 
+// 清洗输出用 ASCII 转义与实体字符两种形态，源文件里不写裸控制字符。
 const jsonNULReplacement = `\ufffd`
-const jsonNULReplacementRune = "�"
-const jsonNULScanCompleteContextKey = "json_request_body_nul_scan_complete"
-const jsonNULSanitizedContextKey = "json_request_body_nul_sanitized"
+const jsonNULReplacementRune = "\ufffd"
+const jsonNULChunkBytes = 32 * 1024
 
 // raw NUL 占 1 字节，换成 U+FFFD 占 3 字节；活动的 \u0000（6 字节）换成
 // \ufffd（6 字节）长度不变。清洗后的上限只按 raw NUL 的个数放宽，见
@@ -22,10 +22,17 @@ const jsonNULRawGrowthPerByte = int64(len(jsonNULReplacementRune)) - 1
 var jsonNULZeroDigits = []byte{'0', '0', '0', '0'}
 var jsonNULBackslashRun = bytes.Repeat([]byte{'\\'}, 16)
 
+// jsonNULTriggerBytes 是快速跳段时要停下来看的两种字节：反斜杠与 raw NUL。
+var jsonNULTriggerBytes = "\\\x00"
+
 // jsonNULScanner 是 NUL 兼容的唯一状态机：sink 为 nil 时只检测（预扫描），
 // 否则把清洗结果写进 sink。两条路径共用同一套反斜杠奇偶规则，避免「预扫描说
 // 没有 NUL、清洗器却会改」或反向的分歧。旧实现两套状态机各写一遍，结果预扫描
 // 遇到 u 用 ReadFull 吞掉后面 4 字节，把活动转义和窗口里的 raw NUL 一起漏掉。
+//
+// 检测模式不保留任何输出（emit* 直接返回，flush 也不写）：预扫描在每个 JSON
+// 中继请求上都会跑，若把整份 body 复制进 s.out 且永不清空，就等于给每个请求
+// 多付一份 body 大小的堆占用与一次全量拷贝。
 type jsonNULScanner struct {
 	sink        io.Writer
 	out         []byte
@@ -40,10 +47,22 @@ func newJSONNULScanner(sink io.Writer) *jsonNULScanner {
 	return &jsonNULScanner{sink: sink}
 }
 
-// feed 处理一段原始字节，检测模式只记账，清洗模式把结果写进 sink。
+// feed 处理一段原始字节，检测模式只记账，清洗模式把结果写进 sink。无转义状态时
+// 用 IndexAny 整段跳过不含反斜杠与 NUL 的普通字节，常见 body 的代价接近一次
+// memchr；命中触发字节后回到逐字节 push，状态机语义不变。
 func (s *jsonNULScanner) feed(data []byte) error {
-	for _, current := range data {
-		s.push(current)
+	for len(data) > 0 {
+		if !s.inEscape && s.slashes == 0 {
+			index := bytes.IndexAny(data, jsonNULTriggerBytes)
+			if index < 0 {
+				s.emit(data)
+				break
+			}
+			s.emit(data[:index])
+			data = data[index:]
+		}
+		s.push(data[0])
+		data = data[1:]
 	}
 	return s.flush()
 }
@@ -129,17 +148,23 @@ func (s *jsonNULScanner) emitBackslashes(count int) {
 }
 
 func (s *jsonNULScanner) emit(data []byte) {
-	if len(data) == 0 {
+	if s.sink == nil || len(data) == 0 {
 		return
 	}
 	s.out = append(s.out, data...)
 }
 
 func (s *jsonNULScanner) emitString(value string) {
+	if s.sink == nil {
+		return
+	}
 	s.out = append(s.out, value...)
 }
 
 func (s *jsonNULScanner) emitByte(value byte) {
+	if s.sink == nil {
+		return
+	}
 	s.out = append(s.out, value)
 }
 
@@ -158,10 +183,9 @@ func (s *jsonNULScanner) flush() error {
 // 以及 raw NUL 的个数（决定清洗后 body 最多长多少）。
 func scanJSONBodyForNUL(source io.Reader) (bool, int64, error) {
 	scanner := newJSONNULScanner(nil)
-	reader := bufio.NewReaderSize(source, 32*1024)
-	buffer := make([]byte, 32*1024)
+	buffer := make([]byte, jsonNULChunkBytes)
 	for {
-		n, readErr := reader.Read(buffer)
+		n, readErr := source.Read(buffer)
 		if n > 0 {
 			if err := scanner.feed(buffer[:n]); err != nil {
 				return false, 0, err
@@ -180,14 +204,12 @@ func scanJSONBodyForNUL(source io.Reader) (bool, int64, error) {
 	return scanner.changed, scanner.rawNULCount, nil
 }
 
-// jsonNULSanitizedMaxBytes 给出清洗后 body 的上限：入口限额是按原始 body 判的，
-// raw NUL 换成 U+FFFD 每个多 2 字节，若原 body 恰好压着上限，沿用旧上限会让
-// 本来已通过限额的请求在兼容清洗阶段变成 413。放宽量只覆盖这份增长，不随清洗
-// 放大其它 body。
+// jsonNULSanitizedMaxBytes 给出清洗后 body 的上限。入口限额按原始 body 判定，
+// 清洗只会让 body 变长 rawNULs*2 字节（活动转义长度不变），所以上限取「配置值」
+// 与「清洗后长度」的较大者：原本已通过更宽入口限额的 body（例如 compaction 通道）
+// 不会在这一步变成 413，而清洗输出长度恒为 size + 2*rawNULs，也不会放过真正超限
+// 的 body。
 func jsonNULSanitizedMaxBytes(configuredMax, size, rawNULs int64) int64 {
-	if rawNULs <= 0 {
-		return configuredMax
-	}
 	needed := size + rawNULs*jsonNULRawGrowthPerByte
 	if needed > configuredMax {
 		return needed
@@ -218,7 +240,7 @@ func (r *jsonNULSanitizingReader) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	for r.sink.Len() == 0 && !r.eof && r.err == nil {
-		buffer := make([]byte, 32*1024)
+		buffer := make([]byte, jsonNULChunkBytes)
 		n, readErr := r.source.Read(buffer)
 		if n > 0 {
 			if err := r.scanner.feed(buffer[:n]); err != nil {
@@ -248,6 +270,8 @@ func (r *jsonNULSanitizingReader) Read(p []byte) (int, error) {
 // SanitizeJSONRequestBody repairs NUL text in a cached JSON relay body before
 // protocol decoding. It leaves non-JSON requests untouched and replaces only
 // raw NUL bytes or an active JSON \u0000 escape. A literal \\u0000 remains text.
+// 注意：合法的 \u0000 转义同样被替换成 U+FFFD，这是有意的语义变更（NUL 文本在
+// 上游、日志与计费链路里都会引发问题），发生时会由 GetAndValidateRequest 记一条 warn。
 func SanitizeJSONRequestBody(c *gin.Context) error {
 	if c == nil || c.Request == nil || !isJSONRequestContentType(c.Request.Header.Get("Content-Type")) {
 		return nil
@@ -255,7 +279,7 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	if metadata, ok := GetResponsesRequestMetadata(c); ok && metadata.HasOpaqueEncryptedContent {
 		return nil
 	}
-	if c.GetBool(jsonNULScanCompleteContextKey) {
+	if GetContextKeyBool(c, constant.ContextKeyRequestBodyNULScanComplete) {
 		return nil
 	}
 
@@ -276,7 +300,7 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 		return seekErr
 	}
 	if !containsNUL {
-		c.Set(jsonNULScanCompleteContextKey, true)
+		SetContextKey(c, constant.ContextKeyRequestBodyNULScanComplete, true)
 		return nil
 	}
 
@@ -303,13 +327,13 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	setRequestBodySize(c, newStorage)
 	c.Request.ContentLength = newStorage.Size()
 	c.Request.Body = io.NopCloser(newStorage)
-	c.Set(jsonNULScanCompleteContextKey, true)
-	c.Set(jsonNULSanitizedContextKey, true)
+	SetContextKey(c, constant.ContextKeyRequestBodyNULScanComplete, true)
+	SetContextKey(c, constant.ContextKeyRequestBodyNULSanitized, true)
 	return nil
 }
 
 func JSONRequestBodyWasSanitized(c *gin.Context) bool {
-	return c != nil && c.GetBool(jsonNULSanitizedContextKey)
+	return c != nil && GetContextKeyBool(c, constant.ContextKeyRequestBodyNULSanitized)
 }
 
 func isJSONHexDigit(value byte) bool {
