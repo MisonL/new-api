@@ -109,6 +109,55 @@
 ## 遗留与建议
 
 - classic 首屏仍 `modulepreload` 了 `markdown-core`（gz 189,085、raw 626,359，含 marked/katex/highlight 相关），因为 `marked` 被 `pages/Home`、`layout/NoticeModal`、`pages/About`、dashboard 面板静态导入；多数部署没有自定义首页与公告。把这些调用点改成解析时动态导入，可再砍掉这一份首屏体积。本轮未做。
+  - 2026-12-25 归因更正（按 `0a348d5db`/`98bb8045c` 工作树的 `dist` 实测）：这条把
+    承载包写错了。`marked` 不在 `markdown-core` 里，它按 `vite.config.js:225` 归到
+    `tools` 分块（`tools-*.js` raw 113,181，与 `axios`、`history` 同组），且
+    `tools-*.js` 本身也在首屏 preload 列表里。`markdown-core-*.js`（raw 626,359）里是
+    `react-markdown` 与 `katex`（该文件内 `react-markdown` 命中 1、`katex` 命中 4）。
+    入口把它拉进来的直接证据：`index-*.js` 里有一条
+    `import{R as wr}from"./markdown-core-CROwRlKh.js"`，而 `R` 即该块内的
+    `L0=sr(((e,t)=>{t.exports=z0()}))`，`z0` 的函数体是
+    `Symbol.for("react.transitional.element")` 构造 element —— 也就是
+    **React JSX runtime 的 CJS 垫片被 `manualChunks` 归进了 `markdown-core`**，于是
+    入口对这块产生静态依赖，整块 626 KB 进了首屏，而不是因为首页用了 marked。
+  - 因此「把 marked 改成动态导入」并不能砍掉这块：marked 与 `axios` 同组，拆它只影响
+    `tools`。
+  - 2026-12-26 收口（在 `49011eeb3` 的隔离工作树上做分块试验，构建命令
+    `vite build`，另跑 `--minify false --sourcemap` 读模块归属）：这块**不是分块配置能
+    摘掉的**，入口和 `semi-ui` 对 `markdown-core` 的依赖来自 Semi 本体。
+    1. 首屏基线：`dist/index.html` preload 22 个文件，JS gz 874,539 + CSS gz 168,521
+       = 1,043,060 字节；其中 `markdown-core-*.js` raw 626,410 / gz 187,431，
+       `semi-ui-*.js` raw 1,803,763 / gz 488,774。
+    2. 依赖符号（非压缩构建可直接读名字）：`index-*.js` 只从 `markdown-core` 取
+       1 个 —— `require_jsx_runtime`；`semi-ui-*.js` 取 9 个 —— `VFile`、
+       `stringifyPosition`、`require_jsx_runtime`、`remarkRehype`、
+       `name`（`estree-util-is-identifier-name`）、`visit`、`remarkGfm`、`unified`、
+       `remarkParse`。入口那条 `import{R as wr}` 就是 jsx-runtime 的 CJS 垫片，
+       此前判断成立。
+    3. 上游成因：`@douyinfe/semi-foundation/lib/es/markdownRender/foundation.js`
+       静态 `import '@mdx-js/mdx'`，把整条 unified/micromark 工具链接进 Semi；
+       classic 有 323 处 `from '@douyinfe/semi-ui'` 的 barrel 导入，所以这条工具链
+       随 `semi-ui` 进入初始块，并与 `react-markdown` 共用同一批底层模块。
+    4. 分块试验结果：给 jsx-runtime 显式点名 `react-core`、把 unified 生态整体划到
+       `markdown-utils` 之后，`markdown-core` 降到 raw 589,027 / gz 177,042，新增
+       `markdown-utils` raw 353,036 / gz 103,700，首屏总量 1,042,768 字节 —— 与基线
+       差 292 字节（等于没变），因为 `markdown-core` 仍在 preload 列表里：
+       `markdown-utils` 反过来要从 `markdown-core` 取 35 个符号。
+    5. 为什么改了规则没用：非压缩产物里的模块注释显示
+       `node_modules/vfile/lib/index.js`、`node_modules/unified/lib/index.js`、
+       `node_modules/mdast-util-to-hast/lib/index.js`、
+       `node_modules/react/jsx-runtime.js` 物理落在 `markdown-core-*.js` 内，
+       尽管 `manualChunks` 已把它们显式指向别的块；换成 rolldown 原生的
+       `output.advancedChunks.groups`（带 `priority`）仍然落回同一块。
+       即 vite 8.3.7 / rolldown 1.2.19 对这些按 CJS 解析的模块不按分块名放置。
+    6. 下一步（未做，需单独评审）：要真正砍掉这块，得切断 Semi barrel 对
+       `markdownRender` 的静态依赖 —— 改按组件路径导入
+       （`@douyinfe/semi-ui/lib/es/...`）或对 `markdownRender` 的 `@mdx-js/mdx`
+       做 alias 排除。这是跨数百个文件的改动，且 classic 的构建链不校验未定义标识符，
+       必须逐路由用真实浏览器验收，不适合夹在性能收尾里做。
+  - 复核分块归属的方法：看非压缩产物里的 `// node_modules/...` 模块注释落在哪个
+    chunk，不要只看块名是否存在；`manualChunks` 里的 `console.log` 不会进构建日志，
+    要落盘观察用 `fs.appendFileSync`。
 - classic 首屏最大的剩余项是 `semi-ui`（gz 492,793），属组件库本体，收益要等按路由拆分入口才谈得上。
 
 ## 边界与未覆盖

@@ -111,10 +111,32 @@ func RebuildToolPriceIndex() {
 	currentIndex.Store(idx)
 }
 
+// maxToolPriceIndexCapacity 是价格索引预分配容量的上限。三个来源的条目数直接相加
+// 在 32 位平台可溢出为负，负数交给 make 会 panic（CodeQL go/allocation-size-overflow
+// 告警 #60 报的就是这条加法）。上限远大于任何现实价格表：内置条目是常量表，管理员
+// 覆盖价受 ValidateToolPriceJSON 与配置体积约束。
+const maxToolPriceIndexCapacity = 1 << 16
+
+// toolPriceIndexCapacity 逐个累加各来源条目数，超过上限就夹到上限，负数按 0 处理。
+func toolPriceIndexCapacity(sizes ...int) int {
+	total := 0
+	for _, n := range sizes {
+		if n <= 0 {
+			continue
+		}
+		if n >= maxToolPriceIndexCapacity-total {
+			return maxToolPriceIndexCapacity
+		}
+		total += n
+	}
+	return total
+}
+
 // buildToolPriceIndex 把内置默认价、内置覆盖价与管理员覆盖价合成查询索引。
 // 单独抽出以便候选合并快照（尚未写库的新价格表）也能做存在性判定。
 func buildToolPriceIndex(prices map[string]float64) *toolPriceIndex {
-	merged := make(map[string]float64, len(defaultToolPrices)+len(defaultToolPriceOverrides)+len(prices))
+	merged := make(map[string]float64, toolPriceIndexCapacity(
+		len(defaultToolPrices), len(defaultToolPriceOverrides), len(prices)))
 	for k, v := range defaultToolPrices {
 		merged[k] = v
 	}
