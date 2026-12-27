@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -271,27 +272,52 @@ func (r *jsonNULSanitizingReader) Read(p []byte) (int, error) {
 	return 0, io.EOF
 }
 
+// jsonNULRewriteMinFreeBytes 与 Codex opaque replay 入口的留白一致：重写期间原文
+// 文件的块仍被 reader 占着（未关闭的 FD 在 unlink 后依然占空间），留白保证清洗
+// 不会把盘写满。
+const jsonNULRewriteMinFreeBytes = int64(128) << 20
+
+// nulBodyStorageFailure 把已缓存 body 的存储故障标成存储哨兵，让入口按 507 归类，
+// 而不是把服务端故障当成客户端 400；两个 %w 保留内层原因（容量/预留/写入）的
+// 身份供日志与分类。客户端断开不是服务端故障：context 取消原样返回，免得把
+// 客户端取消计入 5xx。
+func nulBodyStorageFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if IsRequestBodyTooLargeError(err) ||
+		errors.Is(err, ErrRequiredDiskBodyStorageCapacity) ||
+		errors.Is(err, ErrRequiredDiskBodyStorageReserve) ||
+		errors.Is(err, ErrRequiredDiskBodyStorageWrite) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrRequiredDiskBodyStorageWrite, err)
+}
+
 // rewriteDiskBackedNULBody 把含 raw NUL 的落盘 body 重写到新的落盘 storage。
 // 磁盘缓存默认关闭时 CreateBodyStorageFromReader 会落到内存：入口上限 768MB 的
 // compaction 通道实测 268MB body 峰值堆增加 808MB。这里用独立 FD 读原文、先关旧
 // storage 释放预占，再按 required-disk 策略写新文件，保持原有落盘介质。
+// 容量口径沿用配置的磁盘缓存上限，不因本次清洗抬高：清洗后超出上限时按容量不足
+// 失败（入口 507），绝不绕过限额。独立 FD 在旧 storage Close（unlink）之后仍可
+// 读完原文，依赖 POSIX unlink 语义与 Go 在 Windows 为打开句柄加的 FILE_SHARE_DELETE。
 func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize, maxBytes int64) (BodyStorage, error) {
 	reader, err := NewBodyStorageReader(storage)
 	if err != nil {
-		return nil, err
+		return nil, nulBodyStorageFailure(err)
 	}
 	defer reader.Close()
 	if err := storage.Close(); err != nil {
-		return nil, err
+		return nil, nulBodyStorageFailure(err)
 	}
 	options := RequiredDiskBodyStorageOptions{
 		MaxBytes:      maxBytes,
 		MaxDiskBytes:  GetDiskCacheMaxSizeBytes(),
-		MinFreeBytes:  0,
+		MinFreeBytes:  jsonNULRewriteMinFreeBytes,
 		ExpectedBytes: sanitizedSize,
-	}
-	if options.MaxDiskBytes < sanitizedSize {
-		options.MaxDiskBytes = sanitizedSize
 	}
 	ctx := context.Background()
 	if c != nil && c.Request != nil {
@@ -299,10 +325,7 @@ func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize
 	}
 	newStorage, err := CreateRequiredDiskBodyStorageFromReaderWithContext(ctx, newJSONNULSanitizingReader(reader), options)
 	if err != nil {
-		if IsRequestBodyTooLargeError(err) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %v", ErrRequiredDiskBodyStorageWrite, err)
+		return nil, nulBodyStorageFailure(err)
 	}
 	return newStorage, nil
 }
@@ -337,6 +360,9 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 
 	storage, err := GetBodyStorage(c)
 	if err != nil {
+		// 第一次取 body 可能仍在读客户端正文（GetRequestBody 会从 Request.Body
+		// 落缓存），慢客户端超时、连接断开等属客户端侧失败，原样按 400 返回；
+		// 只有后续对已缓存 body 的操作才归存储故障。
 		return err
 	}
 	if contentType == "" && !bodyStorageLooksLikeJSON(storage) {
@@ -344,15 +370,15 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	}
 	source, err := NewBodyStorageReader(storage)
 	if err != nil {
-		return err
+		return nulBodyStorageFailure(err)
 	}
 	containsNUL, rawNULs, scanErr := scanJSONBodyForNUL(source)
 	_ = source.Close()
 	if scanErr != nil {
-		return scanErr
+		return nulBodyStorageFailure(scanErr)
 	}
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
-		return seekErr
+		return nulBodyStorageFailure(seekErr)
 	}
 	if !containsNUL {
 		SetContextKey(c, constant.ContextKeyRequestBodyNULScanComplete, true)
@@ -375,27 +401,27 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	if storage.IsDisk() {
 		newStorage, err = rewriteDiskBackedNULBody(c, storage, sanitizedSize, maxBytes)
 		if err != nil {
+			// rewriteDiskBackedNULBody 在写新文件前已关闭并删除旧 storage，原文
+			// 不可恢复。标记扫描完成，后续入口不再对已关闭的 storage 重跑清洗。
+			SetContextKey(c, constant.ContextKeyRequestBodyNULScanComplete, true)
 			return err
 		}
 	} else {
 		source, err = NewBodyStorageReader(storage)
 		if err != nil {
-			return err
+			return nulBodyStorageFailure(err)
 		}
 		newStorage, err = CreateBodyStorageFromReader(newJSONNULSanitizingReader(source), sanitizedSize, maxBytes)
 		_ = source.Close()
 		if err != nil {
-			if IsRequestBodyTooLargeError(err) {
-				return err
-			}
 			// 能走到重写说明 body 已通过入口限额与读取；这里的失败来自存储构造
 			// （磁盘写、内存分配之外的重建），按存储哨兵归类，调用方返回 507 而不是
 			// 把服务端故障当客户端 400。
-			return fmt.Errorf("%w: %v", ErrRequiredDiskBodyStorageWrite, err)
+			return nulBodyStorageFailure(err)
 		}
 		if err := storage.Close(); err != nil {
 			_ = newStorage.Close()
-			return err
+			return nulBodyStorageFailure(err)
 		}
 	}
 	c.Set(KeyBodyStorage, newStorage)

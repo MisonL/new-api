@@ -34,6 +34,9 @@
   也保住 opaque 原文保留口径）；含 raw NUL 才重建 storage。上限取
   `max(configuredMax, size + 2*rawNULs)`，清洗输出长度恒为该值，最坏 3 倍且仅在
   body 含 raw NUL 时发生。
+- 落盘重写沿用配置的磁盘缓存配额，不因本次清洗抬高 `MaxDiskBytes`；留白与 Codex
+  opaque replay 入口一致取 128 MiB（`jsonNULRewriteMinFreeBytes`）。清洗后超出配额
+  时按容量不足失败，入口回 507。
 
 ## 3. 评审轮次台账
 
@@ -44,7 +47,8 @@
 | 3 | `b7efbe609` | 独立评审 subagent | P1 清洗挂在 Distribute 之后、P1 预扫描累积整份 body、P1 落盘 body 拉回内存、P2 上限新增 413、P2 转义改写、P3 若干 |
 | 4 | `4d9bd026c` | 同上（delta 复评） | 主路径与内存/上限已确认修好；残留 P1 Responses ingress 与 jimeng、P1 落盘副本、P2 差分测试不成立、P2 错误分类与路径回显、P2 warn 覆盖、P3 若干 |
 | 5 | `773a7a8e2` | 同上（delta 复评） | P0/P1 清零；P2-1 507 分支真实链路不可达、P2-2 ingress raw NUL 大 body 内存放大、P3 6 条 |
-| 6 | 本轮收尾提交 | 待复评 | 见 §4 |
+| 6 | `32665c367` | 同上（delta 复评，区间 `773a7a8e2..32665c367`） | P0/P1 无；P2-A 落盘重写配额口径与文档不符、P2-B 上轮两条钉被删、P3 6 条 |
+| 7 | 本轮收尾提交 | 待复评 | 见 §4 末尾 |
 
 CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`（滚动 1 小时
 窗口，23 分钟后回满），按门禁规则记录为未覆盖，不改用其它云端评审顶上。
@@ -64,15 +68,28 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 | 回归矩阵缺口（Magpie 一.3） | 补 CJK / emoji / 普通转义不动、`/v1/messages`、`/v1/responses`、count_tokens、MJ 之外的适配路由 | `TestSanitizeJSONRequestBodyKeepsUnicodeAndOrdinaryEscapes` 等 |
 | oversized body 由 400 变 413（P3-A） | 保留（与 controller 口径一致）并补测试与 CHANGELOG | `TestDistributeRejectsOversizedJSONBodyWith413` |
 | 507 分支在真实链路不可达（P2-1） | 重写失败的非超限错误包成 `ErrRequiredDiskBodyStorageWrite`；ingress 侧把底层错误写日志 | `TestSanitizeJSONRequestBodyWrapsStorageFailureWithSentinel`、`TestDistributeMapsBodyStorageFailureWithoutLeakingPaths` |
-| ingress raw NUL 大 body 重写落内存（P2-2） | `rewriteDiskBackedNULBody`：独立 FD 读原文、先关旧 storage 释放预占、required-disk 重写，保持落盘介质 | `TestSanitizeJSONRequestBodyRewritesDiskBodyWithRawNUL`（断言 `IsDisk()`）；32MB 落盘 body 实测 total alloc 约 1 倍 body、堆增量约 1MB |
+| ingress raw NUL 大 body 重写落内存（P2-2） | `rewriteDiskBackedNULBody`：独立 FD 读原文、先关旧 storage 释放预占、required-disk 重写，保持落盘介质 | `TestSanitizeJSONRequestBodyRewritesDiskBodyWithRawNUL` 与 `TestSanitizeJSONRequestBodyRewritesRealDiskBody`（均断言 `IsDisk()`）；33,554,416 字节落盘 body 在第 7 轮代码上实测累计分配 34,050,064（约 1.01 倍 body），强制 GC 后常驻堆增量为负（清洗结果不留存在内存） |
 | warn 去重与文案无测试（P3-1） | 补捕获 `gin.DefaultErrorWriter` 的用例，断言 1 条且含字面 `\u0000` | `TestSanitizeAndLogJSONBodyWarnsOncePerRequest`（去掉去重判断后该测试红） |
 | kling 适配器清洗无测试（P3-2） | 补用例 | `TestKlingRequestConvertSanitizesRawNULBody` |
-| 缺省 Content-Type 前看窗口只有 64B（P3-3） | 窗口扩到 4 KiB 且逐个空白跳过 | `TestSanitizeJSONRequestBodySniffsMissingContentType` |
+| 缺省 Content-Type 前看窗口只有 64B（P3-3） | 窗口扩到 4 KiB 且逐个空白跳过 | `TestSanitizeJSONRequestBodySniffsMissingContentType`；窗口本身由 `TestSanitizeJSONRequestBodySniffWindowCoversLeadingWhitespace` 钉住（第 7 轮补，注入回 64 后该测试红） |
 | 注释与文档口径（P3-4/P3-5/P3-6） | 修正注释、CR §6 与 CHANGELOG（落盘介质、盘缓存条件、768MB 规模），ingress 失败补日志 | 文档核对 |
+
+第 7 轮（针对第 6 轮复评的 delta）：
+
+| 发现 | 处理 | 钉住它的测试 |
+| --- | --- | --- |
+| 落盘重写配额被抬高、留白为 0，与 §6 口径相反（P2-A） | `MaxDiskBytes` 直接取 `GetDiskCacheMaxSizeBytes()`（去掉 `max(cap, sanitizedSize)` 抬升），`MinFreeBytes` 取 128 MiB | `TestSanitizeJSONRequestBodyDiskRewriteRespectsDiskCacheQuota`（恢复抬升后该测试红） |
+| 上轮两条钉被删且未记录（P2-B） | 恢复 `TestJSONNULScannerFinishKeepsUnclosedEscapePrefix` 与 `TestSanitizeJSONRequestBodyAllowsActiveEscapeAboveDefaultMax`（绝对断言，差分测试抓不到丢尾字节） | 同名两条测试（删 `finish` 的 `emitBackslashes` 后前者红） |
+| 落盘重写的介质保持只有 fake storage 覆盖（P2-2 残留） | 补真实 `diskStorage` 用例，顺带钉住「独立 FD 在 unlink 后仍可读」与「旧缓存文件已删除」 | `TestSanitizeJSONRequestBodyRewritesRealDiskBody` |
+| 除重写外的存储错误仍归 400（P3-1） | `nulBodyStorageFailure` 统一标注已缓存 body 的存储故障；第一次 `GetBodyStorage` 仍在读客户端正文，保持 400 并写明 | `TestSanitizeJSONRequestBodyWrapsStorageFailureWithSentinel` |
+| 客户端取消被包成 507（P3-2） | `context.Canceled` / `DeadlineExceeded` 不标注为存储故障 | `TestSanitizeJSONRequestBodyKeepsContextCancellationOutOfStorageSentinel`（去掉该短路后红） |
+| 重写失败后 body 不可复用（P3-3） | 落盘重写失败即标记 `request_body_nul_scan_complete`，后续入口不再重跑清洗 | 同上测试的第二段断言 |
+| 测试假件里的死代码与 `Bytes()` 返回 `(nil, nil)`（P3-5） | 删除 `if false` 分支，`Bytes()` 改为显式报错，假件支持 `failErr` 与 `disk` | 代码核对 |
+| 包装用 `%v` 丢掉内层哨兵身份（P3-6） | 改 `fmt.Errorf("%w: %w", ...)`，已是哨兵或超限的错误直接透传 | 同上测试断言内层原因仍可按 `ErrRequiredDiskBodyStorage*` 分类 |
 
 ## 5. 验证记录
 
-采样时间 2026-12-28 00:5x（本机，工作树 `/private/tmp/new-api-nul-final.KKpo9H`）。
+采样时间 2026-12-28 03:1x（本机，工作树 `/private/tmp/new-api-nul-final.KKpo9H`，被评稿基线 `32665c367`）。
 
 | 命令 | 退出码 | 结果 |
 | --- | --- | --- |
@@ -82,6 +99,9 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 | `go test ./relay -run TestClaudeRelayNULRequestBodyReachesUpstreamSanitized -v` | 0 | converted / passthrough 两子测试 PASS |
 | `make verify-versioning` | 0 | 版本清单一致、CHANGELOG 结构有效、Unreleased 有条目 |
 | `go test ./router -count=1` | 0 | ok |
+| `go test ./common ./middleware ./relay ./relay/helper ./controller ./router -count=1` | 0 | 六包全部 ok |
+| `go test ./common ./middleware ./relay/helper ./controller -count=1 -shuffle=on` | 0 | 乱序通过，无跨用例泄漏 |
+| `go test -race ./common -run 'TestJSONNUL\|TestSanitizeJSONRequestBody' -count=1` | 0 | 无 race |
 
 故障注入（每次都还原，收尾 `git status --porcelain` 为空）：
 
@@ -93,6 +113,13 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
 6. 去掉 `GetAndValidateClaudeRequest` 的清洗下沉 -> `TestCountClaudeTokensSanitizesNULText` 红（400）。
 7. 去掉 warn 去重判断 -> `TestSanitizeAndLogJSONBodyWarnsOncePerRequest` 红（3 条 warn）。
 8. 恢复「非超限错误不包哨兵」-> `TestSanitizeJSONRequestBodyWrapsStorageFailureWithSentinel` 红。
+9. `jsonNULSniffByteLimit` 改回 64 -> `TestSanitizeJSONRequestBodySniffWindowCoversLeadingWhitespace` 红（300 字节前导空白用例）。
+10. 恢复 `MaxDiskBytes` 抬升并把留白改回 0 -> `TestSanitizeJSONRequestBodyDiskRewriteRespectsDiskCacheQuota` 红。
+11. 去掉落盘重写失败时的扫描完成标记 -> `TestSanitizeJSONRequestBodyKeepsContextCancellationOutOfStorageSentinel` 红。
+12. 去掉 `nulBodyStorageFailure` 的 context 短路 -> 同一测试红（取消被标成存储故障）。
+13. 落盘分支退回普通重建 -> `TestSanitizeJSONRequestBodyRewritesRealDiskBody` 红（清洗后不再是落盘介质）。
+14. 删 `finish` 的 `emitBackslashes` -> `TestJSONNULScannerFinishKeepsUnclosedEscapePrefix` 红。
+15. `nulBodyStorageFailure` 整体返回原错误 -> `TestSanitizeJSONRequestBodyWrapsStorageFailureWithSentinel` 红。
 
 ## 6. 保留项与未覆盖
 
@@ -100,8 +127,16 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
   httptest 上游收到的字节；启用前建议在隔离栈跑一次真实渠道回放。
 - 落盘 body 的改写保持落盘介质，不再进内存（`rewriteDiskBackedNULBody`）。内存
   body 的最坏放大是 3 倍（整份 body 都是 raw NUL 时 1 字节变 3 字节），受入口
-  `defaultRequestBodyMaxBytes`（128MB）约束，即单请求最坏约 384MB。落盘重写按
-  `GetDiskCacheMaxSizeBytes()` 做容量判定，容量不够时按 507 失败，不会绕过限额。
+  `defaultRequestBodyMaxBytes`（128MB）约束，即单请求最坏约 384MB（按公式推，未做
+  128MB 全 NUL 实测）。落盘重写按 `GetDiskCacheMaxSizeBytes()` 判定容量、留白 128 MiB，
+  清洗后超出配额时按 507 失败：即接近配额上限的大 body 一旦含大量 raw NUL 会被拒，
+  这是「不绕过限额」的代价，已用测试钉住。
+- 507 只覆盖对**已缓存 body** 的存储操作（读缓存文件、Seek、重写）；第一次
+  `GetBodyStorage` 仍可能在读客户端正文，其失败按 400。客户端取消不按 507。
+- 落盘重写会先关闭旧 storage 再写新文件，依赖「unlink 之后已打开的 FD 仍可读」：
+  macOS 实测通过并有真实 `diskStorage` 测试，Linux 同为 POSIX 语义（推断），Windows
+  依赖 Go 打开句柄时的 `FILE_SHARE_DELETE`（推断，未实测）。重写失败的请求已 abort，
+  失败后原 body 不再可读，靠扫描完成标记阻止后续入口重跑。
 - 缺省 Content-Type 的 JSON 判定只看前 4 KiB 空白之后的首字节；前导空白超过 4 KiB
   时按非 JSON 处理（不清洗）。
 - 只含活动 `\u0000` 的落盘 body 不改写，因此这类 body 的 NUL 文本会原样送到上游；
@@ -124,3 +159,9 @@ CodeRabbit CLI 那一路未跑：`coderabbit --usage` 显示 `Remaining 0 of 3`�
   错、注入抓不住（本轮第 4 轮评审就是这么发现的）。
 - 兼容清洗要保住入口已有的限额判定与 body 介质，否则修一个 400 会顺手造出 413
   或者一次内存放大。
+- 新一轮加的测试不能顶掉上一轮的钉：本轮把两条绝对断言换成新用例后，注入「`finish`
+  丢掉未闭合反斜杠」五包全绿——差分测试两侧共用 `finish()`，抓不到自己人。删测试要么
+  写明等价替代，要么别删。
+- 容量口径要按实测写文档：`MaxDiskBytes = max(配置上限, 清洗后长度)` 配 `MinFreeBytes: 0`
+  被写成「不会绕过限额」，方向正好相反；配置上限、留白、以及「旧文件已 unlink 但块
+  仍占用」这三件事都得用一条真实 storage 的测试钉住。

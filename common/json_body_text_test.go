@@ -2,10 +2,12 @@ package common
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -343,31 +345,83 @@ func TestSanitizeJSONRequestBodyRewritesDiskBodyWithRawNUL(t *testing.T) {
 	require.Equal(t, "ok "+string(rune(0xFFFD))+" tail", decoded["input"])
 }
 
-// flakyRewriteStorage 在预扫描阶段读成功、在重写阶段读失败，用来模拟已落盘 body
-// 在清洗时存储不可用（服务端故障，不是客户端错误）。
+// finish 收尾时未闭合的反斜杠串与 \u 前缀按字面量吐出，不吞字节。
+func TestJSONNULScannerFinishKeepsUnclosedEscapePrefix(t *testing.T) {
+	tests := []string{
+		`a\`,
+		`a\u`,
+		`a\u00`,
+		`a\u000`,
+		`a\\u12`,
+	}
+	for _, body := range tests {
+		got, err := io.ReadAll(newJSONNULSanitizingReader(bytes.NewReader([]byte(body))))
+		require.NoError(t, err, body)
+		require.Equal(t, body, string(got), "输入 %q 在 EOF 处被吞字节", body)
+	}
+}
+
+// 活动转义长度不变，但原 body 可能已经比 defaultRequestBodyMaxBytes 大（compaction
+// 等入口用更宽限额）。清洗不得把本来已通过限额的请求变成 413。
+func TestSanitizeJSONRequestBodyAllowsActiveEscapeAboveDefaultMax(t *testing.T) {
+	previousMax := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 1
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previousMax })
+
+	limit := defaultRequestBodyMaxBytes()
+	body := `{"content":"` + strings.Repeat("a", int(limit)-len(`{"content":"`)-len(`"}`)) + `\u0000` + `"}`
+	require.Greater(t, int64(len(body)), limit)
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	storage, err := CreateBodyStorage([]byte(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
+	context.Set(KeyBodyStorage, storage)
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	updated, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	require.Equal(t, int64(len(body)), updated.Size())
+	require.True(t, JSONRequestBodyWasSanitized(context))
+}
+
+// flakyRewriteStorage 在预扫描阶段读成功、在重写阶段读失败，用来模拟已缓存 body
+// 在清洗时存储不可用（服务端故障，不是客户端错误）。failErr 为 nil 时返回普通
+// I/O 错误；disk 为真时走落盘重写分支。
 type flakyRewriteStorage struct {
 	reader    *bytes.Reader
 	readCalls int
 	failAt    int
+	failErr   error
+	disk      bool
 }
 
 func (f *flakyRewriteStorage) Read(p []byte) (int, error) {
 	f.readCalls++
 	if f.readCalls >= f.failAt {
+		if f.failErr != nil {
+			return 0, f.failErr
+		}
 		return 0, errors.New("read body cache file: input/output error")
 	}
 	return f.reader.Read(p)
 }
+
+// Seek 不重置读计数：预扫描与重写共用同一个 storage，前者的读也要算进去。
 func (f *flakyRewriteStorage) Seek(offset int64, whence int) (int64, error) {
-	if false && whence == io.SeekStart && offset == 0 {
-		f.readCalls = 0
-	}
 	return f.reader.Seek(offset, whence)
 }
-func (f *flakyRewriteStorage) Close() error           { return nil }
-func (f *flakyRewriteStorage) Bytes() ([]byte, error) { return nil, nil }
-func (f *flakyRewriteStorage) Size() int64            { return int64(f.reader.Size()) }
-func (f *flakyRewriteStorage) IsDisk() bool           { return false }
+func (f *flakyRewriteStorage) Close() error { return nil }
+func (f *flakyRewriteStorage) Bytes() ([]byte, error) {
+	return nil, errors.New("flakyRewriteStorage does not keep a readable copy")
+}
+func (f *flakyRewriteStorage) Size() int64  { return int64(f.reader.Size()) }
+func (f *flakyRewriteStorage) IsDisk() bool { return f.disk }
 
 // 清洗阶段的存储失败必须带存储哨兵，让 Distribute 归到 507，而不是把服务端故障
 // 当成客户端 400。
@@ -421,4 +475,154 @@ func TestSanitizeJSONRequestBodySniffsMissingContentType(t *testing.T) {
 	content2, err := storage2.Bytes()
 	require.NoError(t, err)
 	require.Equal(t, multipartBody, string(content2))
+}
+
+// 真实落盘 storage 的重写：独立 FD 在旧文件 unlink 后仍可读完（POSIX unlink 语义，
+// Windows 依赖 Go 给打开句柄加的 FILE_SHARE_DELETE），清洗结果仍是落盘 storage，
+// 旧缓存文件已删除。
+func TestSanitizeJSONRequestBodyRewritesRealDiskBody(t *testing.T) {
+	previousConfig := GetDiskCacheConfig()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		SetDiskCacheConfig(previousConfig)
+		SyncDiskCacheStats()
+	})
+
+	body := `{"model":"m","input":"ok ` + "\x00" + ` tail"}`
+	storage, err := CreateRequiredDiskBodyStorageFromReader(strings.NewReader(body), RequiredDiskBodyStorageOptions{
+		MaxBytes:      1 << 20,
+		MaxDiskBytes:  8 << 20,
+		ExpectedBytes: int64(len(body)),
+	})
+	require.NoError(t, err)
+	require.True(t, storage.IsDisk())
+	originalPath := storage.(*diskStorage).filePath
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, storage)
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	updated, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = updated.Close() })
+	require.True(t, updated.IsDisk(), "真实落盘 body 清洗后必须仍是落盘 storage")
+	require.NotEqual(t, originalPath, updated.(*diskStorage).filePath)
+	content, err := updated.Bytes()
+	require.NoError(t, err)
+	require.NotContains(t, string(content), "\x00")
+	require.True(t, JSONRequestBodyWasSanitized(context))
+	var decoded map[string]any
+	require.NoError(t, Unmarshal(content, &decoded))
+	require.Equal(t, "ok "+string(rune(0xFFFD))+" tail", decoded["input"])
+	_, statErr := os.Stat(originalPath)
+	require.True(t, os.IsNotExist(statErr), "旧缓存文件必须已删除，独立 FD 依赖 unlink 后仍可读")
+}
+
+// 4 KiB 前看窗口必须有测试钉住：上限若回退到 64，缩进 300 字节的 JSON 会被漏清洗。
+func TestSanitizeJSONRequestBodySniffWindowCoversLeadingWhitespace(t *testing.T) {
+	cases := []struct {
+		name      string
+		spaces    int
+		sanitized bool
+	}{
+		// 300 > 256 字节的单块读窗口，能把「上限回退到 64」这种改动照出来。
+		{name: "窗口内前导空白", spaces: 300, sanitized: true},
+		{name: "超出窗口的前导空白", spaces: 5000, sanitized: false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			body := strings.Repeat(" ", testCase.spaces) + `{"model":"m","content":"tail` + "\x00" + `"}`
+			gin.SetMode(gin.TestMode)
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = request
+
+			require.NoError(t, SanitizeJSONRequestBody(context))
+			require.Equal(t, testCase.sanitized, JSONRequestBodyWasSanitized(context), "前导空白 %d 字节的判定与 4 KiB 窗口不符", testCase.spaces)
+			storage, err := GetBodyStorage(context)
+			require.NoError(t, err)
+			content, err := storage.Bytes()
+			require.NoError(t, err)
+			if testCase.sanitized {
+				require.NotContains(t, string(content), "\x00")
+			} else {
+				require.Contains(t, string(content), "\x00", "超出前看窗口的 body 不得被改写")
+			}
+		})
+	}
+}
+
+// 客户端断开（context 取消）不得标成服务端存储故障，否则取消会计入 5xx；落盘重写
+// 失败后 body 已不可复用，必须标记扫描完成，后续入口不再对已关闭的 storage 重跑清洗。
+func TestSanitizeJSONRequestBodyKeepsContextCancellationOutOfStorageSentinel(t *testing.T) {
+	previousConfig := GetDiskCacheConfig()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		SetDiskCacheConfig(previousConfig)
+		SyncDiskCacheStats()
+	})
+
+	body := `{"model":"m","content":"tail` + "\x00" + `"}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	ginContext, _ := gin.CreateTestContext(recorder)
+	ginContext.Request = request
+	ginContext.Set(KeyBodyStorage, &flakyRewriteStorage{
+		reader:  bytes.NewReader([]byte(body)),
+		failAt:  3,
+		failErr: context.Canceled,
+		disk:    true,
+	})
+
+	err := SanitizeJSONRequestBody(ginContext)
+	require.Error(t, err)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ErrRequiredDiskBodyStorageWrite, "客户端取消不是存储故障")
+	require.True(t, GetContextKeyBool(ginContext, constant.ContextKeyRequestBodyNULScanComplete))
+	require.NoError(t, SanitizeJSONRequestBody(ginContext), "扫描完成标记后不得再对已关闭的 storage 重跑清洗")
+}
+
+// 清洗重写不得抬高磁盘缓存上限：清洗后超出配置上限时按容量不足失败（入口 507）。
+func TestSanitizeJSONRequestBodyDiskRewriteRespectsDiskCacheQuota(t *testing.T) {
+	previousConfig := GetDiskCacheConfig()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 1, Path: t.TempDir()})
+	ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		SetDiskCacheConfig(previousConfig)
+		SyncDiskCacheStats()
+	})
+
+	// 600 KiB raw NUL 清洗后约 1.8 MiB，超过 1 MiB 的配置上限。
+	body := `{"input":"` + strings.Repeat("\x00", 600*1024) + `"}`
+	storage, err := CreateRequiredDiskBodyStorageFromReader(strings.NewReader(body), RequiredDiskBodyStorageOptions{
+		MaxBytes:      1 << 20,
+		MaxDiskBytes:  1 << 20,
+		ExpectedBytes: int64(len(body)),
+	})
+	require.NoError(t, err)
+	require.True(t, storage.IsDisk())
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, storage)
+
+	err = SanitizeJSONRequestBody(context)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrRequiredDiskBodyStorageCapacity, "清洗后超出磁盘缓存上限必须按容量不足失败，不得绕过限额")
+	require.False(t, JSONRequestBodyWasSanitized(context))
+	require.True(t, GetContextKeyBool(context, constant.ContextKeyRequestBodyNULScanComplete))
 }
