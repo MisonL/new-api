@@ -84,6 +84,11 @@ func TestCodexResponsesOpaqueReplayIngressSanitizesRawNULBeforeMetadataScan(t *t
 			require.Contains(t, decoded["input"], map[string]any{
 				"type": "message", "role": "user", "content": "tail\ufffd head",
 			})
+			// 请求结束后 BodyStorageCleanup 必须释放清洗后的落盘 storage：只剩缓存目录
+			// 骨架、没有残留文件，否则每个请求都会漏一份大 body 的临时文件。
+			entries, err := os.ReadDir(common.GetDiskCacheDir())
+			require.NoError(t, err)
+			require.Empty(t, entries, "请求结束后不得残留 body 缓存文件：%v", entries)
 		})
 	}
 }
@@ -166,8 +171,10 @@ func TestCodexResponsesOpaqueReplayIngressAbandonCleansDiskBody(t *testing.T) {
 		c.Set("token_id", 1)
 		c.Next()
 	})
-	router.Use(CodexResponsesOpaqueReplayIngress())
+	// 与生产一致：BodyStorageCleanup 是引擎级 router.Use，注册在 ingress 之前，
+	// 这样即使 ingress abort（不再调 c.Next()），它的后置清理照样执行。
 	router.Use(BodyStorageCleanup())
+	router.Use(CodexResponsesOpaqueReplayIngress())
 	reached := false
 	router.POST("/*path", func(c *gin.Context) {
 		reached = true

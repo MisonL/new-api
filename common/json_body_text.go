@@ -278,6 +278,11 @@ func (r *jsonNULSanitizingReader) Read(p []byte) (int, error) {
 // 所以这条路径在本机无法用「删掉补删就变红」的方式证明，改用接缝断言补删确实发生。
 var removeBodyCachePath = os.Remove
 
+// closeBodyStorageReader 是重写里关闭独立 reader 的接缝。补删必须发生在 reader 关闭
+// 之后（否则 Windows 上仍然删不掉），顺序是这条修复的本体，测试靠接缝断言事件顺序。
+// 两个接缝都只给测试改写，相关用例不得并行（无 t.Parallel）。
+var closeBodyStorageReader = func(closer io.Closer) error { return closer.Close() }
+
 // jsonNULRewriteMinFreeBytes 与 Codex opaque replay 入口的留白一致：重写期间原文
 // 文件的块仍被 reader 占着（未关闭的 FD 在 unlink 后依然占空间），留白保证清洗
 // 不会把盘写满。
@@ -308,8 +313,9 @@ func nulBodyStorageFailure(err error) error {
 // compaction 通道实测 268MB body 峰值堆增加 808MB。这里用独立 FD 读原文、先关旧
 // storage 释放预占，再按 required-disk 策略写新文件，保持原有落盘介质。
 // 容量口径沿用配置的磁盘缓存上限，不因本次清洗抬高：清洗后超出上限时按容量不足
-// 失败（入口 507），绝不绕过限额。独立 FD 在旧 storage Close（unlink）之后仍可
-// 读完原文，依赖 POSIX unlink 语义与 Go 在 Windows 为打开句柄加的 FILE_SHARE_DELETE。
+// 失败（入口 507），绝不绕过限额。独立 FD 在旧 storage Close 之后仍可读完原文，
+// 依赖 POSIX 的 unlink 语义；Windows 上 Go 的打开句柄不带 FILE_SHARE_DELETE，Close 里
+// 那次 os.Remove 会失败，所以 reader 关闭后还要补删一次原路径（见下面的行内注释）。
 func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize, maxBytes int64) (BodyStorage, error) {
 	// Windows 上 os 打开的句柄不带 FILE_SHARE_DELETE（Go 1.27.5 syscall/syscall_windows.go
 	// 第 395 行的 sharemode 只给 READ|WRITE），reader 还开着时 Close 里的 os.Remove 会失败，
@@ -329,7 +335,7 @@ func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize
 		return nil, nulBodyStorageFailure(err)
 	}
 	if err := storage.Close(); err != nil {
-		_ = reader.Close()
+		_ = closeBodyStorageReader(reader)
 		removePendingOriginal()
 		return nil, nulBodyStorageFailure(err)
 	}
@@ -344,7 +350,7 @@ func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize
 		ctx = c.Request.Context()
 	}
 	newStorage, err := CreateRequiredDiskBodyStorageFromReaderWithContext(ctx, newJSONNULSanitizingReader(reader), options)
-	_ = reader.Close()
+	_ = closeBodyStorageReader(reader)
 	removePendingOriginal()
 	if err != nil {
 		return nil, nulBodyStorageFailure(err)

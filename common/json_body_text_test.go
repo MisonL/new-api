@@ -693,18 +693,24 @@ func TestSanitizeJSONRequestBodySkipsBinaryBodyWithoutContentType(t *testing.T) 
 
 // 补删旧缓存文件的接缝断言：Windows 上 Close 的 os.Remove 会失败（Go 打开句柄不带
 // FILE_SHARE_DELETE），POSIX 上文件此时已 unlink，因此本机无法用「去掉补删就变红」
-// 证明；这里钉住重写结束后确实按原路径补删了一次。
+// 证明；这里靠接缝断言事件顺序：先关 reader，再按原路径补删一次。
 func TestRewriteDiskBodyRemovesOriginalCachePath(t *testing.T) {
 	previousConfig := GetDiskCacheConfig()
 	previousRemove := removeBodyCachePath
+	previousClose := closeBodyStorageReader
 	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
 	ResetDiskCacheUsage()
-	var removed []string
+	var events []string
+	closeBodyStorageReader = func(closer io.Closer) error {
+		events = append(events, "reader_closed")
+		return closer.Close()
+	}
 	removeBodyCachePath = func(path string) error {
-		removed = append(removed, path)
+		events = append(events, "removed:"+path)
 		return nil
 	}
 	t.Cleanup(func() {
+		closeBodyStorageReader = previousClose
 		removeBodyCachePath = previousRemove
 		SetDiskCacheConfig(previousConfig)
 		SyncDiskCacheStats()
@@ -731,5 +737,21 @@ func TestRewriteDiskBodyRemovesOriginalCachePath(t *testing.T) {
 	updated, err := GetBodyStorage(context)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = updated.Close() })
-	require.Equal(t, []string{originalPath}, removed, "落盘重写必须按原路径补删一次")
+	require.Equal(t, []string{"reader_closed", "removed:" + originalPath}, events,
+		"必须在 reader 关闭之后按原路径补删一次（顺序反了 Windows 上仍删不掉）")
+}
+
+// 缺省 Content-Type 判定完必须把游标复位：下游从当前游标读，不复位只能读到半截 body。
+func TestBodyStorageLooksLikeJSONRestoresCursor(t *testing.T) {
+	body := `{"model":"m"}` + strings.Repeat(" ", 64)
+	storage, err := CreateBodyStorage([]byte(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
+
+	looksLikeJSON, err := bodyStorageLooksLikeJSON(storage)
+	require.NoError(t, err)
+	require.True(t, looksLikeJSON)
+	rest, err := io.ReadAll(storage)
+	require.NoError(t, err)
+	require.Equal(t, body, string(rest), "判定后游标未复位，下游读到的是半截 body")
 }
