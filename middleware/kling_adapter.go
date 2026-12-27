@@ -6,12 +6,18 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	helper "github.com/QuantumNous/new-api/relay/helper"
 
 	"github.com/gin-gonic/gin"
 )
 
 func KlingRequestConvert() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		// 适配器在 TokenAuth/Distribute 之前读 body，NUL 清洗必须同样前移到这里。
+		if err := helper.SanitizeAndLogJSONBody(c); err != nil {
+			abortJSONBodyNULSanitization(c, err)
+			return
+		}
 		var originalReq map[string]interface{}
 		if err := common.UnmarshalBodyReusable(c, &originalReq); err != nil {
 			c.Next()

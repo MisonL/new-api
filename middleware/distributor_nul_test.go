@@ -1,13 +1,16 @@
 // NUL 兼容必须发生在任何 JSON 扫描之前：Distribute 的选渠探测
-// （getModelRequest -> ProbeTopLevelStringFields）对 JSON 字符串里的控制字符直接报错，
-// 若清洗挂在后面的 GetAndValidateRequest，raw NUL 请求在选渠阶段就 400，修复不生效。
+// （getModelRequest -> ProbeTopLevelStringFields -> readJSONString）对 JSON 字符串里的
+// 控制字符直接报错，若清洗挂在后面的 GetAndValidateRequest，raw NUL 请求在选渠阶段
+// 就 400，修复根本不生效。
 package middleware
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -17,6 +20,16 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+// nulRawNULBody 在 note 里放一个 raw NUL 0x00（JSON 协议非法，客户端误发）。
+func nulRawNULBody() []byte {
+	return []byte(`{"model":"gpt-5.5","max_tokens":16,"messages":[{"role":"user","content":"ok"}],"note":"tail` + "\x00" + `"}`)
+}
+
+// nulEscapeBody 在 note 里放一个合法的 \u0000 转义（解码后是 NUL 字符）。
+func nulEscapeBody() []byte {
+	return []byte(`{"model":"gpt-5.5","max_tokens":16,"messages":[{"role":"user","content":"ok"}],"note":"tail\u0000"}`)
+}
 
 func TestDistributeSanitizesNULRequestBodyBeforeChannelSelection(t *testing.T) {
 	db := setupDistributorBootstrapTestDB(t)
@@ -36,18 +49,15 @@ func TestDistributeSanitizesNULRequestBodyBeforeChannelSelection(t *testing.T) {
 
 	tests := []struct {
 		name string
+		path string
 		body []byte
 	}{
-		{
-			// raw NUL 0x00 直接出现在 JSON 字符串里（协议非法，客户端误发）。
-			name: "raw NUL",
-			body: []byte(`{"model":"gpt-5.5","messages":[{"role":"user","content":"ok"}],"note":"tail` + "\x00" + `"}`),
-		},
-		{
-			// 活动转义：JSON 合法，解码后是 NUL 字符。
-			name: "active escape",
-			body: []byte(`{"model":"gpt-5.5","messages":[{"role":"user","content":"ok"}],"note":"tail\u0000"}`),
-		},
+		{name: "chat raw NUL", path: "/v1/chat/completions", body: nulRawNULBody()},
+		{name: "chat active escape", path: "/v1/chat/completions", body: nulEscapeBody()},
+		{name: "claude messages raw NUL", path: "/v1/messages", body: nulRawNULBody()},
+		{name: "claude messages active escape", path: "/v1/messages", body: nulEscapeBody()},
+		{name: "responses raw NUL", path: "/v1/responses", body: nulRawNULBody()},
+		{name: "responses active escape", path: "/v1/responses", body: nulEscapeBody()},
 	}
 
 	for _, testCase := range tests {
@@ -63,7 +73,7 @@ func TestDistributeSanitizesNULRequestBodyBeforeChannelSelection(t *testing.T) {
 				common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
 				c.Next()
 			})
-			router.POST("/v1/chat/completions", Distribute(), func(c *gin.Context) {
+			router.POST(testCase.path, Distribute(), func(c *gin.Context) {
 				reached = true
 				storage, err := common.GetBodyStorage(c)
 				require.NoError(t, err)
@@ -73,7 +83,7 @@ func TestDistributeSanitizesNULRequestBodyBeforeChannelSelection(t *testing.T) {
 				c.Status(http.StatusOK)
 			})
 
-			request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(testCase.body))
+			request := httptest.NewRequest(http.MethodPost, testCase.path, bytes.NewReader(testCase.body))
 			request.Header.Set("Content-Type", "application/json")
 			router.ServeHTTP(recorder, request)
 
@@ -85,6 +95,114 @@ func TestDistributeSanitizesNULRequestBodyBeforeChannelSelection(t *testing.T) {
 			var decoded map[string]any
 			require.NoError(t, common.Unmarshal(downstreamBody, &decoded))
 			require.Equal(t, "tail\ufffd", decoded["note"])
+		})
+	}
+}
+
+// 超限 body 在 Distribute 就以 413 结束（与 controller 的口径一致），不再被
+// 「invalid request」笼统归成 400。
+func TestDistributeRejectsOversizedJSONBodyWith413(t *testing.T) {
+	db := setupDistributorBootstrapTestDB(t)
+	channel := &model.Channel{
+		Id: 2412, Type: constant.ChannelTypeOpenAI, Key: "oversize-key",
+		Status: common.ChannelStatusEnabled, Name: "oversize-channel",
+		Models: "gpt-5.5", Group: "default",
+	}
+	require.NoError(t, db.Create(channel).Error)
+	require.NoError(t, channel.AddAbilities(nil))
+	model.InitChannelCache()
+
+	previousMax := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 1
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previousMax })
+
+	reached := false
+	recorder := httptest.NewRecorder()
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		c.Next()
+	})
+	router.POST("/v1/chat/completions", Distribute(), func(c *gin.Context) {
+		reached = true
+		c.Status(http.StatusOK)
+	})
+
+	body := `{"model":"gpt-5.5","input":"` + strings.Repeat("a", 2<<20) + `"}`
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, request)
+
+	require.False(t, reached)
+	require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
+}
+
+// failingBodyStorage 模拟 body storage 读写失败（磁盘满、缓存文件丢失）。
+type failingBodyStorage struct {
+	err error
+}
+
+func (f *failingBodyStorage) Read([]byte) (int, error)       { return 0, f.err }
+func (f *failingBodyStorage) Seek(int64, int) (int64, error) { return 0, f.err }
+func (f *failingBodyStorage) Close() error                   { return nil }
+func (f *failingBodyStorage) Bytes() ([]byte, error)         { return nil, f.err }
+func (f *failingBodyStorage) Size() int64                    { return 8 }
+func (f *failingBodyStorage) IsDisk() bool                   { return true }
+
+// 清洗失败不得把带绝对路径的内部错误原文回显给客户端，并且存储类错误要按 507 归类。
+func TestDistributeMapsBodyStorageFailureWithoutLeakingPaths(t *testing.T) {
+	db := setupDistributorBootstrapTestDB(t)
+	channel := &model.Channel{
+		Id: 2413, Type: constant.ChannelTypeOpenAI, Key: "storage-fail-key",
+		Status: common.ChannelStatusEnabled, Name: "storage-fail-channel",
+		Models: "gpt-5.5", Group: "default",
+	}
+	require.NoError(t, db.Create(channel).Error)
+	require.NoError(t, channel.AddAbilities(nil))
+	model.InitChannelCache()
+
+	internalPath := "/var/lib/new-api/cache/body/body-9.tmp"
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+	}{
+		{
+			name:       "disk storage failure",
+			err:        fmt.Errorf("%w: open %s: no space left on device", common.ErrRequiredDiskBodyStorageWrite, internalPath),
+			wantStatus: http.StatusInsufficientStorage,
+		},
+		{
+			name:       "generic read failure",
+			err:        fmt.Errorf("failed to seek body storage: open %s: no space left on device", internalPath),
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			reached := false
+			recorder := httptest.NewRecorder()
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+				c.Next()
+			})
+			router.POST("/v1/chat/completions", func(c *gin.Context) {
+				c.Set(common.KeyBodyStorage, &failingBodyStorage{err: testCase.err})
+				c.Next()
+			}, Distribute(), func(c *gin.Context) {
+				reached = true
+				c.Status(http.StatusOK)
+			})
+
+			request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-5.5"}`))
+			request.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(recorder, request)
+
+			require.False(t, reached)
+			require.Equal(t, testCase.wantStatus, recorder.Code, recorder.Body.String())
+			require.NotContains(t, recorder.Body.String(), internalPath, "内部路径不得回显给客户端")
 		})
 	}
 }

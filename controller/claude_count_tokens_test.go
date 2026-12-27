@@ -219,3 +219,24 @@ func newClaudeCountTokensTestContext(body string) (*gin.Context, *httptest.Respo
 	c.Request.Header.Set("Content-Type", "application/json")
 	return c, recorder
 }
+
+// /v1/messages/count_tokens 的路由组没有 Distribute()，handler 直接调
+// GetAndValidateClaudeRequest：NUL 清洗必须在该函数里同样生效，否则这条 Claude
+// JSON 入口对 raw NUL 仍会 400。
+func TestCountClaudeTokensSanitizesNULText(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousCountToken := constant.CountToken
+	constant.CountToken = false
+	t.Cleanup(func() { constant.CountToken = previousCountToken })
+
+	rawBody := `{"model":"deepseek-v4-flash","max_tokens":1,"messages":[{"role":"user","content":"hello ` + "\x00" + ` world"}]}`
+	escapeBody := `{"model":"deepseek-v4-flash","max_tokens":1,"messages":[{"role":"user","content":"hello \u0000 world"}]}`
+	for _, body := range []string{rawBody, escapeBody} {
+		c, recorder := newClaudeCountTokensTestContext(body)
+		CountClaudeTokens(c)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		require.True(t, common.JSONRequestBodyWasSanitized(c), "count_tokens 入口必须经过 NUL 清洗")
+		response := decodeClaudeCountTokensResponse(t, recorder)
+		require.Greater(t, response.InputTokens, 0)
+	}
+}

@@ -193,37 +193,142 @@ func TestJSONNULDetectModeKeepsNoOutput(t *testing.T) {
 	require.Equal(t, int64(1), scanner.rawNULCount)
 }
 
-// 快速跳段（IndexAny）与逐字节状态机必须给出同一结果，包括触发字节正好位于
-// 32K 读块边界、反斜杠串跨块、以及未闭合转义在 EOF 收尾的情况。
-func TestJSONNULScannerFastPathMatchesByteWiseFeed(t *testing.T) {
-	fragments := []string{"a", "\\\\", "\\", "u0000", "u1234", "ux", "\x00", "b"}
-	checked := 0
+// 快速跳段（IndexAny）只是省掉逐字节 emit，不得改变输出。参照实现直接调用
+// push（不经 feed 的跳段分支），另加一路 1 字节 feed 钉住跨块状态；语料含
+// 32K 读块边界上的转义串、块尾反斜杠与 EOF 未闭合转义。
+func TestJSONNULScannerFastPathMatchesPushReference(t *testing.T) {
+	fragments := []string{"a", `\\`, `\`, "u0000", "u1234", "ux", "\x00", "b"}
+	bodies := make([]string, 0, 600)
 	for _, first := range fragments {
 		for _, second := range fragments {
 			for _, third := range fragments {
 				for _, fourth := range fragments {
-					body := first + second + third + fourth
-					whole := &bytes.Buffer{}
-					wholeScanner := newJSONNULScanner(whole)
-					require.NoError(t, wholeScanner.feed([]byte(body)))
-					require.NoError(t, wholeScanner.finish())
-
-					stepwise := &bytes.Buffer{}
-					stepScanner := newJSONNULScanner(stepwise)
-					for index := range len(body) {
-						require.NoError(t, stepScanner.feed([]byte{body[index]}))
-					}
-					require.NoError(t, stepScanner.finish())
-
-					require.Equal(t, stepwise.String(), whole.String(), "输入 %q 的快速跳段与逐字节结果不同", body)
-					require.Equal(t, stepScanner.changed, wholeScanner.changed, "输入 %q 的检测结论不一致", body)
-					require.Equal(t, stepScanner.rawNULCount, wholeScanner.rawNULCount, "输入 %q 的 raw NUL 计数不一致", body)
-					checked++
+					bodies = append(bodies, first+second+third+fourth)
 				}
 			}
 		}
 	}
-	require.Equal(t, len(fragments)*len(fragments)*len(fragments)*len(fragments), checked)
+	for _, offset := range []int{jsonNULChunkBytes - 6, jsonNULChunkBytes - 3, jsonNULChunkBytes - 2, jsonNULChunkBytes - 1, jsonNULChunkBytes, jsonNULChunkBytes + 1} {
+		pad := strings.Repeat("a", offset)
+		bodies = append(bodies,
+			pad+"\\u0000tail",
+			pad+"\x00tail",
+			pad+"\\\\\\",
+			pad+"\\u00",
+			pad+"x\\u0000y",
+		)
+	}
+
+	for _, body := range bodies {
+		fast := &bytes.Buffer{}
+		fastScanner := newJSONNULScanner(fast)
+		require.NoError(t, fastScanner.feed([]byte(body)))
+		require.NoError(t, fastScanner.finish())
+
+		reference := &bytes.Buffer{}
+		referenceScanner := newJSONNULScanner(reference)
+		for index := range len(body) {
+			referenceScanner.push(body[index])
+		}
+		require.NoError(t, referenceScanner.finish())
+
+		chunked := &bytes.Buffer{}
+		chunkedScanner := newJSONNULScanner(chunked)
+		for index := range len(body) {
+			require.NoError(t, chunkedScanner.feed([]byte{body[index]}))
+		}
+		require.NoError(t, chunkedScanner.finish())
+
+		require.Equal(t, reference.String(), fast.String(), "输入 %.40q 的快速跳段与 push 参照不同", body)
+		require.Equal(t, reference.String(), chunked.String(), "输入 %.40q 的跨块结果与参照不同", body)
+		require.Equal(t, referenceScanner.changed, fastScanner.changed, "输入 %.40q 的检测结论不一致", body)
+		require.Equal(t, referenceScanner.rawNULCount, fastScanner.rawNULCount, "输入 %.40q 的 raw NUL 计数不一致", body)
+	}
+}
+
+// CJK、emoji 与普通 JSON 转义必须原样通过：清洗只针对 NUL，不碰其它字符。
+func TestSanitizeJSONRequestBodyKeepsUnicodeAndOrdinaryEscapes(t *testing.T) {
+	body := `{"content":"中文与 emoji  😀🙂","note":"line\nbreak\ttab \"quoted\" back\\slash \u4e2d\u6587","n":1.5,"arr":[true,null],"nested":{"deep":{"list":[1,2,3]}}}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	require.False(t, JSONRequestBodyWasSanitized(context), "无 NUL 的 body 不应被判定为已清洗")
+	storage, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	content, err := storage.Bytes()
+	require.NoError(t, err)
+	require.Equal(t, body, string(content), "非 NUL 文本被改写了")
+}
+
+// fakeDiskBodyStorage 模拟「入口已把 body 落盘」的 storage（IsDisk 为真）。
+type fakeDiskBodyStorage struct {
+	reader *bytes.Reader
+}
+
+func (f *fakeDiskBodyStorage) Read(p []byte) (int, error) { return f.reader.Read(p) }
+func (f *fakeDiskBodyStorage) Seek(offset int64, whence int) (int64, error) {
+	return f.reader.Seek(offset, whence)
+}
+func (f *fakeDiskBodyStorage) Close() error { return nil }
+func (f *fakeDiskBodyStorage) IsDisk() bool { return true }
+func (f *fakeDiskBodyStorage) Size() int64  { return int64(f.reader.Size()) }
+func (f *fakeDiskBodyStorage) Bytes() ([]byte, error) {
+	if _, err := f.reader.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f.reader)
+}
+
+func newFakeDiskBodyContext(t *testing.T, body string) *gin.Context {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, &fakeDiskBodyStorage{reader: bytes.NewReader([]byte(body))})
+	return context
+}
+
+// 落盘 body 只含活动转义时不做重写：重建 storage 会把整份大 body 从磁盘拉回内存
+// （ingress 通道可达数百 MB），而这种 body 本身是合法 JSON，不改写也能正常中继。
+func TestSanitizeJSONRequestBodySkipsDiskRewriteWithoutRawNUL(t *testing.T) {
+	body := `{"model":"m","input":"ok \u0000 tail"}`
+	context := newFakeDiskBodyContext(t, body)
+	original, ok := context.Get(KeyBodyStorage)
+	require.True(t, ok)
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	current, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	require.Same(t, original, current, "落盘 body 的活动转义不应触发 storage 重建")
+	require.False(t, JSONRequestBodyWasSanitized(context))
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	require.False(t, JSONRequestBodyWasSanitized(context))
+}
+
+// 落盘 body 含 raw NUL 时必须清洗，否则后续解码必然失败。
+func TestSanitizeJSONRequestBodyRewritesDiskBodyWithRawNUL(t *testing.T) {
+	body := `{"model":"m","input":"ok ` + "\x00" + ` tail"}`
+	context := newFakeDiskBodyContext(t, body)
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	storage, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	content, err := storage.Bytes()
+	require.NoError(t, err)
+	require.NotContains(t, string(content), string(byte(0)))
+	require.True(t, JSONRequestBodyWasSanitized(context))
+	var decoded map[string]any
+	require.NoError(t, Unmarshal(content, &decoded))
+	require.Equal(t, "ok "+string(rune(0xFFFD))+" tail", decoded["input"])
 }
 
 // finish 收尾时未闭合的反斜杠串与 \u 前缀按字面量吐出，不吞字节。
@@ -269,4 +374,38 @@ func TestSanitizeJSONRequestBodyAllowsActiveEscapeAboveDefaultMax(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, int64(len(body)), updated.Size())
 	require.True(t, JSONRequestBodyWasSanitized(context))
+}
+
+// Content-Type 缺失时按首字节判定 JSON：这类请求后续同样会按 JSON 解码，
+// 缺省判定不能让它们在清洗阶段被漏掉；显式 multipart 仍不碰。
+func TestSanitizeJSONRequestBodySniffsMissingContentType(t *testing.T) {
+	body := `{"model":"m","messages":[{"role":"user","content":"tail` + "\x00" + `"}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	require.True(t, JSONRequestBodyWasSanitized(context), "缺省 Content-Type 的 JSON body 也要清洗")
+	storage, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	content, err := storage.Bytes()
+	require.NoError(t, err)
+	require.NotContains(t, string(content), "\x00")
+
+	multipartBody := "------boundary" + "\x00"
+	recorder2 := httptest.NewRecorder()
+	request2 := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", strings.NewReader(multipartBody))
+	request2.Header.Set("Content-Type", "multipart/form-data; boundary=----boundary")
+	context2, _ := gin.CreateTestContext(recorder2)
+	context2.Request = request2
+
+	require.NoError(t, SanitizeJSONRequestBody(context2))
+	require.False(t, JSONRequestBodyWasSanitized(context2), "multipart body 不得被当作 JSON 改写")
+	storage2, err := GetBodyStorage(context2)
+	require.NoError(t, err)
+	content2, err := storage2.Bytes()
+	require.NoError(t, err)
+	require.Equal(t, multipartBody, string(content2))
 }

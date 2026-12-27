@@ -208,7 +208,9 @@ func scanJSONBodyForNUL(source io.Reader) (bool, int64, error) {
 // 清洗只会让 body 变长 rawNULs*2 字节（活动转义长度不变），所以上限取「配置值」
 // 与「清洗后长度」的较大者：原本已通过更宽入口限额的 body（例如 compaction 通道）
 // 不会在这一步变成 413，而清洗输出长度恒为 size + 2*rawNULs，也不会放过真正超限
-// 的 body。
+// 的 body。放大上界是确定的：每个 raw NUL 1 字节换 3 字节，清洗后最长为原 body 的
+// 3 倍（仅当整份 body 都是 raw NUL），内存 body 再受入口 defaultRequestBodyMaxBytes
+// 约束；落盘 body 的活动转义不做重写，见 SanitizeJSONRequestBody。
 func jsonNULSanitizedMaxBytes(configuredMax, size, rawNULs int64) int64 {
 	needed := size + rawNULs*jsonNULRawGrowthPerByte
 	if needed > configuredMax {
@@ -268,12 +270,21 @@ func (r *jsonNULSanitizingReader) Read(p []byte) (int, error) {
 }
 
 // SanitizeJSONRequestBody repairs NUL text in a cached JSON relay body before
-// protocol decoding. It leaves non-JSON requests untouched and replaces only
+// any JSON 扫描：入口有两处必须在它之前拿到干净 body——middleware.Distribute 的
+// 选渠探测（ProbeTopLevelStringFields）与 relay/helper 的协议解码。两处都调用本
+// 函数，靠上下文标记保证一次请求只扫一次、只改一次。 It leaves non-JSON requests untouched and replaces only
 // raw NUL bytes or an active JSON \u0000 escape. A literal \\u0000 remains text.
 // 注意：合法的 \u0000 转义同样被替换成 U+FFFD，这是有意的语义变更（NUL 文本在
 // 上游、日志与计费链路里都会引发问题），发生时会由 GetAndValidateRequest 记一条 warn。
 func SanitizeJSONRequestBody(c *gin.Context) error {
-	if c == nil || c.Request == nil || !isJSONRequestContentType(c.Request.Header.Get("Content-Type")) {
+	if c == nil || c.Request == nil {
+		return nil
+	}
+	contentType := strings.ToLower(strings.TrimSpace(c.Request.Header.Get("Content-Type")))
+	// 显式声明非 JSON 的类型（multipart / 表单 / 音视频 / text/*）一律不碰；
+	// Content-Type 缺失时按 body 首字节判定，因为这类请求后续同样会按 JSON 解码
+	// （getModelRequest 的 fallback 分支走 UnmarshalBodyReusable）。
+	if contentType != "" && !strings.HasPrefix(contentType, "application/json") {
 		return nil
 	}
 	if metadata, ok := GetResponsesRequestMetadata(c); ok && metadata.HasOpaqueEncryptedContent {
@@ -286,6 +297,9 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	storage, err := GetBodyStorage(c)
 	if err != nil {
 		return err
+	}
+	if contentType == "" && !bodyStorageLooksLikeJSON(storage) {
+		return nil
 	}
 	source, err := NewBodyStorageReader(storage)
 	if err != nil {
@@ -300,6 +314,14 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 		return seekErr
 	}
 	if !containsNUL {
+		SetContextKey(c, constant.ContextKeyRequestBodyNULScanComplete, true)
+		return nil
+	}
+
+	// 落盘 body 且只含活动转义时不做重写：这种 body 本身是合法 JSON，重写只是语义
+	// 改写，而重建 storage 会把整份（可达数百 MB）body 从磁盘拉回内存，峰值翻倍。
+	// 含 raw NUL 的落盘 body 仍要清洗，否则后面必然解码失败。
+	if rawNULs == 0 && storage.IsDisk() {
 		SetContextKey(c, constant.ContextKeyRequestBodyNULScanComplete, true)
 		return nil
 	}
@@ -332,6 +354,35 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	return nil
 }
 
+// jsonNULSniffBytes 是缺省 Content-Type 时判定 JSON 的前看长度：只需跳过首部空白。
+const jsonNULSniffBytes = 64
+
+// bodyStorageLooksLikeJSON 按首字节判定 { 或 [，判定后把游标复位，不改写 body。
+func bodyStorageLooksLikeJSON(storage BodyStorage) bool {
+	if _, err := storage.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	buffer := make([]byte, jsonNULSniffBytes)
+	n, err := storage.Read(buffer)
+	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
+		return false
+	}
+	if err != nil && err != io.EOF {
+		return false
+	}
+	for _, value := range buffer[:n] {
+		switch value {
+		case ' ', '\t', '\n', '\r':
+			continue
+		case '{', '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func JSONRequestBodyWasSanitized(c *gin.Context) bool {
 	return c != nil && GetContextKeyBool(c, constant.ContextKeyRequestBodyNULSanitized)
 }
@@ -340,8 +391,4 @@ func isJSONHexDigit(value byte) bool {
 	return (value >= '0' && value <= '9') ||
 		(value >= 'a' && value <= 'f') ||
 		(value >= 'A' && value <= 'F')
-}
-
-func isJSONRequestContentType(contentType string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "application/json")
 }

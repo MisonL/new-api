@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 
@@ -51,6 +52,23 @@ func CodexResponsesOpaqueReplayIngress() gin.HandlerFunc {
 		}
 
 		storage, err := spoolResponsesOpaqueReplayBody(c)
+		if err != nil {
+			abortResponsesOpaqueReplayIngress(c, err)
+			return
+		}
+		c.Set(common.KeyBodyStorage, storage)
+		c.Request.Body = io.NopCloser(storage)
+		c.Request.ContentLength = storage.Size()
+
+		// NUL 兼容要在 metadata 扫描之前：扫描的字符串跳读把 raw 控制字符直接当错误，
+		// 含 raw NUL 的 Codex turn / compact 请求会在这里就 400，走不到 Distribute 的
+		// 清洗。清洗只在确实含 NUL 时改写；只含合法转义的落盘 body 不改写（见
+		// SanitizeJSONRequestBody 的落盘分支），原文保留口径不变。
+		if err := helper.SanitizeAndLogJSONBody(c); err != nil {
+			abortResponsesOpaqueReplayIngress(c, err)
+			return
+		}
+		storage, err = common.GetBodyStorage(c)
 		if err != nil {
 			abortResponsesOpaqueReplayIngress(c, err)
 			return
