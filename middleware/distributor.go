@@ -166,9 +166,7 @@ func abortJSONBodyNULSanitization(c *gin.Context, err error) {
 	switch {
 	case common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge):
 		abortWithOpenAiMessage(c, http.StatusRequestEntityTooLarge, err.Error(), types.ErrorCodeReadRequestBodyFailed)
-	case errors.Is(err, common.ErrRequiredDiskBodyStorageCapacity),
-		errors.Is(err, common.ErrRequiredDiskBodyStorageReserve),
-		errors.Is(err, common.ErrRequiredDiskBodyStorageWrite):
+	case common.IsRequestBodyStorageError(err):
 		logger.LogError(c, "NUL sanitization storage failure: "+err.Error())
 		abortWithOpenAiMessage(c, http.StatusInsufficientStorage, "request body storage is unavailable", types.ErrorCodeReadRequestBodyFailed)
 	default:

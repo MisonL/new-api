@@ -59,6 +59,17 @@ var ErrRequiredDiskBodyStorageWrite = errors.New("required disk body storage wri
 
 var requiredDiskBodyStorageAdmissionWait = 30 * time.Second
 
+// IsRequestBodyStorageError 报告错误是否属于「服务端 body 存储不可用」，入口据此
+// 返回 507 而不是把服务端故障当客户端 400。
+func IsRequestBodyStorageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, ErrRequiredDiskBodyStorageCapacity) ||
+		errors.Is(err, ErrRequiredDiskBodyStorageReserve) ||
+		errors.Is(err, ErrRequiredDiskBodyStorageWrite)
+}
+
 // RequiredDiskBodyStorageOptions defines the hard limits for a body that must
 // stay on disk. It is intended for authenticated protocol paths where a
 // memory fallback would be unsafe.

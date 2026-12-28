@@ -25,13 +25,21 @@ func SanitizeAndLogJSONBody(c *gin.Context) error {
 	if err := common.SanitizeJSONRequestBody(c); err != nil {
 		return err
 	}
-	if common.JSONRequestBodyWasSanitized(c) &&
-		!common.GetContextKeyBool(c, constant.ContextKeyRequestBodyNULWarned) {
-		common.SetContextKey(c, constant.ContextKeyRequestBodyNULWarned, true)
-		// 用 Go 原始字符串写出字面 `\u0000`，否则日志里会出现真的 NUL 字符。
-		logger.LogWarn(c, `request JSON contained NUL text (raw NUL byte or legal \u0000 escape); replaced with U+FFFD`)
+	if common.JSONRequestBodyWasSanitized(c) {
+		LogJSONBodyNULWarn(c)
 	}
 	return nil
+}
+
+// LogJSONBodyNULWarn 记一条 NUL 清洗 warn，每请求最多一条。流式清洗的入口（Codex
+// 本地 compaction 缩减）自己知道改写过 body，也走这里，避免与后续扫描重复告警。
+func LogJSONBodyNULWarn(c *gin.Context) {
+	if common.GetContextKeyBool(c, constant.ContextKeyRequestBodyNULWarned) {
+		return
+	}
+	common.SetContextKey(c, constant.ContextKeyRequestBodyNULWarned, true)
+	// 用 Go 原始字符串写出字面 `\u0000`，否则日志里会出现真的 NUL 字符。
+	logger.LogWarn(c, `request JSON contained NUL text (raw NUL byte or legal \u0000 escape); replaced with U+FFFD`)
 }
 
 func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dto.Request, err error) {

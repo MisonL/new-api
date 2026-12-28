@@ -6,6 +6,7 @@ package middleware
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -137,6 +138,12 @@ func TestDistributeRejectsOversizedJSONBodyWith413(t *testing.T) {
 	require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code, recorder.Body.String())
 }
 
+type erroringClientBodyReader struct {
+	err error
+}
+
+func (f *erroringClientBodyReader) Read([]byte) (int, error) { return 0, f.err }
+
 // failingBodyStorage 模拟 body storage 读写失败（磁盘满、缓存文件丢失）。
 type failingBodyStorage struct {
 	err error
@@ -165,16 +172,27 @@ func TestDistributeMapsBodyStorageFailureWithoutLeakingPaths(t *testing.T) {
 	tests := []struct {
 		name       string
 		err        error
+		cached     bool
 		wantStatus int
 	}{
 		{
 			name:       "disk storage failure",
 			err:        fmt.Errorf("%w: open %s: no space left on device", common.ErrRequiredDiskBodyStorageWrite, internalPath),
+			cached:     true,
 			wantStatus: http.StatusInsufficientStorage,
 		},
 		{
-			name:       "generic read failure",
+			// 上下文里已有缓存 storage 时，取它失败（含 Seek）是缓存本身的故障，按 507。
+			name:       "cached storage seek failure",
 			err:        fmt.Errorf("failed to seek body storage: open %s: no space left on device", internalPath),
+			cached:     true,
+			wantStatus: http.StatusInsufficientStorage,
+		},
+		{
+			// 没有缓存时这次取 body 在读客户端正文，失败属客户端侧，仍是 400。
+			name:       "client body read failure",
+			err:        errors.New("unexpected EOF reading client body"),
+			cached:     false,
 			wantStatus: http.StatusBadRequest,
 		},
 	}
@@ -189,7 +207,12 @@ func TestDistributeMapsBodyStorageFailureWithoutLeakingPaths(t *testing.T) {
 				c.Next()
 			})
 			router.POST("/v1/chat/completions", func(c *gin.Context) {
-				c.Set(common.KeyBodyStorage, &failingBodyStorage{err: testCase.err})
+				if testCase.cached {
+					c.Set(common.KeyBodyStorage, &failingBodyStorage{err: testCase.err})
+				} else {
+					c.Request.Body = io.NopCloser(&erroringClientBodyReader{err: testCase.err})
+					c.Request.ContentLength = -1
+				}
 				c.Next()
 			}, Distribute(), func(c *gin.Context) {
 				reached = true

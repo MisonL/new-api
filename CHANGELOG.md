@@ -13,9 +13,9 @@
 
 ### Added
 
-- JSON 请求体的 NUL 兼容清洗：在选渠探测与协议解码之前，把 `application/json` 请求体（含缺省 Content-Type 但首字节为 `{`/`[` 的 body）里的 raw NUL 字节与合法的 `\u0000` 转义统一替换为 U+FFFD（转义形态写成 `\ufffd`），命中时按请求记一条 warn。覆盖 `/v1/chat/completions`、`/v1/messages` 与 `/v1/messages/count_tokens`、`/v1/responses`（含 Codex turn 与 compact 的落盘入口）、MJ / Suno 任务路由与 kling / jimeng 视频适配路由。此前这类 body 会在选渠探测报 `JSON string contains control character`、在协议解码报 `invalid character '\x00' in string`，客户端只拿到 400。
+- JSON 请求体的 NUL 兼容清洗：在选渠探测与协议解码之前，把 `application/json` 请求体（含缺省 Content-Type 但首字节为 `{`/`[` 的 body）里的 raw NUL 字节与合法的 `\u0000` 转义统一替换为 U+FFFD（转义形态写成 `\ufffd`），命中时按请求记一条 warn。覆盖经 `Distribute` 的 JSON 中继路由（`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/embeddings`、`/v1/rerank`、`/v1/images/*`、`/v1/audio/*`、`/v1/moderations`、Gemini `/v1beta/*` 等）、Codex turn 与本地 compaction（含超过 32 MiB、经 `CodexLocalCompactionIngressReduction` 缩减的落盘入口）、`/v1/messages/count_tokens`、MJ / Suno 任务路由与 kling / jimeng 视频适配路由。其中 raw NUL 此前会在选渠探测报 `JSON string contains control character`、在协议解码报 `invalid character '\x00' in string`，客户端只拿到 400；合法的 `\u0000` 转义本来就能解码，替换它是语义变更（见下一条）。注意：清洗只动 NUL 文本，不保证清洗后的 body 一定是合法 JSON（例如反斜杠后紧跟 raw NUL 的非法转义仍会解码失败）。
 - 语义变更说明：合法的 `\u0000` 转义也会被替换（NUL 文本在上游、日志与计费链路都会引发问题），不是只修非法字节；落盘的 Responses body 仅在含 raw NUL 时才改写，只含转义时保持原文；两种情况下改写后的 storage 都保持落盘介质，避免把数百 MB 的回放体拉回内存。
-- 选渠前的 body 错误分类：超限返回 413、清洗阶段对已缓存 body 的存储操作失败（写盘、容量不足、读缓存文件失败；含缺省 Content-Type 时 JSON 判定的缓存读失败）返回 507，客户端正文读取失败与非法 JSON 仍按 400，且不再把带缓存文件绝对路径的内部错误原文回显给客户端。
+- body 阶段的错误分类：超限返回 413；清洗阶段对已缓存 body 的存储操作失败（写盘、容量不足、读缓存文件失败、扫描后的 Seek 失败，以及缺省 Content-Type 判定的缓存读失败）返回 507，客户端正文读取失败与非法 JSON 仍按 400，客户端取消不按 507；`/v1/messages/count_tokens` 与 `Distribute` 同口径（507 固定文案、内部详情只进日志），不再把带缓存文件绝对路径的内部错误原文回显给客户端。
 
 ## [1.4.0] - 2026-12-27
 

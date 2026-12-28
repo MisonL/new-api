@@ -24,16 +24,20 @@
   「预扫描说没有 NUL、清洗器却会改」的分歧。
 - 三类语义：raw NUL -> U+FFFD 实体字符；活动 `\u0000` -> JSON 文本 `\ufffd`；
   字面量 `\u0000`（偶数反斜杠前缀）保持原样。
-- 入口：`relay/helper.SanitizeAndLogJSONBody` 是唯一调用点，幂等（上下文标记
+- 入口：`relay/helper.SanitizeAndLogJSONBody` 是主调用点，幂等（上下文标记
   `request_body_nul_scan_complete`），warn 每请求最多一条。挂在
   `middleware.Distribute`、`CodexResponsesOpaqueReplayIngress`、
   `KlingRequestConvert` / `JimengRequestConvert`、`GetAndValidateRequest` 与
   `GetAndValidateClaudeRequest`（后者覆盖不经 Distribute 的
-  `/v1/messages/count_tokens`）。
+  `/v1/messages/count_tokens`）。另有第二个严格 JSON 读点
+  `CodexLocalCompactionIngressReduction`：它注册在 ingress **之前**，>32 MiB 的本地
+  compaction body 会先被它自己的解析器读（控制字符直接报错），所以清洗包在喂给缩减的
+  流上（`common.NewJSONNULSanitizingStream` + `Changed()` 记 warn），不复用
+  `KeyBodyStorage`——缩减结果才是新 body。
 - body 介质：只含活动转义的落盘 body 不改写（避免把数百 MB 回放体拉回内存，
   也保住 opaque 原文保留口径）；含 raw NUL 才重建 storage。上限取
-  `max(configuredMax, size + 2*rawNULs)`，清洗输出长度恒为该值，最坏 3 倍且仅在
-  body 含 raw NUL 时发生。
+  `max(configuredMax, size + 2*rawNULs)`；清洗后的**输出长度**恒为 `size + 2*rawNULs`
+  （最坏 3 倍，仅当 body 含 raw NUL），`max(...)` 只是 storage 的上界，不是输出长度。
 - 落盘重写沿用配置的磁盘缓存配额，不因本次清洗抬高 `MaxDiskBytes`；留白与 Codex
   opaque replay 入口一致取 128 MiB（`jsonNULRewriteMinFreeBytes`）。清洗后超出配额
   时按容量不足失败，入口回 507。
@@ -52,7 +56,10 @@
 | 7b | `f16132066` | CodeRabbit CLI（`--agent --base-commit 510ec4ba8 --fresh --committed`） | 退出码 0、`outcome: completed`、findings 5、reviewedFiles 15/15：3 major、1 minor、1 trivial |
 | 8 | `dc6bd5cbe` | 同上（delta 复评，独立检出） | P0/P1/P2 无，可合并；P3 6 条（注释矛盾、补删顺序无钉、判定游标复位无钉、§4 两处措辞与 §3 旧句、CI 措辞、接缝并行注意） |
 | 9 | `a48f75619` | 同上（delta 复核，独立检出） | P0/P1/P2 清零，可合并；P3 清 5 条，余 1 条：§6 的 CI 措辞与仓库事实有出入（`desktop-build.yml` 在 Windows/macOS 上跑桌面模块测试） |
-| 10 | 本轮收尾提交 | 纯文档修正，不再开评审轮 | §6 CI 措辞按仓库事实改写，见 §4 第 9 轮 P3-5 行 |
+| 10 | `afb96f59d` 前后 | 同上 | §6 CI 措辞按仓库事实改写（纯文档） |
+| 11 | `afb96f59d` | 两名全新独立评审（lane A 正确性/安全/测试，lane B 性能/资源/兼容/文档口径），各自独立检出 | lane A：P0 0 / P1 0 / P2 2 / P3 7；lane B：P0 0 / P1 1 / P2 2 / P3 5。两路独立命中同一处入口遗漏（>32 MiB 本地 compaction 在清洗之前），lane A 另以 117,649 条穷举 + 200,000 条随机串独立差分验证状态机与参考实现逐字节一致 |
+| 11c | `afb96f59d` | CodeRabbit CLI（`--agent --base-commit 510ec4ba8 --fresh --committed`） | 退出码 0、`outcome: completed`、findings 2、reviewedFiles 15/15：反斜杠输出缓冲（不成立，`feed` 每块 flush）、适配器 body 归属（真问题但基线就有） |
+| 12 | 本轮收尾提交 | 待复评 | 见 §4 末尾 |
 
 CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Remaining 0 of 3`，滚动
 1 小时窗口），当时按规则记为未覆盖；第 7 轮前额度回满 3/3，已在 `f16132066` 上补跑
@@ -114,6 +121,25 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | 「CI 只在 ubuntu-latest」措辞（P3-5） | §6 按仓库事实改写：根模块 Go 测试作业都在 ubuntu-latest；`desktop-build.yml` 在 windows-2022 / macos-15-intel 上跑 `desktop/mygo-app` 独立模块的 vet/test（`paths` 含 `**/*.go`，本补丁会触发），覆盖不到 `common`/`middleware`；`release.yml` 的 windows-latest 只构建 | 文档核对（第 9 轮复评指出首版措辞漏了 desktop-build 的两个 OS） |
 | `removeBodyCachePath` 是包级可变接缝（P3-6） | 注释写明两个接缝只给测试改写、相关用例不得并行 | 代码注释 |
 
+第 12 轮（第 11 轮两路评审 + CodeRabbit 复跑的处理）：
+
+| 发现 | 处理 | 钉住它的测试 / 实测 |
+| --- | --- | --- |
+| >32 MiB 本地 compaction body 含 raw NUL 仍 400，缩减层跑在清洗之前（lane A P2-1 / lane B P1-1） | `CodexLocalCompactionIngressReduction` 用 `common.NewJSONNULSanitizingStream` 包住喂给缩减器的流；改写过就置 `NULSanitized` 并走 `helper.LogJSONBodyNULWarn`，不置扫描完成标记（缩减结果是新 body，后续入口还要再扫一遍） | `TestCodexLocalCompactionReductionSanitizesOversizedRawNULBody`（33 MiB body、一个 raw NUL，按生产中间件顺序挂链；去掉流包装即红，实测 2.4s） |
+| 内存 body 清洗的分配放大无界（两路 P2） | 内存分支不再经 `CreateBodyStorageFromReader`+中间 `bytes.Buffer`：`sanitizeMemoryBodyToStorage` 按已知清洗后长度一次分配、状态机直接写入；顺带复用清洗reader的 32 KiB 块、预扫描缓冲按 body 大小取下限（至少 4 KiB） | 32 MiB 全 raw NUL 实测：总分配 470,224,984（14.0 倍输入）-> 235,352,392（7.0 倍），其中含首次把请求体落成 storage；清洗输出恒为 100,663,310（3.0 倍） |
+| 每请求固定 32 KiB 预扫描分配（lane B P2-1） | `scanJSONBodyForNUL(source, sizeHint)` 按 body 大小取块上限 | 4 KiB body 的 `SanitizeJSONRequestBody` 实测约 15 KB/请求（含 httptest 上下文），此前固定 32 KiB 缓冲 |
+| `count_tokens` 把缓存存储故障归 400 且回显缓存路径（lane A P3-1） | `common.IsRequestBodyStorageError` 统一谓词，`CountClaudeTokens` 按 507 + 固定文案、详情只进日志；`Distribute` 改用同一谓词 | `TestCountClaudeTokensMapsBodyStorageFailureTo507`（去掉映射即 400） |
+| 顶层 `GetAndValidateRequest` 的清洗没有用例（lane A P3-2） | 补 OpenAI 格式直调用例 | `TestGetAndValidateRequestSanitizesRawNULForOpenAIFormat`（删掉顶层调用即红） |
+| 预扫描后的 Seek 与无 NUL 的扫描完成标记无钉（lane A P3-3） | 补两条：共享游标 storage 无需清洗时下游仍读得到完整 body；无 NUL 也必须置扫描完成标记 | `TestSanitizeJSONRequestBodyLeavesSharedCursorStorageReadable`（删 Seek 即红）、`TestSanitizeJSONRequestBodyMarksScanCompleteWithoutNUL`（删标记即红） |
+| `%w: %w` 的内层身份其实没被断言（lane A P3-4） | 断言改为同时要求 `ErrRequiredDiskBodyStorageWrite` 与内层原因 | `TestSanitizeJSONRequestBodyWrapsStorageFailureKeepsInnerIdentity`（改回 `%w: %v` 即红） |
+| 已缓存 body 的 `GetBodyStorage` 失败被归 400（lane A P3-7） | 上下文已有 storage 时其失败按存储故障归类（507）；没有缓存时仍在读客户端正文，保持 400 | `TestDistributeMapsBodyStorageFailureWithoutLeakingPaths` 拆成三种情形：已缓存写失败 507、已缓存 Seek 失败 507、客户端正文读失败 400（去掉归类分支中间那条即红） |
+| 改 body 后没同步 `Header["Content-Length"]`（lane B P3-4） | 与 Codex ingress 同口径，清洗成功后一并更新 | 代码核对 |
+| 内存分支失败不置扫描完成标记、与落盘分支不同（lane B P3-5） | 保留差异并写明原因：内存分支的旧 storage 未被销毁，后续入口应当重试 | 代码注释 + §6 |
+| CHANGELOG 把 `\u0000` 也说成此前 400、覆盖清单欠报（lane A P3-5 / lane B P3-3） | 改写首条：raw NUL 才是 400，`\u0000` 属语义变更；补上实际经 Distribute 覆盖的路由（embeddings / rerank / images / audio / moderations / Gemini）与 >32 MiB compaction 入口；并注明清洗不保证结果一定合法 | 文档核对 + lane B 的兼容矩阵探针 |
+| abort 用例其实停在 spool、没走到清洗中断（lane A P3-6） | 更正用例注释与 §4 描述：它钉的是「abort 之后 `BodyStorageCleanup` 回收缓存」；清洗中断时的取消归类由 `TestSanitizeJSONRequestBodyKeepsContextCancellationOutOfStorageSentinel` 单独钉 | 文档核对 |
+| CodeRabbit「限制连续反斜杠的输出缓冲」 | 不成立：`feed` 末尾 `flush()`，`s.out` 每 32 KiB 块清空；反斜杠用计数器 + 16 字节常量分片，不按输入长度累积 | 代码核对 |
+| CodeRabbit「适配器改写后 body 归属」 | 真问题但基线就有，见 §6 的既有缺陷条目 | `510ec4ba8` 与 `afb96f59d` 两侧同一条探针结果一致 |
+
 ## 5. 验证记录
 
 采样时间 2026-12-28 03:1x（第 7 轮）/ 03:3x（第 8 轮）/ 03:5x（第 9 轮）（本机独立工作树；第 7 轮在 `/private/tmp/new-api-nul-final.KKpo9H`，第 8、9 轮在 `/private/tmp/new-api-nul-r8.66967`）。
@@ -128,7 +154,8 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | `go test ./router -count=1` | 0 | ok |
 | `go test ./common ./middleware ./relay ./relay/helper ./controller ./router -count=1` | 0 | 六包全部 ok |
 | `go test ./common ./middleware ./relay/helper ./controller -count=1 -shuffle=on` | 0 | 乱序通过，无跨用例泄漏 |
-| `go test -race ./common -run 'TestJSONNUL\|TestSanitizeJSONRequestBody' -count=1` | 0 | 无 race |
+| `go test -race ./common -run 'TestJSONNUL\|TestSanitizeJSONRequestBody\|TestRewriteDiskBody\|TestBodyStorageLooksLikeJSON' -count=1` | 0 | 无 race（第 12 轮收尾树复跑） |
+| `coderabbit review --agent --base-commit 510ec4ba878f01dfea9e931f93c2d8b547774c9c --fresh --committed`（第 11 轮，被评稿 `afb96f59d`） | 0 | `outcome: completed`、findings 2、reviewedFiles 15/15；两条见 §4 第 12 轮表 |
 | `coderabbit review --agent --base-commit 510ec4ba878f01dfea9e931f93c2d8b547774c9c --fresh --committed` | 0 | `outcome: completed`、findings 5、reviewedFiles 15/15（全部改动文件） |
 | `git rev-parse HEAD:.coderabbit.yaml` | 0 | blob `48a106b0b0833ac0a7cd3d04c2c69d70d1e42669`（740 字节，无凭据字段），随冻结提交读入 |
 
@@ -157,6 +184,15 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 21. 交换补删与 reader 关闭的顺序 -> `TestRewriteDiskBodyRemovesOriginalCachePath` 红（事件序不符）。
 22. 去掉缺省 CT 判定的 defer 游标复位 -> `TestBodyStorageLooksLikeJSONRestoresCursor` 红（下游只读到半截 body）。
 23. 从 ingress 成功用例里去掉 `BodyStorageCleanup` -> 该用例红（缓存目录残留文件）。
+24. 去掉缩减层的流式清洗包装 -> `TestCodexLocalCompactionReductionSanitizesOversizedRawNULBody` 红（33 MiB body 停在缩减层 400）。
+25. 去掉预扫描后的 Seek 复位 -> `TestSanitizeJSONRequestBodyLeavesSharedCursorStorageReadable` 红（下游只读到空 body）。
+26. 去掉无 NUL 分支的扫描完成标记 -> `TestSanitizeJSONRequestBodyMarksScanCompleteWithoutNUL` 红。
+27. `%w: %w` 改回 `%w: %v` -> `TestSanitizeJSONRequestBodyWrapsStorageFailureKeepsInnerIdentity` 红。
+28. 删掉 `GetAndValidateRequest` 顶层清洗 -> `TestGetAndValidateRequestSanitizesRawNULForOpenAIFormat` 红。
+29. 删掉 `CountClaudeTokens` 的存储故障映射 -> `TestCountClaudeTokensMapsBodyStorageFailureTo507` 红（400）。
+30. 删掉「上下文已有 storage 时按存储故障归类」分支 -> `TestDistributeMapsBodyStorageFailureWithoutLeakingPaths/cached_storage_seek_failure` 红。
+
+第 12 轮改动后的门禁复跑见本节末尾「门禁」行；`-shuffle=on`、`go test -race ./common`、`go vet`、`gofmt -l`、`make verify-versioning` 均在收尾树上重跑过。
 
 ### 端到端验收（真实上游，2026-12-28 08:47，本机）
 
@@ -188,13 +224,22 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
   Codex opaque 回放入口在真实 Codex 客户端下的行为仍未线上验证，只有 httptest 上游与网关内
   测试的证据。
 - 落盘 body 的改写保持落盘介质，不再进内存（`rewriteDiskBackedNULBody`）。内存
-  body 的最坏放大是 3 倍（整份 body 都是 raw NUL 时 1 字节变 3 字节），受入口
-  `defaultRequestBodyMaxBytes`（128MB）约束，即单请求最坏约 384MB（按公式推，未做
-  128MB 全 NUL 实测）。落盘重写按 `GetDiskCacheMaxSizeBytes()` 判定容量、留白 128 MiB，
+  body 清洗后的**输出**最坏 3 倍（1 字节 raw NUL 变 3 字节），受入口限额约束：入口实际
+  有两道，`defaultRequestBodyIngressMaxBytes`（`constant.MaxRequestBodyMB` 未设时 32 MiB，
+  `DecompressRequestMiddleware` 用）与 `defaultRequestBodyMaxBytes`（未设时 128 MiB，取 body
+  缓存时用）。实测 32 MiB 全 raw NUL：清洗输出 100,663,310 字节（3.0 倍输入），
+  `SanitizeJSONRequestBody` 单次调用总分配 235,352,392 字节（7.0 倍输入，含首次把请求体落成
+  storage 的那份拷贝），常驻堆增量约 1 倍输出。本轮把内存分支改成按已知清洗长度一次分配后，
+  总分配从 470,224,984（14.0 倍）降到上述值——仍是数倍，不是 1 倍。单请求峰值按入口上限折算：
+  32 MiB 入口约 96 MiB 输出、128 MiB 入口约 384 MiB 输出（后者只按公式推，未做全 NUL 实测）。落盘重写按 `GetDiskCacheMaxSizeBytes()` 判定容量、留白 128 MiB，
   清洗后超出配额时按 507 失败：即接近配额上限的大 body 一旦含大量 raw NUL 会被拒，
   这是「不绕过限额」的代价，已用测试钉住。
 - 507 只覆盖对**已缓存 body** 的存储操作（读缓存文件、Seek、重写）；第一次
   `GetBodyStorage` 仍可能在读客户端正文，其失败按 400。客户端取消不按 507。
+- 内存分支清洗失败**不**置扫描完成标记（旧 storage 未被销毁，后续入口应重试），落盘分支失败
+  置标记（原文件已 unlink，不可恢复）；两条路径的差别是有意的，写在代码注释里。
+- compaction 缩减的流式清洗只保证喂给缩减器的字节没有 NUL；缩减结果若是重新序列化的 JSON，
+  仍会被后续入口再扫一遍（该点不置扫描完成标记），所以这条路径每请求最多两次 body 扫描。
 - 落盘重写会先关闭旧 storage 再写新文件，依赖「unlink 之后已打开的 FD 仍可读」：
   macOS 实测通过并有真实 `diskStorage` 测试，Linux 同为 POSIX 语义（推断）。Windows 上
   Go 的 `syscall.Open` 不带 `FILE_SHARE_DELETE`（1.27.5 源码第 395 行），早期 unlink 会

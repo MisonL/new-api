@@ -209,11 +209,21 @@ func CodexLocalCompactionIngressReduction() gin.HandlerFunc {
 			return
 		}
 
-		body, reduced, reductionInfo, err := service.PrepareCodexLocalCompactionIngressRequest(c.Request.Body)
+		// 缩减层本身是严格 JSON 解析器（控制字符 <0x20 直接报错），注册在
+		// CodexResponsesOpaqueReplayIngress 之前，所以 NUL 清洗要包在喂给缩减的流上：
+		// 否则 >32 MiB 的本地 compaction body 含 raw NUL 时在这里就 400，走不到清洗点。
+		sanitizing := common.NewJSONNULSanitizingStream(c.Request.Body)
+		body, reduced, reductionInfo, err := service.PrepareCodexLocalCompactionIngressRequest(sanitizing)
 		_ = c.Request.Body.Close()
 		if err != nil {
 			abortCodexLocalCompactionIngressReduction(c, err)
 			return
+		}
+		if sanitizing.Changed() {
+			// 不复用 KeyBodyStorage：缩减结果才是新的 body，后续入口从 Request.Body
+			// 取；置已清洗标记防重复告警，不置扫描完成标记，让后续入口对缩减结果再扫一遍。
+			common.SetContextKey(c, constant.ContextKeyRequestBodyNULSanitized, true)
+			helper.LogJSONBodyNULWarn(c)
 		}
 
 		common.SetContextKey(c, constant.ContextKeyRequestBodySize, int64(len(body)))

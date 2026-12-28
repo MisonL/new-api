@@ -185,9 +185,18 @@ func (s *jsonNULScanner) flush() error {
 
 // scanJSONBodyForNUL 用与清洗器相同的状态机预扫描，返回是否会改动 body
 // 以及 raw NUL 的个数（决定清洗后 body 最多长多少）。
-func scanJSONBodyForNUL(source io.Reader) (bool, int64, error) {
+func scanJSONBodyForNUL(source io.Reader, sizeHint int64) (bool, int64, error) {
 	scanner := newJSONNULScanner(nil)
-	buffer := make([]byte, jsonNULChunkBytes)
+	// 小 body 不必先付 32 KiB：按已知大小取下限，至少留 4 KiB 以免碎片化读。
+	chunkBytes := jsonNULChunkBytes
+	if sizeHint > 0 && sizeHint < int64(chunkBytes) {
+		if sizeHint < 4096 {
+			chunkBytes = 4096
+		} else {
+			chunkBytes = int(sizeHint)
+		}
+	}
+	buffer := make([]byte, chunkBytes)
 	for {
 		n, readErr := source.Read(buffer)
 		if n > 0 {
@@ -228,11 +237,20 @@ type jsonNULSanitizingReader struct {
 	source  io.Reader
 	scanner *jsonNULScanner
 	sink    *bytes.Buffer
+	chunk   []byte
 	eof     bool
 	err     error
 }
 
+// JSONNULSanitizingStream 是可对外的流式清洗器：包装任意 io.Reader，在严格 JSON
+// 解析器读它之前替换 NUL 文本。Changed 报告是否改写过（调用方据此记 warn）。
+type JSONNULSanitizingStream = jsonNULSanitizingReader
+
 func newJSONNULSanitizingReader(source io.Reader) io.Reader {
+	return NewJSONNULSanitizingStream(source)
+}
+
+func NewJSONNULSanitizingStream(source io.Reader) *JSONNULSanitizingStream {
 	sink := &bytes.Buffer{}
 	return &jsonNULSanitizingReader{
 		source:  source,
@@ -241,12 +259,20 @@ func newJSONNULSanitizingReader(source io.Reader) io.Reader {
 	}
 }
 
+// Changed 报告到当前读取位置为止是否替换过 NUL。
+func (r *jsonNULSanitizingReader) Changed() bool {
+	return r.scanner.changed
+}
+
 func (r *jsonNULSanitizingReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
 	for r.sink.Len() == 0 && !r.eof && r.err == nil {
-		buffer := make([]byte, jsonNULChunkBytes)
+		if r.chunk == nil {
+			r.chunk = make([]byte, jsonNULChunkBytes)
+		}
+		buffer := r.chunk
 		n, readErr := r.source.Read(buffer)
 		if n > 0 {
 			if err := r.scanner.feed(buffer[:n]); err != nil {
@@ -306,6 +332,40 @@ func nulBodyStorageFailure(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrRequiredDiskBodyStorageWrite, err)
+}
+
+// sanitizeMemoryBodyToStorage 把内存 body 清洗进一块按清洗后长度一次分配的输出缓冲：
+// 状态机直接写向它，不经中间 bytes.Buffer 的倍增与出缓冲拷贝。实测 32 MiB 全 raw NUL
+// 的 body 从总分配 14 倍输入降到约 3 倍（= 1 倍清洗输出，3 倍输入是长度上界本身）。
+func sanitizeMemoryBodyToStorage(source io.Reader, sanitizedSize, maxBytes int64) (BodyStorage, error) {
+	if sanitizedSize < 0 {
+		sanitizedSize = 0
+	}
+	out := bytes.NewBuffer(make([]byte, 0, int(sanitizedSize)))
+	scanner := newJSONNULScanner(out)
+	buffer := make([]byte, jsonNULChunkBytes)
+	for {
+		n, readErr := source.Read(buffer)
+		if n > 0 {
+			if err := scanner.feed(buffer[:n]); err != nil {
+				return nil, err
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+	}
+	if err := scanner.finish(); err != nil {
+		return nil, err
+	}
+	data := out.Bytes()
+	if int64(len(data)) > maxBytes {
+		return nil, ErrRequestBodyTooLarge
+	}
+	return CreateBodyStorage(data)
 }
 
 // rewriteDiskBackedNULBody 把含 raw NUL 的落盘 body 重写到新的落盘 storage。
@@ -386,11 +446,15 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 		return nil
 	}
 
+	cachedValue, cached := c.Get(KeyBodyStorage)
 	storage, err := GetBodyStorage(c)
 	if err != nil {
-		// 第一次取 body 可能仍在读客户端正文（GetRequestBody 会从 Request.Body
-		// 落缓存），慢客户端超时、连接断开等属客户端侧失败，原样按 400 返回；
-		// 只有后续对已缓存 body 的操作才归存储故障。
+		// 没有缓存时这次取 body 会读客户端正文（GetRequestBody 从 Request.Body 落
+		// 缓存），慢客户端超时、连接断开属客户端侧失败，原样按 400 返回；上下文里
+		// 已有 storage 时失败来自缓存本身，按存储故障归类（入口 507）。
+		if cached && cachedValue != nil {
+			return nulBodyStorageFailure(err)
+		}
 		return err
 	}
 	if contentType == "" {
@@ -407,7 +471,7 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	if err != nil {
 		return nulBodyStorageFailure(err)
 	}
-	containsNUL, rawNULs, scanErr := scanJSONBodyForNUL(source)
+	containsNUL, rawNULs, scanErr := scanJSONBodyForNUL(source, storage.Size())
 	_ = source.Close()
 	if scanErr != nil {
 		return nulBodyStorageFailure(scanErr)
@@ -446,12 +510,13 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 		if err != nil {
 			return nulBodyStorageFailure(err)
 		}
-		newStorage, err = CreateBodyStorageFromReader(newJSONNULSanitizingReader(source), sanitizedSize, maxBytes)
+		newStorage, err = sanitizeMemoryBodyToStorage(source, sanitizedSize, maxBytes)
 		_ = source.Close()
 		if err != nil {
 			// 能走到重写说明 body 已通过入口限额与读取；这里的失败来自存储构造
 			// （磁盘写、内存分配之外的重建），按存储哨兵归类，调用方返回 507 而不是
-			// 把服务端故障当客户端 400。
+			// 把服务端故障当客户端 400。与落盘分支不同，这里不置扫描完成标记：旧
+			// storage 未被销毁，后续入口应当重试而不是跳过清洗。
 			return nulBodyStorageFailure(err)
 		}
 		if err := storage.Close(); err != nil {
@@ -462,6 +527,8 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	c.Set(KeyBodyStorage, newStorage)
 	setRequestBodySize(c, newStorage)
 	c.Request.ContentLength = newStorage.Size()
+	// 与 Codex ingress 改 body 后的口径一致：头里的长度也要跟清洗后长度对齐。
+	c.Request.Header.Set("Content-Length", fmt.Sprintf("%d", newStorage.Size()))
 	c.Request.Body = io.NopCloser(newStorage)
 	SetContextKey(c, constant.ContextKeyRequestBodyNULScanComplete, true)
 	SetContextKey(c, constant.ContextKeyRequestBodyNULSanitized, true)

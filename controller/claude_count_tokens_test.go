@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -239,4 +240,32 @@ func TestCountClaudeTokensSanitizesNULText(t *testing.T) {
 		response := decodeClaudeCountTokensResponse(t, recorder)
 		require.Greater(t, response.InputTokens, 0)
 	}
+}
+
+type failingCountTokensStorage struct {
+	err error
+}
+
+func (f *failingCountTokensStorage) Read([]byte) (int, error)       { return 0, f.err }
+func (f *failingCountTokensStorage) Seek(int64, int) (int64, error) { return 0, f.err }
+func (f *failingCountTokensStorage) Close() error                   { return nil }
+func (f *failingCountTokensStorage) Bytes() ([]byte, error)         { return nil, f.err }
+func (f *failingCountTokensStorage) Size() int64                    { return 8 }
+func (f *failingCountTokensStorage) IsDisk() bool                   { return true }
+
+// count_tokens 不经 Distribute，body 缓存故障同样要按 507 归类并且不回显缓存路径，
+// 否则服务端故障被计入客户端 400、还把内部绝对路径写进响应。
+func TestCountClaudeTokensMapsBodyStorageFailureTo507(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := `{"model":"deepseek-v4-flash","max_tokens":1,"messages":[{"role":"user","content":"hello"}]}`
+	c, recorder := newClaudeCountTokensTestContext(body)
+	internalPath := "/var/lib/new-api/cache/body/body-9.tmp"
+	c.Set(common.KeyBodyStorage, &failingCountTokensStorage{
+		err: errors.New("open " + internalPath + ": no space left on device"),
+	})
+
+	CountClaudeTokens(c)
+
+	require.Equal(t, http.StatusInsufficientStorage, recorder.Code, recorder.Body.String())
+	require.NotContains(t, recorder.Body.String(), internalPath, "内部路径不得回显给客户端")
 }

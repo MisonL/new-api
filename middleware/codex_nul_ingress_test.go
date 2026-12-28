@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -195,6 +196,59 @@ func TestCodexResponsesOpaqueReplayIngressAbandonCleansDiskBody(t *testing.T) {
 	entries, err := os.ReadDir(common.GetDiskCacheDir())
 	require.NoError(t, err)
 	require.Empty(t, entries, "ingress 中止后不得残留 body 缓存文件：%v", entries)
+}
+
+// 超过 32 MiB 的本地 Codex compaction body 会先经过 CodexLocalCompactionIngressReduction
+// 的严格 JSON 解析（它注册在 CodexResponsesOpaqueReplayIngress 之前），raw NUL 必须在
+// 解析前清洗，否则 400 发生在任何清洗点之前。
+func TestCodexLocalCompactionReductionSanitizesOversizedRawNULBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	item := strings.Repeat("a", 1<<20)
+	var builder strings.Builder
+	builder.WriteString(`{"model":"gpt-5.5","input":[`)
+	for index := 0; index < 33; index++ {
+		if index > 0 {
+			builder.WriteByte(',')
+		}
+		content := item
+		if index == 1 {
+			content = "tail" + "\x00" + "head" + item
+		}
+		builder.WriteString(`{"type":"message","role":"user","content":"` + content + `"}`)
+	}
+	builder.WriteString(`]}`)
+	payload := []byte(builder.String())
+	require.Greater(t, len(payload), service.CodexLocalCompactionIngressReductionThresholdBytes)
+
+	reached := false
+	var downstream []byte
+	router := gin.New()
+	router.Use(DecompressRequestMiddleware())
+	router.Use(func(c *gin.Context) {
+		c.Set("token_id", 1)
+		c.Next()
+	})
+	router.Use(CodexLocalCompactionIngressReduction())
+	router.Use(CodexResponsesOpaqueReplayIngress())
+	router.Use(BodyStorageCleanup())
+	router.POST("/*path", func(c *gin.Context) {
+		reached = true
+		storage, err := common.GetBodyStorage(c)
+		require.NoError(t, err)
+		downstream, err = io.ReadAll(storage)
+		require.NoError(t, err)
+		c.Status(http.StatusNoContent)
+	})
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", gin.MIMEJSON)
+	request.Header.Set("X-Codex-Turn-Metadata", `{"request_kind":"compaction","compaction":{"implementation":"responses"}}`)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+
+	require.True(t, reached, "超限本地 compaction body 含 raw NUL 时停在缩减层：%d %s", recorder.Code, recorder.Body.String())
+	require.Equal(t, http.StatusNoContent, recorder.Code)
+	require.NotContains(t, string(downstream), "\x00")
 }
 
 // jimeng / kling 适配器在 TokenAuth 与 Distribute 之前读 body，raw NUL 会让它们

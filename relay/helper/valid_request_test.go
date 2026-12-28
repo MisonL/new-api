@@ -474,3 +474,22 @@ func TestResponsesCompactionTokenMetaExcludesPromptCacheKey(t *testing.T) {
 	require.Contains(t, meta.CombineText, "compact")
 	require.NotContains(t, meta.CombineText, "codex-cache-key")
 }
+
+// 顶层清洗覆盖除 Claude 之外的所有格式；Claude 分支另有下沉，所以只测 Claude 用例会
+// 让这四行没有钉。这里按 OpenAI 格式直接钉顶层调用。
+func TestGetAndValidateRequestSanitizesRawNULForOpenAIFormat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"a`+"\x00"+`b"}]}`),
+	)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+
+	request, err := GetAndValidateRequest(ctx, types.RelayFormatOpenAI)
+	require.NoError(t, err)
+	require.NotNil(t, request)
+	require.True(t, common.JSONRequestBodyWasSanitized(ctx))
+}

@@ -755,3 +755,100 @@ func TestBodyStorageLooksLikeJSONRestoresCursor(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, body, string(rest), "判定后游标未复位，下游读到的是半截 body")
 }
+
+// sharedCursorStorage 不提供独立 reader：Read 会推进共享游标，下游直接读它时会从
+// 当前位置继续。含 NUL 的重写路径与无需清洗的提前返回路径各有一条用例。
+type sharedCursorStorage struct {
+	reader *bytes.Reader
+}
+
+func (s *sharedCursorStorage) Read(p []byte) (int, error)         { return s.reader.Read(p) }
+func (s *sharedCursorStorage) Seek(o int64, w int) (int64, error) { return s.reader.Seek(o, w) }
+func (s *sharedCursorStorage) Close() error                       { return nil }
+func (s *sharedCursorStorage) Size() int64                        { return int64(s.reader.Size()) }
+func (s *sharedCursorStorage) IsDisk() bool                       { return false }
+
+// Bytes 故意不回到开头：读当前位置往后，用来暴露游标没有被复位的情况。
+func (s *sharedCursorStorage) Bytes() ([]byte, error) { return io.ReadAll(s.reader) }
+
+func TestSanitizeJSONRequestBodySeeksBackAfterPrescan(t *testing.T) {
+	body := `{"model":"m","content":"ok ` + "\x00" + ` tail"}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, &sharedCursorStorage{reader: bytes.NewReader([]byte(body))})
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	updated, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = updated.Close() })
+	content, err := updated.Bytes()
+	require.NoError(t, err)
+	require.NotEmpty(t, content, "预扫描后游标未复位，重写读到的是空 body")
+	require.Contains(t, string(content), "tail")
+	require.NotContains(t, string(content), "\x00")
+}
+
+// 不含 NUL 的 body 也要打上扫描完成标记：否则同一请求会被每个入口重新全量预扫描。
+func TestSanitizeJSONRequestBodyMarksScanCompleteWithoutNUL(t *testing.T) {
+	body := `{"model":"m","content":"plain text"}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	require.True(t, GetContextKeyBool(context, constant.ContextKeyRequestBodyNULScanComplete),
+		"未打标记时后续入口会重复整份预扫描")
+	require.False(t, JSONRequestBodyWasSanitized(context))
+}
+
+var errFlakyRoot = errors.New("flaky root cause")
+
+// 兜底包装必须保留内层错误身份（两个 %w），否则日志按原因分流的能力会被抹平。
+func TestSanitizeJSONRequestBodyWrapsStorageFailureKeepsInnerIdentity(t *testing.T) {
+	body := `{"model":"m","content":"tail` + "\x00" + `"}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, &flakyRewriteStorage{
+		reader:  bytes.NewReader([]byte(body)),
+		failAt:  3,
+		failErr: errFlakyRoot,
+	})
+
+	err := SanitizeJSONRequestBody(context)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrRequiredDiskBodyStorageWrite)
+	require.ErrorIs(t, err, errFlakyRoot, "包装后仍要能解出内层原因")
+}
+
+// 预扫描会推进共享游标（不提供 NewReader 的 storage 实现）。即使判定为无需清洗，
+// 也必须把游标复位：下游是直接读这个 storage 的。
+func TestSanitizeJSONRequestBodyLeavesSharedCursorStorageReadable(t *testing.T) {
+	// 预扫描会推进共享游标（不提供 NewReader 的 storage 实现）；即使判定无需清洗也必须
+	// 复位，否则下游直接读这个 storage 只会拿到空内容。
+	body := `{"model":"m","content":"plain text"}`
+	storage := &sharedCursorStorage{reader: bytes.NewReader([]byte(body))}
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, storage)
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	require.False(t, JSONRequestBodyWasSanitized(context))
+	remaining, err := io.ReadAll(storage)
+	require.NoError(t, err)
+	require.Equal(t, body, string(remaining), "预扫描后游标未复位，下游直接读体只会拿到空内容")
+}
