@@ -71,7 +71,9 @@
 | 11c | `afb96f59d` | CodeRabbit CLI（`--agent --base-commit 510ec4ba8 --fresh --committed`） | 退出码 0、`outcome: completed`、findings 2、reviewedFiles 15/15：反斜杠输出缓冲（不成立，`feed` 每块 flush）、适配器 body 归属（真问题但基线就有） |
 | 12 | `661ad7941c14d27a9c63adc3c80b70778b894eb5` | lane A 复评该冻结提交（基线 `afb96f59d`），lane B 两次被 API 错误中断 | lane A：第 11 轮 9 条里 8 条已过时（含两条 P2），P0/P1/P2 清零，新报 5 条 P3 + 1 条第 11 轮残留 P3；六包 `-count=1`、各包 `-shuffle=on`、`-race ./common`、`go vet`、`gofmt`、`make verify-versioning` 由 lane A 独立跑过，退出码全 0；16 次故障注入（7 红 5 绿，绿的那几条即新 P3 依据）。lane B 中断两次（`unexpected EOF`），按规则不再续第三轮，改派新评审者（第 13 轮） |
 | 13 | `001af90e6061545e307b2ea0c14d390cef86a4b8` | 用户直接报出的 P1 + lane A 第 12 轮 P3 的处理；lane A 复评该提交，新评审 lane C 并行补 torn 维度 | lane A：第 12 轮 6 条 P3 全部已过时（另发现 sizeHint 无测试钉），新报 P2 1 条（落盘活动转义 507 触发面扩大 + 文档未跟进）、P3 3 条（CR §6 旧口径残留、relay 新用例 `@BS@` 占位符死断言、sizeHint 修正无钉） |
-| 14 | `57e0b0cca2cc029d07ae9730c412adf07c0eab7c` | 用户第二组边界（sniff 窗口、Responses WS、controller.Relay 映射）+ lane A 第 13 轮 P2/P3 的处理 | 见 §4；lane A 在审该提交 |
+| 14 | `57e0b0cca2cc029d07ae9730c412adf07c0eab7c` | 用户第二组边界（sniff 窗口、Responses WS、controller.Relay 映射）+ lane A 第 13 轮 P2/P3 的处理；lane A 复评该提交 | lane A：第 13 轮 1 P2 + 3 P3 全部已过时；新报 P3 3 条（新哨兵与两处 Relay 507 分支无钉、注入 37 不复现；sniff 注入声明只对一条用例成立；§6 空白读放大措辞低估） |
+| 15 | `4f535b160f47d560d29287049c003fcc921e7561` | lane C 第 14c 轮 P2/P3 的处理 | 见 §4 末尾；待复评 |
+| 16 | 本轮收尾提交 | lane A 第 14 轮 P3 的处理 | 见 §4 末尾；待复评 |
 | 14c | `001af90e6061545e307b2ea0c14d390cef86a4b8` | 新评审 lane C（opus，换模型；性能/资源/兼容/文档维度），独立检出 | P0 0 / P1 0 / P2 2 / P3 8（4 次故障注入全部按预期红）；对第 13 轮之前的提交审，部分与第 14 轮重叠 |
 | 15 | 本轮收尾提交 | lane C 第 14c 轮发现的处理 | 见 §4 末尾；待复评 |
 
@@ -170,8 +172,8 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 
 | 发现 | 处理 | 钉住它的测试 / 实测 |
 | --- | --- | --- |
-| 缺省 Content-Type 的 JSON 判定只看前 4 KiB：前导空白超过 4 KiB 的 JSON 不清洗（用户 P2 绕过） | 判定改为一直读到第一个非空白字节或 EOF，不再设窗口；命中第一个非空白字节即返回，代价与后续预扫描同量级。纯空白 body 按非 JSON 处理，且不置扫描完成标记（后续入口可能面对被适配器换掉的 body） | `TestSanitizeJSONRequestBodySniffWindowCoversLeadingWhitespace` 改为 300 / 5000 / 200000 空白全清洗；新增 `TestSanitizeJSONRequestBodyWhitespaceOnlyBodyIsNotJSON`；把循环上限注回 4096 后两条用例红 |
-| `controller.Relay` 自己把 body 存储错误映射 400，只有经 Distribute 的路径才 507（用户指出的直接调用边界） | 新增 `common.ErrRequestBodyStorageUnavailable` 并纳入 `IsRequestBodyStorageError`；`GetRequestBody` 的缓存 Seek 失败、`UnmarshalBodyReusable` 的 Seek / 读回失败都包上该哨兵；`controller.Relay` 的 `GetAndValidateRequest`、每通道 `GetBodyStorage`、任务路径 `GetBodyStorage` 三处按 507 + 固定文案（原文只进日志） | `TestRelayBodyPreparationFailureDoesNotRecordUsedChannel` 期望改 507；新增 `TestRelayMapsBodyStorageFailureTo507WithoutLeakingPath`（`failAfter: 0` 命中 `GetAndValidateRequest` 路径；断言 507、固定文案、不泄露底层错误）。去掉分类分支或去掉哨兵包装都会红（400） |
+| 缺省 Content-Type 的 JSON 判定只看前 4 KiB：前导空白超过 4 KiB 的 JSON 不清洗（用户 P2 绕过） | 判定改为一直读到第一个非空白字节或 EOF，不再设窗口；命中第一个非空白字节即返回，代价与后续预扫描同量级。纯空白 body 按非 JSON 处理，且不置扫描完成标记（后续入口可能面对被适配器换掉的 body） | `TestSanitizeJSONRequestBodySniffWindowCoversLeadingWhitespace` 改为 300 / 5000 / 200000 空白全清洗；新增 `TestSanitizeJSONRequestBodyWhitespaceOnlyBodyIsNotJSON`；把循环上限注回 4096 后 `...SniffWindowCoversLeadingWhitespace` 的 5000 / 200000 两子用例红（纯空白用例不看窗口，照样通过） |
+| `controller.Relay` 自己把 body 存储错误映射 400，只有经 Distribute 的路径才 507（用户指出的直接调用边界） | 新增 `common.ErrRequestBodyStorageUnavailable` 并纳入 `IsRequestBodyStorageError`；`GetRequestBody` 的缓存 Seek 失败、`UnmarshalBodyReusable` 的 Seek / 读回失败都包上该哨兵；`controller.Relay` 的 `GetAndValidateRequest`、每通道 `GetBodyStorage`、任务路径 `GetBodyStorage` 三处按 507 + 固定文案（原文只进日志） | `TestRelayBodyPreparationFailureDoesNotRecordUsedChannel` 期望改 507；新增 `TestRelayMapsBodyStorageFailureTo507WithoutLeakingPath`（`failAfter: 0` 命中 `GetAndValidateRequest` 路径；断言 507、固定文案、不泄露底层错误）。去掉 site1 分类分支 -> 两条用例红（400）；哨兵包装与该分支的组合在第 16 轮补的用例里才有钉 |
 | Responses WebSocket `/v1/responses` 未接入 HTTP body 清洗（用户指出的边界） | 核实为 fail-closed：`router/relay-router.go:77` 与 `:187` 两处 GET 都挂 `controller.RelayResponsesWebSocketNotSupported`，固定 501、不读 body，无需清洗；`/v1/realtime` WS 握手前走 `Distribute`（HTTP body 已清洗），升级后的帧不经本清洗 | 代码与既有 `TestResponsesWebSocketRoutesUseExplicitFailClosedHandler`；§6 记录 |
 | 落盘活动转义 body 现在也要重写，配额/留白不足会从成功变 507（lane A P2-1） | 保留 507（不静默透传 NUL 文本，上游仍会拒），在 CHANGELOG 与 §6 写明触发条件与容量前置：缓存卷需容得下「body 大小 + 128 MiB 留白」，`MaxSizeMB` 需容下新增的那份 | 文档；§6 明确列为取舍 |
 | CR §6 仍留着「只含活动转义不改写」的旧口径，与 §2 相反（lane A P3-1） | 删掉旧句，改写为现行口径与代价 | 文档核对 |
@@ -193,6 +195,14 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | compaction 的 32 MiB 缩减阈值与单 item 上限现在按清洗后字节计（lane C P3-6） | CHANGELOG 与 §6 写明：高 NUL 占比的 body 可能因清洗变长提前进入缩减，单 item 清洗后超 32 MiB 时报 413 `input item exceeds the allowed size` | 文档 + lane C 实测（11 MiB 全 raw NUL 的单 item → 清洗后 34,603,008 字节 → 413） |
 | 三个 ingress 用例里 `BodyStorageCleanup` 注册在 ingress 之后，与生产顺序相反（lane C P3-7） | 三处改为先注册 `BodyStorageCleanup`，与 `router/relay-router.go:16` 的引擎级注册一致 | `go test ./middleware` 通过；abort 用例本就按生产顺序 |
 | kling/jimeng 的清洗早于 TokenAuth（lane C P3-8） | §6 记录：未鉴权请求也会先读 body 进 storage，可能先拿到 413/507 而不是 401；只在 body 体积超限或存储故障时发生 | 文档 |
+
+第 16 轮（lane A 第 14 轮 P3 的处理）：
+
+| 发现 | 处理 | 钉住它的测试 / 实测 |
+| --- | --- | --- |
+| 新哨兵 `ErrRequestBodyStorageUnavailable` 与 `controller.Relay` 的通道循环、`RelayTask` 两处 507 分支没有测试钉，CR 声称的注入 37 不复现（lane A P3-1） | 补三条用例：`TestRelayMapsNonJSONCachedStorageFailureTo507`（`text/plain` 跳过清洗，缓存 storage 的 Seek 失败是哨兵唯一的真实路径，覆盖 site1）；`TestRelayMapsChannelLoopBodyStorageFailureTo507`（`failAfter: 5`，清洗与解码通过后在通道循环 `GetBodyStorage` 失败，覆盖 site2）；`TestRelayTaskMapsBodyStorageFailureTo507`（`RelayTask` 的 `GetBodyStorage` 失败，覆盖 site3） | 去掉 `GetRequestBody` 的哨兵包装、去掉谓词里的哨兵项、或关掉 site2/site3 分类分支，新三条全红（507 变 400） |
+| CR §4 「把循环上限注回 4096 后两条用例红」只对一条成立（lane A P3-2） | 改写为：`...SniffWindowCoversLeadingWhitespace` 的 5000 / 200000 两子用例红；纯空白用例不看窗口、照样通过 | 文档 + 注入 34 复核 |
+| §6 「body 全是空白时相当于多一次全量读」低估（lane A P3-3） | 改为：判定不置扫描完成标记，纯空白 body 在 Distribute / GetAndValidateRequest（Claude 再加 GetAndValidateClaudeRequest）各读尽一次，最多 2–3 次，与 body 大小同阶 | 文档 |
 
 ## 5. 验证记录
 
@@ -251,10 +261,13 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 34. 给嗅探循环注回 4096 字节上限 -> `TestSanitizeJSONRequestBodySniffWindowCoversLeadingWhitespace` 红（5000 / 200000 空白两子用例）。
 35. `sizeHint` 条件改回 `sizeHint > 0 && ...` -> `TestScanJSONBodyForNULZeroSizeHintUsesMinimumChunk` 红（4096 期望得到 32768）。
 36. 去掉 `controller.Relay` 的两处 `IsRequestBodyStorageError` 分类分支 -> `TestRelayBodyPreparationFailureDoesNotRecordUsedChannel` 与 `TestRelayMapsBodyStorageFailureTo507WithoutLeakingPath` 红（507 变 400）。
-37. 去掉 `GetRequestBody` 的哨兵包装 -> 同两条用例红（400）。
+37. 去掉 `GetRequestBody` 的哨兵包装 -> 第 14 轮那两条用例仍绿（它们的失败走 `nulBodyStorageFailure` 包出的 required-disk 哨兵）；第 16 轮补的三条用例（非 JSON Content-Type / 通道循环 / RelayTask）在去掉哨兵包装或谓词里的 `ErrRequestBodyStorageUnavailable` 项后全红（400）。
 38. `jsonNULTriggerIndex` 的 `backslash < nul` 判断改错 -> `TestJSONNULScannerFastPathMatchesPushReference` 红。
+39. 去掉 `GetRequestBody` 的哨兵包装 -> `TestRelayMapsNonJSONCachedStorageFailureTo507`、`TestRelayMapsChannelLoopBodyStorageFailureTo507`、`TestRelayTaskMapsBodyStorageFailureTo507` 全红。
+40. 谓词去掉 `ErrRequestBodyStorageUnavailable` 项 -> 同上三条全红。
+41. 关掉 site2 分类分支 -> `TestRelayMapsChannelLoopBodyStorageFailureTo507` 红；关掉 site3 分类分支 -> `TestRelayTaskMapsBodyStorageFailureTo507` 红。
 
-第 12、13、14 轮改动后的门禁复跑（均在 `/private/tmp/nul-e2e` 收尾树上，第 14 轮：common 4.0s / middleware 9.1s / relay 14.8s / relay/helper 24.0s / controller 34.9s / router 0.5s）：六包 `go test -count=1` 全 ok；六包 `-shuffle=on` 退出码 0；`go test -race ./common -run 'TestJSONNUL|TestSanitizeJSONRequestBody|TestRewriteDiskBody|TestBodyStorageLooksLikeJSON|TestScanJSONBodyForNUL'` 退出码 0；`go test -race ./controller -run 'TestRelayBodyPreparationFailureDoesNotRecordUsedChannel|TestRelayMapsBodyStorageFailureTo507WithoutLeakingPath|TestCountClaudeTokensMapsBodyStorageFailureTo507'` 退出码 0；`go vet` 与 `gofmt -l` 无输出；`make verify-versioning` 退出码 0。
+第 12、13、14、15、16 轮改动后的门禁复跑（均在 `/private/tmp/nul-e2e` 收尾树上；第 16 轮因评审并发负载耗时偏高：common 61s / middleware 26s / relay 42s / relay/helper 24s / controller 82s / router 2.1s）：六包 `go test -count=1` 全 ok；六包 `-shuffle=on` 退出码 0；`go test -race ./common -run 'TestJSONNUL|TestSanitizeJSONRequestBody|TestRewriteDiskBody|TestBodyStorageLooksLikeJSON|TestScanJSONBodyForNUL'` 退出码 0；`go test -race ./controller -run 'TestRelayBodyPreparationFailureDoesNotRecordUsedChannel|TestRelayMapsBodyStorageFailureTo507WithoutLeakingPath|TestCountClaudeTokensMapsBodyStorageFailureTo507'` 退出码 0；`go vet` 与 `gofmt -l` 无输出；`make verify-versioning` 退出码 0。
 
 ### 端到端验收（真实上游，2026-12-28 08:47，本机）
 
@@ -327,7 +340,9 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
   「容量不足」，两者入口都归 507。128 MiB 留白取值直接沿用 Codex opaque replay
   入口的常量，未按磁盘容量做评估。
 - 缺省 Content-Type 的 JSON 判定跳过前导空白直到第一个非空白字节或 EOF（无固定窗口）；
-  纯空白 body 按非 JSON 处理。判定要读一遍前导空白，body 全是空白时相当于多一次全量读。
+  纯空白 body 按非 JSON 处理，且不置扫描完成标记：同一请求在 Distribute、GetAndValidateRequest
+  （Claude 再加 GetAndValidateClaudeRequest）各判一次，纯空白 body 每个入口各读尽一次，最多 2–3 次
+  全量读（与 body 大小同阶，有界）。
 - 落盘 body 含 NUL 文本（raw 或活动转义）都会重写，包括只含活动转义的情况（第 13 轮修正：
   此前按「只含转义就不改写」跳过，导致解码后的 U+0000 原样送到上游，Anthropic 一类
   上游报 `Prompt text cannot contain a NUL`）。代价是这种等长 body 也每次多一次磁盘到磁盘
