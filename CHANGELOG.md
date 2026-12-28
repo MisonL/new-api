@@ -11,6 +11,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 中继 HTTP Transport 的空闲连接不再永不过期：新增 `RELAY_IDLE_CONN_TIMEOUT`（默认 90 秒）与 `RELAY_MAX_CONNS_PER_HOST`（默认 0，表示不限制在途连接数）。此前直连、显式 http/https 代理与 socks5 代理三处各自复制了一份 `http.Transport` 字面量，都只设 `MaxIdleConns` / `MaxIdleConnsPerHost`，没有设 `IdleConnTimeout`——Go 的语义是空闲连接永不过期，上游 keep-alive 连接会一直占着 fd 与读写缓冲，直到进程重启或人工重置代理客户端缓存。三处现在统一走 `applyRelayTransportPoolSettings`，空闲回收、每主机在途上限、空闲连接数与等待响应头超时共用同一入口，任一处不会再单独漂走（改动前实测：代理 Transport 的 `IdleConnTimeout` 为 0，直连同样为 0）。`RELAY_MAX_CONNS_PER_HOST` 默认 0，本次不改变现网并发上限，只提供把单上游在途连接压下来的可调项。已开始的流不受影响：`IdleConnTimeout` 只回收空闲连接，`RELAY_RESPONSE_HEADER_TIMEOUT` 只限制等待响应头。
+
 ## [1.4.0] - 2026-12-27
 
 ### Added

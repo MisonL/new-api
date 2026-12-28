@@ -202,6 +202,11 @@ func initConstantEnv() {
 	// RELAY_TIMEOUT=0 时 client 没有整体超时，流式扫描器的超时又要等响应到达才
 	// 开始，没有这个上限时上游接受连接后不发响应会永久占用连接；0 表示不设。
 	constant.RelayResponseHeaderTimeout = GetEnvOrDefaultAllowZero("RELAY_RESPONSE_HEADER_TIMEOUT", 300)
+	// RelayIdleConnTimeout 中继 Transport 的空闲连接上限（秒）。不设时上游 keep-alive
+	// 连接会一直占着 fd 与读写缓冲，直到进程重启或人工重置代理客户端缓存；0 表示不设。
+	constant.RelayIdleConnTimeout = GetEnvOrDefault("RELAY_IDLE_CONN_TIMEOUT", 90)
+	// RelayMaxConnsPerHost 单个上游主机的在途连接上限；0 表示不限制（默认保持现状）。
+	constant.RelayMaxConnsPerHost = GetEnvOrDefaultAllowZero("RELAY_MAX_CONNS_PER_HOST", 0)
 	// AnonymousRequestBodyLimitKB 未鉴权端点（登录、注册、支付回调等）的请求体上限（KB）；0 表示关闭该上限
 	constant.AnonymousRequestBodyLimitKB = GetEnvOrDefaultAllowZero("ANONYMOUS_REQUEST_BODY_LIMIT_KB", 512)
 	// ForceStreamOption 覆盖请求参数，强制返回usage信息
