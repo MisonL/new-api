@@ -159,7 +159,15 @@ func bodyCacheLeakCheck(t *testing.T) func() {
 	}
 	return func() {
 		entries, err := os.ReadDir(dir)
-		require.NoError(t, err)
+		if err != nil {
+			// 前置快照把「目录还不存在」当成空集，收尾就必须同样处理，
+			// 否则 helper 被复用到不落盘的场景时会以 ENOENT 假红，
+			// 而这条用例声称钉的是泄漏。
+			if os.IsNotExist(err) {
+				return
+			}
+			require.NoError(t, err)
+		}
 		var leaked []string
 		for _, entry := range entries {
 			if !before[entry.Name()] {

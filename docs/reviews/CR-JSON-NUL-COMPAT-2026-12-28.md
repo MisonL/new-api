@@ -81,9 +81,10 @@
 | 14c | `001af90e6061545e307b2ea0c14d390cef86a4b8` | 新评审 lane C（opus，换模型；性能/资源/兼容/文档维度），独立检出 | P0 0 / P1 0 / P2 2 / P3 8（4 次故障注入全部按预期红）；对第 13 轮之前的提交审，部分与第 14 轮重叠 |
 | 15 | `4f535b160f47d560d29287049c003fcc921e7561` | lane C 第 14c 轮 2 P2 + 8 P3 的处理 | 见 §4 第 15 轮表 |
 | 16 | `a465f668e988d123a536c6d4ac46b8f96556e901` | lane A 第 14 轮 P3 的处理；lane A、lane C 各自 delta 复评该提交 | lane A：第 14 轮 3 条 P3 全部已过时、注入声明更正成立，P0/P1/P2 清零，新报 P3 6 条（opaque 守卫注释不实、触发扫描注释机制不准、测试注释残留 `IndexAny`、site2 用例未固定失败位置、`UnmarshalBodyReusable` 4 处哨兵包装无钉、§3 台账重复行）。lane C：第 14c 轮 10 条里 9 条已过时，第 15 轮对 P3-2 的修复方式**新引入 P1 1 条**（触发扫描在每个 32 KiB 块内二次方，稠密转义 body 实测慢到 280ms/MiB），另报 P3 3 条（`nulBodyStorageFailure` 双包装归因、§3 台账、site2 magic 数）；lane C 判定 P0~P3 未清零 |
-| 17 | `dc9194c2c4594584042fb69323114db7744b3663` | 用户转述的补充复核 P2（内存高峰放大）+ lane C 第 16 轮 P1/P3 + lane A 第 16 轮 P3 的处理 | 见 §4 第 17 轮表；待复评 |
+| 17 | `dc9194c2c4594584042fb69323114db7744b3663` | 用户转述的补充复核 P2（内存高峰放大）+ lane C 第 16 轮 P1/P3 + lane A 第 16 轮 P3 的处理 | 见 §4 第 17 轮表；复评结果见第 18 行（lane C 与 lane A 各自 delta） |
 | 18 | `0d7fb3957d1f0402090b51a93ccd051a20ed3789` | lane C 第 17 轮（对 `dc9194c2c`，基线 `a465f668e`）与 lane A 第 17 轮（同区间，独立检出 `/tmp/nul-d17-a`）两份 delta 复评的处理，另含我对第 17 轮 race 证据的自查 | lane C：P2 1 + P3 4；lane A：P2 1 + P3 4，两路独立命中同一处（CPU 线性用例在 `-race` 下必红、且第 17 轮的 race 记录没真正跑到它——lane A 还给出前缀矩阵证明 `...ForNUL` 选不中旧名）。lane A 判定第 16 轮六条 P3 全部已过时（逐条注入 J1–J7 复核）、三处主改动无语义缺陷。见 §4 第 18 轮表与 §5 第 18 轮门禁；复评见第 19 行 |
 | 19 | `0d7fb3957d1f0402090b51a93ccd051a20ed3789` | lane A delta 复评（基线 `dc9194c2c`，独立检出 `/tmp/nul-d18-a`） | 第 17 轮 5 条：P2-1、P3-1、P3-2、P3-4 已过时（逐条独立复核，非采信记录），P3-3 泄漏部分已修但派生 2 条新 P3；本轮新报 P0 0 / P1 0 / P2 0 / P3 2，另两条非定级备注（§4 race 指针、§5 vet 集合）。lane A 支持 `unix && !race` 与「沿用 `disk_cache_max_size_mb`」两个取舍，并给出两条跟进项。见 §4 第 19 轮表 |
+| 20 | `c45f3bc622ca86913f6d885d03bb50530af99097` | lane A 第 20 轮 delta 复评（基线 `0d7fb3957`，独立检出 `/tmp/nul-d20-a`） | 第 19 轮两条 P3 均已过时（删收尾→两条红且红因正确；§6 三条用例名单、1 MiB 下限、常量口径逐条核对一致）。本轮新报 P0/P1/P2 0、P3 3：§6 的 `jsonNULRewriteMinFreeBytes` 行号错指（`:346`→`:342`，源头是 lane A 自己第 19 轮的错号）、泄漏 helper 对目录缺失会假红、§3/§5 收尾登记未更新。见 §5 第 19–20 轮小节 |
 
 CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Remaining 0 of 3`，滚动
 1 小时窗口），当时按规则记为未覆盖；第 7 轮前额度回满 3/3，已在 `f16132066` 上补跑
@@ -256,7 +257,7 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 
 ## 5. 验证记录
 
-### 第 18 轮门禁（收尾树，2026-12-28 19:4x–19:5x，本机 `/private/tmp/nul-e2e`）
+### 第 18 轮门禁（被评稿 `0d7fb3957`，收尾树，2026-12-28 19:4x–19:5x，本机 `/private/tmp/nul-e2e`）
 
 退出码一律取被测命令本身：脚本先把输出写进文件、再单独读 `$?`（第 17 轮的脚本用
 `... | tail -N; echo rc=$?`，那个 0 是 `tail` 的退出码，归因方式不对，本轮起改掉）。
@@ -276,6 +277,18 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | `go list -race -f '{{.TestGoFiles}}' ./common \| grep -c json_body_text_cpu_unix_test.go` | 1 | 0（race 构建不编入，grep 无命中即预期） |
 | `go test ./common -run TestScanJSONBodyForNULIsLinearForDenseEscapes -count=1 -v` | 0 | PASS，实测 118.8ms |
 | 泄漏断言注入（第 19 轮）：删掉两处 `t.Cleanup(CleanupBodyStorage)` | 1 | 两条用例同时 FAIL，信息「请求结束后不得残留 body 缓存文件」；装回后 `ok 0.095s` |
+
+### 第 19–20 轮门禁（被评稿 `c45f3bc62`，采样 2026-12-28 20:2x–20:4x，本机 `/private/tmp/nul-e2e`）
+
+| 命令 | 退出码 | 结果 |
+| --- | --- | --- |
+| `go test ./common -count=1` | 0 | ok 17.1s |
+| `go test ./common -count=1 -shuffle=on` | 0 | ok 32.8s |
+| `go vet ./common`、`gofmt -l common` | 0 | 无输出 |
+| 泄漏断言注入（删掉两处 `t.Cleanup(CleanupBodyStorage)`，保留断言注册） | 1 | 两条用例 FAIL，红因即残留文件（`Should be empty, but was [body-….tmp]`）；装回后 PASS、目录 0 残留 |
+| 两处 `t.Cleanup` 注册顺序对调（lane A 复核） | 1 | 两条同样红——顺序写错是响亮误红而非静默失效，钉有效 |
+| 缓存目录不存在时对 `bodyCacheLeakCheck` 的探针（lane A） | 1 | 以 `no such file or directory` 失败 → 本轮已补 `os.IsNotExist` 分支 |
+| lane A 独立复跑（`/tmp/nul-d20-a` @ `c45f3bc62`） | 0 | 六包 `-count=1`、`./common -shuffle=on` 与固定种子 1/7/13/29、全量 `-race ./common`（50.0s）、`go vet`、`gofmt`、`make verify-versioning` 逐项 0 |
 
 另：第 17 轮记的 `-race ./common` 那条 ok 已按事实更正——当时用例名拼成 `...ForNLU...`，
 过滤串选不中它，所以那条记录不代表该用例在 race 下通过；改名后同一条在 `-race` 下实测
@@ -416,7 +429,7 @@ lane A 另在 `./controller` 的 `-shuffle=13` 复现一次
   `TestSanitizeJSONRequestBodyAllowsActiveEscapeAboveDefaultMax`——它们都要在缓存目录真的写出文件，
   因此需要缓存卷可写且留白 ≥128 MiB；不给它们加 `t.Skip`，该卷放不下等价于这种部署对同尺寸真实 body
   返回 507（第 7 轮同源 P3 的延续）。这条依赖**压不下去**，别指望把 body 改小绕过：留白是固定常量
-  `jsonNULRewriteMinFreeBytes = 128 MiB`（`common/json_body_text.go:346`，与 body 大小无关），
+  `jsonNULRewriteMinFreeBytes = 128 MiB`（`common/json_body_text.go:342` 定义，`:456` 传给 `MinFreeBytes`，与 body 大小无关），
   而 `defaultRequestBodyMaxBytes()` 在 `MaxRequestBodyMB ≤ 0` 时回退 128（`common/gin.go:60-66`），
   配置能设的最小限额就是 1 MiB，所以这两条用例落的 1 MiB 盘已经是下限。lane A 的复核佐证：把
   `common/system_monitor_unix.go:29` 的 `info.Free` 注入成 64 MiB 后，上述三条全红
