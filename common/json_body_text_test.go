@@ -560,16 +560,18 @@ func TestSanitizeJSONRequestBodyRewritesRealDiskBody(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr), "旧缓存文件必须已删除，独立 FD 依赖 unlink 后仍可读")
 }
 
-// 4 KiB 前看窗口必须有测试钉住：上限若回退到 64，缩进 300 字节的 JSON 会被漏清洗。
+// 前导空白判定必须有测试钉住：窗口若有上限（旧实现 64 字节 / 4 KiB），缩进更多的 JSON 会被漏清洗。
 func TestSanitizeJSONRequestBodySniffWindowCoversLeadingWhitespace(t *testing.T) {
 	cases := []struct {
 		name      string
 		spaces    int
 		sanitized bool
 	}{
-		// 300 > 256 字节的单块读窗口，能把「上限回退到 64」这种改动照出来。
-		{name: "窗口内前导空白", spaces: 300, sanitized: true},
-		{name: "超出窗口的前导空白", spaces: 5000, sanitized: false},
+		// 300 > 旧实现的单块读窗口，能照出「窗口回退到 64」这类改动；
+		// 5000 / 200000 照出「窗口有上限」这类绕过（前导空白不设上限）。
+		{name: "少量前导空白", spaces: 300, sanitized: true},
+		{name: "超过旧 4 KiB 窗口的前导空白", spaces: 5000, sanitized: true},
+		{name: "远超窗口的前导空白", spaces: 200000, sanitized: true},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -581,7 +583,7 @@ func TestSanitizeJSONRequestBodySniffWindowCoversLeadingWhitespace(t *testing.T)
 			context.Request = request
 
 			require.NoError(t, SanitizeJSONRequestBody(context))
-			require.Equal(t, testCase.sanitized, JSONRequestBodyWasSanitized(context), "前导空白 %d 字节的判定与 4 KiB 窗口不符", testCase.spaces)
+			require.Equal(t, testCase.sanitized, JSONRequestBodyWasSanitized(context), "前导空白 %d 字节的 body 判定不符", testCase.spaces)
 			storage, err := GetBodyStorage(context)
 			require.NoError(t, err)
 			content, err := storage.Bytes()
@@ -593,6 +595,21 @@ func TestSanitizeJSONRequestBodySniffWindowCoversLeadingWhitespace(t *testing.T)
 			}
 		})
 	}
+}
+
+// 纯空白 body 没有首字节，按非 JSON 处理（不清洗、不报错）：后续解码会给出 400。
+func TestSanitizeJSONRequestBodyWhitespaceOnlyBodyIsNotJSON(t *testing.T) {
+	body := strings.Repeat(" ", 9000) + strings.Repeat("\t", 200)
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	require.False(t, JSONRequestBodyWasSanitized(context), "纯空白 body 没有 JSON 首字节，不得当成 JSON 改写")
+	// 判定为非 JSON 不置扫描完成标记：适配器可能随后换掉 body，后续入口还要再判一次。
+	require.False(t, GetContextKeyBool(context, constant.ContextKeyRequestBodyNULScanComplete))
 }
 
 // 客户端断开（context 取消）不得标成服务端存储故障，否则取消会计入 5xx；落盘重写
@@ -930,4 +947,26 @@ func TestSanitizeJSONRequestBodyStreamsToDiskWhenOutputCrossesThreshold(t *testi
 	allocated := int64(after.TotalAlloc) - int64(before.TotalAlloc)
 	require.Less(t, allocated, 2*int64(len(body)),
 		"流式落盘的总分配应小于 2 倍输入，实际 %.2f 倍（物化路径实测约 3.1 倍）", float64(allocated)/float64(len(body)))
+}
+
+type recordingReadSizer struct {
+	maxRead int
+}
+
+func (r *recordingReadSizer) Read(p []byte) (int, error) {
+	if len(p) > r.maxRead {
+		r.maxRead = len(p)
+	}
+	return 0, io.EOF
+}
+
+// 零长度 body（空 POST + application/json）预扫描只该要 4 KiB 缓冲，不能付 32 KiB：
+// sizeHint 为 0 时也要夹到下限。
+func TestScanJSONBodyForNULZeroSizeHintUsesMinimumChunk(t *testing.T) {
+	reader := &recordingReadSizer{}
+	containsNUL, rawNULs, err := scanJSONBodyForNUL(reader, 0)
+	require.NoError(t, err)
+	require.False(t, containsNUL)
+	require.Equal(t, int64(0), rawNULs)
+	require.Equal(t, 4096, reader.maxRead, "sizeHint 为 0 也应夹到 4 KiB 下限，而不是回落 32 KiB")
 }

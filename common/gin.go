@@ -76,7 +76,7 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 	if storage, exists := c.Get(KeyBodyStorage); exists && storage != nil {
 		if bs, ok := storage.(BodyStorage); ok {
 			if _, err := bs.Seek(0, io.SeekStart); err != nil {
-				return nil, fmt.Errorf("failed to seek body storage: %w", err)
+				return nil, fmt.Errorf("%w: failed to seek body storage: %w", ErrRequestBodyStorageUnavailable, err)
 			}
 			setRequestBodySize(c, bs)
 			return bs, nil
@@ -172,7 +172,7 @@ func UnmarshalBodyReusable(c *gin.Context, v any) error {
 	contentType := c.Request.Header.Get("Content-Type")
 	if storage.IsDisk() && strings.HasPrefix(contentType, "application/json") {
 		if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
-			return seekErr
+			return fmt.Errorf("%w: failed to seek body storage before decode: %w", ErrRequestBodyStorageUnavailable, seekErr)
 		}
 		if err := DecodeJson(storage, v); err != nil {
 			if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
@@ -182,7 +182,7 @@ func UnmarshalBodyReusable(c *gin.Context, v any) error {
 			return err
 		}
 		if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
-			return seekErr
+			return fmt.Errorf("%w: failed to seek body storage after decode: %w", ErrRequestBodyStorageUnavailable, seekErr)
 		}
 		c.Request.Body = io.NopCloser(storage)
 		return nil
@@ -190,7 +190,7 @@ func UnmarshalBodyReusable(c *gin.Context, v any) error {
 
 	requestBody, err := storage.Bytes()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: failed to read cached body storage: %w", ErrRequestBodyStorageUnavailable, err)
 	}
 	if strings.HasPrefix(contentType, "application/json") {
 		err = SanitizeJSONDecodeError(Unmarshal(requestBody, v))
@@ -207,7 +207,7 @@ func UnmarshalBodyReusable(c *gin.Context, v any) error {
 	}
 	// Reset request body
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
-		return seekErr
+		return fmt.Errorf("%w: failed to reset body storage: %w", ErrRequestBodyStorageUnavailable, seekErr)
 	}
 	c.Request.Body = io.NopCloser(storage)
 	return nil

@@ -141,6 +141,15 @@ func firstDispatchPrice(c *gin.Context, info *relaycommon.RelayInfo, tokens int,
 	return recomputed, info.UsingGroup, nil
 }
 
+// relayBodyStorageUnavailableError 把 body 存储故障按 507 返回：错误原文可能带 body 缓存
+// 文件的绝对路径，只写服务端日志；客户端拿固定文案，与 400 的客户端请求错误分开
+// （与 middleware.Distribute / CountClaudeTokens 同口径）。普通 HTTP relay 的存储故障
+// 先由 Distribute 的清洗捕获；这里是直接调用 Relay、或 Distribute 之后读缓存失败的兜底。
+func relayBodyStorageUnavailableError(c *gin.Context, err error) *types.NewAPIError {
+	logger.LogError(c, "request body storage failure: "+err.Error())
+	return types.NewErrorWithStatusCode(errors.New("request body storage is unavailable"), types.ErrorCodeReadRequestBodyFailed, http.StatusInsufficientStorage, types.ErrOptionWithSkipRetry())
+}
+
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	requestId := c.GetString(common.RequestIdKey)
@@ -184,6 +193,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// Map "request body too large" to 413 so clients can handle it correctly
 		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
 			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
+		} else if common.IsRequestBodyStorageError(err) {
+			newAPIError = relayBodyStorageUnavailableError(c, err)
 		} else {
 			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
@@ -307,6 +318,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				// Ensure consistent 413 for oversized bodies even when error occurs later (e.g., retry path)
 				if common.IsRequestBodyTooLargeError(bodyErr) || errors.Is(bodyErr, common.ErrRequestBodyTooLarge) {
 					newAPIError = types.NewErrorWithStatusCode(bodyErr, types.ErrorCodeReadRequestBodyFailed, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
+				} else if common.IsRequestBodyStorageError(bodyErr) {
+					newAPIError = relayBodyStorageUnavailableError(c, bodyErr)
 				} else {
 					newAPIError = types.NewErrorWithStatusCode(bodyErr, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 				}
@@ -4394,6 +4407,9 @@ func RelayTask(c *gin.Context) {
 		if bodyErr != nil {
 			if common.IsRequestBodyTooLargeError(bodyErr) || errors.Is(bodyErr, common.ErrRequestBodyTooLarge) {
 				taskErr = service.TaskErrorWrapperLocal(bodyErr, "read_request_body_failed", http.StatusRequestEntityTooLarge)
+			} else if common.IsRequestBodyStorageError(bodyErr) {
+				logger.LogError(c, "request body storage failure: "+bodyErr.Error())
+				taskErr = service.TaskErrorWrapperLocal(errors.New("request body storage is unavailable"), "read_request_body_failed", http.StatusInsufficientStorage)
 			} else {
 				taskErr = service.TaskErrorWrapperLocal(bodyErr, "read_request_body_failed", http.StatusBadRequest)
 			}

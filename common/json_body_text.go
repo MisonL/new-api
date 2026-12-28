@@ -540,19 +540,21 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	return nil
 }
 
-// jsonNULSniffByteLimit 是缺省 Content-Type 时判定 JSON 时允许跳过的首部空白上限。
-const jsonNULSniffByteLimit = 4096
+// jsonNULSniffChunkBytes 是缺省 Content-Type 判定 JSON 时的读取块大小。判定只看第一个
+// 非空白字节，块大小不影响语义，只影响纯空白 body 的读取次数。
+const jsonNULSniffChunkBytes = 4096
 
 // bodyStorageLooksLikeJSON 跳过首部空白后按首字节判定 { 或 [，判定完把游标复位，
-// 不改写 body。只读前 4 KiB，纯空白或读尽仍未见首字节的 body 按非 JSON 处理；
-// Seek/Read 的真实故障作为 error 返回，由调用方按存储故障归类。
+// 不改写 body。前导空白不设上限：一直读到第一个非空白字节或 EOF（纯空白按非 JSON
+// 处理），否则「多打几千字节缩进」就能绕过清洗；代价与后续预扫描同量级，且命中
+// 第一个非空白字节就返回。Seek/Read 的真实故障作为 error 返回，由调用方按存储故障归类。
 func bodyStorageLooksLikeJSON(storage BodyStorage) (bool, error) {
 	if _, err := storage.Seek(0, io.SeekStart); err != nil {
 		return false, err
 	}
 	defer func() { _, _ = storage.Seek(0, io.SeekStart) }()
-	buffer := make([]byte, 256)
-	for scanned := 0; scanned < jsonNULSniffByteLimit; {
+	buffer := make([]byte, jsonNULSniffChunkBytes)
+	for {
 		n, err := storage.Read(buffer)
 		for _, value := range buffer[:n] {
 			switch value {
@@ -564,7 +566,6 @@ func bodyStorageLooksLikeJSON(storage BodyStorage) (bool, error) {
 				return false, nil
 			}
 		}
-		scanned += n
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return false, nil
@@ -572,7 +573,6 @@ func bodyStorageLooksLikeJSON(storage BodyStorage) (bool, error) {
 			return false, err
 		}
 	}
-	return false, nil
 }
 
 func JSONRequestBodyWasSanitized(c *gin.Context) bool {

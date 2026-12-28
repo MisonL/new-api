@@ -194,7 +194,7 @@ func TestClaudeRelayNULRequestBodyReachesUpstreamSanitizedFromDisk(t *testing.T)
 
 			// 上游收到的字节里既不能有真 NUL，也不能有活动 NUL 转义。
 			require.NotContains(t, string(upstreamBody), string(rune(0)))
-			require.NotContains(t, string(upstreamBody), "@BS@u0000")
+			require.NotContains(t, string(upstreamBody), "\\u0000")
 			var decoded map[string]any
 			require.NoError(t, common.Unmarshal(upstreamBody, &decoded))
 			gotSystem, _ := decoded["system"].(string)
