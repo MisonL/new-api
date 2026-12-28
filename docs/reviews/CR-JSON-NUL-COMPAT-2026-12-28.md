@@ -158,10 +158,24 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 22. 去掉缺省 CT 判定的 defer 游标复位 -> `TestBodyStorageLooksLikeJSONRestoresCursor` 红（下游只读到半截 body）。
 23. 从 ingress 成功用例里去掉 `BodyStorageCleanup` -> 该用例红（缓存目录残留文件）。
 
+### 端到端验收（真实上游，2026-12-28 08:47，本机）
+
+用被评稿 `afb96f59d` 编出的二进制（`go build`，前端 dist 只改 `new-api-release.json` 的版本标记以便本地启动，不影响中继路径）连隔离开发环境的 PostgreSQL 与 Redis，端口 3011；渠道 253（type 1，straitapi）的 `deepseek-v4.1-flash` 为真实上游。
+
+| 请求 | 新（3011，本补丁） | 旧（3001，未含本补丁） |
+| --- | --- | --- |
+| `/v1/chat/completions`，content 含 raw NUL | 200，`prompt_tokens=3` | 400 `Invalid request: skip JSON field value: JSON string contains control character` |
+| `/v1/chat/completions`，content 含 `\u0000` 转义 | 200，`prompt_tokens=3` | 200（转义本就是合法 JSON） |
+| `/v1/chat/completions`，无 NUL 对照 | 200，`prompt_tokens=2` | 200 |
+| `/v1/messages/count_tokens`，content 含 raw NUL | 200，`{"input_tokens":4}` | 400 `jsontext: invalid character '\x00' in string ... within "/messages/0/content"` |
+
+真实上游接受了替换后的内容并返回正常补全，模型自述「hello 与 world 之间有编码问题」，说明送上去的是 U+FFFD 而不是被丢弃；网关日志出现 3 条 warn（`request JSON contained NUL text (raw NUL byte or legal \u0000 escape); replaced with U+FFFD`），计费日志为 type 2 正常消费行。
+
 ## 6. 保留项与未覆盖
 
-- 真实上游未测：Claude / OpenAI 对 U+FFFD 与对 NUL 的接受度未做线上验证，只验证到
-  httptest 上游收到的字节；启用前建议在隔离栈跑一次真实渠道回放。
+- 真实上游只覆盖了 OpenAI 兼容的 chat 路径（渠道 253 的 `deepseek-v4.1-flash`，见 §5 端到端）：
+  Claude / Gemini 等协议对 U+FFFD 的接受度、以及 Codex opaque 回放入口在真实 Codex 客户端下的
+  行为仍未线上验证，只有 httptest 上游与网关内测试的证据。
 - 落盘 body 的改写保持落盘介质，不再进内存（`rewriteDiskBackedNULBody`）。内存
   body 的最坏放大是 3 倍（整份 body 都是 raw NUL 时 1 字节变 3 字节），受入口
   `defaultRequestBodyMaxBytes`（128MB）约束，即单请求最坏约 384MB（按公式推，未做
@@ -193,6 +207,13 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
   在它们之前清洗，而不是放宽扫描器。
 - `controller.Relay` 之外还有 `UnmarshalBodyReusable` 直接读 body 的入口（如
   `controller/search_native.go`、playground 的 `OpenAIDatasets`），未纳入本补丁范围。
+- 既有缺陷（与本补丁无关，未在此修）：`KlingRequestConvert` / `JimengRequestConvert` 改写请求后
+  只更新 `c.Request.Body` 与 `common.KeyRequestBody`，不更新 `common.KeyBodyStorage`；而
+  `controller.RelayTask` 会用 `common.GetBodyStorage(c)` 回填 `c.Request.Body`，于是适配器合成的
+  unified body 被缓存里的原始 body 盖掉。在 `510ec4ba8`（基线）与 `afb96f59d`（本分支）上分别跑
+  同一条探针（`/kling/v1/videos/text2video`，下游按 RelayTask 的方式取 body）：两侧缓存里都是
+  `{"model_name":"kling-v1","prompt":"hello"}`、`Request.Body` 才是含 `metadata` 的改写结果，
+  说明本补丁没有改变这个行为，问题在基线上就已存在。要修得动适配器与任务中继的 body 归属，另开单子。
 
 ## 7. 可复用经验
 
