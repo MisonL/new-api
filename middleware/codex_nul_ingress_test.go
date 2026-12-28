@@ -55,8 +55,8 @@ func TestCodexResponsesOpaqueReplayIngressSanitizesRawNULBeforeMetadataScan(t *t
 				c.Set("token_id", 1)
 				c.Next()
 			})
-			router.Use(CodexResponsesOpaqueReplayIngress())
 			router.Use(BodyStorageCleanup())
+			router.Use(CodexResponsesOpaqueReplayIngress())
 			router.POST("/*path", func(c *gin.Context) {
 				reached = true
 				storage, err := common.GetBodyStorage(c)
@@ -123,8 +123,8 @@ func TestCodexResponsesOpaqueReplayIngressRewritesDiskBodyWithLegalEscape(t *tes
 		c.Set("token_id", 1)
 		c.Next()
 	})
-	router.Use(CodexResponsesOpaqueReplayIngress())
 	router.Use(BodyStorageCleanup())
+	router.Use(CodexResponsesOpaqueReplayIngress())
 	router.POST("/*path", func(c *gin.Context) {
 		reached = true
 		storage, err := common.GetBodyStorage(c)
@@ -246,9 +246,9 @@ func TestCodexLocalCompactionReductionSanitizesOversizedRawNULBody(t *testing.T)
 		c.Set("token_id", 1)
 		c.Next()
 	})
+	router.Use(BodyStorageCleanup())
 	router.Use(CodexLocalCompactionIngressReduction())
 	router.Use(CodexResponsesOpaqueReplayIngress())
-	router.Use(BodyStorageCleanup())
 	router.POST("/*path", func(c *gin.Context) {
 		reached = true
 		storage, err := common.GetBodyStorage(c)

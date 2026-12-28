@@ -71,7 +71,9 @@
 | 11c | `afb96f59d` | CodeRabbit CLI（`--agent --base-commit 510ec4ba8 --fresh --committed`） | 退出码 0、`outcome: completed`、findings 2、reviewedFiles 15/15：反斜杠输出缓冲（不成立，`feed` 每块 flush）、适配器 body 归属（真问题但基线就有） |
 | 12 | `661ad7941c14d27a9c63adc3c80b70778b894eb5` | lane A 复评该冻结提交（基线 `afb96f59d`），lane B 两次被 API 错误中断 | lane A：第 11 轮 9 条里 8 条已过时（含两条 P2），P0/P1/P2 清零，新报 5 条 P3 + 1 条第 11 轮残留 P3；六包 `-count=1`、各包 `-shuffle=on`、`-race ./common`、`go vet`、`gofmt`、`make verify-versioning` 由 lane A 独立跑过，退出码全 0；16 次故障注入（7 红 5 绿，绿的那几条即新 P3 依据）。lane B 中断两次（`unexpected EOF`），按规则不再续第三轮，改派新评审者（第 13 轮） |
 | 13 | `001af90e6061545e307b2ea0c14d390cef86a4b8` | 用户直接报出的 P1 + lane A 第 12 轮 P3 的处理；lane A 复评该提交，新评审 lane C 并行补 torn 维度 | lane A：第 12 轮 6 条 P3 全部已过时（另发现 sizeHint 无测试钉），新报 P2 1 条（落盘活动转义 507 触发面扩大 + 文档未跟进）、P3 3 条（CR §6 旧口径残留、relay 新用例 `@BS@` 占位符死断言、sizeHint 修正无钉） |
-| 14 | 本轮收尾提交 | 用户第二组边界（sniff 窗口、Responses WS、controller.Relay 映射）+ lane A 第 13 轮 P2/P3 的处理 | 见 §4 末尾；待复评 |
+| 14 | `57e0b0cca2cc029d07ae9730c412adf07c0eab7c` | 用户第二组边界（sniff 窗口、Responses WS、controller.Relay 映射）+ lane A 第 13 轮 P2/P3 的处理 | 见 §4；lane A 在审该提交 |
+| 14c | `001af90e6061545e307b2ea0c14d390cef86a4b8` | 新评审 lane C（opus，换模型；性能/资源/兼容/文档维度），独立检出 | P0 0 / P1 0 / P2 2 / P3 8（4 次故障注入全部按预期红）；对第 13 轮之前的提交审，部分与第 14 轮重叠 |
+| 15 | 本轮收尾提交 | lane C 第 14c 轮发现的处理 | 见 §4 末尾；待复评 |
 
 CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Remaining 0 of 3`，滚动
 1 小时窗口），当时按规则记为未覆盖；第 7 轮前额度回满 3/3，已在 `f16132066` 上补跑
@@ -177,6 +179,21 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | `sizeHint == 0` 夹到 4 KiB 的修正没有测试钉（lane A P3-3） | 新增 `TestScanJSONBodyForNULZeroSizeHintUsesMinimumChunk`，用记录读缓冲长度的 reader 断言 4096 | 把 `sizeHint > 0 &&` 注回即红（32768） |
 | Codex opaque 回放中若 opaque 值内部含 `\u0000` 转义，字节级改写会进入回放（lane A 观察项） | §6 记下假设：opaque 值通常是 base64/JWE（不含反斜杠）不受影响；若是含转义的 JSON 对象，改写按 U+FFFD 语义生效（与内存 body 同口径） | 文档 |
 
+第 15 轮（lane C 第 14c 轮发现的处理）：
+
+| 发现 | 处理 | 钉住它的测试 / 实测 |
+| --- | --- | --- |
+| 清洗后内存 body 可到入口限额的 3 倍并留在内存，`jsonNULSanitizedMaxBytes` 注释说反（写「内存 body 再受入口 defaultRequestBodyMaxBytes 约束」），CHANGELOG 未写放大上界（lane C P2-1） | 保持 `max(configuredMax, size + 2*rawNULs)` 的设计（恰好等于限额的 body 不因清洗变 413，已有用例），把注释按实现改写，并在 CHANGELOG 写明最坏 3 倍、上限公式；lane C 实测：`MAX_REQUEST_BODY_MB=1` 时 1,048,570 字节全 raw NUL 输入得到 3,145,658 字节输出且通过；8 MiB 全 raw NUL 输出 25,165,850 字节、`TotalAlloc` 7.06 倍输入 | 文档 + `TestSanitizeJSONRequestBodyAllowsGrowthAtExactBodyLimit` |
+| `jsonNULSanitizedMaxBytes` 注释与 CR §6 残留「落盘 body 的活动转义不做重写」旧说法（lane C P2-2） | 两处均改为现行口径（落盘 body 含 NUL 文本一律流式重写）；代码注释同步 | 文档核对 |
+| CR §6 写 `defaultRequestBodyIngressMaxBytes` 在 `MaxRequestBodyMB` 未设时回退 32 MiB，与默认部署不符（lane C P3-1） | 改为：`initConstantEnv` 在 `MAX_REQUEST_BODY_MB` 未设时把常量设为 128，默认部署两道限额都是 128 MiB；只有显式设为 0/负数时 ingress 才回退 32 MiB。默认 128 MiB 部署下原 body 128 MiB + 最坏 384 MiB 输出，单请求内存峰值约 512 MiB | 文档 + `common/init.go:200`、`common/gin.go:51-65` 核对 |
+| 预扫描热路径用 `bytes.IndexAny` 偏慢（lane C P3-2） | 换成两次 `bytes.IndexByte` 取较小下标（`jsonNULTriggerIndex`）；状态机语义不变，快路径差分用例仍覆盖。小 body 的 4 KiB 预扫描缓冲仍按次分配（未改栈/池缓冲），属已知小开销 | `TestJSONNULScannerFastPathMatchesPushReference`（把触发下标判断改错即红） |
+| 缺省 Content-Type 注释说「后续同样会按 JSON 解码（getModelRequest 的 fallback 走 UnmarshalBodyReusable）」，实际 `UnmarshalBodyReusable` 对空 Content-Type 跳过解码（lane C P3-3） | 注释改为防御性判定口径：是否解码由各入口决定，缺省类型按首字节判定是否清洗 | 文档核对 |
+| `sanitizeMemoryBodyToStorage` 注释说「不经中间 bytes.Buffer 的拷贝」，实际状态机每 32 KiB flush 一次有界拷贝（lane C P3-4） | 注释按实现改写 | 文档核对 |
+| `HasOpaqueEncryptedContent` 跳过分支当前不可达（lane C P3-5） | 注释写明：只有「先扫 metadata 再清洗」的入口才走到，当前 ingress 是先清洗后扫描 | 文档核对 |
+| compaction 的 32 MiB 缩减阈值与单 item 上限现在按清洗后字节计（lane C P3-6） | CHANGELOG 与 §6 写明：高 NUL 占比的 body 可能因清洗变长提前进入缩减，单 item 清洗后超 32 MiB 时报 413 `input item exceeds the allowed size` | 文档 + lane C 实测（11 MiB 全 raw NUL 的单 item → 清洗后 34,603,008 字节 → 413） |
+| 三个 ingress 用例里 `BodyStorageCleanup` 注册在 ingress 之后，与生产顺序相反（lane C P3-7） | 三处改为先注册 `BodyStorageCleanup`，与 `router/relay-router.go:16` 的引擎级注册一致 | `go test ./middleware` 通过；abort 用例本就按生产顺序 |
+| kling/jimeng 的清洗早于 TokenAuth（lane C P3-8） | §6 记录：未鉴权请求也会先读 body 进 storage，可能先拿到 413/507 而不是 401；只在 body 体积超限或存储故障时发生 | 文档 |
+
 ## 5. 验证记录
 
 采样时间 2026-12-28 03:1x（第 7 轮）/ 03:3x（第 8 轮）/ 03:5x（第 9 轮）（本机独立工作树；第 7 轮在 `/private/tmp/new-api-nul-final.KKpo9H`，第 8、9 轮在 `/private/tmp/new-api-nul-r8.66967`）。
@@ -235,6 +252,7 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 35. `sizeHint` 条件改回 `sizeHint > 0 && ...` -> `TestScanJSONBodyForNULZeroSizeHintUsesMinimumChunk` 红（4096 期望得到 32768）。
 36. 去掉 `controller.Relay` 的两处 `IsRequestBodyStorageError` 分类分支 -> `TestRelayBodyPreparationFailureDoesNotRecordUsedChannel` 与 `TestRelayMapsBodyStorageFailureTo507WithoutLeakingPath` 红（507 变 400）。
 37. 去掉 `GetRequestBody` 的哨兵包装 -> 同两条用例红（400）。
+38. `jsonNULTriggerIndex` 的 `backslash < nul` 判断改错 -> `TestJSONNULScannerFastPathMatchesPushReference` 红。
 
 第 12、13、14 轮改动后的门禁复跑（均在 `/private/tmp/nul-e2e` 收尾树上，第 14 轮：common 4.0s / middleware 9.1s / relay 14.8s / relay/helper 24.0s / controller 34.9s / router 0.5s）：六包 `go test -count=1` 全 ok；六包 `-shuffle=on` 退出码 0；`go test -race ./common -run 'TestJSONNUL|TestSanitizeJSONRequestBody|TestRewriteDiskBody|TestBodyStorageLooksLikeJSON|TestScanJSONBodyForNUL'` 退出码 0；`go test -race ./controller -run 'TestRelayBodyPreparationFailureDoesNotRecordUsedChannel|TestRelayMapsBodyStorageFailureTo507WithoutLeakingPath|TestCountClaudeTokensMapsBodyStorageFailureTo507'` 退出码 0；`go vet` 与 `gofmt -l` 无输出；`make verify-versioning` 退出码 0。
 
@@ -267,23 +285,33 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
   `/v1/messages`（Anthropic 型渠道，`DeepSeek-V4.1-Flash`），见 §5 端到端。Gemini 协议、以及
   Codex opaque 回放入口在真实 Codex 客户端下的行为仍未线上验证，只有 httptest 上游与网关内
   测试的证据。
-- 落盘 body 的改写保持落盘介质，不再进内存（`rewriteDiskBackedNULBody`）。内存
-  body 清洗后的**输出**最坏 3 倍（1 字节 raw NUL 变 3 字节），受入口限额约束：入口实际
-  有两道，`defaultRequestBodyIngressMaxBytes`（`constant.MaxRequestBodyMB` 未设时 32 MiB，
-  `DecompressRequestMiddleware` 用）与 `defaultRequestBodyMaxBytes`（未设时 128 MiB，取 body
-  缓存时用）。实测 32 MiB 全 raw NUL：清洗输出 100,663,310 字节（3.0 倍输入），
-  `SanitizeJSONRequestBody` 单次调用总分配 235,352,392 字节（7.0 倍输入，含首次把请求体落成
-  storage 的那份拷贝），常驻堆增量约 1 倍输出。本轮把内存分支改成按已知清洗长度一次分配后，
-  总分配从 470,224,984（14.0 倍）降到上述值——仍是数倍，不是 1 倍。单请求峰值按入口上限折算：
-  32 MiB 入口约 96 MiB 输出、128 MiB 入口约 384 MiB 输出（后者只按公式推，未做全 NUL 实测）。落盘重写按 `GetDiskCacheMaxSizeBytes()` 判定容量、留白 128 MiB，
-  清洗后超出配额时按 507 失败：即接近配额上限的大 body 一旦含大量 raw NUL 会被拒，
-  这是「不绕过限额」的代价，已用测试钉住。
+- 落盘 body 的改写保持落盘介质，不再进内存（`rewriteDiskBackedNULBody`）。清洗后长度
+  上限取 `max(配置限额, size + 2*rawNULs)`，所以内存 body 清洗后最坏为原长 3 倍（整份
+  raw NUL 时 1 字节换 3 字节），**可以超过入口限额、最坏到限额的 3 倍**（`MAX_REQUEST_BODY_MB=1`
+  时 1,048,570 字节输入实测输出 3,145,658 字节并通过）。入口限额有两道：`initConstantEnv`
+  在 `MAX_REQUEST_BODY_MB` 未设时把 `constant.MaxRequestBodyMB` 设为 128，默认部署下
+  `defaultRequestBodyIngressMaxBytes`（`DecompressRequestMiddleware` 用）与
+  `defaultRequestBodyMaxBytes`（取 body 缓存时用）都是 128 MiB；只有把 `MAX_REQUEST_BODY_MB`
+  显式设为 0 或负数时，前者回退 32 MiB、后者回退 128 MiB。默认部署下磁盘缓存关闭时，单个
+  请求的内存峰值约 128 MiB 原 body + 最坏 384 MiB 输出（按公式推）；开启磁盘缓存且输出跨过
+  阈值时改走流式写盘，不在内存放大。实测 32 MiB 全 raw NUL：清洗输出 100,663,310 字节
+  （3.0 倍输入），`SanitizeJSONRequestBody` 单次调用总分配 235,352,392 字节（7.0 倍输入，
+  含首次把请求体落成 storage 的那份拷贝），常驻堆增量约 1 倍输出；8 MiB 全 raw NUL 在 lane C
+  独立复测 `TotalAlloc` 7.06 倍输入、调用后堆增量 42,370,320 字节。落盘重写按
+  `GetDiskCacheMaxSizeBytes()` 判定容量、留白 128 MiB，清洗后超出配额时按 507 失败：即接近
+  配额上限的大 body 一旦含大量 raw NUL 会被拒，这是「不绕过限额」的代价，已用测试钉住。
 - 507 只覆盖对**已缓存 body** 的存储操作（读缓存文件、Seek、重写）；第一次
   `GetBodyStorage` 仍可能在读客户端正文，其失败按 400。客户端取消不按 507。
 - 内存分支清洗失败**不**置扫描完成标记（旧 storage 未被销毁，后续入口应重试），落盘分支失败
   置标记（原文件已 unlink，不可恢复）；两条路径的差别是有意的，写在代码注释里。
 - compaction 缩减的流式清洗只保证喂给缩减器的字节没有 NUL；缩减结果若是重新序列化的 JSON，
   仍会被后续入口再扫一遍（该点不置扫描完成标记），所以这条路径每请求最多两次 body 扫描。
+  compaction 的 32 MiB 缩减阈值与单 item 上限按清洗后的字节计：高 NUL 占比的 body 可能因
+  清洗变长提前进入缩减甚至被截断，单 item 清洗后超过 32 MiB 时报 413 `input item exceeds
+  the allowed size`（lane C 实测 11 MiB 全 raw NUL 的单 item 清洗后 34,603,008 字节 → 413）。
+- kling / jimeng 的适配器中间件挂在 `TokenAuth` 之前，清洗也在鉴权之前执行：未鉴权的请求
+  同样会先读 body 进 storage，体积超限或存储故障时会先拿到 413/507 而不是 401；只在异常
+  请求上发生，未改路由顺序。
 - 落盘重写会先关闭旧 storage 再写新文件，依赖「unlink 之后已打开的 FD 仍可读」：
   macOS 实测通过并有真实 `diskStorage` 测试，Linux 同为 POSIX 语义（推断）。Windows 上
   Go 的 `syscall.Open` 不带 `FILE_SHARE_DELETE`（1.27.5 源码第 395 行），早期 unlink 会

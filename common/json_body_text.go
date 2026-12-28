@@ -26,8 +26,20 @@ const jsonNULRawGrowthPerByte = int64(len(jsonNULReplacementRune)) - 1
 var jsonNULZeroDigits = []byte{'0', '0', '0', '0'}
 var jsonNULBackslashRun = bytes.Repeat([]byte{'\\'}, 16)
 
-// jsonNULTriggerBytes 是快速跳段时要停下来看的两种字节：反斜杠与 raw NUL。
-var jsonNULTriggerBytes = "\\\x00"
+// jsonNULTriggerIndex 返回 data 中最早的「反斜杠或 raw NUL」下标，没有则 -1。两次
+// IndexByte（各自走 SIMD）比 IndexAny 的逐 rune 扫描快数倍。
+func jsonNULTriggerIndex(data []byte) int {
+	backslash := bytes.IndexByte(data, '\\')
+	nul := bytes.IndexByte(data, 0)
+	switch {
+	case backslash < 0:
+		return nul
+	case nul < 0 || backslash < nul:
+		return backslash
+	default:
+		return nul
+	}
+}
 
 // jsonNULScanner 是 NUL 兼容的唯一状态机：sink 为 nil 时只检测（预扫描），
 // 否则把清洗结果写进 sink。两条路径共用同一套反斜杠奇偶规则，避免「预扫描说
@@ -52,12 +64,12 @@ func newJSONNULScanner(sink io.Writer) *jsonNULScanner {
 }
 
 // feed 处理一段原始字节，检测模式只记账，清洗模式把结果写进 sink。无转义状态时
-// 用 IndexAny 整段跳过不含反斜杠与 NUL 的普通字节，常见 body 的代价接近一次
-// memchr；命中触发字节后回到逐字节 push，状态机语义不变。
+// 用 jsonNULTriggerIndex 整段跳过不含反斜杠与 NUL 的普通字节，常见 body 的代价接近
+// 两次 memchr；命中触发字节后回到逐字节 push，状态机语义不变。
 func (s *jsonNULScanner) feed(data []byte) error {
 	for len(data) > 0 {
 		if !s.inEscape && s.slashes == 0 {
-			index := bytes.IndexAny(data, jsonNULTriggerBytes)
+			index := jsonNULTriggerIndex(data)
 			if index < 0 {
 				s.emit(data)
 				break
@@ -222,8 +234,10 @@ func scanJSONBodyForNUL(source io.Reader, sizeHint int64) (bool, int64, error) {
 // 与「清洗后长度」的较大者：原本已通过更宽入口限额的 body（例如 compaction 通道）
 // 不会在这一步变成 413，而清洗输出长度恒为 size + 2*rawNULs，也不会放过真正超限
 // 的 body。放大上界是确定的：每个 raw NUL 1 字节换 3 字节，清洗后最长为原 body 的
-// 3 倍（仅当整份 body 都是 raw NUL），内存 body 再受入口 defaultRequestBodyMaxBytes
-// 约束；落盘 body 的活动转义不做重写，见 SanitizeJSONRequestBody。
+// 3 倍（仅当整份 body 都是 raw NUL）。上界取 max(configuredMax, 清洗后长度)，所以内存
+// body 清洗后的长度最多可以是入口限额的 3 倍，并不受 defaultRequestBodyMaxBytes 本身
+// 约束（整份 raw NUL 的 1 MiB 请求实测输出 3,145,658 字节通过）；落盘 body 只要含 NUL
+// 文本（含仅活动转义）都会流式重写，见 SanitizeJSONRequestBody。
 func jsonNULSanitizedMaxBytes(configuredMax, size, rawNULs int64) int64 {
 	needed := size + rawNULs*jsonNULRawGrowthPerByte
 	if needed > configuredMax {
@@ -335,7 +349,8 @@ func nulBodyStorageFailure(err error) error {
 }
 
 // sanitizeMemoryBodyToStorage 把内存 body 清洗进一块按清洗后长度一次分配的输出缓冲：
-// 状态机直接写向它，不经中间 bytes.Buffer 的倍增与出缓冲拷贝。32 MiB 全 raw NUL 实测：
+// 状态机把结果写进自己的 s.out，每 32 KiB flush 进该缓冲（一次有界的块拷贝，不走中间
+// bytes.Buffer 的倍增与重新分配）。32 MiB 全 raw NUL 实测：
 // 单次调用总分配约 7 倍输入（从此前约 14 倍降下来，含首次落 storage 的拷贝），GC 后
 // 常驻约 1 倍清洗输出（= 3 倍输入）。
 func sanitizeMemoryBodyToStorage(source io.Reader, sanitizedSize, maxBytes int64) (BodyStorage, error) {
@@ -436,11 +451,16 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	}
 	contentType := strings.ToLower(strings.TrimSpace(c.Request.Header.Get("Content-Type")))
 	// 显式声明非 JSON 的类型（multipart / 表单 / 音视频 / text/*）一律不碰；
-	// Content-Type 缺失时按 body 首字节判定，因为这类请求后续同样会按 JSON 解码
-	// （getModelRequest 的 fallback 分支走 UnmarshalBodyReusable）。
+	// Content-Type 缺失时按跳过前导空白后的首字节判定：像 JSON 就清洗。是否解码与
+	// 这里无关——UnmarshalBodyReusable 当前对空 Content-Type 跳过解码，但缺省类型的
+	// 请求仍可能在其它入口按 JSON 读（各入口对 Content-Type 的检查并不一致），所以
+	// 按首字节做防御性判定。
 	if contentType != "" && !strings.HasPrefix(contentType, "application/json") {
 		return nil
 	}
+	// 目前只有 CodexResponsesOpaqueReplayIngress 在 metadata 扫描前调用清洗，metadata
+	// 还没写入，这分支实际走不到；留给「先扫 metadata 再清洗」的入口：opaque 加密内容
+	// 已知时不改写字节。
 	if metadata, ok := GetResponsesRequestMetadata(c); ok && metadata.HasOpaqueEncryptedContent {
 		return nil
 	}
