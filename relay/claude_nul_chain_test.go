@@ -105,6 +105,106 @@ const (
 	claudeNULWantBlockTxt = "tail \ufffd more"
 )
 
+// 长会话（Claude Code 一类）的 body 会越过磁盘缓存阈值落成 diskStorage，只含活动
+// NUL 转义时同样必须在清洗后变成 U+FFFD：否则解码后仍是 U+0000，Anthropic 一类上游
+// 会直接拒「Prompt text cannot contain a NUL」。这里跑真实 relay 链路到 httptest 上游，
+// 钉上游收到的字节与解码结果。
+func TestClaudeRelayNULRequestBodyReachesUpstreamSanitizedFromDisk(t *testing.T) {
+	setupClaudeNULChainTestDB(t)
+	service.InitHttpClient()
+
+	previousConfig := common.GetDiskCacheConfig()
+	common.SetDiskCacheConfig(common.DiskCacheConfig{
+		Enabled:     true,
+		ThresholdMB: 1,
+		MaxSizeMB:   64,
+		Path:        t.TempDir(),
+	})
+	common.ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		common.SetDiskCacheConfig(previousConfig)
+		common.SyncDiskCacheStats()
+	})
+
+	settings := model_setting.GetGlobalSettings()
+	previousPassThrough := settings.PassThroughRequestEnabled
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = previousPassThrough })
+	settings.PassThroughRequestEnabled = false
+
+	pad := strings.Repeat("p", 1<<20)
+	rawBody := []byte(`{"model":"claude-sonnet-4-5","max_tokens":16,"system":"path ` + pad +
+		` tail` + "\\u0000" + ` end","messages":[{"role":"user","content":"Hello"}]}`)
+	wantSystem := "path " + pad + " tail" + string(rune(0xFFFD)) + " end"
+
+	for _, passThrough := range []bool{false, true} {
+		name := "converted"
+		if passThrough {
+			name = "passthrough"
+		}
+		t.Run(name, func(t *testing.T) {
+			var upstreamBody []byte
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				upstreamBody, err = io.ReadAll(r.Body)
+				require.NoError(t, err)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"msg_nul_disk","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":3}}`))
+			}))
+			t.Cleanup(upstream.Close)
+
+			gin.SetMode(gin.TestMode)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(rawBody))
+			c.Request.Header.Set("Content-Type", "application/json")
+			storage, err := common.CreateBodyStorage(rawBody)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = storage.Close() })
+			require.True(t, storage.IsDisk(), "用例前置：body 必须已落成磁盘 storage")
+			c.Set(common.KeyBodyStorage, storage)
+
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+			common.SetContextKey(c, constant.ContextKeyChannelId, 14)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-ant-test")
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-sonnet-4-5")
+			common.SetContextKey(c, constant.ContextKeyChannelModelMapping, "")
+			common.SetContextKey(c, constant.ContextKeyIsStream, false)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: passThrough})
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{})
+
+			request, err := relayhelper.GetAndValidateRequest(c, types.RelayFormatClaude)
+			require.NoError(t, err)
+			require.True(t, common.JSONRequestBodyWasSanitized(c), "落盘 body 的活动转义也必须清洗")
+
+			info := &relaycommon.RelayInfo{
+				RelayFormat:     types.RelayFormatClaude,
+				OriginModelName: "claude-sonnet-4-5",
+				UserId:          7,
+				StartTime:       time.Now(),
+				UsingGroup:      "default",
+				UserGroup:       "default",
+				IsStream:        false,
+				Request:         request,
+			}
+			apiErr := ClaudeHelper(c, info)
+			require.Nil(t, apiErr)
+			require.Contains(t, recorder.Body.String(), "msg_nul_disk")
+			require.NotEmpty(t, upstreamBody)
+
+			// 上游收到的字节里既不能有真 NUL，也不能有活动 NUL 转义。
+			require.NotContains(t, string(upstreamBody), string(rune(0)))
+			require.NotContains(t, string(upstreamBody), "@BS@u0000")
+			var decoded map[string]any
+			require.NoError(t, common.Unmarshal(upstreamBody, &decoded))
+			gotSystem, _ := decoded["system"].(string)
+			require.Equal(t, len(wantSystem), len(gotSystem), "上游解码后的 system 长度不符")
+			require.True(t, gotSystem == wantSystem, "上游解码后必须拿到 U+FFFD，而不是 U+0000")
+			require.NotContains(t, decoded["system"], string(rune(0)))
+		})
+	}
+}
+
 func TestClaudeRelayNULRequestBodyReachesUpstreamSanitized(t *testing.T) {
 	setupClaudeNULChainTestDB(t)
 	service.InitHttpClient()

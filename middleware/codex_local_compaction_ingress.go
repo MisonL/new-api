@@ -63,9 +63,9 @@ func CodexResponsesOpaqueReplayIngress() gin.HandlerFunc {
 
 		// NUL 兼容要在 metadata 扫描之前：扫描的字符串跳读把 raw 控制字符直接当错误，
 		// 含 raw NUL 的 Codex turn / compact 请求会在这里就 400，走不到 Distribute 的
-		// 清洗。只含合法转义的落盘 body 不改写，原文保留口径不变；含 raw NUL 的 body
-		// 本就无法作为合法 JSON 回放，会被改写后再扫，此时 HasOpaqueEncryptedContent
-		// 尚未可知，改写是字节级局部替换（只动 NUL 序列）。
+		// 清洗。落盘 body 与内存 body 同口径：含 raw NUL 或合法转义都要改写后再扫
+		// （只含转义时解码结果是 U+0000，上游同样会拒）；此时 HasOpaqueEncryptedContent
+		// 尚未可知，改写是字节级局部替换（只动 NUL 序列，转义替换等长）。
 		if err := helper.SanitizeAndLogJSONBody(c); err != nil {
 			logger.LogError(c, "NUL sanitization failed before Responses opaque replay metadata scan: "+err.Error())
 			abortResponsesOpaqueReplayIngress(c, err)

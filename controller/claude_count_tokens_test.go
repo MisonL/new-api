@@ -267,5 +267,11 @@ func TestCountClaudeTokensMapsBodyStorageFailureTo507(t *testing.T) {
 	CountClaudeTokens(c)
 
 	require.Equal(t, http.StatusInsufficientStorage, recorder.Code, recorder.Body.String())
+	// 断言固定文案，而不是只断言「整条内部路径没出现」：MaskSensitiveInfo 会把
+	// body-9 之类的片段掩成 ***，只查完整路径时回显原文的回归照样能过。
+	require.Contains(t, recorder.Body.String(), "request body storage is unavailable",
+		"507 必须回固定文案，实际：%s", recorder.Body.String())
 	require.NotContains(t, recorder.Body.String(), internalPath, "内部路径不得回显给客户端")
+	require.NotContains(t, recorder.Body.String(), "/var/lib/", "内部目录前缀不得回显给客户端")
+	require.NotContains(t, recorder.Body.String(), "no space left on device", "底层错误原文不得回显给客户端")
 }

@@ -189,7 +189,7 @@ func scanJSONBodyForNUL(source io.Reader, sizeHint int64) (bool, int64, error) {
 	scanner := newJSONNULScanner(nil)
 	// 小 body 不必先付 32 KiB：按已知大小取下限，至少留 4 KiB 以免碎片化读。
 	chunkBytes := jsonNULChunkBytes
-	if sizeHint > 0 && sizeHint < int64(chunkBytes) {
+	if sizeHint < int64(chunkBytes) {
 		if sizeHint < 4096 {
 			chunkBytes = 4096
 		} else {
@@ -335,8 +335,9 @@ func nulBodyStorageFailure(err error) error {
 }
 
 // sanitizeMemoryBodyToStorage 把内存 body 清洗进一块按清洗后长度一次分配的输出缓冲：
-// 状态机直接写向它，不经中间 bytes.Buffer 的倍增与出缓冲拷贝。实测 32 MiB 全 raw NUL
-// 的 body 从总分配 14 倍输入降到约 3 倍（= 1 倍清洗输出，3 倍输入是长度上界本身）。
+// 状态机直接写向它，不经中间 bytes.Buffer 的倍增与出缓冲拷贝。32 MiB 全 raw NUL 实测：
+// 单次调用总分配约 7 倍输入（从此前约 14 倍降下来，含首次落 storage 的拷贝），GC 后
+// 常驻约 1 倍清洗输出（= 3 倍输入）。
 func sanitizeMemoryBodyToStorage(source io.Reader, sanitizedSize, maxBytes int64) (BodyStorage, error) {
 	if sanitizedSize < 0 {
 		sanitizedSize = 0
@@ -368,7 +369,8 @@ func sanitizeMemoryBodyToStorage(source io.Reader, sanitizedSize, maxBytes int64
 	return CreateBodyStorage(data)
 }
 
-// rewriteDiskBackedNULBody 把含 raw NUL 的落盘 body 重写到新的落盘 storage。
+// rewriteDiskBackedNULBody 把含 NUL 文本（raw NUL 或活动 \u0000 转义）的落盘 body
+// 流式重写到新的落盘 storage。
 // 磁盘缓存默认关闭时 CreateBodyStorageFromReader 会落到内存：入口上限 768MB 的
 // compaction 通道实测 268MB body 峰值堆增加 808MB。这里用独立 FD 读原文、先关旧
 // storage 释放预占，再按 required-disk 策略写新文件，保持原有落盘介质。
@@ -484,14 +486,10 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 		return nil
 	}
 
-	// 落盘 body 且只含活动转义时不做重写：这种 body 本身是合法 JSON，重写只是语义
-	// 改写；268MB 的落盘回放体实测重写会多出约 1.3GB 分配 / 808MB 堆峰值。含 raw NUL
-	// 的落盘 body 仍要清洗，否则后面必然解码失败，重写时保持落盘介质（见
-	// rewriteDiskBackedNULBody）。
-	if rawNULs == 0 && storage.IsDisk() {
-		SetContextKey(c, constant.ContextKeyRequestBodyNULScanComplete, true)
-		return nil
-	}
+	// 落盘 body 只要含 NUL 文本就必须清洗，包括只含活动转义的情况：这种 body 虽是合法
+	// JSON，解码后仍是 U+0000，上游会按「Prompt text cannot contain a NUL」拒绝，与内存
+	// body 的行为必须一致。落盘分支走流式重写（见 rewriteDiskBackedNULBody），保持落盘
+	// 介质、不把整份 body 拉回内存；活动转义替换等长，只有 raw NUL 会让 body 变长。
 
 	originalSize := storage.Size()
 	sanitizedSize := originalSize + rawNULs*jsonNULRawGrowthPerByte
@@ -510,7 +508,14 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 		if err != nil {
 			return nulBodyStorageFailure(err)
 		}
-		newStorage, err = sanitizeMemoryBodyToStorage(source, sanitizedSize, maxBytes)
+		if IsDiskCacheEnabled() && sanitizedSize >= GetDiskCacheThresholdBytes() && IsDiskCacheAvailable(sanitizedSize) {
+			// 清洗后跨过磁盘阈值：直接流式写盘。走 sanitizeMemoryBodyToStorage 会先把
+			// 整份输出拼在堆上再交给 CreateBodyStorage 落盘，5 MiB 全 raw NUL 实测总
+			// 分配约 4.1 倍输入；流式路径只需块级缓冲。
+			newStorage, err = CreateBodyStorageFromReader(newJSONNULSanitizingReader(source), sanitizedSize, maxBytes)
+		} else {
+			newStorage, err = sanitizeMemoryBodyToStorage(source, sanitizedSize, maxBytes)
+		}
 		_ = source.Close()
 		if err != nil {
 			// 能走到重写说明 body 已通过入口限额与读取；这里的失败来自存储构造

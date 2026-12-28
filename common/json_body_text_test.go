@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -299,22 +300,57 @@ func newFakeDiskBodyContext(t *testing.T, body string) *gin.Context {
 	return context
 }
 
-// 落盘 body 只含活动转义时不做重写：重建 storage 会把整份大 body 从磁盘拉回内存
-// （ingress 通道可达数百 MB），而这种 body 本身是合法 JSON，不改写也能正常中继。
-func TestSanitizeJSONRequestBodySkipsDiskRewriteWithoutRawNUL(t *testing.T) {
-	body := `{"model":"m","input":"ok \u0000 tail"}`
-	context := newFakeDiskBodyContext(t, body)
-	original, ok := context.Get(KeyBodyStorage)
-	require.True(t, ok)
+// 落盘 body 只含活动转义时同样必须清洗：这种 body 虽然是合法 JSON，但解码后是
+// U+0000，上游（Anthropic / TokenRouter）会拒「Prompt text cannot contain a NUL」。
+// 清洗走落盘流式重写，介质不变（活动转义替换是等长的）。
+func TestSanitizeJSONRequestBodyRewritesDiskBodyWithLegalEscape(t *testing.T) {
+	previousConfig := GetDiskCacheConfig()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 1, MaxSizeMB: 64, Path: t.TempDir()})
+	ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		SetDiskCacheConfig(previousConfig)
+		SyncDiskCacheStats()
+	})
 
-	require.NoError(t, SanitizeJSONRequestBody(context))
-	current, err := GetBodyStorage(context)
+	body := `{"model":"m","input":"ok ` + "\\u0000" + ` tail"}`
+	storage, err := CreateRequiredDiskBodyStorageFromReader(strings.NewReader(body), RequiredDiskBodyStorageOptions{
+		MaxBytes:      1 << 20,
+		MaxDiskBytes:  8 << 20,
+		ExpectedBytes: int64(len(body)),
+	})
 	require.NoError(t, err)
-	require.Same(t, original, current, "落盘 body 的活动转义不应触发 storage 重建")
-	require.False(t, JSONRequestBodyWasSanitized(context))
+	require.True(t, storage.IsDisk())
+	originalPath := storage.(*diskStorage).filePath
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, storage)
 
 	require.NoError(t, SanitizeJSONRequestBody(context))
-	require.False(t, JSONRequestBodyWasSanitized(context))
+	updated, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = updated.Close() })
+	require.True(t, updated.IsDisk(), "落盘 body 清洗后必须仍是落盘 storage")
+	require.NotEqual(t, originalPath, updated.(*diskStorage).filePath)
+	content, err := updated.Bytes()
+	require.NoError(t, err)
+	require.NotContains(t, string(content), "\\u0000", "活动转义必须被替换")
+	require.Contains(t, string(content), "\\ufffd")
+	require.Equal(t, int64(len(body)), updated.Size(), "活动转义替换是等长改写")
+	require.True(t, JSONRequestBodyWasSanitized(context))
+	var decoded map[string]any
+	require.NoError(t, Unmarshal(content, &decoded))
+	require.Equal(t, "ok "+string(rune(0xFFFD))+" tail", decoded["input"],
+		"解码后的文本必须是 U+FFFD，不能仍是 U+0000")
+	_, statErr := os.Stat(originalPath)
+	require.True(t, os.IsNotExist(statErr))
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	require.True(t, JSONRequestBodyWasSanitized(context))
 }
 
 // 落盘 body 含 raw NUL 时必须清洗，且保持落盘介质：换成内存 storage 会把整份
@@ -851,4 +887,47 @@ func TestSanitizeJSONRequestBodyLeavesSharedCursorStorageReadable(t *testing.T) 
 	remaining, err := io.ReadAll(storage)
 	require.NoError(t, err)
 	require.Equal(t, body, string(remaining), "预扫描后游标未复位，下游直接读体只会拿到空内容")
+}
+
+// 内存 body 清洗后跨过磁盘阈值时直接流式写盘：不能先把整份输出拼在堆上再交给
+// CreateBodyStorage 转存。5 MiB 全 raw NUL 输出 15 MiB，物化路径实测总分配约 4.1 倍
+// 输入，流式路径只有块级缓冲，用 3 倍输入做上限钉住。
+func TestSanitizeJSONRequestBodyStreamsToDiskWhenOutputCrossesThreshold(t *testing.T) {
+	previousConfig := GetDiskCacheConfig()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 10, MaxSizeMB: 64, Path: t.TempDir()})
+	ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		SetDiskCacheConfig(previousConfig)
+		SyncDiskCacheStats()
+	})
+
+	rawNULs := 5 << 20
+	body := `{"input":"` + strings.Repeat("\x00", rawNULs) + `"}`
+	input, err := CreateBodyStorage([]byte(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = input.Close() })
+	require.False(t, input.IsDisk(), "5 MiB body 低于 10 MiB 阈值，入口 storage 应为内存")
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, input)
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	runtime.ReadMemStats(&after)
+
+	updated, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = updated.Close() })
+	require.True(t, updated.IsDisk(), "清洗后 15 MiB 输出应落在磁盘")
+	require.Equal(t, int64(len(body))+2*int64(rawNULs), updated.Size())
+	allocated := int64(after.TotalAlloc) - int64(before.TotalAlloc)
+	require.Less(t, allocated, 2*int64(len(body)),
+		"流式落盘的总分配应小于 2 倍输入，实际 %.2f 倍（物化路径实测约 3.1 倍）", float64(allocated)/float64(len(body)))
 }

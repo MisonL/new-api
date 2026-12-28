@@ -94,9 +94,10 @@ func TestCodexResponsesOpaqueReplayIngressSanitizesRawNULBeforeMetadataScan(t *t
 	}
 }
 
-// 只含合法 \u0000 转义的落盘 body 保持原文：ingress 的原文保留口径不被
-// 一次语义改写打破，也不会把整份大 body 从磁盘拉回内存。
-func TestCodexResponsesOpaqueReplayIngressKeepsDiskBodyWithLegalEscape(t *testing.T) {
+// 只含合法 \u0000 转义的落盘 body 也必须清洗：解码后是 U+0000，上游会按
+// 「Prompt text cannot contain a NUL」拒绝，与内存 body 行为一致。清洗保持落盘介质，
+// 且活动转义替换等长，body 长度不变。
+func TestCodexResponsesOpaqueReplayIngressRewritesDiskBodyWithLegalEscape(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	previousConfig := common.GetDiskCacheConfig()
 	common.SetDiskCacheConfig(common.DiskCacheConfig{
@@ -142,14 +143,25 @@ func TestCodexResponsesOpaqueReplayIngressKeepsDiskBodyWithLegalEscape(t *testin
 
 	require.True(t, reached, recorder.Body.String())
 	require.Equal(t, http.StatusNoContent, recorder.Code)
-	require.True(t, stayedDisk, "落盘 body 不该被重建为内存 storage")
-	require.False(t, sanitized, "仅含合法转义的落盘 body 不做改写")
-	require.Equal(t, payload, downstream)
+	require.True(t, stayedDisk, "落盘 body 清洗后不该被重建为内存 storage")
+	require.True(t, sanitized, "落盘 body 的活动转义同样必须清洗")
+	require.Equal(t, len(payload), len(downstream), "活动转义替换是等长改写")
+	require.NotContains(t, string(downstream), `\u0000`, "下游不得再拿到活动 NUL 转义")
+	require.Contains(t, string(downstream), `\ufffd`)
+	require.NotContains(t, string(downstream), "\x00")
+	var decoded map[string]any
+	require.NoError(t, common.Unmarshal(downstream, &decoded))
+	require.Equal(t, "tail� head", decoded["input"], "解码结果必须是 U+FFFD，不能是 U+0000")
+	entries, err := os.ReadDir(common.GetDiskCacheDir())
+	require.NoError(t, err)
+	require.Empty(t, entries, "请求结束后不得残留 body 缓存文件：%v", entries)
 }
 
-// ingress 清洗失败时不能把落盘 body 留在磁盘上：请求上下文取消会让落盘重写中断，
-// 此时 ingress 直接 abort，body 的释放依赖 router.Use(BodyStorageCleanup())。
-// 这条用例钉住「abort 路径同样回收缓存文件」，并确认客户端取消不按 507 归类。
+// ingress 中止时不能把落盘 body 留在磁盘上：这里请求上下文在 spool 之前就已取消，
+// CreateRequiredDiskBodyStorageFromReaderWithContext 的首轮读循环立即返回
+// context.Canceled，ingress 按 400 abort，body 的释放依赖 router.Use(BodyStorageCleanup())。
+// 这条用例钉住「abort 路径同样回收缓存文件」，并确认客户端取消不按 507 归类；清洗
+// 重写阶段被取消的归类另由 TestSanitizeJSONRequestBodyKeepsContextCancellationOutOfStorageSentinel 钉。
 func TestCodexResponsesOpaqueReplayIngressAbandonCleansDiskBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cacheDir := t.TempDir()
@@ -191,7 +203,7 @@ func TestCodexResponsesOpaqueReplayIngressAbandonCleansDiskBody(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 
-	require.False(t, reached, "落盘重写被取消后请求必须中止")
+	require.False(t, reached, "spool 阶段被取消后请求必须中止")
 	require.NotEqual(t, http.StatusInsufficientStorage, recorder.Code, "客户端取消不得按 507 归类")
 	entries, err := os.ReadDir(common.GetDiskCacheDir())
 	require.NoError(t, err)
@@ -203,6 +215,11 @@ func TestCodexResponsesOpaqueReplayIngressAbandonCleansDiskBody(t *testing.T) {
 // 解析前清洗，否则 400 发生在任何清洗点之前。
 func TestCodexLocalCompactionReductionSanitizesOversizedRawNULBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	previousWriter := gin.DefaultErrorWriter
+	var logs bytes.Buffer
+	gin.DefaultErrorWriter = &logs
+	t.Cleanup(func() { gin.DefaultErrorWriter = previousWriter })
+
 	item := strings.Repeat("a", 1<<20)
 	var builder strings.Builder
 	builder.WriteString(`{"model":"gpt-5.5","input":[`)
@@ -222,6 +239,7 @@ func TestCodexLocalCompactionReductionSanitizesOversizedRawNULBody(t *testing.T)
 
 	reached := false
 	var downstream []byte
+	var sanitized bool
 	router := gin.New()
 	router.Use(DecompressRequestMiddleware())
 	router.Use(func(c *gin.Context) {
@@ -237,6 +255,7 @@ func TestCodexLocalCompactionReductionSanitizesOversizedRawNULBody(t *testing.T)
 		require.NoError(t, err)
 		downstream, err = io.ReadAll(storage)
 		require.NoError(t, err)
+		sanitized = common.JSONRequestBodyWasSanitized(c)
 		c.Status(http.StatusNoContent)
 	})
 
@@ -249,6 +268,13 @@ func TestCodexLocalCompactionReductionSanitizesOversizedRawNULBody(t *testing.T)
 	require.True(t, reached, "超限本地 compaction body 含 raw NUL 时停在缩减层：%d %s", recorder.Code, recorder.Body.String())
 	require.Equal(t, http.StatusNoContent, recorder.Code)
 	require.NotContains(t, string(downstream), "\x00")
+	// 缩减层的流式清洗必须留下运维可见的痕迹：置已清洗标记并记一条 warn。
+	// 少了这段，>32 MiB 路径被改写也不会告警，运维侧看不到 NUL 清洗发生过。
+	require.True(t, sanitized, "缩减层清洗后必须置 request_body_nul_sanitized 标记")
+	warnText := "request JSON contained NUL text"
+	require.Contains(t, logs.String(), warnText, "缩减层清洗必须记一条 warn")
+	require.Equal(t, 1, strings.Count(logs.String(), warnText),
+		"缩减层与后续 ingress 合起来只能记一条 warn，实际：%s", logs.String())
 }
 
 // jimeng / kling 适配器在 TokenAuth 与 Distribute 之前读 body，raw NUL 会让它们
