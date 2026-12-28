@@ -85,6 +85,7 @@
 | 18 | `0d7fb3957d1f0402090b51a93ccd051a20ed3789` | lane C 第 17 轮（对 `dc9194c2c`，基线 `a465f668e`）与 lane A 第 17 轮（同区间，独立检出 `/tmp/nul-d17-a`）两份 delta 复评的处理，另含我对第 17 轮 race 证据的自查 | lane C：P2 1 + P3 4；lane A：P2 1 + P3 4，两路独立命中同一处（CPU 线性用例在 `-race` 下必红、且第 17 轮的 race 记录没真正跑到它——lane A 还给出前缀矩阵证明 `...ForNUL` 选不中旧名）。lane A 判定第 16 轮六条 P3 全部已过时（逐条注入 J1–J7 复核）、三处主改动无语义缺陷。见 §4 第 18 轮表与 §5 第 18 轮门禁；复评见第 19 行 |
 | 19 | `0d7fb3957d1f0402090b51a93ccd051a20ed3789` | lane A delta 复评（基线 `dc9194c2c`，独立检出 `/tmp/nul-d18-a`） | 第 17 轮 5 条：P2-1、P3-1、P3-2、P3-4 已过时（逐条独立复核，非采信记录），P3-3 泄漏部分已修但派生 2 条新 P3；本轮新报 P0 0 / P1 0 / P2 0 / P3 2，另两条非定级备注（§4 race 指针、§5 vet 集合）。lane A 支持 `unix && !race` 与「沿用 `disk_cache_max_size_mb`」两个取舍，并给出两条跟进项。见 §4 第 19 轮表 |
 | 20 | `c45f3bc622ca86913f6d885d03bb50530af99097` | lane A 第 20 轮 delta 复评（基线 `0d7fb3957`，独立检出 `/tmp/nul-d20-a`） | 第 19 轮两条 P3 均已过时（删收尾→两条红且红因正确；§6 三条用例名单、1 MiB 下限、常量口径逐条核对一致）。本轮新报 P0/P1/P2 0、P3 3：§6 的 `jsonNULRewriteMinFreeBytes` 行号错指（`:346`→`:342`，源头是 lane A 自己第 19 轮的错号）、泄漏 helper 对目录缺失会假红、§3/§5 收尾登记未更新。见 §5 第 19–20 轮小节 |
+| 21 | `0ad0d8059f2dd13e50f6a47eb071e4815977d3b0` | lane A 第 21 轮确认（基线 `c45f3bc62`，独立检出 `/tmp/nul-d21-a`） | 第 20 轮三条 P3 判定：行号已修正命中、helper 分支经双探针证明生效且未削弱泄漏钉、§3/§5 主体到位但有一行证据挂错小节。新报 P3 1（该行），修掉即可合并；另两条非定级备注（本轮提交号需登记、跟进项建议挂工单号）。全量 `-race ./common`、六包、乱序四种子、vet/gofmt/verify-versioning 均退出码 0 |
 
 CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Remaining 0 of 3`，滚动
 1 小时窗口），当时按规则记为未覆盖；第 7 轮前额度回满 3/3，已在 `f16132066` 上补跑
@@ -276,7 +277,6 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | `go list -f '{{.TestGoFiles}}' ./common \| grep -c json_body_text_cpu_unix_test.go` | 0 | 1（非 race 构建编入） |
 | `go list -race -f '{{.TestGoFiles}}' ./common \| grep -c json_body_text_cpu_unix_test.go` | 1 | 0（race 构建不编入，grep 无命中即预期） |
 | `go test ./common -run TestScanJSONBodyForNULIsLinearForDenseEscapes -count=1 -v` | 0 | PASS，实测 118.8ms |
-| 泄漏断言注入（第 19 轮）：删掉两处 `t.Cleanup(CleanupBodyStorage)` | 1 | 两条用例同时 FAIL，信息「请求结束后不得残留 body 缓存文件」；装回后 `ok 0.095s` |
 
 ### 第 19–20 轮门禁（被评稿 `c45f3bc62`，采样 2026-12-28 20:2x–20:4x，本机 `/private/tmp/nul-e2e`）
 
@@ -287,7 +287,8 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | `go vet ./common`、`gofmt -l common` | 0 | 无输出 |
 | 泄漏断言注入（删掉两处 `t.Cleanup(CleanupBodyStorage)`，保留断言注册） | 1 | 两条用例 FAIL，红因即残留文件（`Should be empty, but was [body-….tmp]`）；装回后 PASS、目录 0 残留 |
 | 两处 `t.Cleanup` 注册顺序对调（lane A 复核） | 1 | 两条同样红——顺序写错是响亮误红而非静默失效，钉有效 |
-| 缓存目录不存在时对 `bodyCacheLeakCheck` 的探针（lane A） | 1 | 以 `no such file or directory` 失败 → 本轮已补 `os.IsNotExist` 分支 |
+| 补 `os.IsNotExist` 分支**前**的探针：Path 指向不存在的父目录（lane A，`c45f3bc62`） | 1 | 以 `no such file or directory` 失败，红因不是泄漏 → 该分支不可由现有两条用例触达，属防御性代码 |
+| 补分支**后**的两个探针（lane A，`0ad0d8059`，一次性验证、未留常驻用例） | 0 / 1 | Path 指向不存在目录 → PASS（不再假红）；Path 指向普通文件（`not a directory`，`IsNotExist=false`）→ 仍按 `require.NoError` FAIL，真 I/O 问题照样响。回归确认泄漏钉未被削弱：删两处收尾仍两条红、红因是残留文件 |
 | lane A 独立复跑（`/tmp/nul-d20-a` @ `c45f3bc62`） | 0 | 六包 `-count=1`、`./common -shuffle=on` 与固定种子 1/7/13/29、全量 `-race ./common`（50.0s）、`go vet`、`gofmt`、`make verify-versioning` 逐项 0 |
 
 另：第 17 轮记的 `-race ./common` 那条 ok 已按事实更正——当时用例名拼成 `...ForNLU...`，
