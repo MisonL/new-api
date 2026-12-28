@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -86,7 +87,9 @@ func TestRelayMapsNonJSONCachedStorageFailureTo507(t *testing.T) {
 	storage, err := common.CreateBodyStorage([]byte(visibleResponsesReadBodyRetryRequest()))
 	require.NoError(t, err)
 	// 缺省/非 JSON 的 Content-Type 会让清洗整段跳过，缓存 storage 的失败只能由
-	// GetRequestBody 的哨兵承载；这是新哨兵唯一的真实路径。
+	// GetRequestBody 的 Seek 包装承载；新哨兵另有 4 个产生点（UnmarshalBodyReusable 的
+	// 解码前/解码后 Seek、缓存读回、复位 Seek），由
+	// common 包的 TestUnmarshalBodyReusableStorageFailuresKeepSentinel 逐处钉住。
 	ctx.Request.Header.Set("Content-Type", "text/plain")
 	ctx.Set(common.KeyBodyStorage, &failOnSeekBodyStorage{BodyStorage: storage, failAfter: 0})
 	t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
@@ -108,13 +111,24 @@ func TestRelayMapsChannelLoopBodyStorageFailureTo507(t *testing.T) {
 	storage, err := common.CreateBodyStorage([]byte(visibleResponsesReadBodyRetryRequest()))
 	require.NoError(t, err)
 	// 选渠前的读取（清洗 + 协议解码）要能过，失败发生在通道循环取 body 的那一次 Seek。
-	ctx.Set(common.KeyBodyStorage, &failOnSeekBodyStorage{BodyStorage: storage, failAfter: 5})
+	// 前 5 次 Seek 的归属（第 17 轮探针记录）：#1-#3 在 SanitizeJSONRequestBody，
+	// #4-#5 在 UnmarshalBodyReusable；#6 才是通道循环里的 common.GetBodyStorage。
+	traced := &failOnSeekBodyStorage{BodyStorage: storage, failAfter: 5}
+	ctx.Set(common.KeyBodyStorage, traced)
 	t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
 
 	Relay(ctx, types.RelayFormatOpenAIResponses)
 
 	require.Equal(t, http.StatusInsufficientStorage, recorder.Code, recorder.Body.String())
 	require.Contains(t, recorder.Body.String(), "request body storage is unavailable")
+	// 钉住命中的是通道循环里的 site2（选渠之后取 body 的那次 Seek 失败），而不是
+	// 选渠前的 site1：两者返回同样的 507 文案，前置阶段增减一次 Seek 时 failAfter: 5
+	// 会静默滑到 site1 而照样绿。路由轨迹只在进入通道循环后才记录尝试。
+	trace, ok := common.GetContextKeyType[*dto.ResponsesRoutingTrace](ctx, constant.ContextKeyResponsesRoutingTrace)
+	require.True(t, ok && trace != nil, "失败发生在通道循环时应有路由轨迹")
+	require.Len(t, trace.AttemptedChannels, 1, "应在选到通道、进入通道循环后才失败")
+	require.Equal(t, first.Id, trace.AttemptedChannels[0].ChannelID)
+	require.Equal(t, 6, traced.seekCount, "失败必须落在第 6 次 Seek，也就是通道循环那一次")
 	require.Empty(t, ctx.GetStringSlice("use_channel"))
 }
 

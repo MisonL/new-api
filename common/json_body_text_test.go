@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -143,7 +145,10 @@ func TestSanitizeJSONRequestBodyRawNULInsideEscapeProbe(t *testing.T) {
 }
 
 // raw NUL 换成 3 字节 U+FFFD 会让 body 变长；原 body 恰好等于入口上限时，
-// 清洗后的 storage 不能用旧上限（旧实现直接 413）。
+// 清洗后的 storage 不能用旧上限（旧实现直接 413）。第 17 轮起这类输出超过入口限额的
+// 清洗结果会落到 required-disk，介质由
+// TestSanitizeJSONRequestBodySpoolsOversizedSanitizedBodyWithoutDiskCache 钉，本用例只钉
+// 「不因清洗变 413」与长度。
 func TestSanitizeJSONRequestBodyAllowsGrowthAtExactBodyLimit(t *testing.T) {
 	previousMax := constant.MaxRequestBodyMB
 	constant.MaxRequestBodyMB = 1
@@ -197,7 +202,7 @@ func TestJSONNULDetectModeKeepsNoOutput(t *testing.T) {
 	require.Equal(t, int64(1), scanner.rawNULCount)
 }
 
-// 快速跳段（IndexAny）只是省掉逐字节 emit，不得改变输出。参照实现直接调用
+// 快速跳段（jsonNULTriggerIndex）只是省掉逐字节 emit，不得改变输出。参照实现直接调用
 // push（不经 feed 的跳段分支），另加一路 1 字节 feed 钉住跨块状态；语料含
 // 32K 读块边界上的转义串、块尾反斜杠与 EOF 未闭合转义。
 func TestJSONNULScannerFastPathMatchesPushReference(t *testing.T) {
@@ -398,7 +403,8 @@ func TestJSONNULScannerFinishKeepsUnclosedEscapePrefix(t *testing.T) {
 }
 
 // 活动转义长度不变，但原 body 可能已经比 defaultRequestBodyMaxBytes 大（compaction
-// 等入口用更宽限额）。清洗不得把本来已通过限额的请求变成 413。
+// 等入口用更宽限额）。清洗不得把本来已通过限额的请求变成 413；第 17 轮起超出内存上限的
+// 结果按 required-disk 落盘，本用例不断介质。
 func TestSanitizeJSONRequestBodyAllowsActiveEscapeAboveDefaultMax(t *testing.T) {
 	previousMax := constant.MaxRequestBodyMB
 	constant.MaxRequestBodyMB = 1
@@ -969,4 +975,256 @@ func TestScanJSONBodyForNULZeroSizeHintUsesMinimumChunk(t *testing.T) {
 	require.False(t, containsNUL)
 	require.Equal(t, int64(0), rawNULs)
 	require.Equal(t, 4096, reader.maxRead, "sizeHint 为 0 也应夹到 4 KiB 下限，而不是回落 32 KiB")
+}
+
+// 已带存储哨兵的错误（例如 GetRequestBody 为缓存 Seek 失败包的
+// ErrRequestBodyStorageUnavailable）不得再套一层 required-disk 写失败：分类仍是 507，
+// 但日志归因要留在真正出问题的那一层。
+func TestNulBodyStorageFailureKeepsExistingSentinel(t *testing.T) {
+	inner := fmt.Errorf("%w: failed to seek body storage: permission denied", ErrRequestBodyStorageUnavailable)
+	got := nulBodyStorageFailure(inner)
+	require.Equal(t, inner, got, "已带存储哨兵的错误应原样返回")
+	require.NotContains(t, got.Error(), "required disk body storage write failed")
+	require.True(t, IsRequestBodyStorageError(got))
+
+	plain := errors.New("read body cache file: input/output error")
+	wrapped := nulBodyStorageFailure(plain)
+	require.NotEqual(t, plain, wrapped, "未带哨兵的普通 I/O 错误仍要包成存储哨兵")
+	require.True(t, IsRequestBodyStorageError(wrapped))
+}
+
+// 磁盘缓存默认关闭（Enabled=false）时，清洗后超过入口限额的 body 不能再整块物化在堆上：
+// 原 body 与 3 倍输出会同时存活（默认 128 MiB 限额下峰值约 4 倍）。超过限额必须按
+// required-disk 流式落盘（不看磁盘缓存开关，与 Codex opaque ingress 同口径），
+// 留在内存的清洗输出不超过入口限额本身。
+func TestSanitizeJSONRequestBodySpoolsOversizedSanitizedBodyWithoutDiskCache(t *testing.T) {
+	previousMax := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 1
+	previousConfig := GetDiskCacheConfig()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: false, ThresholdMB: 10, MaxSizeMB: 64, Path: t.TempDir()})
+	ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		constant.MaxRequestBodyMB = previousMax
+		SetDiskCacheConfig(previousConfig)
+		SyncDiskCacheStats()
+	})
+
+	limit := defaultRequestBodyMaxBytes()
+	body := `{"input":"` + strings.Repeat("\x00", int(limit)) + `"}`
+	input, err := CreateBodyStorage([]byte(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = input.Close() })
+	require.False(t, input.IsDisk(), "磁盘缓存关闭时入口 storage 应为内存")
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, input)
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	runtime.ReadMemStats(&after)
+
+	updated, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = updated.Close() })
+	require.True(t, updated.IsDisk(), "清洗后 %d 字节超过入口限额 %d，应流式落盘而不是留在内存", updated.Size(), limit)
+	require.Equal(t, int64(len(body))+2*limit, updated.Size())
+	allocated := int64(after.TotalAlloc) - int64(before.TotalAlloc)
+	t.Logf("spooled %d bytes from %d-byte input, TotalAlloc delta %.3fx input", updated.Size(), len(body), float64(allocated)/float64(len(body)))
+	require.Less(t, allocated, int64(len(body)),
+		"超过内存上限的清洗输出应流式落盘，总分配应小于 1 倍输入，实际 %.2f 倍（物化路径约 3 倍）", float64(allocated)/float64(len(body)))
+
+	data, err := updated.Bytes()
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "\x00")
+	var payload struct {
+		Input string `json:"input"`
+	}
+	require.NoError(t, Unmarshal(data, &payload))
+	want := strings.Repeat("�", int(limit))
+	require.True(t, payload.Input == want, "解码后 input 应为 %d 个 U+FFFD，实际长度 %d", int(limit), len(payload.Input))
+}
+
+// 超过内存上限的清洗输出必须落盘；落盘失败按存储哨兵返回（入口 507），不能静默
+// 退回大块内存物化。此时原 storage 未销毁，也不置扫描完成标记，后续入口可以重试。
+func TestSanitizeJSONRequestBodyOversizedSpoolFailureDoesNotFallBackToMemory(t *testing.T) {
+	previousMax := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 1
+	previousConfig := GetDiskCacheConfig()
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
+	// GetDiskCacheDir 在 Path 下建 new-api-body-cache；父路径是普通文件时 MkdirAll 失败。
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: false, ThresholdMB: 10, MaxSizeMB: 64, Path: blocker})
+	ResetDiskCacheUsage()
+	t.Cleanup(func() {
+		constant.MaxRequestBodyMB = previousMax
+		SetDiskCacheConfig(previousConfig)
+		SyncDiskCacheStats()
+	})
+
+	limit := defaultRequestBodyMaxBytes()
+	body := `{"input":"` + strings.Repeat("\x00", int(limit)) + `"}`
+	input, err := CreateBodyStorage([]byte(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = input.Close() })
+	require.False(t, input.IsDisk())
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	context.Set(KeyBodyStorage, input)
+
+	err = SanitizeJSONRequestBody(context)
+	require.Error(t, err)
+	require.True(t, IsRequestBodyStorageError(err), "落盘失败应按存储哨兵归类，实际: %v", err)
+	require.False(t, GetContextKeyBool(context, constant.ContextKeyRequestBodyNULScanComplete),
+		"落盘失败后原 storage 仍在，不应置扫描完成标记")
+	unchanged, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	require.False(t, unchanged.IsDisk())
+	require.Equal(t, int64(len(body)), unchanged.Size())
+	require.False(t, JSONRequestBodyWasSanitized(context))
+}
+
+// 未超过内存上限的输出仍走一次分配的内存物化：不能因为加了上限就把小 body 也落盘。
+func TestSanitizeJSONRequestBodyKeepsSanitizedBodyWithinCeilingInMemory(t *testing.T) {
+	previousConfig := GetDiskCacheConfig()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: false, ThresholdMB: 10, MaxSizeMB: 64, Path: t.TempDir()})
+	t.Cleanup(func() { SetDiskCacheConfig(previousConfig) })
+
+	body := `{"content":"a` + "\x00" + `b"}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	updated, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = updated.Close() })
+	require.False(t, updated.IsDisk())
+	require.Equal(t, int64(len(body))+2, updated.Size())
+	require.True(t, JSONRequestBodyWasSanitized(context))
+}
+
+// metadata 标记为 opaque 加密内容时，清洗必须在该守卫处短路、不改写回放字节。第 15 轮
+// 的注释写「这分支实际走不到」，其实 ingress 写入 metadata 之后，同一请求的后续入口
+// （Distribute、GetAndValidateRequest）都会先命中它，位置排在扫描完成标记之前。
+func TestSanitizeJSONRequestBodySkipsOpaqueReplayBodyWhenMarked(t *testing.T) {
+	body := `{"model":"m","input":[{"type":"item_reference","id":"resp_1"},{"type":"input_text","text":"a` + "\x00" + `b"}]}`
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = request
+	storage, err := CreateBodyStorage([]byte(body))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
+	context.Set(KeyBodyStorage, storage)
+	SetResponsesRequestMetadata(context, ResponsesRequestMetadata{HasOpaqueEncryptedContent: true})
+
+	require.NoError(t, SanitizeJSONRequestBody(context))
+	require.False(t, JSONRequestBodyWasSanitized(context))
+	require.False(t, GetContextKeyBool(context, constant.ContextKeyRequestBodyNULScanComplete),
+		"opaque 守卫应在写入扫描完成标记之前返回")
+	current, err := GetBodyStorage(context)
+	require.NoError(t, err)
+	data, err := current.Bytes()
+	require.NoError(t, err)
+	require.Equal(t, body, string(data), "标记为 opaque 的回放 body 不应被改写")
+}
+
+// memoryViewBodyStorage 把 spyBodyStorage 当内存介质（IsDisk 为假），用来走
+// UnmarshalBodyReusable 的非磁盘分支。
+type memoryViewBodyStorage struct{ *spyBodyStorage }
+
+func (m memoryViewBodyStorage) IsDisk() bool { return false }
+
+// failingBytesBodyStorage 的 Bytes() 读不回内容，模拟缓存文件读回失败。
+type failingBytesBodyStorage struct{ memoryViewBodyStorage }
+
+func (f failingBytesBodyStorage) Bytes() ([]byte, error) {
+	return nil, errors.New("read cached body file: input/output error")
+}
+
+// 每个 UnmarshalBodyReusable 调用先经 GetBodyStorage -> GetRequestBody 做一次 Seek（gin.go:79
+// 的哨兵），下面的 seekErrAt 都把这次算进去，用错误文案钉住命中的是解码前/解码后/读回/复位
+// 哪一处包装，改错位置或被别处兜住都会立刻红。
+// UnmarshalBodyReusable 里 4 处「已缓存 body 的 Seek / 读回失败」都必须带
+// ErrRequestBodyStorageUnavailable 哨兵，否则入口会把服务端存储故障当客户端 400。
+func TestUnmarshalBodyReusableStorageFailuresKeepSentinel(t *testing.T) {
+	cases := []struct {
+		name     string
+		build    func() BodyStorage
+		contains string
+	}{
+		{
+			name: "disk seek before decode",
+			build: func() BodyStorage {
+				spy := newSpyBodyStorage([]byte(`{"model":"m"}`))
+				spy.seekErrAt = 2 // #1 是 GetRequestBody；#2 是解码前那次
+				spy.seekErr = errors.New("seek body cache file: input/output error")
+				return spy
+			},
+			contains: "before decode",
+		},
+		{
+			name: "disk seek after decode",
+			build: func() BodyStorage {
+				spy := newSpyBodyStorage([]byte(`{"model":"m"}`))
+				spy.seekErrAt = 3 // #1 GetRequestBody、#2 解码前、#3 解码后
+				spy.seekErr = errors.New("seek body cache file: input/output error")
+				return spy
+			},
+			contains: "after decode",
+		},
+		{
+			name: "cached bytes unreadable",
+			build: func() BodyStorage {
+				return failingBytesBodyStorage{memoryViewBodyStorage{newSpyBodyStorage([]byte(`{"model":"m"}`))}}
+			},
+			contains: "read cached body storage",
+		},
+		{
+			name: "memory reset seek",
+			build: func() BodyStorage {
+				spy := newSpyBodyStorage([]byte(`{"model":"m"}`))
+				spy.seekErrAt = 2 // #1 GetRequestBody、#2 解码后的复位 Seek
+				spy.seekErr = errors.New("seek body buffer: input/output error")
+				return memoryViewBodyStorage{spy}
+			},
+			contains: "reset body storage",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+			context.Request.Header.Set("Content-Type", "application/json")
+			context.Set(KeyBodyStorage, tc.build())
+
+			var payload map[string]any
+			err := UnmarshalBodyReusable(context, &payload)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.contains, "失败应落在预期的那一处回收")
+			require.True(t, errors.Is(err, ErrRequestBodyStorageUnavailable),
+				"缓存 body 的存储失败应带 ErrRequestBodyStorageUnavailable，实际: %v", err)
+			require.True(t, IsRequestBodyStorageError(err))
+		})
+	}
 }

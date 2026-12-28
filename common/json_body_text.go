@@ -26,19 +26,22 @@ const jsonNULRawGrowthPerByte = int64(len(jsonNULReplacementRune)) - 1
 var jsonNULZeroDigits = []byte{'0', '0', '0', '0'}
 var jsonNULBackslashRun = bytes.Repeat([]byte{'\\'}, 16)
 
-// jsonNULTriggerIndex 返回 data 中最早的「反斜杠或 raw NUL」下标，没有则 -1。两次
-// IndexByte（各自走 SIMD）比 IndexAny 的逐 rune 扫描快数倍。
+// jsonNULTriggerIndex 返回 data 中最早的「反斜杠或 raw NUL」下标，没有则 -1。
+// NUL 只在「第一个反斜杠之前」的前缀里找：feed 命中触发字节后只前进 1 字节就重新
+// 调用本函数，若第二次 IndexByte 扫完整个剩余块，每个转义都要重扫一遍剩余部分，
+// 稠密转义 body 会变成每个 32 KiB 块内二次方（1 MiB 交替反斜杠实测 280ms CPU，比
+// bytes.IndexAny 慢 20 倍）。按前缀界定范围后是线性的，实测各密度都优于 IndexAny：
+// 1 MiB 纯文本 0.1ms（IndexAny 0.5ms）、转义每 50B 0.5ms（1.3ms）、交替反斜杠
+// 8.6ms（12.9ms）。
 func jsonNULTriggerIndex(data []byte) int {
 	backslash := bytes.IndexByte(data, '\\')
-	nul := bytes.IndexByte(data, 0)
-	switch {
-	case backslash < 0:
-		return nul
-	case nul < 0 || backslash < nul:
+	if backslash >= 0 {
+		if nul := bytes.IndexByte(data[:backslash], 0); nul >= 0 {
+			return nul
+		}
 		return backslash
-	default:
-		return nul
 	}
+	return bytes.IndexByte(data, 0)
 }
 
 // jsonNULScanner 是 NUL 兼容的唯一状态机：sink 为 nil 时只检测（预扫描），
@@ -65,7 +68,8 @@ func newJSONNULScanner(sink io.Writer) *jsonNULScanner {
 
 // feed 处理一段原始字节，检测模式只记账，清洗模式把结果写进 sink。无转义状态时
 // 用 jsonNULTriggerIndex 整段跳过不含反斜杠与 NUL 的普通字节，常见 body 的代价接近
-// 两次 memchr；命中触发字节后回到逐字节 push，状态机语义不变。
+// 一次 memchr；命中触发字节后回到逐字节 push，状态机语义不变（触发扫描必须按前缀
+// 界定范围，否则这里的前进 1 字节会让稠密转义 body 变成块内二次方）。
 func (s *jsonNULScanner) feed(data []byte) error {
 	for len(data) > 0 {
 		if !s.inEscape && s.slashes == 0 {
@@ -234,16 +238,25 @@ func scanJSONBodyForNUL(source io.Reader, sizeHint int64) (bool, int64, error) {
 // 与「清洗后长度」的较大者：原本已通过更宽入口限额的 body（例如 compaction 通道）
 // 不会在这一步变成 413，而清洗输出长度恒为 size + 2*rawNULs，也不会放过真正超限
 // 的 body。放大上界是确定的：每个 raw NUL 1 字节换 3 字节，清洗后最长为原 body 的
-// 3 倍（仅当整份 body 都是 raw NUL）。上界取 max(configuredMax, 清洗后长度)，所以内存
-// body 清洗后的长度最多可以是入口限额的 3 倍，并不受 defaultRequestBodyMaxBytes 本身
-// 约束（整份 raw NUL 的 1 MiB 请求实测输出 3,145,658 字节通过）；落盘 body 只要含 NUL
-// 文本（含仅活动转义）都会流式重写，见 SanitizeJSONRequestBody。
+// 3 倍（仅当整份 body 都是 raw NUL）。上界取 max(configuredMax, 清洗后长度)，所以
+// 恰好等于限额的 body 含 NUL 后不会因清洗变 413；但清洗输出超过入口限额时不再留在
+// 内存，而是按 required-disk 流式落盘（见 jsonNULSanitizedMemoryCeilingBytes 与
+// SanitizeJSONRequestBody）；落盘 body 只要含 NUL 文本（含仅活动转义）都会流式重写。
 func jsonNULSanitizedMaxBytes(configuredMax, size, rawNULs int64) int64 {
 	needed := size + rawNULs*jsonNULRawGrowthPerByte
 	if needed > configuredMax {
 		return needed
 	}
 	return configuredMax
+}
+
+// jsonNULSanitizedMemoryCeilingBytes 是清洗输出留在内存的上限：入口限额本身。
+// 超过它仍整块物化的话，原 body（≤ 限额）与最坏 3 倍输出会同时存活，默认 128 MiB
+// 限额下峰值约 4 倍（512 MiB）；磁盘缓存默认关闭时这条放大路径没有落盘兜底。
+// 超过上限的输出按 required-disk 流式落盘，落盘不可用就按存储哨兵（507）失败，
+// 不静默退回内存物化。
+func jsonNULSanitizedMemoryCeilingBytes() int64 {
+	return defaultRequestBodyMaxBytes()
 }
 
 // jsonNULSanitizingReader 把状态机适配成 io.Reader，供 CreateBodyStorageFromReader 使用。
@@ -329,9 +342,10 @@ var closeBodyStorageReader = func(closer io.Closer) error { return closer.Close(
 const jsonNULRewriteMinFreeBytes = int64(128) << 20
 
 // nulBodyStorageFailure 把已缓存 body 的存储故障标成存储哨兵，让入口按 507 归类，
-// 而不是把服务端故障当成客户端 400；两个 %w 保留内层原因（容量/预留/写入）的
-// 身份供日志与分类。客户端断开不是服务端故障：context 取消原样返回，免得把
-// 客户端取消计入 5xx。
+// 而不是把服务端故障当成客户端 400；已经带存储哨兵（含 Seek/读回包出的
+// ErrRequestBodyStorageUnavailable）或超限身份的错误原样返回，不再套一层
+// required-disk 写失败，免得日志把缓存 Seek 故障归因到磁盘写。客户端断开不是服务端
+// 故障：context 取消原样返回，免得把客户端取消计入 5xx。
 func nulBodyStorageFailure(err error) error {
 	if err == nil {
 		return nil
@@ -339,20 +353,18 @@ func nulBodyStorageFailure(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	if IsRequestBodyTooLargeError(err) ||
-		errors.Is(err, ErrRequiredDiskBodyStorageCapacity) ||
-		errors.Is(err, ErrRequiredDiskBodyStorageReserve) ||
-		errors.Is(err, ErrRequiredDiskBodyStorageWrite) {
+	if IsRequestBodyTooLargeError(err) || IsRequestBodyStorageError(err) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrRequiredDiskBodyStorageWrite, err)
 }
 
 // sanitizeMemoryBodyToStorage 把内存 body 清洗进一块按清洗后长度一次分配的输出缓冲：
-// 状态机把结果写进自己的 s.out，每 32 KiB flush 进该缓冲（一次有界的块拷贝，不走中间
-// bytes.Buffer 的倍增与重新分配）。32 MiB 全 raw NUL 实测：
-// 单次调用总分配约 7 倍输入（从此前约 14 倍降下来，含首次落 storage 的拷贝），GC 后
-// 常驻约 1 倍清洗输出（= 3 倍输入）。
+// 只在清洗输出不超过 jsonNULSanitizedMemoryCeilingBytes 时调用（超过就走
+// spoolSanitizedNULReader 流式落盘）。状态机把结果写进自己的 s.out，每 32 KiB flush
+// 进该缓冲（一次有界的块拷贝，不走中间 bytes.Buffer 的倍增与重新分配）。32 MiB 全
+// raw NUL 实测：单次调用总分配约 7 倍输入（从此前约 14 倍降下来，含首次落 storage 的
+// 拷贝），GC 后常驻约 1 倍清洗输出（= 3 倍输入）。
 func sanitizeMemoryBodyToStorage(source io.Reader, sanitizedSize, maxBytes int64) (BodyStorage, error) {
 	if sanitizedSize < 0 {
 		sanitizedSize = 0
@@ -416,23 +428,34 @@ func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize
 		removePendingOriginal()
 		return nil, nulBodyStorageFailure(err)
 	}
-	options := RequiredDiskBodyStorageOptions{
-		MaxBytes:      maxBytes,
-		MaxDiskBytes:  GetDiskCacheMaxSizeBytes(),
-		MinFreeBytes:  jsonNULRewriteMinFreeBytes,
-		ExpectedBytes: sanitizedSize,
+	newStorage, err := spoolSanitizedNULReader(c, newJSONNULSanitizingReader(reader), sanitizedSize, maxBytes)
+	_ = closeBodyStorageReader(reader)
+	removePendingOriginal()
+	if err != nil {
+		return nil, err
 	}
+	return newStorage, nil
+}
+
+// spoolSanitizedNULReader 按 required-disk 策略把清洗结果流式落成磁盘 storage，
+// 不看磁盘缓存开关（与 Codex opaque ingress 同一口径：这类 body 本就不该整块留在
+// 堆上）。容量/预留/写入失败原样带上存储哨兵，由入口按 507 处理——绝不退回内存物化，
+// 那等于把内存峰值放大回「原 body + 3 倍输出」。
+func spoolSanitizedNULReader(c *gin.Context, source io.Reader, sanitizedSize, maxBytes int64) (BodyStorage, error) {
 	ctx := context.Background()
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	newStorage, err := CreateRequiredDiskBodyStorageFromReaderWithContext(ctx, newJSONNULSanitizingReader(reader), options)
-	_ = closeBodyStorageReader(reader)
-	removePendingOriginal()
+	storage, err := CreateRequiredDiskBodyStorageFromReaderWithContext(ctx, source, RequiredDiskBodyStorageOptions{
+		MaxBytes:      maxBytes,
+		MaxDiskBytes:  GetDiskCacheMaxSizeBytes(),
+		MinFreeBytes:  jsonNULRewriteMinFreeBytes,
+		ExpectedBytes: sanitizedSize,
+	})
 	if err != nil {
 		return nil, nulBodyStorageFailure(err)
 	}
-	return newStorage, nil
+	return storage, nil
 }
 
 // SanitizeJSONRequestBody repairs NUL text in a cached JSON relay body before
@@ -458,9 +481,10 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 	if contentType != "" && !strings.HasPrefix(contentType, "application/json") {
 		return nil
 	}
-	// 目前只有 CodexResponsesOpaqueReplayIngress 在 metadata 扫描前调用清洗，metadata
-	// 还没写入，这分支实际走不到；留给「先扫 metadata 再清洗」的入口：opaque 加密内容
-	// 已知时不改写字节。
+	// metadata 已标记 opaque 加密内容时不改写回放字节。ingress 自己先清洗再扫描，首次
+	// 调用到这里 metadata 还没写入；同一请求的后续入口（Distribute、
+	// GetAndValidateRequest）在 ingress 写入 metadata 之后会先命中这个短路，它排在扫描
+	// 完成标记之前——见 TestSanitizeJSONRequestBodySkipsOpaqueReplayBodyWhenMarked。
 	if metadata, ok := GetResponsesRequestMetadata(c); ok && metadata.HasOpaqueEncryptedContent {
 		return nil
 	}
@@ -533,6 +557,12 @@ func SanitizeJSONRequestBody(c *gin.Context) error {
 			// 整份输出拼在堆上再交给 CreateBodyStorage 落盘，5 MiB 全 raw NUL 实测总
 			// 分配约 4.1 倍输入；流式路径只需块级缓冲。
 			newStorage, err = CreateBodyStorageFromReader(newJSONNULSanitizingReader(source), sanitizedSize, maxBytes)
+		} else if sanitizedSize > jsonNULSanitizedMemoryCeilingBytes() {
+			// 清洗输出超过入口限额：再整块物化就让「原 body（≤ 限额）+ 最坏 3 倍输出」
+			// 同时留在堆上（默认 128 MiB 限额下峰值约 4 倍），而且磁盘缓存默认关闭时
+			// 上一条分支根本不会触发。这里不看磁盘缓存开关，一律 required-disk 流式
+			// 落盘；落盘不可用就按存储哨兵返回（入口 507），不静默退回大块内存。
+			newStorage, err = spoolSanitizedNULReader(c, newJSONNULSanitizingReader(source), sanitizedSize, maxBytes)
 		} else {
 			newStorage, err = sanitizeMemoryBodyToStorage(source, sanitizedSize, maxBytes)
 		}
