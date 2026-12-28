@@ -59,6 +59,23 @@ var ErrRequiredDiskBodyStorageWrite = errors.New("required disk body storage wri
 
 var requiredDiskBodyStorageAdmissionWait = 30 * time.Second
 
+// ErrRequestBodyStorageUnavailable 表示已缓存的请求体存储本身不可用（Seek / 读回失败），
+// 属服务端故障：入口按 507 归类，不能当成客户端 400。
+var ErrRequestBodyStorageUnavailable = errors.New("request body storage is unavailable")
+
+// IsRequestBodyStorageError 报告错误是否属于「服务端 body 存储不可用」，入口据此
+// 返回 507 而不是把服务端故障当客户端 400。已缓存 storage 的 Seek / 读回失败由
+// GetRequestBody 与 UnmarshalBodyReusable 包上 ErrRequestBodyStorageUnavailable。
+func IsRequestBodyStorageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, ErrRequiredDiskBodyStorageCapacity) ||
+		errors.Is(err, ErrRequiredDiskBodyStorageReserve) ||
+		errors.Is(err, ErrRequiredDiskBodyStorageWrite) ||
+		errors.Is(err, ErrRequestBodyStorageUnavailable)
+}
+
 // RequiredDiskBodyStorageOptions defines the hard limits for a body that must
 // stay on disk. It is intended for authenticated protocol paths where a
 // memory fallback would be unsafe.

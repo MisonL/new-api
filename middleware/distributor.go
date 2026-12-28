@@ -159,6 +159,22 @@ func ValidateTokenModelAccess(c *gin.Context, modelName string) error {
 	return nil
 }
 
+// abortJSONBodyNULSanitization 按原因分类 NUL 清洗失败：超限 413、服务端存储
+// 不可用 507、其余按客户端请求非法 400。错误原文可能带 body 缓存文件的绝对路径，
+// 只能写进服务端日志，不回显给客户端（与 abortResponsesOpaqueReplayIngress 同口径）。
+func abortJSONBodyNULSanitization(c *gin.Context, err error) {
+	switch {
+	case common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge):
+		abortWithOpenAiMessage(c, http.StatusRequestEntityTooLarge, err.Error(), types.ErrorCodeReadRequestBodyFailed)
+	case common.IsRequestBodyStorageError(err):
+		logger.LogError(c, "NUL sanitization storage failure: "+err.Error())
+		abortWithOpenAiMessage(c, http.StatusInsufficientStorage, "request body storage is unavailable", types.ErrorCodeReadRequestBodyFailed)
+	default:
+		logger.LogError(c, "NUL sanitization failed: "+err.Error())
+		abortWithOpenAiMessage(c, http.StatusBadRequest, "invalid JSON request body", types.ErrorCodeInvalidRequest)
+	}
+}
+
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		var (
@@ -168,6 +184,14 @@ func Distribute() func(c *gin.Context) {
 			bootstrapState   *service.ResponsesBootstrapRecoveryState
 			channelSetupDone bool
 		)
+		// NUL 兼容必须发生在任何 JSON 探测之前：下面 getModelRequest 的字节级
+		// 探测把 JSON 字符串里的控制字符直接当错误，raw NUL 请求若等到
+		// GetAndValidateRequest 才清洗，会在选渠这一步就 400。清洗成功后
+		// 后续入口按上下文标记跳过重复扫描。
+		if err := helper.SanitizeAndLogJSONBody(c); err != nil {
+			abortJSONBodyNULSanitization(c, err)
+			return
+		}
 		channelId, ok := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId)
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {

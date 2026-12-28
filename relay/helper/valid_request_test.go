@@ -23,6 +23,25 @@ type opaqueValidationRequestBody struct {
 	readCalls int
 }
 
+func TestGetAndValidateClaudeRequestSanitizesNULText(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages",
+		strings.NewReader(`{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"a\u0000b"}]}`),
+	)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+
+	request, err := GetAndValidateRequest(ctx, types.RelayFormatClaude)
+	require.NoError(t, err)
+	claudeRequest, ok := request.(*dto.ClaudeRequest)
+	require.True(t, ok)
+	require.Equal(t, "a�b", claudeRequest.Messages[0].GetStringContent())
+	require.True(t, common.JSONRequestBodyWasSanitized(ctx))
+}
+
 func (b *opaqueValidationRequestBody) Read(_ []byte) (int, error) {
 	b.readCalls++
 	return 0, errors.New("opaque request HTTP body must not be decoded during validation")
@@ -55,6 +74,25 @@ func (s *opaqueValidationBodyStorage) Size() int64 {
 
 func (s *opaqueValidationBodyStorage) IsDisk() bool {
 	return true
+}
+
+// count_tokens 直接调 GetAndValidateClaudeRequest、不经 GetAndValidateRequest，
+// 这里按该入口本身钉住清洗下沉，避免以后去掉委派关系时静默丢覆盖。
+func TestGetAndValidateClaudeRequestDirectSanitizesNULText(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages/count_tokens",
+		strings.NewReader(`{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"a`+"\x00"+`b"}]}`),
+	)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+
+	claudeRequest, err := GetAndValidateClaudeRequest(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "a"+string(rune(0xFFFD))+"b", claudeRequest.Messages[0].GetStringContent())
+	require.True(t, common.JSONRequestBodyWasSanitized(ctx))
 }
 
 func TestGetAndValidateResponsesCompactionRequestRequiresInput(t *testing.T) {
@@ -435,4 +473,23 @@ func TestResponsesCompactionTokenMetaExcludesPromptCacheKey(t *testing.T) {
 	require.NotNil(t, meta)
 	require.Contains(t, meta.CombineText, "compact")
 	require.NotContains(t, meta.CombineText, "codex-cache-key")
+}
+
+// 顶层清洗覆盖除 Claude 之外的所有格式；Claude 分支另有下沉，所以只测 Claude 用例会
+// 让这四行没有钉。这里按 OpenAI 格式直接钉顶层调用。
+func TestGetAndValidateRequestSanitizesRawNULForOpenAIFormat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"a`+"\x00"+`b"}]}`),
+	)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+
+	request, err := GetAndValidateRequest(ctx, types.RelayFormatOpenAI)
+	require.NoError(t, err)
+	require.NotNil(t, request)
+	require.True(t, common.JSONRequestBodyWasSanitized(ctx))
 }

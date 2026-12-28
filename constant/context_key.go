@@ -210,6 +210,15 @@ const (
 	ContextKeyLogResponsePayload ContextKey = "log_response_payload"
 	ContextKeyIsStream           ContextKey = "is_stream"
 	ContextKeyRequestBodySize    ContextKey = "request_body_size"
+	// ContextKeyRequestBodyNULScanComplete marks that the JSON NUL prescan already
+	// ran for this request body; later entry points (relay validation, retries) skip it.
+	ContextKeyRequestBodyNULScanComplete ContextKey = "request_body_nul_scan_complete"
+	// ContextKeyRequestBodyNULSanitized marks that the body was rewritten to replace
+	// NUL text with U+FFFD; relay validation logs one warning from it.
+	ContextKeyRequestBodyNULSanitized ContextKey = "request_body_nul_sanitized"
+	// ContextKeyRequestBodyNULWarned makes the NUL-repair warning fire at most once
+	// per request, because both Distribute and the relay validation call the repair.
+	ContextKeyRequestBodyNULWarned ContextKey = "request_body_nul_warned"
 
 	// ContextKeyRelayStopChan carries the relay stream's stop channel from
 	// relay/helper into the gopool panic handler through the request context.

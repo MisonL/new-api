@@ -11,6 +11,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 
@@ -51,6 +53,25 @@ func CodexResponsesOpaqueReplayIngress() gin.HandlerFunc {
 		}
 
 		storage, err := spoolResponsesOpaqueReplayBody(c)
+		if err != nil {
+			abortResponsesOpaqueReplayIngress(c, err)
+			return
+		}
+		c.Set(common.KeyBodyStorage, storage)
+		c.Request.Body = io.NopCloser(storage)
+		c.Request.ContentLength = storage.Size()
+
+		// NUL 兼容要在 metadata 扫描之前：扫描的字符串跳读把 raw 控制字符直接当错误，
+		// 含 raw NUL 的 Codex turn / compact 请求会在这里就 400，走不到 Distribute 的
+		// 清洗。落盘 body 与内存 body 同口径：含 raw NUL 或合法转义都要改写后再扫
+		// （只含转义时解码结果是 U+0000，上游同样会拒）；此时 HasOpaqueEncryptedContent
+		// 尚未可知，改写是字节级局部替换（只动 NUL 序列，转义替换等长）。
+		if err := helper.SanitizeAndLogJSONBody(c); err != nil {
+			logger.LogError(c, "NUL sanitization failed before Responses opaque replay metadata scan: "+err.Error())
+			abortResponsesOpaqueReplayIngress(c, err)
+			return
+		}
+		storage, err = common.GetBodyStorage(c)
 		if err != nil {
 			abortResponsesOpaqueReplayIngress(c, err)
 			return
@@ -188,11 +209,21 @@ func CodexLocalCompactionIngressReduction() gin.HandlerFunc {
 			return
 		}
 
-		body, reduced, reductionInfo, err := service.PrepareCodexLocalCompactionIngressRequest(c.Request.Body)
+		// 缩减层本身是严格 JSON 解析器（控制字符 <0x20 直接报错），注册在
+		// CodexResponsesOpaqueReplayIngress 之前，所以 NUL 清洗要包在喂给缩减的流上：
+		// 否则 >32 MiB 的本地 compaction body 含 raw NUL 时在这里就 400，走不到清洗点。
+		sanitizing := common.NewJSONNULSanitizingStream(c.Request.Body)
+		body, reduced, reductionInfo, err := service.PrepareCodexLocalCompactionIngressRequest(sanitizing)
 		_ = c.Request.Body.Close()
 		if err != nil {
 			abortCodexLocalCompactionIngressReduction(c, err)
 			return
+		}
+		if sanitizing.Changed() {
+			// 不复用 KeyBodyStorage：缩减结果才是新的 body，后续入口从 Request.Body
+			// 取；置已清洗标记防重复告警，不置扫描完成标记，让后续入口对缩减结果再扫一遍。
+			common.SetContextKey(c, constant.ContextKeyRequestBodyNULSanitized, true)
+			helper.LogJSONBodyNULWarn(c)
 		}
 
 		common.SetContextKey(c, constant.ContextKeyRequestBodySize, int64(len(body)))

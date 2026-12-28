@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	helper "github.com/QuantumNous/new-api/relay/helper"
 	"github.com/gin-gonic/gin"
 )
 
@@ -20,6 +21,10 @@ func JimengRequestConvert() func(c *gin.Context) {
 		}
 
 		// Handle Jimeng official API request
+		if err := helper.SanitizeAndLogJSONBody(c); err != nil {
+			abortJSONBodyNULSanitization(c, err)
+			return
+		}
 		var originalReq map[string]interface{}
 		if err := common.UnmarshalBodyReusable(c, &originalReq); err != nil {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, "Invalid request body")

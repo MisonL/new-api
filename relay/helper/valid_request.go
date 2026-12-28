@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -17,7 +18,34 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// SanitizeAndLogJSONBody 是 NUL 兼容的唯一调用点：幂等清洗 + 只记一次 warn。
+// 需要它的不止 GetAndValidateRequest——Distribute 的选渠探测与
+// controller.CountClaudeTokens（不经过 GetAndValidateRequest）都必须在解码前先清洗。
+func SanitizeAndLogJSONBody(c *gin.Context) error {
+	if err := common.SanitizeJSONRequestBody(c); err != nil {
+		return err
+	}
+	if common.JSONRequestBodyWasSanitized(c) {
+		LogJSONBodyNULWarn(c)
+	}
+	return nil
+}
+
+// LogJSONBodyNULWarn 记一条 NUL 清洗 warn，每请求最多一条。流式清洗的入口（Codex
+// 本地 compaction 缩减）自己知道改写过 body，也走这里，避免与后续扫描重复告警。
+func LogJSONBodyNULWarn(c *gin.Context) {
+	if common.GetContextKeyBool(c, constant.ContextKeyRequestBodyNULWarned) {
+		return
+	}
+	common.SetContextKey(c, constant.ContextKeyRequestBodyNULWarned, true)
+	// 用 Go 原始字符串写出字面 `\u0000`，否则日志里会出现真的 NUL 字符。
+	logger.LogWarn(c, `request JSON contained NUL text (raw NUL byte or legal \u0000 escape); replaced with U+FFFD`)
+}
+
 func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dto.Request, err error) {
+	if err := SanitizeAndLogJSONBody(c); err != nil {
+		return nil, err
+	}
 	relayMode := relayconstant.Path2RelayMode(c.Request.URL.Path)
 
 	switch format {
@@ -287,6 +315,11 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 }
 
 func GetAndValidateClaudeRequest(c *gin.Context) (textRequest *dto.ClaudeRequest, err error) {
+	// /v1/messages/count_tokens 直接调本函数、不经 relay/helper.GetAndValidateRequest，
+	// 所以清洗必须在这里也做一次；已清洗过的请求靠上下文标记跳过。
+	if err := SanitizeAndLogJSONBody(c); err != nil {
+		return nil, err
+	}
 	textRequest = &dto.ClaudeRequest{}
 	err = common.UnmarshalBodyReusable(c, textRequest)
 	if err != nil {

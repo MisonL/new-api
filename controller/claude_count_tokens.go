@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
@@ -25,6 +26,12 @@ func CountClaudeTokens(c *gin.Context) {
 	if err != nil {
 		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
 			writeClaudeCountTokensError(c, http.StatusRequestEntityTooLarge, err, types.ErrorCodeReadRequestBodyFailed)
+			return
+		}
+		if common.IsRequestBodyStorageError(err) {
+			// 与 Distribute 同口径：缓存存储故障归 507，详情只写日志，不回显缓存路径。
+			logger.LogError(c, "count_tokens body storage failure: "+err.Error())
+			writeClaudeCountTokensError(c, http.StatusInsufficientStorage, errors.New("request body storage is unavailable"), types.ErrorCodeReadRequestBodyFailed)
 			return
 		}
 		writeClaudeCountTokensError(c, http.StatusBadRequest, err, types.ErrorCodeInvalidRequest)
