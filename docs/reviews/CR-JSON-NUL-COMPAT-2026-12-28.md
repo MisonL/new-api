@@ -171,11 +171,22 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 
 真实上游接受了替换后的内容并返回正常补全，模型自述「hello 与 world 之间有编码问题」，说明送上去的是 U+FFFD 而不是被丢弃；网关日志出现 3 条 warn（`request JSON contained NUL text (raw NUL byte or legal \u0000 escape); replaced with U+FFFD`），计费日志为 type 2 正常消费行。
 
+同一实例再打 Claude 协议（`/v1/messages`，Anthropic 型渠道 `DeepSeek-V4.1-Flash`，08:57）：
+
+| 请求 | 新（3011） | 旧（3001） |
+| --- | --- | --- |
+| `/v1/messages`，content 含 raw NUL | 200，thinking 里出现 `hi�there` | 400 `Invalid request: skip JSON field value: JSON string contains control character` |
+| `/v1/messages`，content 含 `\u0000` 转义 | 200，同样出现 U+FFFD | 200 |
+| `/v1/messages`，无 NUL 对照 | 200 | 200 |
+
+网关日志该轮新增 2 条 warn（raw 与 escape 各一，plain 不记）。
+
 ## 6. 保留项与未覆盖
 
-- 真实上游只覆盖了 OpenAI 兼容的 chat 路径（渠道 253 的 `deepseek-v4.1-flash`，见 §5 端到端）：
-  Claude / Gemini 等协议对 U+FFFD 的接受度、以及 Codex opaque 回放入口在真实 Codex 客户端下的
-  行为仍未线上验证，只有 httptest 上游与网关内测试的证据。
+- 真实上游已覆盖 OpenAI 兼容的 chat 路径（渠道 253 的 `deepseek-v4.1-flash`）与 Claude 协议的
+  `/v1/messages`（Anthropic 型渠道，`DeepSeek-V4.1-Flash`），见 §5 端到端。Gemini 协议、以及
+  Codex opaque 回放入口在真实 Codex 客户端下的行为仍未线上验证，只有 httptest 上游与网关内
+  测试的证据。
 - 落盘 body 的改写保持落盘介质，不再进内存（`rewriteDiskBackedNULBody`）。内存
   body 的最坏放大是 3 倍（整份 body 都是 raw NUL 时 1 字节变 3 字节），受入口
   `defaultRequestBodyMaxBytes`（128MB）约束，即单请求最坏约 384MB（按公式推，未做
