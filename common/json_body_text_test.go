@@ -144,6 +144,32 @@ func TestSanitizeJSONRequestBodyRawNULInsideEscapeProbe(t *testing.T) {
 	require.True(t, JSONRequestBodyWasSanitized(context))
 }
 
+// bodyCacheLeakCheck 快照缓存目录，返回一个「不得新增残留文件」的断言函数。
+// 用法是在 t.Cleanup(CleanupBodyStorage) **之前** 注册它（t.Cleanup 后进先出，
+// 收尾先跑、断言后跑）：泄漏这件事要由用例钉住，而不是靠注释与一次人工 A/B。
+// 取快照差集而不是直接 require.Empty，是因为同包其他用例也会留下缓存文件。
+func bodyCacheLeakCheck(t *testing.T) func() {
+	t.Helper()
+	dir := GetDiskCacheDir()
+	before := map[string]bool{}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, entry := range entries {
+			before[entry.Name()] = true
+		}
+	}
+	return func() {
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		var leaked []string
+		for _, entry := range entries {
+			if !before[entry.Name()] {
+				leaked = append(leaked, entry.Name())
+			}
+		}
+		require.Empty(t, leaked, "请求结束后不得残留 body 缓存文件")
+	}
+}
+
 // raw NUL 换成 3 字节 U+FFFD 会让 body 变长；原 body 恰好等于入口上限时，
 // 清洗后的 storage 不能用旧上限（旧实现直接 413）。第 17 轮起这类输出超过入口限额的
 // 清洗结果会落到 required-disk，介质由
@@ -169,7 +195,9 @@ func TestSanitizeJSONRequestBodyAllowsGrowthAtExactBodyLimit(t *testing.T) {
 	context.Request = request
 	// 第 17 轮起这条清洗结果落到 required-disk：不收尾就把与 body 等大的缓存文件
 	// 留在默认缓存目录（本机实测本用例与 AllowsActiveEscapeAboveDefaultMax 各漏 1 个、
+	// 顺序要紧：泄漏断言先注册、收尾后注册，LIFO 让断言在收尾之后跑。
 	// 合计 2,056KB）。收尾口径与 middleware/body_cleanup.go 的请求结束一致。
+	t.Cleanup(bodyCacheLeakCheck(t))
 	t.Cleanup(func() { CleanupBodyStorage(context) })
 
 	require.NoError(t, SanitizeJSONRequestBody(context))
@@ -429,7 +457,9 @@ func TestSanitizeJSONRequestBodyAllowsActiveEscapeAboveDefaultMax(t *testing.T) 
 	t.Cleanup(func() { _ = storage.Close() })
 	context.Set(KeyBodyStorage, storage)
 	// 第 17 轮起清洗结果落到 required-disk：context 持有的那份不在收尾里关掉，
+	// 顺序要紧：泄漏断言先注册、收尾后注册，LIFO 让断言在收尾之后跑。
 	// 缓存目录就留下一个与 body 等大的文件（本机实测漏 1 个 / 1,028KB）。
+	t.Cleanup(bodyCacheLeakCheck(t))
 	t.Cleanup(func() { CleanupBodyStorage(context) })
 
 	require.NoError(t, SanitizeJSONRequestBody(context))
