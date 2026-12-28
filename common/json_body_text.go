@@ -441,6 +441,10 @@ func rewriteDiskBackedNULBody(c *gin.Context, storage BodyStorage, sanitizedSize
 // 不看磁盘缓存开关（与 Codex opaque ingress 同一口径：这类 body 本就不该整块留在
 // 堆上）。容量/预留/写入失败原样带上存储哨兵，由入口按 507 处理——绝不退回内存物化，
 // 那等于把内存峰值放大回「原 body + 3 倍输出」。
+// 配额口径：MaxDiskBytes 沿用 disk_cache_max_size_mb（GetDiskCacheMaxSizeBytes，默认
+// 1024MB），与磁盘缓存开关无关，也不因本次清洗抬高——和 middleware/codex_local_compaction_ingress.go:131
+// 的默认值同源。运维含义是该值必须容得下最坏清洗输出 3*MAX_REQUEST_BODY_MB（默认
+// 3*128=384MiB < 1024MiB），把它调小到低于该值时，含大量 raw NUL 的大 body 会拿到 507。
 func spoolSanitizedNULReader(c *gin.Context, source io.Reader, sanitizedSize, maxBytes int64) (BodyStorage, error) {
 	ctx := context.Background()
 	if c != nil && c.Request != nil {

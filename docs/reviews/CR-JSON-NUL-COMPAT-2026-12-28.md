@@ -81,7 +81,8 @@
 | 14c | `001af90e6061545e307b2ea0c14d390cef86a4b8` | 新评审 lane C（opus，换模型；性能/资源/兼容/文档维度），独立检出 | P0 0 / P1 0 / P2 2 / P3 8（4 次故障注入全部按预期红）；对第 13 轮之前的提交审，部分与第 14 轮重叠 |
 | 15 | `4f535b160f47d560d29287049c003fcc921e7561` | lane C 第 14c 轮 2 P2 + 8 P3 的处理 | 见 §4 第 15 轮表 |
 | 16 | `a465f668e988d123a536c6d4ac46b8f96556e901` | lane A 第 14 轮 P3 的处理；lane A、lane C 各自 delta 复评该提交 | lane A：第 14 轮 3 条 P3 全部已过时、注入声明更正成立，P0/P1/P2 清零，新报 P3 6 条（opaque 守卫注释不实、触发扫描注释机制不准、测试注释残留 `IndexAny`、site2 用例未固定失败位置、`UnmarshalBodyReusable` 4 处哨兵包装无钉、§3 台账重复行）。lane C：第 14c 轮 10 条里 9 条已过时，第 15 轮对 P3-2 的修复方式**新引入 P1 1 条**（触发扫描在每个 32 KiB 块内二次方，稠密转义 body 实测慢到 280ms/MiB），另报 P3 3 条（`nulBodyStorageFailure` 双包装归因、§3 台账、site2 magic 数）；lane C 判定 P0~P3 未清零 |
-| 17 | 本轮收尾提交 | 用户转述的补充复核 P2（内存高峰放大）+ lane C 第 16 轮 P1/P3 + lane A 第 16 轮 P3 的处理 | 见 §4 第 17 轮表；待复评 |
+| 17 | `dc9194c2c4594584042fb69323114db7744b3663` | 用户转述的补充复核 P2（内存高峰放大）+ lane C 第 16 轮 P1/P3 + lane A 第 16 轮 P3 的处理 | 见 §4 第 17 轮表；待复评 |
+| 18 | 本轮收尾提交 | lane C 第 17 轮（对 `dc9194c2c`，基线 `a465f668e`）与 lane A 第 17 轮（同区间，独立检出 `/tmp/nul-d17-a`）两份 delta 复评的处理，另含我对第 17 轮 race 证据的自查 | lane C：P2 1 + P3 4；lane A：P2 1 + P3 4，两路独立命中同一处（CPU 线性用例在 `-race` 下必红、且第 17 轮的 race 记录没真正跑到它——lane A 还给出前缀矩阵证明 `...ForNUL` 选不中旧名）。lane A 判定第 16 轮六条 P3 全部已过时（逐条注入 J1–J7 复核）、三处主改动无语义缺陷。见 §4 第 18 轮表与 §5 第 18 轮门禁；待复评 |
 
 CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Remaining 0 of 3`，滚动
 1 小时窗口），当时按规则记为未覆盖；第 7 轮前额度回满 3/3，已在 `f16132066` 上补跑
@@ -215,7 +216,7 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | 发现 | 处理 | 钉住它的测试 / 实测 |
 | --- | --- | --- |
 | 磁盘缓存默认关闭时，内存 body 的清洗输出仍整块物化：`MAX_REQUEST_BODY_MB=128` 下全 raw NUL 输入变 384 MiB 输出，且原 128 MiB storage 在关闭前与之同时存活，峰值约 4 倍限额（用户转述的补充复核 P2） | 内存分支加一条前置判定：清洗输出超过 `jsonNULSanitizedMemoryCeilingBytes`（= `defaultRequestBodyMaxBytes`）时走 `spoolSanitizedNULReader` 按 required-disk 流式落盘，不看磁盘缓存开关（与 Codex opaque ingress 同口径）；落盘容量/预留/写入失败按存储哨兵返回（入口 507），不退回内存。留在内存的输出因此不超过 1 倍入口限额，峰值不超过 2 倍 | `TestSanitizeJSONRequestBodySpoolsOversizedSanitizedBodyWithoutDiskCache`（1 MiB 限额、整份 raw NUL 输入：断言结果为落盘、长度 `原长 + 2*rawNULs`、`TotalAlloc` 增量 0.659 倍输入、上游字节无 raw NUL、解码后全为 U+FFFD；去掉新分支即红——实测输出 3,145,740 字节留在内存、`IsDisk()` 为假）、`TestSanitizeJSONRequestBodyOversizedSpoolFailureDoesNotFallBackToMemory`（缓存目录父路径是普通文件时按存储哨兵失败、不置扫描完成标记、原 storage 不变；去掉该分支时 `SanitizeJSONRequestBody` 返回 nil）、`TestSanitizeJSONRequestBodyKeepsSanitizedBodyWithinCeilingInMemory`（未超上限的小 body 仍留内存，防止改成一律落盘） |
-| 第 15 轮把 `bytes.IndexAny` 换成两次 `bytes.IndexByte` 时，第二次扫完整个剩余块：`feed` 每命中一个转义只前进 1 字节再重扫，稠密转义 body 变成每个 32 KiB 块内二次方（lane C 第 16 轮 P1） | NUL 只在「第一个反斜杠之前」的前缀里找（`jsonNULTriggerIndex`），恢复线性。本机 CPU 时间对比（1 MiB、按生产 32 KiB 分块、min-of-3）：纯文本 0.1ms（`IndexAny` 0.5ms）、转义每 200B 0.2ms（0.8ms）、每 50B 0.5ms（1.3ms）、每 6B 5.8ms（8.7ms）、交替反斜杠 8.6ms（12.9ms）——各密度都优于 `IndexAny`；整块扫的写法对应 2.9 / 10.5 / 187.7 / 279.6 ms | `TestScanJSONBodyForNLUIsLinearForDenseEscapes`（8 MiB 交替反斜杠，用 `getrusage` 的进程 CPU 时间而不是墙钟，免被并发负载带偏；实测 119ms，上限 0.5s；把第二次 `IndexByte` 改回整块扫描后实测 2313ms 即红）。`TestJSONNULScannerFastPathMatchesPushReference` 继续钉语义 |
+| 第 15 轮把 `bytes.IndexAny` 换成两次 `bytes.IndexByte` 时，第二次扫完整个剩余块：`feed` 每命中一个转义只前进 1 字节再重扫，稠密转义 body 变成每个 32 KiB 块内二次方（lane C 第 16 轮 P1） | NUL 只在「第一个反斜杠之前」的前缀里找（`jsonNULTriggerIndex`），恢复线性。本机 CPU 时间对比（1 MiB、按生产 32 KiB 分块、min-of-3）：纯文本 0.1ms（`IndexAny` 0.5ms）、转义每 200B 0.2ms（0.8ms）、每 50B 0.5ms（1.3ms）、每 6B 5.8ms（8.7ms）、交替反斜杠 8.6ms（12.9ms）——各密度都优于 `IndexAny`；整块扫的写法对应 2.9 / 10.5 / 187.7 / 279.6 ms | `TestScanJSONBodyForNULIsLinearForDenseEscapes`（8 MiB 交替反斜杠，用 `getrusage` 的进程 CPU 时间而不是墙钟，免被并发负载带偏；实测 119ms、lane A 独立复测 117.4/117.5/119.5/139.7ms，上限 0.5s；把第二次 `IndexByte` 改回整块扫描后实测 2313ms（lane A 独立复测 2261ms）即红；第 18 轮起该文件按 `unix && !race` 排除，`-race` 构建下不编入（同一份正确实现 `-race` 实测 987ms，lane A 970.6ms）——注释原先「约 1.1 秒 / 慢近 90 倍」与本行数字自相矛盾，已改为只报同一口径实测值）。`TestJSONNULScannerFastPathMatchesPushReference` 继续钉语义 |
 | 已带存储哨兵的错误被 `nulBodyStorageFailure` 再套一层 `required disk body storage write failed`，日志把缓存 Seek 故障归因成磁盘写（lane C 第 16 轮 P3-1） | 透传条件改用 `IsRequestBodyStorageError(err)`（含新哨兵与 required-disk 三哨兵），已带哨兵的错误原样返回；注释同步 | `TestNulBodyStorageFailureKeepsExistingSentinel`（透传条件退回三项 `errors.Is` 列表即红） |
 | 注释写 opaque 守卫「实际走不到」（lane A 第 16 轮 P3-1，也是对第 15 轮那条 lane C 结论的更正） | 改为：ingress 首次清洗时 metadata 未写入不走这里；ingress 写入 metadata 之后，同一请求的后续入口（`Distribute`、`GetAndValidateRequest`）会先命中该守卫短路，位置排在扫描完成标记之前 | `TestSanitizeJSONRequestBodySkipsOpaqueReplayBodyWhenMarked`（metadata 标记 opaque + 含 raw NUL 的 body：断言不改写、不置已清洗与扫描完成标记；删掉守卫即红） |
 | 触发扫描注释把 `bytes.IndexAny` 说成「逐 rune 扫描」（lane A 第 16 轮 P3-2） | 按 Go 1.27.5 实现改写：`len(s) > 8` 且 cutset 为纯 ASCII 时 `IndexAny` 走 256 字节位图表、每次调用重建该表，只有 ≤8 字节缓冲才逐 rune 解码；新注释给出实测对比与「必须按前缀界定」的理由 | 文档核对 |
@@ -224,7 +225,46 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 | `UnmarshalBodyReusable` 的 4 处哨兵包装没有任何用例固定住，且注释/CR 把 `GetRequestBody` 说成「新哨兵唯一的真实路径」（lane A 第 16 轮 P3-5） | 补 `TestUnmarshalBodyReusableStorageFailuresKeepSentinel` 四个子用例（磁盘解码前 Seek、磁盘解码后 Seek、内存 `Bytes()` 读回失败、内存复位 Seek 失败），并把「唯一的真实路径」改为按用例点名 | 4 处 `%w` 改回 `%v` 后四个子用例全红 |
 | §3 台账有两行编号 15、`a465f668e` 未登记为被评稿、`14c` 行排在 `16` 之后（lane A 第 16 轮 P3-6 / lane C 第 16 轮 P3-2） | 台账按轮次重排为 13 / 14 / 14c / 15 / 16 / 17，第 16 行填冻结提交号 `a465f668e988d123a536c6d4ac46b8f96556e901` 并写入两路 delta 复评结论 | 文档核对 |
 
+第 18 轮（lane C 第 17 轮 1 P2 + 4 P3 的处理，以及对第 17 轮 race 证据的自查）：
+
+| 发现 | 处理 | 钉住它的测试 / 实测 |
+| --- | --- | --- |
+| 第 17 轮记的 `go test -race ./common` 退出码 0 里**没有**这条复杂度钉：用例名误写成 `TestScanJSONBodyForNLUIs...`（`NUL` 的 U/L 换位），过滤串里的 `TestScanJSONBodyForNUL` 选不中它（lane C P3-1 要求过滤串「可证明选中」，一查就露） | 改名 `TestScanJSONBodyForNULIsLinearForDenseEscapes`；并把 `-race` 的口径写进文件头与 §5：同一份正确实现 plain 构建实测 119ms、`-race` 实测 987ms（instrumentation 把每次内存访问的 CPU 放大约 8 倍），0.5s 上限只在非 race 构建成立 | `go list -f '{{.TestGoFiles}}' ./common` 含 `json_body_text_cpu_unix_test.go`、`go list -race -f ...` 不含；`go test ./common -list '<第 17 轮过滤串>'` 现在能列出该用例（旧名下同一命令无命中） |
+| 该用例在 `-race` 下必红（lane C P2），而 CI 的 `race-tests` 作业范围是 `./service ./model ./relay ./relay/common ./relay/helper`，不含 `./common` | 构建标签改为 `//go:build unix && !race`，注释给出两个实测数字与理由。不把 race 阈值放宽到 1s 以上——那等于让「块内二次方」和「被 instrumentation 拖慢的线性」无法区分，门禁就挡不住它本该挡的回归 | 上面两条 `go list` 对照；`-race ./common` 全量复跑退出码 0（见 §5） |
+| `spoolSanitizedNULReader` 的 `MaxDiskBytes` 取 `GetDiskCacheMaxSizeBytes()`，磁盘缓存关着也照用这个配额，文档没写（lane C P3-2） | 保留该取值（与 `middleware/codex_local_compaction_ingress.go:131` 同口径，不因清洗抬高配额），在函数注释与 §6 写明运维约束：`disk_cache_max_size_mb` 必须容得下最坏清洗输出 `3*MAX_REQUEST_BODY_MB`（默认 1024MB 对 384MB），调小后含大量 raw NUL 的大 body 会拿 507 | 文档 + `TestSanitizeJSONRequestBodySpoolsOversizedSanitizedBodyWithoutDiskCache` 继续钉「不看开关也落盘」 |
+| §6 把「单请求内存峰值不超过约 2 倍限额」写成全局上界，实际是**清洗这一步**的上界：`diskStorage.Bytes()` 会 `make([]byte, d.size)` 整份物化，后续阶段照样把落盘 body 拉回内存（lane C P3-3） | §6 改成步骤级口径，并点名 `Bytes()` 的调用点（`middleware/distributor.go:73`、`service/channel_affinity.go:316`/`:463`、`relay/helper/billing_expr_request.go:99`、`common/gin.go:191`/`:363`） | 文档核对（`common/body_storage.go:512-544` 的 `Bytes()` 实现即为证据） |
+| 两条配额用例隐含要求缓存目录可写且留白 128 MiB，文档只在落盘重写处提过（lane C P3-4，与第 7 轮那条 P3 同源） | §6 单列一条，写明这是有意的环境耦合：缓存卷放不下时测试红，等价于该部署在生产会对同尺寸 body 返回 507；不加 `t.Skip` 把它变成静默通过 | 文档 |
+| CPU 线性用例的注释数字与 CR §5 的实测自相矛盾：注释写「约 1.1 秒、比 `IndexAny` 慢近 90 倍」，同一文件第 42 行与注入 43 写 2313ms（lane A P3-2） | 注释改成只报同一口径的两个实测值（8 MiB 交替反斜杠：前缀界定 119ms、整块扫 2313ms，约 19 倍），不再引用跨口径的 `IndexAny` 倍数；lane A 独立复测 117.4/117.5/119.5/139.7ms 与 2261ms 一并记进 §4 |
+| 两条「介质变了」的用例不关闭清洗后的 required-disk storage，每次跑在默认缓存目录留下 2 个约 1 MiB 文件，且新依赖缓存卷可写 + 128 MiB 留白（lane A P3-3） | 两条用例各加 `t.Cleanup(func() { CleanupBodyStorage(context) })`，收尾口径与 `middleware/body_cleanup.go` 一致；§6 写明环境依赖，不加 `t.Skip` | 本机 A/B（`$TMPDIR/new-api-body-cache` 文件数）：改前两用例单独跑 `delta=2`、`du` 增 2,056KB；改后同一命令 `delta=0`，两条仍 PASS |
+| 强制落盘的运行前置还差两项、内存峰值倍数缺限定语（lane A P3-4） | §6 补：`disk_cache_max_size_mb=0` 时 `validateRequiredDiskBodyStorageOptions` 判容量不足 → 507（第 16 轮之前这类 body 在内存里成功）；磁盘缓存关闭的部署从此也会把请求体原文写进缓存目录（`0600`、请求结束删除、残留靠启动清扫或人工触发），属数据驻留口径变更，同步进 CHANGELOG；「不超过 2 倍」加「默认部署」限定，`ResponsesOpaqueReplayIngressMaxMB=768` 这类更宽入口的原 body 本身可在堆上 | 文档 + lane A 的 `MaxSizeMB=0` 探针实测 |
+
 ## 5. 验证记录
+
+### 第 18 轮门禁（收尾树，2026-12-28 19:4x–19:5x，本机 `/private/tmp/nul-e2e`）
+
+退出码一律取被测命令本身：脚本先把输出写进文件、再单独读 `$?`（第 17 轮的脚本用
+`... | tail -N; echo rc=$?`，那个 0 是 `tail` 的退出码，归因方式不对，本轮起改掉）。
+
+| 命令 | 退出码 | 结果 |
+| --- | --- | --- |
+| `gofmt -l common middleware relay controller constant` | 0 | 无输出 |
+| `go vet ./common ./middleware ./controller ./relay ./relay/helper ./constant` | 0 | 无输出 |
+| `go test ./common ./middleware ./relay ./relay/helper ./controller ./router -count=1` | 0 | 六包全部 ok |
+| `go test ./common ./middleware ./relay/helper ./controller -count=1 -shuffle=on` | 0 | 乱序通过 |
+| `go test -race ./common -run 'TestJSONNUL\|TestSanitizeJSONRequestBody\|TestRewriteDiskBody\|TestBodyStorageLooksLikeJSON\|TestScanJSONBodyForNUL\|TestUnmarshalBodyReusable\|TestNulBodyStorageFailure' -count=1` | 0 | ok 29.6s；复杂度钉按 `unix && !race` 不编入，因此这条 ok 不再依赖「选不中」 |
+| `go test -race ./controller -run 'TestRelayBodyPreparationFailureDoesNotRecordUsedChannel\|TestRelayMaps\|TestCountClaudeTokensMapsBodyStorageFailureTo507' -count=1` | 0 | ok 2.1s |
+| `make verify-versioning` | 0 | 版本清单一致、CHANGELOG 结构有效、Unreleased 有条目 |
+| `go test ./common -list '<同上一条过滤串>' \| grep -c '^TestScanJSONBodyForNULIsLinearForDenseEscapes$'` | 0 | 命中 1（第 17 轮同名过滤对旧名命中 0，即那条 race 记录没跑过它） |
+| `go list -f '{{.TestGoFiles}}' ./common \| grep -c json_body_text_cpu_unix_test.go` | 0 | 1（非 race 构建编入） |
+| `go list -race -f '{{.TestGoFiles}}' ./common \| grep -c json_body_text_cpu_unix_test.go` | 1 | 0（race 构建不编入，grep 无命中即预期） |
+| `go test ./common -run TestScanJSONBodyForNULIsLinearForDenseEscapes -count=1 -v` | 0 | PASS，实测 118.8ms |
+
+另：第 17 轮记的 `-race ./common` 那条 ok 已按事实更正——当时用例名拼成 `...ForNLU...`，
+过滤串选不中它，所以那条记录不代表该用例在 race 下通过；改名后同一条在 `-race` 下实测
+987ms（lane A 独立复测 970.6ms）超过 0.5s 上限，正是本轮把它按 `unix && !race` 排除的原因。
+lane A 另在 `./controller` 的 `-shuffle=13` 复现一次
+`TestVideoProxyRequestToLoopbackIsBlockedBySSRFGuard` 红（9 次采样 1 次，冻结树与基线
+`a465f668e` 各 3 次全绿），与本补丁无因果关系，按项目规则登记为独立问题、不在本分支顺手改。
 
 采样时间 2026-12-28 03:1x（第 7 轮）/ 03:3x（第 8 轮）/ 03:5x（第 9 轮）（本机独立工作树；第 7 轮在 `/private/tmp/new-api-nul-final.KKpo9H`，第 8、9 轮在 `/private/tmp/new-api-nul-r8.66967`）。
 
@@ -287,7 +327,7 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
 40. 谓词去掉 `ErrRequestBodyStorageUnavailable` 项 -> 同上三条全红。
 41. 关掉 site2 分类分支 -> `TestRelayMapsChannelLoopBodyStorageFailureTo507` 红；关掉 site3 分类分支 -> `TestRelayTaskMapsBodyStorageFailureTo507` 红。
 42. 内存分支去掉「清洗输出超过入口限额即 required-disk 落盘」 -> `TestSanitizeJSONRequestBodySpoolsOversizedSanitizedBodyWithoutDiskCache` 红（3,145,740 字节留在内存、`IsDisk()` 为假），`TestSanitizeJSONRequestBodyOversizedSpoolFailureDoesNotFallBackToMemory` 红（缓存目录不可写时返回 nil 而不是存储哨兵）。
-43. 第二次 `IndexByte` 改回扫完整个剩余块 -> `TestScanJSONBodyForNLUIsLinearForDenseEscapes` 红（8 MiB 交替反斜杠进程 CPU 2313ms，修复后 119ms）。
+43. 第二次 `IndexByte` 改回扫完整个剩余块 -> `TestScanJSONBodyForNULIsLinearForDenseEscapes` 红（8 MiB 交替反斜杠进程 CPU 2313ms，修复后 119ms）。
 44. 删掉 opaque 守卫 -> `TestSanitizeJSONRequestBodySkipsOpaqueReplayBodyWhenMarked` 红（回放 body 被改写）。
 45. `UnmarshalBodyReusable` 四处 `%w: ... : %w` 改回 `%v` -> `TestUnmarshalBodyReusableStorageFailuresKeepSentinel` 四个子用例全红。
 46. `nulBodyStorageFailure` 的透传条件退回三项 `errors.Is` 列表 -> `TestNulBodyStorageFailureKeepsExistingSentinel` 红（已带 `ErrRequestBodyStorageUnavailable` 的错误被再包一层 required-disk 写失败）。
@@ -328,24 +368,40 @@ CodeRabbit CLI：第 6 轮收口时额度为 0（`coderabbit --usage` 显示 `Re
   **输出长度**恒为 `size + 2*rawNULs`（整份 raw NUL 时 1 字节换 3 字节，最坏为原长 3 倍），
   storage 上界取 `max(配置限额, size + 2*rawNULs)`——`max(...)` 是上界而不是输出长度，作用
   是让恰好等于限额的 body 含 NUL 后不因清洗变 413（`MAX_REQUEST_BODY_MB=1` 时 1,048,570
-  字节输入实测输出 3,145,658 字节并通过）。**留在内存的输出不超过入口限额**：超过就走
+  字节输入实测输出 3,145,658 字节并通过）。**留在内存的输出不超过入口限额**（「不超过 2 倍」只在入口限额等于内存上限的默认部署成立；走更宽入口的 body，如 `ResponsesOpaqueReplayIngressMaxMB=768`，其原 body 本身即可驻留堆上）：超过就走
   required-disk 流式落盘（第 17 轮补，见下条）。入口限额有两道：`initConstantEnv`
   在 `MAX_REQUEST_BODY_MB` 未设时把 `constant.MaxRequestBodyMB` 设为 128，默认部署下
   `defaultRequestBodyIngressMaxBytes`（`DecompressRequestMiddleware` 用）与
   `defaultRequestBodyMaxBytes`（取 body 缓存时用）都是 128 MiB；只有把 `MAX_REQUEST_BODY_MB`
   显式设为 0 或负数时，前者回退 32 MiB、后者回退 128 MiB。默认部署（磁盘缓存关闭）下单个
   请求的内存峰值不超过约 128 MiB 原 body + 128 MiB 清洗输出；清洗输出超过入口限额时按
-  required-disk 流式落盘，落盘不可用按 507 失败，不再退回内存物化。实测 32 MiB 全 raw NUL：清洗输出 100,663,310 字节
+  required-disk 流式落盘，落盘不可用按 507 失败，不再退回内存物化。这是**步骤级**上界，不是整请求的内存上界：
+  `diskStorage.Bytes()` 会 `make([]byte, d.size)` 整份物化（`common/body_storage.go:512-544`），后续阶段照样把落盘 body
+  拉回内存（`middleware/distributor.go:73`、`service/channel_affinity.go:316`/`:463`、
+  `relay/helper/billing_expr_request.go:99`、`common/gin.go:191`/`:363`）——本改动消除的是「清洗步骤再复制一份最坏 3 倍
+  输出」这一项，不声称全链路不超过 2 倍限额。实测 32 MiB 全 raw NUL：清洗输出 100,663,310 字节
   （3.0 倍输入），`SanitizeJSONRequestBody` 单次调用总分配 235,352,392 字节（7.0 倍输入，
   含首次把请求体落成 storage 的那份拷贝），常驻堆增量约 1 倍输出；8 MiB 全 raw NUL 在 lane C
   独立复测 `TotalAlloc` 7.06 倍输入、调用后堆增量 42,370,320 字节。落盘重写按
   `GetDiskCacheMaxSizeBytes()` 判定容量、留白 128 MiB，清洗后超出配额时按 507 失败：即接近
   配额上限的大 body 一旦含大量 raw NUL 会被拒，这是「不绕过限额」的代价，已用测试钉住。
+  该配额取自 `disk_cache_max_size_mb`（默认 1024MB），**与磁盘缓存开关无关**——第 17 轮新增的「内存超限强制落盘」
+  用的也是它，与 `middleware/codex_local_compaction_ingress.go:131` 同一口径。运维含义：把该值调到低于最坏清洗输出
+  `3*MAX_REQUEST_BODY_MB`（默认 3×128=384MB）时，含大量 raw NUL 的大 body 会拿 507；默认部署不会。
 - 强制落盘依赖缓存目录可写且留白 128 MiB：磁盘缓存被关掉的部署若缓存卷写满或只读，
   含大量 raw NUL 的大 body 会拿到 507，而不是像第 16 轮之前那样在内存里扛住。这是
   「不静默放大内存」的代价，已用 `TestSanitizeJSONRequestBodyOversizedSpoolFailureDoesNotFallBackToMemory`
   钉住行为。留白取值与 required-disk 重写共用 `jsonNULRewriteMinFreeBytes`，未按 body 大小
-  或磁盘容量另算。
+  或磁盘容量另算。同一条依赖也落在测试上：`TestSanitizeJSONRequestBodySpoolsOversizedSanitizedBodyWithoutDiskCache`
+  要在缓存目录真的写出文件，因此需要缓存卷可写且留白 ≥128 MiB；不满足时这条用例红，不给它加 `t.Skip`——
+  该卷放不下，等价于这种部署对同尺寸真实 body 返回 507（第 7 轮同源 P3 的延续）。另两项前置同样要说清：
+  `disk_cache_max_size_mb` 被管理员设成 0（后台「性能设置」可改，默认 1024）时，
+  `validateRequiredDiskBodyStorageOptions` 直接判容量不足，探针实测返回
+  `required disk body storage capacity exhausted` 且 `IsRequestBodyStorageError=true` → 入口 507，
+  而第 16 轮之前这类 body 是在内存里成功的。还有数据驻留口径的变化：磁盘缓存**关闭**的部署
+  现在也会把请求体原文写进缓存目录（`0600`，请求结束由 `middleware/body_cleanup.go` 关闭删除；
+  异常残留只在 `main.go:437` 启动时清扫，或 `controller/performance.go:146` 人工触发），
+  对「刻意不落盘」的部署这是新增的磁盘驻留，已写进 CHANGELOG。
 - 507 只覆盖对**已缓存 body** 的存储操作（读缓存文件、Seek、重写）；第一次
   `GetBodyStorage` 仍可能在读客户端正文，其失败按 400。客户端取消不按 507。
 - 内存分支清洗失败**不**置扫描完成标记（旧 storage 未被销毁，后续入口应重试），落盘分支失败

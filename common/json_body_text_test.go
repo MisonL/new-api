@@ -167,6 +167,10 @@ func TestSanitizeJSONRequestBodyAllowsGrowthAtExactBodyLimit(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	context, _ := gin.CreateTestContext(recorder)
 	context.Request = request
+	// 第 17 轮起这条清洗结果落到 required-disk：不收尾就把与 body 等大的缓存文件
+	// 留在默认缓存目录（本机实测本用例与 AllowsActiveEscapeAboveDefaultMax 各漏 1 个、
+	// 合计 2,056KB）。收尾口径与 middleware/body_cleanup.go 的请求结束一致。
+	t.Cleanup(func() { CleanupBodyStorage(context) })
 
 	require.NoError(t, SanitizeJSONRequestBody(context))
 	storage, err := GetBodyStorage(context)
@@ -424,6 +428,9 @@ func TestSanitizeJSONRequestBodyAllowsActiveEscapeAboveDefaultMax(t *testing.T) 
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = storage.Close() })
 	context.Set(KeyBodyStorage, storage)
+	// 第 17 轮起清洗结果落到 required-disk：context 持有的那份不在收尾里关掉，
+	// 缓存目录就留下一个与 body 等大的文件（本机实测漏 1 个 / 1,028KB）。
+	t.Cleanup(func() { CleanupBodyStorage(context) })
 
 	require.NoError(t, SanitizeJSONRequestBody(context))
 	updated, err := GetBodyStorage(context)
