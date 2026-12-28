@@ -51,7 +51,7 @@ RUN VERSION_VALUE="${EFFECTIVE_APP_VERSION}"; \
     bun /scripts/frontend-bundle-versions.mjs --root /build --only web/classic --dist-dir dist --modules-dir node_modules && \
     sh /scripts/write-frontend-release-metadata.sh classic dist "$VERSION_VALUE" "$VCS_REF" "$BUILD_DATE"
 
-FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder2
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder2
 ENV GO111MODULE=on CGO_ENABLED=0
 
 ARG TARGETOS
