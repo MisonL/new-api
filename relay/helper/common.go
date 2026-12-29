@@ -469,7 +469,20 @@ func keepAlivePingCounter(c *gin.Context) (*atomic.Int64, bool) {
 //
 // The check is byte accounting rather than a flag every writer must remember to
 // clear: any payload write makes the response size exceed the ping bytes, so an
-// adapter that knows nothing about this helper still keeps replay disabled.
+// adapter that knows nothing about this helper still keeps replay disabled. It is
+// also the only thing keeping per-request converter state (ClaudeConvertInfo /
+// GeminiConvertInfo are allocated once per request, not per attempt) from leaking
+// across a channel switch, so it must stay byte-based.
+//
+// The counter covers every helper.PingData write on this response, not only the
+// keepalive pinger: the scanner's own ping goroutine and the Responses bootstrap
+// recovery probe (controller/relay.go, middleware/distributor.go) add to it too.
+// All of them emit SSE comment lines, which is why one counter is the right scope.
+//
+// Accepted cost: once any byte is on the wire the response header block is
+// committed, so a later attempt cannot add response headers. That already applies to
+// the pre-existing prelude-retry paths; copyCodexResponsesHeaders logs the drop
+// instead of losing it silently.
 func OnlyStreamKeepAliveWritten(c *gin.Context) bool {
 	counter, ok := keepAlivePingCounter(c)
 	if !ok || c == nil || c.Writer == nil {
@@ -484,4 +497,17 @@ func OnlyStreamKeepAliveWritten(c *gin.Context) bool {
 		return false
 	}
 	return int64(written) == pingBytes
+}
+
+// StreamHeadersAlreadyCommitted reports whether bytes have already gone out on this
+// response, so a header set now cannot reach the client.
+//
+// c.Writer.Written() is not usable for that question: flushing headers alone makes
+// it true while zero body bytes have been delivered. The ping counter is the honest
+// signal - it only grows on bytes actually written - and it is installed exactly
+// when a relay starts an SSE stream, which is the only shape where a channel switch
+// can follow a committed header block.
+func StreamHeadersAlreadyCommitted(c *gin.Context) bool {
+	counter, ok := keepAlivePingCounter(c)
+	return ok && counter.Load() > 0
 }

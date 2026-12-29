@@ -55,3 +55,17 @@ func TestOnlyStreamKeepAliveWrittenTracksPingThenPayload(t *testing.T) {
 	require.NoError(t, StringData(plain, "data: x\n\n"))
 	require.False(t, OnlyStreamKeepAliveWritten(plain), "未登记心跳的响应不能判为心跳独占")
 }
+
+// 换渠道后"响应头还能不能送到客户端"必须能判定，copyCodexResponsesHeaders 用它把
+// 丢头变成可见日志。注意 c.Writer.Written() 不行：只 flush 头也会让它为真。
+func TestStreamHeadersAlreadyCommittedTracksFirstByte(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+	SetEventStreamHeaders(c)
+	require.False(t, StreamHeadersAlreadyCommitted(c), "只设头不算已上线")
+
+	require.NoError(t, PingData(c))
+	require.True(t, StreamHeadersAlreadyCommitted(c), "心跳字节已上线，后续加头送不到客户端")
+}

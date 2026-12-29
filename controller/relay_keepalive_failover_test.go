@@ -11,8 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 正式网关 2026-12-29 的 100 条错误日志里，74 条的尝试耗时超过
-// general_setting.ping_interval_seconds=60，即上游失败前网关已向客户端写过保活心跳。
+// 正式网关 2026-12-29 最近 100 条错误日志里，80 条的尝试耗时超过
+// general_setting.ping_interval_seconds=60 且全部流式，这 80 条的
+// other.admin_info.use_channel 长度都是 1，即上游失败前网关已向客户端写过保活心跳、
+// 之后一次备选渠道都没试。
 // shouldRetry 把"写过任何字节"当成"响应已交给客户端"，这些请求因此一个备选渠道都不换。
 // 心跳是 SSE 注释帧，不含模型输出，换渠道仍然安全，必须放行。
 func TestShouldRetryAllowsFailoverAfterKeepAlivePingOnly(t *testing.T) {

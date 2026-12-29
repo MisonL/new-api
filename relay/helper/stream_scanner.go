@@ -111,9 +111,17 @@ func copyCodexResponsesHeaders(c *gin.Context, resp *http.Response) {
 	if c == nil || c.Writer == nil || resp == nil {
 		return
 	}
+	// 换渠道重试下，上一轮可能已经把响应头块发出去（保活心跳）。此时 Header().Add
+	// 只改内存、不会上线，客户端拿不到这两个头。内容重放仍被字节门挡住，这里不改
+	// 行为，只把丢失变成可见记录，否则"Codex 轮次状态丢了"只能靠猜。
+	committed := StreamHeadersAlreadyCommitted(c)
 	for _, name := range []string{"X-Reasoning-Included", "X-Codex-Turn-State"} {
 		values := resp.Header.Values(name)
 		if !service.ShouldCopyUpstreamHeader(c, name, values) {
+			continue
+		}
+		if committed {
+			logger.LogWarn(c, "response headers already sent, upstream header "+name+" cannot reach the client on this relay attempt")
 			continue
 		}
 		for _, value := range values {

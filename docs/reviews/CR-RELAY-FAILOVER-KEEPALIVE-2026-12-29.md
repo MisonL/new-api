@@ -8,8 +8,10 @@
 
 1. 上游失败前网关已向客户端写过 SSE 保活心跳（默认 60s 一次）时，`shouldRetry` 把
    「响应已写出任何字节」当成「响应已交给客户端」，于是不换渠道直接终态。
-2. 上游回答「模型不认识或已停用」被渠道健康归为客户端参数错误（`parameter` /
-   `request` / `ignore`），该线路不会被冷却，每个新请求重新撞一次同样的失败。
+2. 上游回答「模型不认识或已停用」不会被渠道健康冷却：400 一律归为客户端参数错误
+   （`parameter` / `request` / `ignore`，完全不冷却）；500 虽归为 `gateway` +
+   `cooldown`，但要 60s 窗口内连续 3 次才生效，而现网单次尝试就 300s，永远凑不满，
+   实际等价于不冷却。
 
 ## 2. 证据
 
@@ -23,8 +25,12 @@ node ~/.agents/skills/newapi/scripts/api.js GET '/api/channel/?p=0&page_size=100
 
 日志字段取 `content`、`use_time`、`is_stream`、`other.admin_info.use_channel`、
 `other.status_code`、`other.error_code`、`other.error_category`、`other.is_model_mapped`。
-每条错误日志一行，`use_channel` 在每次尝试开始时由 `addUsedChannel`
-（`controller/relay.go:363`）追加，因此其长度等于该请求实际尝试过的渠道数。
+每条错误日志一行。`addUsedChannel` 有 6 个调用点（`controller/relay.go:363`、`:1342`、
+`:1405`、`:1545`、`:1565`、`:4406`），其中 `:363` 在每轮上游尝试开始时追加，
+`:1405` / `:1545` / `:1565` 在选路阶段被并发或健康门挡下时也追加、但并未发出上游请求。
+因此 `use_channel` 长度是「被选中渠道数」的上界口径，可能高估真实上游尝试数；
+本文只用它的单向结论：长度等于 1 即可断定该请求没有换过渠道（任何一次换渠道都会
+在 `:363` 追加一条）。
 
 最近 100 条 type=5 日志（采样时刻 2026-12-29，未加时间过滤）：
 
@@ -74,9 +80,10 @@ general_setting.channel_health_enabled = false
 `isDeterministicContentPolicyRefusalError`、`IsSkipRetryError`、`IsChannelError` 均为
 false，排除了这几道门。
 
-机制定位：`doRequestWithClient`（`relay/channel/api_request.go:1166-1167`）在发出上游
-请求之前就调用 `helper.SetEventStreamHeaders(c)` 并启动 `startPingKeepAlive`，心跳由
-`helper.PingData`（`relay/helper/common.go:195`）写 `: PING` 注释帧；而
+机制定位：`doRequestWithClient`（`relay/channel/api_request.go:1159`）在发出上游请求
+之前就调用 `helper.SetEventStreamHeaders(c)`（`:1167`）并启动 `startPingKeepAlive`
+（`:1172`），心跳由 `helper.PingData`（`relay/helper/common.go:203`）写 `: PING`
+注释帧；而
 `shouldRetry` 的门槛是 `c.Writer.Written()`。任何耗时超过 60s 的尝试都会命中该门槛。
 
 ## 3. 改动
@@ -136,7 +143,48 @@ gofmt -l <四个受改 Go 文件>   无输出
 timeout 300 make verify-versioning   rc=0（Unreleased section: has entries）
 ```
 
-## 5. 保留项与未覆盖边界
+评审修复后的第二轮注入（针对本轮新增的三条回归测试是否有牙）：
+
+```
+I1 取消状态码白名单（switch 目标钉成 400）        -> 注入后 grep 计数 0 证明落上
+   TestClassifyChannelHealthFailureKeepsAuthAndRateLimitAheadOfModelUnavailable rc=1 FAIL
+I2 加回 types.ErrorCodeModelNotFound 码捷径        -> 注入证明计数 1
+   TestClassifyChannelHealthFailureDoesNotCoolLocalOrParameterErrors rc=1 FAIL
+I3 去掉 "model + 谓语" 窗口判定                    -> 注入后 grep 计数 0
+   TestClassifyChannelHealthFailureCoversQuotedModelWordings rc=1 FAIL
+I4 词边界匹配退回裸 Contains                       ->
+   TestClassifyChannelHealthFailureDoesNotCoolLocalOrParameterErrors rc=1 FAIL
+四轮还原后 sha256 均等于基线 72635cf8935a314280a081926ce4ec6e4dcf981bb8e7bc38c912abce3dca6d03；
+复跑 ./service -run TestClassifyChannelHealthFailure 全绿 rc=0
+```
+
+提交纪律：`git add -a` 曾在这轮注入进行中抓走过 `service/channel_health.go` 的扰动态
+（暂存 blob `4267323786…`，含本应删除的码捷径）。已等脚本结束、按还原哈希重新暂存
+（`72635cf893…` 与工作区一致）后才提交。教训：故障注入与暂存必须串行，不能在同一工作树并行。
+
+## 5. 评审第一轮（被评稿 `b7315f7fb`）与处置
+
+两路独立评审各自在 `git worktree add --detach` 的检出里读稿（`/private/tmp/failover-rev-a`
+读重放安全，`/private/tmp/failover-rev-b` 读健康分类与运营后果），均自行做过故障注入并
+核对还原。原报级别与我的处置：
+
+| 原报 | 内容 | 处置 |
+| --- | --- | --- |
+| A-P1 | 换渠道后本轮上游的 `X-Codex-Turn-State` / `X-Reasoning-Included` 因响应头块已提交而送不到客户端，真服务器实证；仓库单测用 `ResponseRecorder` 结构上抓不到 | 部分接受定性：丢头本身不是本提交引入——Responses bootstrap 恢复（`controller/relay.go:735-742`、`middleware/distributor.go:732-741`）与 Claude prelude 重试（`ContextKeyResponsesStreamPreludeRetrySafe`）在改动前就是「先写头+ping 再换渠道」，本提交只是让更多请求走到该组合，而该组合改动前的另一端是整条请求直接失败。不接受 Trailer 预声明：那会把 `Trailer` 与头块同名并存的协议问题带进所有 SSE 响应，且 Codex 客户端是否读 trailer 未验证。改为 `copyCodexResponsesHeaders` 检测已提交并记警告日志（`relay/helper/common.go` 新增 `StreamHeadersAlreadyCommitted`），把静默丢弃变成可见；取舍写进本文件 §6 与 CHANGELOG |
+| B-P2-1 | 新分支排在凭证 / 429 之前，会吃掉 `Retry-After` 冷却与凭证级线路归因 | 成立（我核 `service/channel_health.go:1240` 对 `:1286` / `:1299` 的位置）。改：状态码白名单排除 401/403/408/429/504/524，新增 429 保留 Retry-After 与 401 归凭证类的回归测试 |
+| B-P2-2 | `err.GetErrorCode() == types.ErrorCodeModelNotFound` 不看来源，而该码在 `middleware/distributor.go:311/315` 被网关自己用作「此刻没有空闲渠道」，`abortWithOpenAiMessage` 还会写进客户端 code | 成立（我核两处调用点与 `middleware/utils.go:17-32`）。改：删除码支判定（含 `openAIError.Code` 子串匹配），只按消息文本判定；新增本地 503 形状的回归测试 |
+| B-P2-3 / A-P2-2 | `strings.Contains` 无词边界，`unknown model_name field` 误伤；同时 ``model 'qwen3:32b' not found`` 这类插名写法漏判 | 成立。改：短语改词边界匹配，另设「同串出现 model 且出现 not found / does not exist / is disabled」窗口判定，并加容量、上下文窗口、not supported、参数名等反向排除；新增两侧回归测试 |
+| B-P2-4 / A-P2-1 | 注释、断言与 CHANGELOG 写「保留跨渠道重试」，但 404 / `model_not_found` 形状仍被 `isDeterministicModelNotFoundError`（`controller/relay.go:829-871`）钉在当前渠道 | 成立。改：分类注释、测试断言与 CHANGELOG 改成「健康层不追加线路排除；本请求是否换渠道仍由 `shouldRetry` 决定」；两份词表的合并登记为阻塞后跟进项（下表） |
+| A-P1 之外 | 计数口径 74 与 80 不一致；`PingData` 行号是基线口径；`addUsedChannel` 口径写错；「500 原先记 ignore」不准确 | 全部按实测订正（见 §2、§1） |
+| A-P2-3 | 同源 `Written()` 门槛还有 3 处未放宽（`isUnsafeReadResponseBodyRetry`、`pickTerminalRelayError`、`responses_handler.go:691/777`） | 登记为跟进，不在本分支扩大改动面 |
+| A-P2-4 | 转换器状态（`ClaudeConvertInfo` / `GeminiConvertInfo`）不随尝试复位，字节门成为唯一防线 | 已写入 `OnlyStreamKeepAliveWritten` 注释；把分配移进 attempt 边界登记为跟进 |
+| A-P2-5 / A-P2-6 | `relay/relay_task.go:246-299` 的缓冲写让 `Size()` 不等于已交付字节；websocket/realtime 绕过 `Size()` | 两条均判当前不可达（前者 `IsStream` 为假不装计数器，后者 `GenRelayInfoWs` 走 `isStream=false`），评审已核实为 fail-closed；登记为跟进 |
+| A-P3-2 | 一个提交做了两件事（keepalive 与 model_unavailable），违反项目 §10 原子提交 | 承认。本轮不再拆分（评审与验证记录已按两条线分别登记），下一批同类改动按主题分提交 |
+| A-P3-3 | 函数名暗示「只有保活心跳」，实际计数含扫描器 ping 与 bootstrap 探测 ping | 已在注释里点名三类来源 |
+| B-P3-1 | 新分类在观测面不可见：`record.Kind` 仍是 transport，前端只显示普通传输冷却 | 成立，登记为跟进（需要 `record.Kind` 与前端映射一起改） |
+| B-P3-4 | `channel_health.go:1397-1400` 在记录构造失败时不释放半开探测租约 | 既有缺陷，非本提交引入，登记为跟进 |
+
+## 6. 保留项与未覆盖边界
 
 - 未在隔离栈做端到端前后对照：完全隔离开发环境的管理端登录凭据不在本会话内，
   3001 上的渠道/令牌接线无法执行。已覆盖的是单元与判定链语义，未覆盖真实链路。
@@ -157,3 +205,22 @@ timeout 300 make verify-versioning   rc=0（Unreleased section: has entries）
   `SetEventStreamHeaders` + `PingData`）。
 - 本分支不改 `relay/responses_handler.go:554` 的同名门槛（其语义是同一渠道内的
   Responses 兼容重试，不是跨渠道换线）。
+- 时长放大的取舍（评审 A 路未量化的一条）：放行后一个每轮都卡到上游超时的流式请求，
+  最坏占用 `RetryTimes` 轮长尝试（现网 `RetryTimes=3`，样本单轮 300s）。预算仍由该既有
+  运营参数决定，本分支不新增超时开关；要收窄请在管理端调 `RetryTimes`。
+- 评审登记的跟进项，均不在本分支处理：
+  - 其余三处同源 `Written()` 门槛未同步放宽（`controller/relay.go:2767-2782`
+    `isUnsafeReadResponseBodyRetry`、`controller/relay.go:1056-1058`
+    `pickTerminalRelayError`、`relay/responses_handler.go:691/777`），因此"心跳不阻断换渠道"
+    目前只在 `shouldRetry` 一条链上成立；前两处漏改方向是 fail-closed。
+  - `isDeterministicModelNotFoundError`（`controller/relay.go:829-871`）与
+    `modelUnavailablePhrases` 是两份会各自漂移的词表：同一句"线路已死"的信号，
+    一种措辞会换渠道、另一种不换。合并成单一事实源需要同时评审重试语义，单独开。
+  - 转换器状态 `ClaudeConvertInfo` / `GeminiConvertInfo` 按请求分配、不随尝试复位
+    （`relay/common/relay_info.go:82-95`、`:627`），目前只靠字节门挡住残留状态跨轮泄漏。
+  - `model_unavailable` 在观测面上仍显示为普通传输冷却：`record.Kind` 未区分
+    （`service/channel_health.go` 记录构造处），前端也没有对应文案，需要 Kind 与前端映射一起改。
+  - `service/channel_health.go:1397-1400` 在记录构造返回 false 时不释放已预留的半开探测
+    租约（既有缺陷，非本提交引入，默认 15s 后自愈）。
+  - 本地错误若把上游"model not found"文案嵌进消息（`middleware/distributor.go:311` 会带
+    `err.Error()`），仍可能被判成线路死亡；当前靠"选路错误不含该文案"这一事实而非代码护栏。

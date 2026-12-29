@@ -74,8 +74,11 @@ const (
 // the model name it received is not one it serves - unknown to that provider, or
 // disabled on that key/plan. Each channel maps the client model to its own
 // upstream model id, so this says something about that route, not about the
-// client request: the request must still be free to try another channel, while
-// the failed route has to come out of selection until it recovers.
+// client request: the health layer keeps RequestRetry at "retry" (it does not add
+// a route exclusion) and cools the route for later requests. Whether this request
+// actually fails over is still decided by shouldRetry, whose deterministic
+// model-not-found gate keeps some 400/404 wordings on the current channel; that
+// divergence is recorded in docs/reviews/CR-RELAY-FAILOVER-KEEPALIVE-2026-12-29.md.
 const (
 	ChannelHealthFailureClassModelUnavailable = "model_unavailable"
 )
@@ -1158,13 +1161,10 @@ func isUpstreamEOFOrReset(err *types.NewAPIError) bool {
 		strings.Contains(message, "server sent goaway")
 }
 
-// modelUnavailableMarkers are upstream phrasings that say the model name in the
-// request is not one this upstream serves. Deliberately narrow: capacity
-// ("selected model is at capacity"), parameter capability
-// ("reasoning_effort ... is not supported") and context-window rejections
-// ("more than efficient's context window of 200000") state different facts and
-// must not be cooled as a dead model route.
-var modelUnavailableMarkers = []string{
+// modelUnavailablePhrases 是上游直说「这个模型名我不认识 / 已停用」的完整短语。
+// 匹配要求词边界：裸 Contains 会把 "unknown model_name field"、"unknown model_kwargs
+// key" 这类参数名错误也算成模型缺失，那是请求级问题，误判会把健康线路冷却掉。
+var modelUnavailablePhrases = []string{
 	"unknown or disabled model",
 	"unknown model",
 	"unrecognized model",
@@ -1174,29 +1174,99 @@ var modelUnavailableMarkers = []string{
 	"model not exist",
 	"model is disabled",
 	"model has been disabled",
-	"disabled model",
 }
 
+// modelUnavailablePredicates 覆盖把模型名插在中间的写法（Ollama 的
+// "model 'qwen3:32b' not found"、"The model `grok-9` is disabled"）。这类判定必须
+// 同时要求串里出现 model，否则任何一句 "not found" 都会变成线路死亡信号。
+var modelUnavailablePredicates = []string{
+	"not found",
+	"does not exist",
+	"is disabled",
+	"has been disabled",
+}
+
+// modelUnavailableExclusions 是反向标记：容量、上下文窗口、能力不支持、参数名错误
+// 说的都不是「这条线路没有这个模型」，冷却它们会误伤健康线路。
+var modelUnavailableExclusions = []string{
+	"context window",
+	"maximum context length",
+	"too long",
+	"at capacity",
+	"not supported",
+	"unsupported",
+	"unknown parameter",
+	"invalid parameter",
+	"tokens",
+}
+
+// containsBoundedPhrase 报告 phrase 是否作为独立词组出现（前后不是单词字节）。
+func containsBoundedPhrase(message, phrase string) bool {
+	for offset := 0; ; {
+		idx := strings.Index(message[offset:], phrase)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(phrase)
+		beforeOK := start == 0 || !isPhraseWordByte(message[start-1])
+		afterOK := end >= len(message) || !isPhraseWordByte(message[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
+func isPhraseWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// isUpstreamModelUnavailableError reports that the upstream answered with the model
+// name being unknown to it or disabled on it - a property of that route, since each
+// channel maps the client model to its own upstream model id.
+//
+// 判定只看消息文本，不看错误码：本仓库自己也在用 types.ErrorCodeModelNotFound 表达
+// 别的意思（middleware/distributor.go:311/315 用它表示"此刻没有空闲渠道"这类本地
+// 选路/容量失败，abortWithOpenAiMessage 还会把它写进客户端错误的 code 字段），所以任何
+// 码支判定都可能把网关本地错误算成线路死亡。代价是上游只回码不回文案时不会冷却，
+// 方向上保守。
+//
+// 状态码走白名单：401/403 属凭证类、429 属限流类（要保留上游 Retry-After）、
+// 408/504/524 属超时类，这些仍由后面的分支判定，不能被这里抢走。
 func isUpstreamModelUnavailableError(err *types.NewAPIError) bool {
 	if err == nil {
 		return false
 	}
-	if err.GetErrorCode() == types.ErrorCodeModelNotFound {
-		return true
+	switch upstreamStatusCode(err) {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity,
+		http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable:
+	default:
+		return false
 	}
 	openAIError := err.ToOpenAIError()
-	code := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", openAIError.Code)))
-	for _, marker := range []string{"model_not_found", "model_not_exists", "model_disabled", "invalid_model"} {
-		if strings.Contains(code, marker) {
-			return true
-		}
-	}
 	message := strings.ToLower(strings.Join(strings.Fields(strings.Join([]string{
 		err.Error(),
 		openAIError.Message,
 	}, " ")), " "))
-	for _, marker := range modelUnavailableMarkers {
+	if message == "" {
+		return false
+	}
+	for _, marker := range modelUnavailableExclusions {
 		if strings.Contains(message, marker) {
+			return false
+		}
+	}
+	for _, phrase := range modelUnavailablePhrases {
+		if containsBoundedPhrase(message, phrase) {
+			return true
+		}
+	}
+	if !strings.Contains(message, "model") {
+		return false
+	}
+	for _, predicate := range modelUnavailablePredicates {
+		if strings.Contains(message, predicate) {
 			return true
 		}
 	}
