@@ -127,6 +127,11 @@ go test ./controller ./model ./relay/common ./relay/helper ./service -count=1
   ok controller 40.739s / ok model 33.408s / ok relay/common 1.429s
   ok relay/helper 25.408s / ok service 38.081s   EXIT=0
 go vet ./controller ./model ./relay/common ./relay/helper ./service   VET_EXIT=0
+go test -race ./relay/helper ./controller ./service -count=1
+  relay/helper ok 25.218s / controller ok 493.770s
+  service 在默认 10m 预算上被无关的 TestPrepareCodexLocalCompactionIngress... 拖到
+  panic: test timed out after 10m0s，日志中 WARNING: DATA RACE 计数为 0
+go test -race -timeout 45m ./service -count=1   ok 685.265s，EXIT=0，DATA RACE 计数 0
 gofmt -l <四个受改 Go 文件>   无输出
 timeout 300 make verify-versioning   rc=0（Unreleased section: has entries）
 ```
