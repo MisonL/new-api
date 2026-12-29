@@ -676,7 +676,10 @@ func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
 		if client := GetHttpClient(); client != nil {
 			return client, nil
 		}
-		return http.DefaultClient, nil
+		// 不回落 http.DefaultClient：它没有连接池口径、没有响应头超时、没有 SSRF
+		// 防护与统一 UA，等于把一次中继换成完全不受控的出站请求。与
+		// NewSearchBackendHTTPClient 同口径——未初始化就显式失败，让调用方看到原因。
+		return nil, errors.New("relay HTTP client is not initialized")
 	}
 
 	proxyClientLock.Lock()

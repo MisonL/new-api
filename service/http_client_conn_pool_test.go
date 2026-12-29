@@ -17,6 +17,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// 共享中继 client 还没初始化时，`NewProxyHttpClient("")` 不得回落到
+// `http.DefaultClient`：那个客户端没有连接池配置、没有响应头超时、没有
+// SSRF 防护与 UA 口径，等于把一次中继悄悄换成一条完全不受控的出站请求。
+// 同一文件的 NewSearchBackendHTTPClient 已经明确「InitHttpClient 之前返回
+// 错误，不隐式另建一套客户端」，两处口径必须一致。
+func TestNewProxyHttpClientRequiresInitializedSharedClient(t *testing.T) {
+	previous := httpClient
+	t.Cleanup(func() { httpClient = previous })
+
+	httpClient = nil
+	client, err := NewProxyHttpClient("")
+	require.Error(t, err, "未初始化时必须显式失败，不能回落到无超时的 http.DefaultClient")
+	require.Nil(t, client)
+
+	InitHttpClient()
+	client, err = NewProxyHttpClient("")
+	require.NoError(t, err)
+	require.Same(t, GetHttpClient(), client, "已初始化时应返回共享 client 以复用连接池")
+}
+
 // relayTransportOfClient 从构造好的中继客户端里取回底层 *http.Transport。
 // 客户端的 Transport 被 defaultUserAgentTransport / ssrfGuardedTransport 包了两层，
 // 直接断言类型会假失败，这里按实际的包装顺序剥开。

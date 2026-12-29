@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/service"
+
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/require"
 )
@@ -13,6 +15,9 @@ import (
 // billing endpoints and /v1/models lists. The read needs an explicit ceiling
 // so a broken or hostile endpoint cannot grow the process heap without bound.
 func TestGetResponseBodyRejectsOversizedUpstreamBody(t *testing.T) {
+	// 这些用例通过真实 HTTP 客户端打到 httptest 上游，需要先初始化共享中继 client；
+	// 此前它们靠 NewProxyHttpClient 回落 http.DefaultClient 才能跑，而那条回落没有连接池与超时口径。
+	service.InitHttpClient()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -32,6 +37,9 @@ func TestGetResponseBodyRejectsOversizedUpstreamBody(t *testing.T) {
 // Control case: a response within the limit is returned untouched, so the
 // ceiling cannot break ordinary billing and model-list fetches.
 func TestGetResponseBodyAcceptsBodyWithinLimit(t *testing.T) {
+	// 这些用例通过真实 HTTP 客户端打到 httptest 上游，需要先初始化共享中继 client；
+	// 此前它们靠 NewProxyHttpClient 回落 http.DefaultClient 才能跑，而那条回落没有连接池与超时口径。
+	service.InitHttpClient()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"}]}`))
@@ -49,6 +57,9 @@ func TestGetResponseBodyAcceptsBodyWithinLimit(t *testing.T) {
 // The same helper must keep failing loudly when the upstream answers with a
 // non-200 status, so the size bound cannot mask the existing error contract.
 func TestGetResponseBodyStillRejectsNonOKStatus(t *testing.T) {
+	// 这些用例通过真实 HTTP 客户端打到 httptest 上游，需要先初始化共享中继 client；
+	// 此前它们靠 NewProxyHttpClient 回落 http.DefaultClient 才能跑，而那条回落没有连接池与超时口径。
+	service.InitHttpClient()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
