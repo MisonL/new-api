@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/service"
@@ -80,6 +82,12 @@ func SetEventStreamHeaders(c *gin.Context) {
 
 	// 设置标志，表示头部已经设置过
 	c.Set("event_stream_headers_set", true)
+
+	// 心跳字节计数器必须在 startPingKeepAlive 起 goroutine 之前装好：ping 路径
+	// 只对 atomic 做累加，不写 c.Keys，否则与主 goroutine 的 context 读写竞争。
+	if _, installed := common.GetContextKey(c, constant.ContextKeyStreamKeepAlivePingBytes); !installed {
+		common.SetContextKey(c, constant.ContextKeyStreamKeepAlivePingBytes, new(atomic.Int64))
+	}
 
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
@@ -201,8 +209,12 @@ func PingData(c *gin.Context) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	if _, err := c.Writer.Write([]byte(": PING\n\n")); err != nil {
+	n, err := c.Writer.Write([]byte(": PING\n\n"))
+	if err != nil {
 		return fmt.Errorf("write ping data failed: %w", err)
+	}
+	if counter, ok := keepAlivePingCounter(c); ok && n > 0 {
+		counter.Add(int64(n))
 	}
 	return FlushWriter(c)
 }
@@ -428,4 +440,48 @@ func GenerateFinalUsageResponse(id string, createAt int64, model string, usage d
 		Choices:           make([]dto.ChatCompletionsStreamResponseChoice, 0),
 		Usage:             &usage,
 	}
+}
+
+// keepAlivePingCounter returns the per-request ping byte counter installed by
+// SetEventStreamHeaders, if this response ever started an SSE stream.
+func keepAlivePingCounter(c *gin.Context) (*atomic.Int64, bool) {
+	if c == nil {
+		return nil, false
+	}
+	value, exists := common.GetContextKey(c, constant.ContextKeyStreamKeepAlivePingBytes)
+	if !exists {
+		return nil, false
+	}
+	counter, ok := value.(*atomic.Int64)
+	return counter, ok
+}
+
+// OnlyStreamKeepAliveWritten reports whether everything written to the client on
+// this response so far is SSE keepalive commentary - no model output at all.
+//
+// doRequestWithClient sets the SSE headers and starts the keepalive pinger before
+// the upstream request goes out, so an upstream that fails after
+// general_setting.ping_interval_seconds leaves the response in "written" state
+// without having committed anything the retry would duplicate. shouldRetry reads
+// c.Writer.Written() as "the client already owns this response" and therefore
+// refuses to switch channels for every such attempt - the shape seen in
+// production where long upstream failures retried zero alternates.
+//
+// The check is byte accounting rather than a flag every writer must remember to
+// clear: any payload write makes the response size exceed the ping bytes, so an
+// adapter that knows nothing about this helper still keeps replay disabled.
+func OnlyStreamKeepAliveWritten(c *gin.Context) bool {
+	counter, ok := keepAlivePingCounter(c)
+	if !ok || c == nil || c.Writer == nil {
+		return false
+	}
+	pingBytes := counter.Load()
+	if pingBytes <= 0 {
+		return false
+	}
+	written := c.Writer.Size()
+	if written < 0 {
+		return false
+	}
+	return int64(written) == pingBytes
 }

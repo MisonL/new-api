@@ -2652,7 +2652,8 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 		return false
 	}
 	if c != nil && c.Writer != nil && c.Writer.Written() &&
-		!common.GetContextKeyBool(c, constant.ContextKeyResponsesStreamPreludeRetrySafe) {
+		!common.GetContextKeyBool(c, constant.ContextKeyResponsesStreamPreludeRetrySafe) &&
+		!helper.OnlyStreamKeepAliveWritten(c) {
 		return false
 	}
 	if service.IsUpstreamRateLimitRetryTerminal(c) {

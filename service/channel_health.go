@@ -70,6 +70,16 @@ const (
 	ChannelHealthFailureClassProtocol  = "protocol"
 )
 
+// ChannelHealthFailureClassModelUnavailable marks an upstream that answered that
+// the model name it received is not one it serves - unknown to that provider, or
+// disabled on that key/plan. Each channel maps the client model to its own
+// upstream model id, so this says something about that route, not about the
+// client request: the request must still be free to try another channel, while
+// the failed route has to come out of selection until it recovers.
+const (
+	ChannelHealthFailureClassModelUnavailable = "model_unavailable"
+)
+
 type ChannelHealthFailureDecision struct {
 	Class         string
 	HealthAction  string
@@ -1148,6 +1158,51 @@ func isUpstreamEOFOrReset(err *types.NewAPIError) bool {
 		strings.Contains(message, "server sent goaway")
 }
 
+// modelUnavailableMarkers are upstream phrasings that say the model name in the
+// request is not one this upstream serves. Deliberately narrow: capacity
+// ("selected model is at capacity"), parameter capability
+// ("reasoning_effort ... is not supported") and context-window rejections
+// ("more than efficient's context window of 200000") state different facts and
+// must not be cooled as a dead model route.
+var modelUnavailableMarkers = []string{
+	"unknown or disabled model",
+	"unknown model",
+	"unrecognized model",
+	"no such model",
+	"model does not exist",
+	"model not found",
+	"model not exist",
+	"model is disabled",
+	"model has been disabled",
+	"disabled model",
+}
+
+func isUpstreamModelUnavailableError(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	if err.GetErrorCode() == types.ErrorCodeModelNotFound {
+		return true
+	}
+	openAIError := err.ToOpenAIError()
+	code := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", openAIError.Code)))
+	for _, marker := range []string{"model_not_found", "model_not_exists", "model_disabled", "invalid_model"} {
+		if strings.Contains(code, marker) {
+			return true
+		}
+	}
+	message := strings.ToLower(strings.Join(strings.Fields(strings.Join([]string{
+		err.Error(),
+		openAIError.Message,
+	}, " ")), " "))
+	for _, marker := range modelUnavailableMarkers {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // ClassifyChannelHealthFailure is deliberately independent from status-code
 // mapping. It returns separate actions for health state, request retry and
 // permanent auto-ban decisions.
@@ -1177,6 +1232,17 @@ func ClassifyChannelHealthFailure(c *gin.Context, info *relaycommon.RelayInfo, e
 	if info != nil && info.StreamStatus != nil && info.StreamStatus.IsCanceled() {
 		decision.Class = ChannelHealthFailureClassCanceled
 		decision.Scope = "client_cancel"
+		return decision
+	}
+	// 上游回答"这个模型我不认识/已停用"是该线路的属性，不是客户端参数错误。放在
+	// parameter 分支之前：所有上游 400 都会被下面那条规则归成 request/ignore，于是一
+	// 条已停用该模型的线路永远不会被冷却，每个新请求都要重新撞一次同样的失败。
+	if isUpstreamModelUnavailableError(err) {
+		decision.Class = ChannelHealthFailureClassModelUnavailable
+		decision.HealthAction = "cooldown"
+		decision.AutoBanAction = "suppress"
+		decision.Scope = "model_unavailable"
+		decision.Immediate = true
 		return decision
 	}
 	openAIError := err.ToOpenAIError()

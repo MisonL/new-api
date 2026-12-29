@@ -225,3 +225,12 @@ const (
 	ContextKeyResponsesStreamFirstCommittedEvent              ContextKey = "responses_stream_first_committed_event"
 	ContextKeyResponsesEncryptedContextRetryBlockedAfterEvent ContextKey = "responses_encrypted_context_retry_blocked_after_event"
 )
+
+const (
+	// ContextKeyStreamKeepAlivePingBytes holds a *atomic.Int64 counting the bytes
+	// the relay has written to the client as SSE keepalive commentary. It is
+	// installed by helper.SetEventStreamHeaders from the request goroutine, before
+	// the ping goroutine starts, so the ping path only adds to the atomic and never
+	// writes c.Keys (gin's context map is not safe for concurrent Set).
+	ContextKeyStreamKeepAlivePingBytes ContextKey = "relay_stream_keepalive_ping_bytes"
+)
