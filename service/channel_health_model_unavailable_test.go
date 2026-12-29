@@ -141,3 +141,47 @@ func TestClassifyChannelHealthFailureCoversQuotedModelWordings(t *testing.T) {
 	disabledDecision := ClassifyChannelHealthFailure(nil, nil, disabled)
 	require.Equal(t, ChannelHealthFailureClassModelUnavailable, disabledDecision.Class)
 }
+
+// 排除表与邻接窗口两侧都必须有牙（评审注入 I5/I6 证明旧用例挡不住删排除项）。
+func TestClassifyChannelHealthFailureModelUnavailableWindowAndExclusions(t *testing.T) {
+	positives := []struct {
+		name    string
+		message string
+		status  int
+	}{
+		{"lists_available_models_with_tokens", "Model not found. Available models: gpt-4o (128000 tokens)", http.StatusBadRequest},
+		{"hedged_not_found_or_not_supported", "The model gpt-6x was not found or not supported", http.StatusBadRequest},
+		{"disabled_for_plan_with_token_balance", "This model is disabled for your plan (0 tokens remaining)", http.StatusBadRequest},
+		{"ollama_quoted_name", "model 'qwen3:32b' not found", http.StatusNotFound},
+	}
+	for _, tc := range positives {
+		t.Run("cool_"+tc.name, func(t *testing.T) {
+			err := types.WithOpenAIError(types.OpenAIError{Message: tc.message, Type: "invalid_request_error"}, tc.status)
+			decision := ClassifyChannelHealthFailure(nil, nil, err)
+			require.Equal(t, ChannelHealthFailureClassModelUnavailable, decision.Class, tc.message)
+			require.Equal(t, "cooldown", decision.HealthAction)
+			require.True(t, decision.Immediate)
+		})
+	}
+
+	negatives := []struct {
+		name    string
+		message string
+		status  int
+	}{
+		{"route_not_found_with_model_after", "upstream route not found for this model request", http.StatusBadGateway},
+		{"payload_field_not_found_in_model_message", "failed to parse upstream payload, required field not found in model message", http.StatusInternalServerError},
+		{"previous_response_not_found", "Previous response with id 'resp_1' not found for model gpt-5", http.StatusBadRequest},
+		{"tool_not_found_in_model_list", "Tool 'web_search' not found in the model's tool list", http.StatusBadRequest},
+		{"uploaded_file_not_found_semicolon", "uploaded file not found; model gpt-4o cannot read it", http.StatusBadRequest},
+		{"unknown_model_field_is_parameter", "Invalid request: unknown model field in body", http.StatusBadRequest},
+		{"capacity_wording", "The model is at capacity, please retry later", http.StatusServiceUnavailable},
+	}
+	for _, tc := range negatives {
+		t.Run("keep_"+tc.name, func(t *testing.T) {
+			err := types.WithOpenAIError(types.OpenAIError{Message: tc.message, Type: "invalid_request_error"}, tc.status)
+			decision := ClassifyChannelHealthFailure(nil, nil, err)
+			require.NotEqual(t, ChannelHealthFailureClassModelUnavailable, decision.Class, tc.message)
+		})
+	}
+}

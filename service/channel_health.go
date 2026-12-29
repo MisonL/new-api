@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1162,78 +1163,43 @@ func isUpstreamEOFOrReset(err *types.NewAPIError) bool {
 }
 
 // modelUnavailablePhrases 是上游直说「这个模型名我不认识 / 已停用」的完整短语。
-// 匹配要求词边界：裸 Contains 会把 "unknown model_name field"、"unknown model_kwargs
-// key" 这类参数名错误也算成模型缺失，那是请求级问题，误判会把健康线路冷却掉。
+// 表里的每一条都自带完整语义，所以用子串匹配即可：曾经收录的裸 "unknown model" /
+// "unrecognized model" 会把 "unknown model_name field"、"unknown model field in body"
+// 这类参数名错误也算成模型缺失，已整条删除而不是靠词边界兜——注入实验证明那种写法
+// 没有任何用例能区分它与裸 Contains，属于挡不住回归的死代码。
 var modelUnavailablePhrases = []string{
 	"unknown or disabled model",
-	"unknown model",
-	"unrecognized model",
 	"no such model",
+	"unknown model name",
+	"unrecognized model name",
 	"model does not exist",
 	"model not found",
 	"model not exist",
 	"model is disabled",
 	"model has been disabled",
+	"disabled model",
 }
 
-// modelUnavailablePredicates 覆盖把模型名插在中间的写法（Ollama 的
-// "model 'qwen3:32b' not found"、"The model `grok-9` is disabled"）。这类判定必须
-// 同时要求串里出现 model，否则任何一句 "not found" 都会变成线路死亡信号。
-var modelUnavailablePredicates = []string{
-	"not found",
-	"does not exist",
-	"is disabled",
-	"has been disabled",
-}
-
-// modelUnavailableExclusions 是反向标记：容量、上下文窗口、能力不支持、参数名错误
-// 说的都不是「这条线路没有这个模型」，冷却它们会误伤健康线路。
-var modelUnavailableExclusions = []string{
-	"context window",
-	"maximum context length",
-	"too long",
-	"at capacity",
-	"not supported",
-	"unsupported",
-	"unknown parameter",
-	"invalid parameter",
-	"tokens",
-}
-
-// containsBoundedPhrase 报告 phrase 是否作为独立词组出现（前后不是单词字节）。
-func containsBoundedPhrase(message, phrase string) bool {
-	for offset := 0; ; {
-		idx := strings.Index(message[offset:], phrase)
-		if idx < 0 {
-			return false
-		}
-		start := offset + idx
-		end := start + len(phrase)
-		beforeOK := start == 0 || !isPhraseWordByte(message[start-1])
-		afterOK := end >= len(message) || !isPhraseWordByte(message[end])
-		if beforeOK && afterOK {
-			return true
-		}
-		offset = start + 1
-	}
-}
-
-func isPhraseWordByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
-}
+// modelUnavailableWindow 用正则要求「model 与谓语相邻且同句」，而不是整串里各自出现一次。
+// 裸的 strings.Contains 组合会把 502 "upstream route not found for this model request"
+// （路由问题）和 500 "required field not found in model message"（响应转换问题）都算成
+// "这条线路没有这个模型"，并在首次失败就把健康线路摘掉（Immediate）。这里允许 gap 里出现
+// 模型名常见的字符（字母数字、空格、引号、反引号、点、冒号、斜杠、下划线、连字符），
+// 但不允许逗号分号问号换行，所以判定不会跨子句。
+var modelUnavailableWindow = regexp.MustCompile(
+	`(?i)\bmodel\b[\w .'/` + "`" + `:_-]{0,60}?\b(not found|not exist|does not exist|is disabled|has been disabled)\b`)
 
 // isUpstreamModelUnavailableError reports that the upstream answered with the model
 // name being unknown to it or disabled on it - a property of that route, since each
 // channel maps the client model to its own upstream model id.
 //
-// 判定只看消息文本，不看错误码：本仓库自己也在用 types.ErrorCodeModelNotFound 表达
-// 别的意思（middleware/distributor.go:311/315 用它表示"此刻没有空闲渠道"这类本地
-// 选路/容量失败，abortWithOpenAiMessage 还会把它写进客户端错误的 code 字段），所以任何
-// 码支判定都可能把网关本地错误算成线路死亡。代价是上游只回码不回文案时不会冷却，
-// 方向上保守。
+// 判定只看消息文本，不看错误码：本仓库自己也在用 types.ErrorCodeModelNotFound 表达别
+// 的意思（middleware/distributor.go:311/315 用它表示"此刻没有空闲渠道"这类本地选路/容量
+// 失败，abortWithOpenAiMessage 还会把它写进客户端错误的 code 字段），任何码支判定都可能
+// 把网关本地错误算成线路死亡。代价是上游只回码不回文案时不会冷却，方向上保守。
 //
-// 状态码走白名单：401/403 属凭证类、429 属限流类（要保留上游 Retry-After）、
-// 408/504/524 属超时类，这些仍由后面的分支判定，不能被这里抢走。
+// 状态码走白名单：401/403 属凭证类、429 属限流类（要保留上游 Retry-After）、408/504/524
+// 属超时类，这些仍由后面的分支判定，不能被这里抢走。
 func isUpstreamModelUnavailableError(err *types.NewAPIError) bool {
 	if err == nil {
 		return false
@@ -1245,32 +1211,22 @@ func isUpstreamModelUnavailableError(err *types.NewAPIError) bool {
 		return false
 	}
 	openAIError := err.ToOpenAIError()
+	// 用分号而不是空格拼接两份文本：err.Error() 与 openAIError.Message 常常是同一段
+	// 文字（WithOpenAIError 构造的错误两者相同），空格拼接会把上一句尾部的 model 与下一
+	// 句开头的 not found 缝成"相邻"，让窗口判定跨句命中。
 	message := strings.ToLower(strings.Join(strings.Fields(strings.Join([]string{
 		err.Error(),
 		openAIError.Message,
-	}, " ")), " "))
+	}, "; ")), " "))
 	if message == "" {
 		return false
 	}
-	for _, marker := range modelUnavailableExclusions {
-		if strings.Contains(message, marker) {
-			return false
-		}
-	}
 	for _, phrase := range modelUnavailablePhrases {
-		if containsBoundedPhrase(message, phrase) {
+		if strings.Contains(message, phrase) {
 			return true
 		}
 	}
-	if !strings.Contains(message, "model") {
-		return false
-	}
-	for _, predicate := range modelUnavailablePredicates {
-		if strings.Contains(message, predicate) {
-			return true
-		}
-	}
-	return false
+	return modelUnavailableWindow.MatchString(message)
 }
 
 // ClassifyChannelHealthFailure is deliberately independent from status-code

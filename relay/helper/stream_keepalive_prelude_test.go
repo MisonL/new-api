@@ -66,6 +66,14 @@ func TestStreamHeadersAlreadyCommittedTracksFirstByte(t *testing.T) {
 	SetEventStreamHeaders(c)
 	require.False(t, StreamHeadersAlreadyCommitted(c), "只设头不算已上线")
 
+	// 只 flush 头、零 body 字节：头块同样已经上线，这是"还能不能加响应头"的正确信号。
+	flushed, _ := gin.CreateTestContext(httptest.NewRecorder())
+	flushed.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+	SetEventStreamHeaders(flushed)
+	flushed.Writer.Flush()
+	require.Zero(t, flushed.Writer.Size(), "前提：flush 头不产生 body 字节")
+	require.True(t, StreamHeadersAlreadyCommitted(flushed), "只 flush 头也算头块已上线")
+
 	require.NoError(t, PingData(c))
 	require.True(t, StreamHeadersAlreadyCommitted(c), "心跳字节已上线，后续加头送不到客户端")
 }

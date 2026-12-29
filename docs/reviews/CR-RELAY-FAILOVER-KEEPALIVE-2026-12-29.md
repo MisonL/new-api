@@ -26,7 +26,7 @@ node ~/.agents/skills/newapi/scripts/api.js GET '/api/channel/?p=0&page_size=100
 日志字段取 `content`、`use_time`、`is_stream`、`other.admin_info.use_channel`、
 `other.status_code`、`other.error_code`、`other.error_category`、`other.is_model_mapped`。
 每条错误日志一行。`addUsedChannel` 有 6 个调用点（`controller/relay.go:363`、`:1342`、
-`:1405`、`:1545`、`:1565`、`:4406`），其中 `:363` 在每轮上游尝试开始时追加，
+`:1405`、`:1545`、`:1565`、`:4407`），其中 `:363` 在每轮上游尝试开始时追加，
 `:1405` / `:1545` / `:1565` 在选路阶段被并发或健康门挡下时也追加、但并未发出上游请求。
 因此 `use_channel` 长度是「被选中渠道数」的上界口径，可能高估真实上游尝试数；
 本文只用它的单向结论：长度等于 1 即可断定该请求没有换过渠道（任何一次换渠道都会
@@ -46,7 +46,10 @@ node ~/.agents/skills/newapi/scripts/api.js GET '/api/channel/?p=0&page_size=100
 
 按耗时分组的相关性（同一批 100 条）：
 
-- `use_time > 60` 的 80 条全部是流式、全部只尝试 1 个渠道。
+- `use_time > 60` 的 80 条全部是流式、全部只尝试 1 个渠道。计数口径：逐条按
+  `use_time > 60` 过滤（`use_time` 单位秒，取日志行的整字段），80 = 49（300s 整点断流）
+  + 20（300-302s 停用模型）+ 6（64-98s 限流提示）+ 2（129-131s 524）+ 2（>60s 传输中断）；
+  其余 20 条 `use_time <= 60`，其中 4 条 `use_channel` 长度为 2-3。
 - `use_time <= 60` 的 20 条里 4 条尝试了 2-3 个渠道，其余 16 条只尝试 1 个。
 
 现网配置（同次读取）：
@@ -162,6 +165,24 @@ I4 词边界匹配退回裸 Contains                       ->
 （暂存 blob `4267323786…`，含本应删除的码捷径）。已等脚本结束、按还原哈希重新暂存
 （`72635cf893…` 与工作区一致）后才提交。教训：故障注入与暂存必须串行，不能在同一工作树并行。
 
+第三轮注入（针对本轮新判定是否有牙，日志 `/tmp/rev4.log`）：
+
+```
+INJ-B 邻接窗口退回"同串共现"          -> 注入后 grep 计数 0 证明落上
+   TestClassifyChannelHealthFailureModelUnavailableWindowAndExclusions rc=1
+   5 条负例全部翻红（route / payload field / previous_response / tool list / uploaded file）
+INJ-C 头块谓词退回 ping 计数           -> 注入证明计数 1
+   TestStreamHeadersAlreadyCommittedTracksFirstByte rc=1 FAIL（flush-only 用例抓住）
+INJ-D 词边界退回裸 Contains            -> rc=0 全绿：该层已无用例可区分
+```
+
+INJ-D 的 rc=0 不是"测试太松"，而是这层代码在删掉裸 `unknown model` / `unrecognized model`
+之后已经挡不住任何回归——与第二轮删排除表是同一个判据。处置：删除
+`containsBoundedPhrase` / `isPhraseWordByte`，短语表改用子串匹配，并把"为什么子串安全"
+写进注释（表内每条都自带完整语义，碰撞源已整条删除），由
+`TestClassifyChannelHealthFailureDoesNotCoolLocalOrParameterErrors` 与
+`keep_unknown_model_field_is_parameter` 两条用例钉住实际行为。
+
 ## 5. 评审第一轮（被评稿 `b7315f7fb`）与处置
 
 两路独立评审各自在 `git worktree add --detach` 的检出里读稿（`/private/tmp/failover-rev-a`
@@ -184,7 +205,26 @@ I4 词边界匹配退回裸 Contains                       ->
 | B-P3-1 | 新分类在观测面不可见：`record.Kind` 仍是 transport，前端只显示普通传输冷却 | 成立，登记为跟进（需要 `record.Kind` 与前端映射一起改） |
 | B-P3-4 | `channel_health.go:1397-1400` 在记录构造失败时不释放半开探测租约 | 既有缺陷，非本提交引入，登记为跟进 |
 
-## 6. 保留项与未覆盖边界
+## 6. 评审第二轮（被评稿 `d9299ad48`）与处置
+
+两路 delta 复评均在自己那把只读工作树里 `checkout d9299ad48` 后核对 HEAD 与空 status，
+并各自做了新的注入。一致结论：`d9299ad48` 不可收口。
+
+| 编号 | 内容 | 处置 |
+| --- | --- | --- |
+| A-N1 / B-N8 | `StreamHeadersAlreadyCommitted` 只认 ping 计数，恰好漏掉我用来论证「丢头非本提交引入」的前导帧路径（Claude `message_start`、Responses bootstrap 从不写 ping 就换渠道），那些路径仍静默 | 成立。谓词换成 `c.Writer.Written()`：「能不能重放」要字节核算，「还能不能加响应头」只要头块上线（gin v1.12.0 `WriteHeaderNow` 把 size 从 -1 置 0、`Written()` 判 `size != -1`），两个问题在注释里分开写 |
+| A-N3 / B-N3 | 「同串出现 model 且出现谓语」没有邻接约束：`upstream route not found for this model request`、`Previous response ... not found for model gpt-5`、`Tool ... not found in the model's tool list`、`uploaded file not found; model ...` 全被判成线路死亡且 `Immediate` 首次即摘线 | 成立。改成邻接正则 `\bmodel\b[\w .\'`"/:_-]{0,60}?\b(not found|not exist|does not exist|is disabled|has been disabled)\b`，gap 不含逗号分号换行故不跨子句；另外 `err.Error()` 与 `openAIError.Message` 常为同一段文字，拼接分隔符从空格改为 `; `，否则重复文本缝出的假相邻会让负例全挂 |
+| B-N2 | 排除表整串否决，把 `Model not found. Available models: gpt-4o (128000 tokens)`、`The model gpt-6x was not found or not supported`、`This model is disabled for your plan (0 tokens remaining)` 挡在门外（A4 直接退回本类要修的 `parameter`） | 成立。收窄后验证为死代码并整表删除：容量与上下文窗口文案在新窗口判定下不会产生 `model` 紧邻谓语的形态，留一张没有用例能触达的排除表只会掩盖回归 |
+| B-N1 / A-N3 牙齿 | 排除表与「必须含 model」两道防线注入后测试仍全绿（B 的 I5/I6、A 的 INJ-2 均 RC=0） | 成立。本轮补 11 条用例（4 正向 + 7 反向），并对邻接窗口、词边界、头块谓词三条各做一次注入（见 §4 第三轮注入台账） |
+| A-N-3 短语表 | 裸 `unknown model` / `unrecognized model` 会吃掉 `unknown model field in body` | 成立。两条裸短语删除，改为 `unknown model name` / `unrecognized model name`，方向上宁可漏判 |
+| A-N-4 | 提交信息「不再静默丢掉」只对写过心跳的子集成立 | 随 A-N1 修复后措辞成立；CHANGELOG 补「或只 flush 过头」 |
+| B-N4 / N5 / N6 | 503 仍在白名单而 `isChannelCredentialUnavailable` 也吃 503；403 被排除导致 `disabled for your organization` 不冷却；model 分支排在 first-data-timeout 的 `RequestRetry=exclude` 之前 | 成立、登记为跟进（同族顺序问题，一轮改到位更省事），不阻塞 |
+| A-N7 / B-N7 | 「字节门是唯一挡住转换器状态泄漏的东西」这句过强：门保证客户端没收到内容帧，不保证上游没把帧读进转换状态 | 成立。注释改为「未闭环假设」，`ClaudeConvertInfo`/`GeminiConvertInfo` 移进 attempt 边界仍是跟进项 |
+| A §3 | 头块已提交时记的警告会在**从未换渠道**的慢首字节流上出现，措辞 "on this relay attempt" 误导 | 成立。日志改为不暗示换渠道："response header block already sent to the client, upstream header X cannot be added to this response" |
+| A §0 / B §0 | 独立核实提交未被注入态污染：`git cat-file blob d9299ad48:service/channel_health.go` = `72635cf893…`，与文档记录的还原哈希一致，且文件内已无码支判定 | 通过，无需处置 |
+| B §4 | 文档仍有两处行号偏差（`addUsedChannel` 末位 `:4406` 应为 `:4407`；`isUnsafeReadResponseBodyRetry` 实际 `2766-2778`），「80 条」缺可复算口径 | 成立，本轮一并订正（见 §2） |
+
+## 7. 保留项与未覆盖边界
 
 - 未在隔离栈做端到端前后对照：完全隔离开发环境的管理端登录凭据不在本会话内，
   3001 上的渠道/令牌接线无法执行。已覆盖的是单元与判定链语义，未覆盖真实链路。
@@ -209,7 +249,7 @@ I4 词边界匹配退回裸 Contains                       ->
   最坏占用 `RetryTimes` 轮长尝试（现网 `RetryTimes=3`，样本单轮 300s）。预算仍由该既有
   运营参数决定，本分支不新增超时开关；要收窄请在管理端调 `RetryTimes`。
 - 评审登记的跟进项，均不在本分支处理：
-  - 其余三处同源 `Written()` 门槛未同步放宽（`controller/relay.go:2767-2782`
+  - 其余三处同源 `Written()` 门槛未同步放宽（`controller/relay.go:2766-2778`
     `isUnsafeReadResponseBodyRetry`、`controller/relay.go:1056-1058`
     `pickTerminalRelayError`、`relay/responses_handler.go:691/777`），因此"心跳不阻断换渠道"
     目前只在 `shouldRetry` 一条链上成立；前两处漏改方向是 fail-closed。

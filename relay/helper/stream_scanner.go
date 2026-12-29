@@ -121,7 +121,9 @@ func copyCodexResponsesHeaders(c *gin.Context, resp *http.Response) {
 			continue
 		}
 		if committed {
-			logger.LogWarn(c, "response headers already sent, upstream header "+name+" cannot reach the client on this relay attempt")
+			// 措辞不写"换渠道后"：首字节慢于 ping_interval 的单轮请求同样会走到这里，
+			// 那时响应头块也已上线，这个头同样加不上。
+			logger.LogWarn(c, "response header block already sent to the client, upstream header "+name+" cannot be added to this response")
 			continue
 		}
 		for _, value := range values {

@@ -470,9 +470,12 @@ func keepAlivePingCounter(c *gin.Context) (*atomic.Int64, bool) {
 // The check is byte accounting rather than a flag every writer must remember to
 // clear: any payload write makes the response size exceed the ping bytes, so an
 // adapter that knows nothing about this helper still keeps replay disabled. It is
-// also the only thing keeping per-request converter state (ClaudeConvertInfo /
-// GeminiConvertInfo are allocated once per request, not per attempt) from leaking
-// across a channel switch, so it must stay byte-based.
+// also the only thing standing between per-request converter state (ClaudeConvertInfo
+// / GeminiConvertInfo are allocated once per request, not per attempt) and a channel
+// switch. It guarantees the client received no content frame, NOT that the previous
+// upstream pushed no frame into that state, so the residue question stays open until
+// the allocation moves to the attempt boundary (recorded as a follow-up); do not read
+// this as a closed guarantee.
 //
 // The counter covers every helper.PingData write on this response, not only the
 // keepalive pinger: the scanner's own ping goroutine and the Responses bootstrap
@@ -499,15 +502,16 @@ func OnlyStreamKeepAliveWritten(c *gin.Context) bool {
 	return int64(written) == pingBytes
 }
 
-// StreamHeadersAlreadyCommitted reports whether bytes have already gone out on this
-// response, so a header set now cannot reach the client.
+// StreamHeadersAlreadyCommitted reports whether the response header block is already
+// on the wire, so a header set now cannot reach the client.
 //
-// c.Writer.Written() is not usable for that question: flushing headers alone makes
-// it true while zero body bytes have been delivered. The ping counter is the honest
-// signal - it only grows on bytes actually written - and it is installed exactly
-// when a relay starts an SSE stream, which is the only shape where a channel switch
-// can follow a committed header block.
+// 这里要回答的问题和 OnlyStreamKeepAliveWritten 不是同一个：
+//   - "能不能换渠道重放" 需要字节核算，因为一个内容帧上线后重放就会重复内容；
+//   - "还能不能加响应头" 只看头块是否已序列化，零 body 字节也算已上线。
+//
+// gin v1.12.0 里 WriteHeaderNow 会把 size 从 -1 置 0 而 Written() 判 size != -1，所以
+// Written() 正是"头块已发出"的信号；用 ping 计数会漏掉前导帧路径（Claude message_start、
+// Responses bootstrap 探测）——那些路径写完头就换渠道，从不写 ping。
 func StreamHeadersAlreadyCommitted(c *gin.Context) bool {
-	counter, ok := keepAlivePingCounter(c)
-	return ok && counter.Load() > 0
+	return c != nil && c.Writer != nil && c.Writer.Written()
 }
