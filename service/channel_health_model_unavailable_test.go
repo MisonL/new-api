@@ -185,3 +185,131 @@ func TestClassifyChannelHealthFailureModelUnavailableWindowAndExclusions(t *test
 		})
 	}
 }
+
+// 第四轮评审（两条独立评审线在同一处收敛：跨句邻接、引号缺失、裸子串碰撞）。
+// 每一组都要能被注入打断：放宽点号规则会让跨句用例变红，去掉短语支的 \b 收口会让
+// "unknown model namespace" 变红，去掉 gap 里的双引号会让带引号的模型名变红。
+func TestClassifyChannelHealthFailureModelUnavailableRound4Boundaries(t *testing.T) {
+	positives := []struct {
+		name    string
+		message string
+		status  int
+	}{
+		{"dotted_model_name_before_not_found", "The model gpt-4.1 was not found", http.StatusBadRequest},
+		{"double_quoted_model_name", "The model \"gpt-4o\" does not exist", http.StatusNotFound},
+		{"was_disabled_wording", "The model grok-9 was disabled by the provider", http.StatusBadRequest},
+		{"plural_no_such_models", "No such models were found for this deployment", http.StatusBadRequest},
+	}
+	for _, tc := range positives {
+		t.Run("cool_"+tc.name, func(t *testing.T) {
+			err := types.WithOpenAIError(types.OpenAIError{Message: tc.message, Type: "invalid_request_error"}, tc.status)
+			decision := ClassifyChannelHealthFailure(nil, nil, err)
+			require.Equal(t, ChannelHealthFailureClassModelUnavailable, decision.Class, tc.message)
+			require.True(t, decision.Immediate)
+		})
+	}
+
+	negatives := []struct {
+		name    string
+		message string
+		status  int
+	}{
+		// 句号后接空格 = 句子结束，谓语属于下一句，不能缝成相邻。
+		{"cross_sentence_after_period", "The model responded normally. The referenced field not found in cache", http.StatusInternalServerError},
+		// 短语必须以词边界收口，否则与 "namespace" 这类同前缀单词碰撞。
+		{"unknown_model_namespace_word", "unknown model namespace provided for this route", http.StatusBadRequest},
+		// 逗号不是 gap 字符。
+		{"comma_ends_the_gap", "The model list is long, not found elsewhere", http.StatusBadRequest},
+	}
+	for _, tc := range negatives {
+		t.Run("keep_"+tc.name, func(t *testing.T) {
+			err := types.WithOpenAIError(types.OpenAIError{Message: tc.message, Type: "invalid_request_error"}, tc.status)
+			decision := ClassifyChannelHealthFailure(nil, nil, err)
+			require.NotEqual(t, ChannelHealthFailureClassModelUnavailable, decision.Class, tc.message)
+		})
+	}
+}
+
+// 状态码白名单收紧后必须还能挡住「谓语先于 model」的 500 文案：这类错误属于网关态，
+// 要走 threshold=3 的连续观测，不能被 model_unavailable 的 Immediate 单点冷却。
+func TestClassifyChannelHealthFailureModelUnavailableStatusWhitelist(t *testing.T) {
+	positives := []struct {
+		name    string
+		message string
+		status  int
+	}{
+		{"colon_form_model_not_found", "Model not found: gpt-4o", http.StatusInternalServerError},
+	}
+	for _, tc := range positives {
+		t.Run("cool_"+tc.name, func(t *testing.T) {
+			err := types.WithOpenAIError(types.OpenAIError{Message: tc.message, Type: "invalid_request_error"}, tc.status)
+			decision := ClassifyChannelHealthFailure(nil, nil, err)
+			require.Equal(t, ChannelHealthFailureClassModelUnavailable, decision.Class, tc.message)
+			require.True(t, decision.Immediate)
+		})
+	}
+
+	negatives := []struct {
+		name    string
+		message string
+		status  int
+	}{
+		{"route_not_found_before_model", "Route not found for model gpt-4o", http.StatusBadRequest},
+		{"no_deployment_found_for_model", "No deployment found for model gpt-4o", http.StatusNotFound},
+		{"gateway_500_route_wording_keeps_threshold", "Route not found for model gpt-4o; upstream hiccup", http.StatusInternalServerError},
+	}
+	for _, tc := range negatives {
+		t.Run("keep_"+tc.name, func(t *testing.T) {
+			err := types.WithOpenAIError(types.OpenAIError{Message: tc.message, Type: "invalid_request_error"}, tc.status)
+			decision := ClassifyChannelHealthFailure(nil, nil, err)
+			require.NotEqual(t, ChannelHealthFailureClassModelUnavailable, decision.Class, tc.message)
+			require.False(t, decision.Immediate, tc.message)
+		})
+	}
+}
+
+// 第二条评审线（渠道健康分类）第三轮探针实测的形状，逐条钉住：
+// 漏判（双引号 / 方括号 / 圆括号 / @ 后缀 / 超 60 字节窗口 / 单复数）与
+// 误伤（no such model_name 参数名、多行错误体、句号后另起一句、逗号子句）。
+func TestClassifyChannelHealthFailureModelUnavailableProbeShapes(t *testing.T) {
+	positives := []struct {
+		name    string
+		message string
+		status  int
+	}{
+		{"vertex_double_quoted_id", "Model \"text-bison-001\" not found", http.StatusNotFound},
+		{"bracketed_id", "Requested model [gpt-4o] not found", http.StatusBadRequest},
+		{"parenthesised_id", "The model (claude-3-5) is not found", http.StatusBadRequest},
+		{"at_suffix_version", "The model gemini-2.5-pro@1 was disabled", http.StatusBadRequest},
+		{"bedrock_arn_inner_model_word", "The model arn:aws:bedrock:us-east-1:123456789012:provisioned-model/my-team-copy is not found", http.StatusNotFound},
+		{"long_id_over_60_bytes", "The model gpt-4o-2024-08-06-via-amazon-bedrock-us-east-1-account-123456789012-snapshot-42 is not found", http.StatusNotFound},
+		{"plural_phrase_no_such_models_available", "No such models available in this region", http.StatusBadRequest},
+		{"singular_no_such_model", "No such model available in this region", http.StatusBadRequest},
+	}
+	for _, tc := range positives {
+		t.Run("cool_"+tc.name, func(t *testing.T) {
+			err := types.WithOpenAIError(types.OpenAIError{Message: tc.message, Type: "invalid_request_error"}, tc.status)
+			decision := ClassifyChannelHealthFailure(nil, nil, err)
+			require.Equal(t, ChannelHealthFailureClassModelUnavailable, decision.Class, tc.message)
+		})
+	}
+
+	negatives := []struct {
+		name    string
+		message string
+		status  int
+	}{
+		{"model_name_is_a_parameter", "Invalid request: no such model_name parameter", http.StatusBadRequest},
+		{"multiline_body_period_then_new_sentence", "Invalid model specified.\nPlease consult the docs.\nError: not found", http.StatusInternalServerError},
+		{"newline_separated_clause_lines", "The model is supported\nvalidation error\nfield 'x' not found", http.StatusBadRequest},
+		{"two_sentences_period_space", "The model is fine. Resource not found.", http.StatusBadRequest},
+	}
+	for _, tc := range negatives {
+		t.Run("keep_"+tc.name, func(t *testing.T) {
+			err := types.WithOpenAIError(types.OpenAIError{Message: tc.message, Type: "invalid_request_error"}, tc.status)
+			decision := ClassifyChannelHealthFailure(nil, nil, err)
+			require.NotEqual(t, ChannelHealthFailureClassModelUnavailable, decision.Class, tc.message)
+			require.False(t, decision.Immediate, tc.message)
+		})
+	}
+}
