@@ -26,9 +26,9 @@ P0–P3 清零（HEAD `6d5719210`）。但：
 | --- | --- |
 | worktree | `/Volumes/GLOWAY/code/new-api/relaykit-migration` |
 | 分支 | `feat/relaykit-migration`（未 push） |
-| HEAD | `6d5719210ef4198811c0e4806c1213796b25e1f0`（2026-12-20 19:26） |
+| HEAD | `a4ce670d7`（本文档提交）；最后一个开发/评审提交为 `6d5719210`（2026-12-20 19:26），其后仅追加本交接文档 |
 | 起点 | dev `7f5a49e17`；merge-base(origin/dev, HEAD) = `241cfa377` |
-| 领先/落后 | 2026-12-31：`git rev-list --left-right --count origin/dev...HEAD` = `91 88` |
+| 领先/落后 | 2026-12-31 在 `6d5719210` 上实测 `git rev-list --left-right --count origin/dev...HEAD` = `91 88`；此后仅追加交接文档提交，合并前以实测为准 |
 | 上游钉点 | `relaykit/VERSION` = v1.3.0，pin `789c97019`；本地分叉台账 `relaykit/LOCAL_PATCHES.md` |
 | 评审记录 | `docs/reviews/CR-RELAYKIT-FULL-REVIEW-2026-12-19.md`（§1–§16）、`docs/reviews/CR-RELAYKIT-MERGE-READINESS-2026-12-19.md` |
 | 阶段 0–6 各自做了什么、真实渠道验收 | `docs/reviews/CR-RELAYKIT-STAGE*.md`（阶段 0–3 文件名日期为 2026-12-17，阶段 4 分为 `STAGE4-BATCH2`/`BATCH3`、阶段 5/6 为 2026-12-18，验收见 `CR-RELAYKIT-STAGE6-REALCHANNEL-2026-12-19.md`） |
@@ -199,7 +199,7 @@ curl -fsS http://127.0.0.1:3003/api/status
 ## 9. 2026-12-31 的现实核对（接手前必读）
 
 ```
-git rev-list --left-right --count origin/dev...HEAD      # 91 88
+git rev-list --left-right --count origin/dev...HEAD      # 2026-12-31 在 6d5719210 上为 91 88
 git merge-base origin/dev HEAD                           # 241cfa37729141cf4e95aa377afa13c709b5d34d
 git merge-tree --write-tree origin/dev HEAD              # exit 1（12-20 时是 exit 0）
 git cat-file -e origin/dev:relaykit/go.mod               # 不存在：迁移未进 dev
