@@ -1703,7 +1703,7 @@ func TestShadowV2PreflightFailureDoesNotOverrideLegacyResult(t *testing.T) {
 		nil,
 		SatisfiedChannelSelectionOptions{
 			Diagnostics: diagnostics,
-			CandidatePreflight: func(*Channel) (bool, error) {
+			CandidatePreflight: func(*Channel, CandidateEvaluation) (bool, error) {
 				preflightCalls++
 				if preflightCalls == 2 {
 					return false, preflightErr

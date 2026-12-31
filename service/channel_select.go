@@ -28,8 +28,10 @@ type RetryParam struct {
 	// CandidatePreflight is evaluated before route priority and weight. It is
 	// request-aware and may return an explicit error for malformed input or an
 	// unavailable prerequisite; false only means that this channel is not
-	// eligible for the current request.
-	CandidatePreflight func(*model.Channel) (bool, error)
+	// eligible for the current request. The evaluation kind says whether the
+	// verdict is applied or only compared (shadow routing), so that a compared
+	// pass does not bookkeep skips it never caused.
+	CandidatePreflight func(*model.Channel, model.CandidateEvaluation) (bool, error)
 	resetNextTry       bool
 }
 

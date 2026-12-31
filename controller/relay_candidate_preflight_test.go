@@ -23,7 +23,7 @@ func TestInstallChannelCandidatePreflightIsScopedToRetryAttempt(t *testing.T) {
 	retry := &service.RetryParam{
 		Ctx:   c,
 		Retry: constantIntPointer(0),
-		CandidatePreflight: func(channel *model.Channel) (bool, error) {
+		CandidatePreflight: func(channel *model.Channel, _ model.CandidateEvaluation) (bool, error) {
 			calls++
 			return channel != nil, nil
 		},
@@ -32,21 +32,21 @@ func TestInstallChannelCandidatePreflightIsScopedToRetryAttempt(t *testing.T) {
 
 	channelA := &model.Channel{Id: 301}
 	channelB := &model.Channel{Id: 302}
-	allowed, err := retry.CandidatePreflight(channelA)
+	allowed, err := retry.CandidatePreflight(channelA, model.CandidateEvaluationApplied)
 	require.NoError(t, err)
 	require.True(t, allowed)
-	allowed, err = retry.CandidatePreflight(channelA)
+	allowed, err = retry.CandidatePreflight(channelA, model.CandidateEvaluationApplied)
 	require.NoError(t, err)
 	require.True(t, allowed)
 	require.Equal(t, 1, calls, "same channel and retry attempt should be memoized")
 
-	allowed, err = retry.CandidatePreflight(channelB)
+	allowed, err = retry.CandidatePreflight(channelB, model.CandidateEvaluationApplied)
 	require.NoError(t, err)
 	require.True(t, allowed)
 	require.Equal(t, 2, calls, "different channel must have an independent memo entry")
 
 	retry.SetRetry(1)
-	allowed, err = retry.CandidatePreflight(channelA)
+	allowed, err = retry.CandidatePreflight(channelA, model.CandidateEvaluationApplied)
 	require.NoError(t, err)
 	require.True(t, allowed)
 	require.Equal(t, 3, calls, "a retry must re-run request-aware preflight")

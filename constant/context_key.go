@@ -36,7 +36,12 @@ const (
 	// ContextKeyResponsesCandidatePreflightCache stores request-aware channel
 	// preflight results. The cache key includes the retry/attempt index so a
 	// round-robin Header Profile selection is never reused across attempts.
-	ContextKeyResponsesCandidatePreflightCache             ContextKey = "responses_candidate_preflight_cache"
+	ContextKeyResponsesCandidatePreflightCache ContextKey = "responses_candidate_preflight_cache"
+	// ContextKeyResponsesRoutingDiscardedEvaluation marks the request as being
+	// inside a candidate evaluation whose verdict is only compared (routing
+	// shadow mode). Skip bookkeeping and the recorded failure reason are
+	// suppressed while it is set.
+	ContextKeyResponsesRoutingDiscardedEvaluation          ContextKey = "responses_routing_discarded_evaluation"
 	ContextKeyResponsesOpaqueEncryptedReplay               ContextKey = "responses_opaque_encrypted_replay"
 	ContextKeyResponsesEncryptedReasoningReplayAction      ContextKey = "responses_encrypted_reasoning_replay_action"
 	ContextKeyResponsesEncryptedReasoningReplayCapability  ContextKey = "responses_encrypted_reasoning_replay_capability"
