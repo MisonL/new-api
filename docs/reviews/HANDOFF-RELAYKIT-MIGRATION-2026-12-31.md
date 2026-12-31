@@ -19,6 +19,10 @@ P0–P3 清零（HEAD `6d5719210`）。但：
    符号是否仍在宿主包，再按既有口径改指 `relaykit/types`、`relaykit/dto`。
 3. **未 push、无 PR、CI 从未在本分支跑过**。所有绿色结论都是本机验证，仓库门禁
    （`.github/workflows/repo-gates.yml`）尚未执行过一次；`origin/dev` 不含 `relaykit/`。
+4. **分支只存在于这块卷上**（未 push 即无第二份）。已建离线备份
+   `~/new-api-evidence/relaykit-migration-branch-221e49fc6.bundle`（`git bundle verify` 退出码 0，
+   含 `241cfa377..221e49fc6` 的分支提交）。恢复：`git fetch <bundle 路径> refs/heads/feat/relaykit-migration:refs/heads/feat/relaykit-migration`。
+   分支再有新提交时请重做 bundle 覆盖式备份（换新文件名，别覆盖旧的对账锚点）。
 
 ## 2. 坐标
 
@@ -29,6 +33,7 @@ P0–P3 清零（HEAD `6d5719210`）。但：
 | HEAD | `a4ce670d7`（本文档提交）；最后一个开发/评审提交为 `6d5719210`（2026-12-20 19:26），其后仅追加本交接文档 |
 | 起点 | dev `7f5a49e17`；merge-base(origin/dev, HEAD) = `241cfa377` |
 | 领先/落后 | 2026-12-31 在 `6d5719210` 上实测 `git rev-list --left-right --count origin/dev...HEAD` = `91 88`；此后仅追加交接文档提交，合并前以实测为准 |
+| 离线备份 | `~/new-api-evidence/relaykit-migration-branch-221e49fc6.bundle`（2026-12-31 生成，`git bundle verify` exit 0） |
 | 上游钉点 | `relaykit/VERSION` = v1.3.0，pin `789c97019`；本地分叉台账 `relaykit/LOCAL_PATCHES.md` |
 | 评审记录 | `docs/reviews/CR-RELAYKIT-FULL-REVIEW-2026-12-19.md`（§1–§16）、`docs/reviews/CR-RELAYKIT-MERGE-READINESS-2026-12-19.md` |
 | 阶段 0–6 各自做了什么、真实渠道验收 | `docs/reviews/CR-RELAYKIT-STAGE*.md`（阶段 0–3 文件名日期为 2026-12-17，阶段 4 分为 `STAGE4-BATCH2`/`BATCH3`、阶段 5/6 为 2026-12-18，验收见 `CR-RELAYKIT-STAGE6-REALCHANNEL-2026-12-19.md`） |
