@@ -82,12 +82,6 @@ func beginResponsesStreamRelayAttempt(c *gin.Context, info *relaycommon.RelayInf
 	if info.ResponsesStreamAttemptStarted {
 		info.ResponsesStreamObservation.BeginAttempt()
 	}
-	// A retry reuses the downstream gin context, but each upstream Responses
-	// stream has its own sequence-number space. Do not let a failed stream's
-	// high-water mark leak into the next stream's generated error event.
-	if c != nil {
-		common.SetContextKey(c, constant.ContextKeyResponsesStreamSequenceNumber, 0)
-	}
 	info.ResponsesStreamAttemptStarted = true
 }
 
@@ -2697,7 +2691,8 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 		return false
 	}
 	if c != nil && c.Writer != nil && c.Writer.Written() &&
-		!common.GetContextKeyBool(c, constant.ContextKeyResponsesStreamPreludeRetrySafe) {
+		!common.GetContextKeyBool(c, constant.ContextKeyResponsesStreamPreludeRetrySafe) &&
+		!helper.OnlyStreamKeepAliveWritten(c) {
 		return false
 	}
 	if service.IsUpstreamRateLimitRetryTerminal(c) {
