@@ -644,6 +644,9 @@ func validateChannelOtherSettings(channel *model.Channel, passedHeaders map[stri
 	if err := normalizeRequestBodyLimitForChannelSettings(&settings); err != nil {
 		return nil, err
 	}
+	if err := validateMaxPromptTokensGuard(&settings); err != nil {
+		return nil, err
+	}
 	normalizeResponsesCompactSettingsForChannel(channel.Type, &settings)
 	if channel.Type == constant.ChannelTypeOpenAI {
 		if err := validateResponsesCompactAutoFallbackRetryInterval(&settings); err != nil {
@@ -676,6 +679,29 @@ func normalizeRequestBodyLimitForChannelSettings(settings *dto.ChannelOtherSetti
 	}
 	settings.RequestBodyLimit.Source = strings.TrimSpace(settings.RequestBodyLimit.Source)
 	settings.RequestBodyLimit.Reason = strings.TrimSpace(settings.RequestBodyLimit.Reason)
+	return nil
+}
+
+// validateMaxPromptTokensGuard keeps the max_prompt_tokens guard configurable but
+// armed. Zero means "disabled" and stays valid; a negative value used to be
+// silently read as disabled by GetMaxPromptTokens, so an operator who typed -1
+// believed the channel was capped while routing never checked it. Anything above
+// dto.MaxPromptTokensGuardCeiling can only be a typo, and it silently disarms
+// the guard for every real request, so it is rejected instead of clamped —
+// clamping would store a limit the operator never chose.
+func validateMaxPromptTokensGuard(settings *dto.ChannelOtherSettings) error {
+	if settings == nil || settings.MaxPromptTokens == 0 {
+		return nil
+	}
+	if settings.MaxPromptTokens < 0 {
+		return fmt.Errorf("max_prompt_tokens 不能小于 0（0 表示关闭该守卫）")
+	}
+	if settings.MaxPromptTokens > dto.MaxPromptTokensGuardCeiling {
+		return fmt.Errorf(
+			"max_prompt_tokens 不能超过 %d，当前值 %d 会让守卫对所有真实请求失效",
+			dto.MaxPromptTokensGuardCeiling, settings.MaxPromptTokens,
+		)
+	}
 	return nil
 }
 

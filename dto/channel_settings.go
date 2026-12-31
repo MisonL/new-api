@@ -359,10 +359,22 @@ type ChannelOtherSettings struct {
 	// without spending the retry budget, so a channel that under-counts or
 	// rejects long contexts cannot fail the request. Zero disables the guard.
 	// The guard relies on the global CountToken switch (default on): when token
-	// counting is disabled, or the relay mode produces no estimate (realtime,
-	// audio transcription), the estimate is zero and the guard never rejects.
+	// counting is disabled, or the relay mode produces no estimate, the estimate
+	// is zero and the guard never rejects. Only the realtime format produces no
+	// estimate. Audio transcription and translation do produce one, sized from
+	// the clip length at about 1000 tokens per minute (service/token_counter.go),
+	// so a small limit here also skips long recordings — that is the guard
+	// working, not a hole in it. Values above MaxPromptTokensGuardCeiling are
+	// rejected on save.
 	MaxPromptTokens int `json:"max_prompt_tokens,omitempty"`
 }
+
+// MaxPromptTokensGuardCeiling bounds the configurable value of MaxPromptTokens.
+// The largest published context windows are around 1M-2M tokens, so ten times
+// that already covers every model an operator can route to while still
+// rejecting the exponent-length typos (1e9, 1e12) that would leave the guard
+// permanently disarmed while the form shows a limit as configured.
+const MaxPromptTokensGuardCeiling = 10_000_000
 
 // GetMaxPromptTokens returns the channel's prompt-token cap, or zero when the
 // guard is disabled.
