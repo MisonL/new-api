@@ -134,6 +134,11 @@ import {
   IconSearch,
   IconChevronDown,
 } from '@douyinfe/semi-icons';
+import {
+  resolveCapabilityLabel,
+  resolveCapabilitySourceLabel,
+  resolveObservationStatusLabel,
+} from './encryptedReplayCapabilityLabels';
 const { Text, Title } = Typography;
 
 const ModelSelectModal = lazy(() => import('./ModelSelectModal'));
@@ -238,9 +243,6 @@ function type2secretPrompt(t, type) {
   }
 }
 
-const capabilityValue = (data) =>
-  data?.encrypted_reasoning_replay?.capability || '-';
-
 const capabilityTagColor = (data) => {
   const capability = data?.encrypted_reasoning_replay?.capability;
   if (capability === 'supported') {
@@ -340,6 +342,7 @@ const EditChannelModal = (props) => {
   const [inputs, setInputs] = useState(originInputs);
   const [capabilityData, setCapabilityData] = useState(null);
   const [capabilityLoading, setCapabilityLoading] = useState(false);
+  const [capabilityClearing, setCapabilityClearing] = useState(false);
   const capabilityPanelEnabled =
     isEdit && props.visible && [1, 3, 57].includes(inputs.type);
   useEffect(() => {
@@ -373,12 +376,22 @@ const EditChannelModal = (props) => {
   }, [capabilityPanelEnabled, channelId]);
 
   const clearCapabilityObservation = async () => {
-    if (!channelId) {
+    if (!channelId || capabilityClearing) {
       return;
     }
-    const res = await API.delete(
-      `/api/channel/${channelId}/capability/observation`,
-    );
+    setCapabilityClearing(true);
+    let res;
+    try {
+      res = await API.delete(
+        `/api/channel/${channelId}/capability/observation`,
+      );
+    } catch (error) {
+      // 请求层失败（网络、401、5xx）不抛出来的话，界面会停在"看起来已清除"的假状态。
+      showError(t('操作失败'));
+      return;
+    } finally {
+      setCapabilityClearing(false);
+    }
     const payload = res?.data;
     if (payload?.success) {
       setCapabilityData(payload.data);
@@ -1891,6 +1904,7 @@ const EditChannelModal = (props) => {
         data.strip_codex_encrypted_context ||
         (data.request_body_limit_max_bytes &&
           data.request_body_limit_max_bytes > 0) ||
+        (data.max_prompt_tokens && data.max_prompt_tokens > 0) ||
         (data.type === 57 && data.codex_folded_sse_enabled);
       if (hasAdvancedValues) {
         setAdvancedSettingsOpen(true);
@@ -3430,7 +3444,7 @@ const EditChannelModal = (props) => {
                         <Spin size='small' />
                       ) : (
                         <Tag color={capabilityTagColor(capabilityData)}>
-                          {capabilityValue(capabilityData)}
+                          {t(resolveCapabilityLabel(capabilityData))}
                         </Tag>
                       )}
                     </div>
@@ -3438,8 +3452,14 @@ const EditChannelModal = (props) => {
                       <div className='mt-2 space-y-1 text-xs text-gray-600'>
                         <div>
                           {t('来源')}:{' '}
-                          {capabilityData.encrypted_reasoning_replay?.source ||
-                            '-'}
+                          {capabilityData.encrypted_reasoning_replay?.source
+                            ? t(
+                                resolveCapabilitySourceLabel(
+                                  capabilityData.encrypted_reasoning_replay
+                                    .source,
+                                ),
+                              )
+                            : '-'}
                           {capabilityData.encrypted_reasoning_replay
                             ?.upstream_profile
                             ? ` · ${t('上游配置')}: ${capabilityData.encrypted_reasoning_replay.upstream_profile}`
@@ -3451,7 +3471,14 @@ const EditChannelModal = (props) => {
                             <div>
                               {t('观测')}:{' '}
                               {capabilityData.encrypted_reasoning_replay
-                                .observation.status || '-'}
+                                .observation.status
+                                ? t(
+                                    resolveObservationStatusLabel(
+                                      capabilityData.encrypted_reasoning_replay
+                                        .observation.status,
+                                    ),
+                                  )
+                                : '-'}
                               {' · '}
                               {t('证据')}:{' '}
                               {capabilityData.encrypted_reasoning_replay
@@ -3473,6 +3500,8 @@ const EditChannelModal = (props) => {
                             <Button
                               size='small'
                               theme='borderless'
+                              loading={capabilityClearing}
+                              disabled={capabilityClearing}
                               onClick={clearCapabilityObservation}
                             >
                               {t('清除观测')}
