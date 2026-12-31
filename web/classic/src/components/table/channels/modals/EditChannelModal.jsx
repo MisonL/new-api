@@ -80,6 +80,13 @@ import {
   collectNewDisallowedStatusCodeRedirects,
 } from './statusCodeRiskGuard';
 import {
+  CLAUDE_USAGE_CACHE_SCOPE_DEFAULT,
+  CLAUDE_USAGE_CACHE_SCOPE_OPTIONS,
+  claudeUsageCacheScopeToSettingsValue,
+  claudeUsageCacheScopeToUiValue,
+  normalizeClaudeUsageCacheScope,
+} from '../../../../helpers/claudeUsageCacheScope';
+import {
   RESPONSES_COMPACT_AUTO_FALLBACK_RETRY_INTERVAL_HOURS_DEFAULT,
   RESPONSES_COMPACT_AUTO_FALLBACK_RETRY_INTERVAL_HOURS_MAX,
   RESPONSES_COMPACT_AUTO_FALLBACK_RETRY_INTERVAL_HOURS_MIN,
@@ -332,6 +339,7 @@ const EditChannelModal = (props) => {
     upstream_model_update_ignored_models: '',
     request_body_limit_max_bytes: 0,
     max_prompt_tokens: 0,
+    claude_usage_cache_scope: CLAUDE_USAGE_CACHE_SCOPE_DEFAULT,
     auxiliary_request_header_policy_enabled: true,
     require_codex_dynamic_header_identity: false,
   };
@@ -1732,6 +1740,9 @@ const EditChannelModal = (props) => {
             0,
             Math.trunc(Number(parsedSettings.max_prompt_tokens || 0)) || 0,
           );
+          data.claude_usage_cache_scope = normalizeClaudeUsageCacheScope(
+            parsedSettings.claude_usage_cache_scope,
+          );
           data.auxiliary_request_header_policy_enabled =
             parsedSettings.auxiliary_request_header_policy_enabled !== false;
           data.require_codex_dynamic_header_identity =
@@ -1774,6 +1785,7 @@ const EditChannelModal = (props) => {
           data.upstream_model_update_ignored_models = '';
           data.request_body_limit_max_bytes = 0;
           data.max_prompt_tokens = 0;
+          data.claude_usage_cache_scope = CLAUDE_USAGE_CACHE_SCOPE_DEFAULT;
           data.auxiliary_request_header_policy_enabled = true;
         }
       } else {
@@ -1812,6 +1824,7 @@ const EditChannelModal = (props) => {
         data.upstream_model_update_ignored_models = '';
         data.request_body_limit_max_bytes = 0;
         data.max_prompt_tokens = 0;
+        data.claude_usage_cache_scope = CLAUDE_USAGE_CACHE_SCOPE_DEFAULT;
         data.auxiliary_request_header_policy_enabled = true;
       }
 
@@ -2811,6 +2824,16 @@ const EditChannelModal = (props) => {
       delete settings.max_prompt_tokens;
     }
 
+    const claudeUsageCacheScope = normalizeClaudeUsageCacheScope(
+      localInputs.claude_usage_cache_scope,
+    );
+    if (claudeUsageCacheScope) {
+      settings.claude_usage_cache_scope = claudeUsageCacheScope;
+    } else if ('claude_usage_cache_scope' in settings) {
+      // 选回「不判重」时删键而不是存空串，保持后端默认口径的存储形状。
+      delete settings.claude_usage_cache_scope;
+    }
+
     const requestBodyLimitMaxBytes = Math.trunc(
       Number(localInputs.request_body_limit_max_bytes || 0),
     );
@@ -2890,6 +2913,7 @@ const EditChannelModal = (props) => {
     delete localInputs.upstream_model_update_ignored_models;
     delete localInputs.request_body_limit_max_bytes;
     delete localInputs.max_prompt_tokens;
+    delete localInputs.claude_usage_cache_scope;
     delete localInputs.auxiliary_request_header_policy_enabled;
     delete localInputs.require_codex_dynamic_header_identity;
     if (legacyRouteFieldsReadOnly) {
@@ -3390,6 +3414,31 @@ const EditChannelModal = (props) => {
                     }
                     extraText={t(
                       '估算提示词令牌超过该值的请求会在路由时跳过此渠道（0 表示不限制）。适用于会拒绝或错误计算长上下文的上游。',
+                    )}
+                  />
+                </div>
+                <div className='pb-3 border-b border-gray-100'>
+                  <Form.Select
+                    field='claude_usage_cache_scope'
+                    label={t('Claude usage 缓存口径')}
+                    optionList={CLAUDE_USAGE_CACHE_SCOPE_OPTIONS.map(
+                      (option) => ({
+                        ...option,
+                        label: t(option.label),
+                      }),
+                    )}
+                    style={{ width: '100%' }}
+                    value={claudeUsageCacheScopeToUiValue(
+                      inputs.claude_usage_cache_scope,
+                    )}
+                    onChange={(value) =>
+                      handleChannelOtherSettingsChange(
+                        'claude_usage_cache_scope',
+                        claudeUsageCacheScopeToSettingsValue(value),
+                      )
+                    }
+                    extraText={t(
+                      'Anthropic 规范要求 input_tokens 不含缓存；部分上游把缓存折进 input_tokens 又单列 cache，会让缓存段被计两遍（上下文约 2 倍、账单同步放大）。这里声明上游已折入哪几组缓存，声明后计费、日志与客户端读到的 input_tokens 一起判重；守规范上游请保持「不判重」。',
                     )}
                   />
                 </div>

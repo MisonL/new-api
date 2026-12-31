@@ -260,6 +260,14 @@ type Usage struct {
 
 	// OpenRouter Params
 	Cost any `json:"cost,omitempty"`
+
+	// ClaudeUsageCacheDeduped 标记这笔 usage 的 input_tokens 已在响应入库点按渠道
+	// 声明的 claude_usage_cache_scope 扣过缓存段。service/text_quota.go 的
+	// OpenRouter+Claude 分支要对同一笔缓存做同样的扣减，两处都扣会把缓存减两遍、
+	// prompt 夹到 0。标记必须挂在 usage 上而不是 RelayInfo：选渠循环跨重试复用同一个
+	// RelayInfo，上一条渠道的标记会残留到本轮尝试。它是传输内部字段，不进对客
+	// 响应也不进日志 JSON。
+	ClaudeUsageCacheDeduped bool `json:"-"`
 }
 
 type OpenAIVideoResponse struct {

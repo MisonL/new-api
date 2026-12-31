@@ -141,6 +141,7 @@
 | [CR-HISTORICAL-PRICING-REPAIR-2026-08-29.md](CR-HISTORICAL-PRICING-REPAIR-2026-08-29.md) | 正式库历史 type=2 钱包日志按已确认官方价回算 |
 | [CR-HISTORICAL-PRICING-REPAIR-2026-09-12.md](CR-HISTORICAL-PRICING-REPAIR-2026-09-12.md) | 正式库历史价格金额复核与 quota_data 聚合修正 |
 | [CR-OPENAI-12H-CACHE-EVALUATION-2026-10-24.md](CR-OPENAI-12H-CACHE-EVALUATION-2026-10-24.md) | OpenAI 12 小时 prompt cache 计费支持评估 |
+| [CR-CLAUDE-USAGE-CACHE-DEDUPE-2026-12-25.md](CR-CLAUDE-USAGE-CACHE-DEDUPE-2026-12-25.md) | Anthropic 兼容上游把缓存折进 `input_tokens` 又单列 cache 造成缓存段重复计费（实测约 3.4 倍超收，217/205 现网 98.8%/98.5% 命中该形状）：新增渠道声明 `claude_usage_cache_scope`（默认留空不改行为），判重移到上游 usage 入库点使计费、日志、转 OpenAI 与原生 Claude 对客 payload 四条出口同源，OpenRouter 计费分支按「是否已判重」跳过二次扣减，形状检测只举证不改数并落进日志行 `admin_info.claude_usage_cache`；两前端渠道表单补齐入口，35 个新用例 + 十二处反向注入，未 push、未部署、未改生产渠道 |
 
 价格维护的现行口径见 `docs/operations/pricing-maintenance.md`，本目录记录只作为过程证据。
 

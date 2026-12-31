@@ -6,6 +6,12 @@ import type {
   ResponsesUpstreamProfile,
 } from '../types'
 import {
+  CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ,
+  CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ_AND_CREATION,
+  CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT,
+  type ClaudeUsageCacheScopeOption,
+  claudeUsageCacheScopeToSettingsValue,
+  claudeUsageCacheScopeToUiValue,
   RESPONSES_COMPACT_AUTO_FALLBACK_RETRY_INTERVAL_HOURS_DEFAULT,
   RESPONSES_COMPACT_MODE_DEFAULT,
   RESPONSES_COMPACT_SUMMARY_FALLBACK_MODELS_DEFAULT,
@@ -108,6 +114,13 @@ export const channelFormSchema = z.object({
   upstream_model_update_ignored_models: z.string().optional(),
   request_body_limit_max_bytes: z.number().min(0).optional(),
   max_prompt_tokens: z.number().int().min(0).optional(),
+  claude_usage_cache_scope: z
+    .enum([
+      CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT,
+      CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ,
+      CLAUDE_USAGE_CACHE_SCOPE_CACHE_READ_AND_CREATION,
+    ])
+    .optional(),
 })
 
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
@@ -182,6 +195,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   upstream_model_update_ignored_models: '',
   request_body_limit_max_bytes: 0,
   max_prompt_tokens: 0,
+  claude_usage_cache_scope: CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT,
 }
 
 type ChannelSubmitDirtyFields = Partial<
@@ -307,6 +321,8 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateIgnoredModels = ''
   let requestBodyLimitMaxBytes = 0
   let maxPromptTokens = 0
+  let claudeUsageCacheScope: ClaudeUsageCacheScopeOption =
+    CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT
 
   if (channel.settings) {
     try {
@@ -326,6 +342,9 @@ export function transformChannelToFormDefaults(
       maxPromptTokens = Math.max(
         0,
         Math.trunc(Number(parsed.max_prompt_tokens || 0)) || 0
+      )
+      claudeUsageCacheScope = claudeUsageCacheScopeToUiValue(
+        parsed.claude_usage_cache_scope
       )
       codexFoldedSSEEnabled =
         channel.type === 57 && parsed.codex_folded_sse_enabled === true
@@ -440,6 +459,7 @@ export function transformChannelToFormDefaults(
     upstream_model_update_ignored_models: upstreamModelUpdateIgnoredModels,
     request_body_limit_max_bytes: requestBodyLimitMaxBytes,
     max_prompt_tokens: maxPromptTokens,
+    claude_usage_cache_scope: claudeUsageCacheScope,
   }
 }
 
@@ -646,6 +666,16 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     settingsObj.max_prompt_tokens = maxPromptTokens
   } else if ('max_prompt_tokens' in settingsObj) {
     delete settingsObj.max_prompt_tokens
+  }
+
+  // 渠道声明的缓存口径：哨兵值不落库，回到「不判重」时删键，保持后端默认形状。
+  const claudeUsageCacheScopeValue = claudeUsageCacheScopeToSettingsValue(
+    formData.claude_usage_cache_scope
+  )
+  if (claudeUsageCacheScopeValue) {
+    settingsObj.claude_usage_cache_scope = claudeUsageCacheScopeValue
+  } else if ('claude_usage_cache_scope' in settingsObj) {
+    delete settingsObj.claude_usage_cache_scope
   }
 
   const requestBodyLimitMaxBytes = Math.trunc(

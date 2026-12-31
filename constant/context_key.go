@@ -238,3 +238,14 @@ const (
 	// writes c.Keys (gin's context map is not safe for concurrent Set).
 	ContextKeyStreamKeepAlivePingBytes ContextKey = "relay_stream_keepalive_ping_bytes"
 )
+
+// Claude usage 缓存口径的观测键：relay/channel/claude 在上游 usage 入库点写入，
+// service 落到日志行的 admin_info，供按渠道统计「上游是否已把缓存折进
+// input_tokens」与「本笔实际扣了多少」。两侧共用这份字符串，避免取证因拼写
+// 不一致静默丢失。
+const (
+	ClaudeUsageCacheScopeSourceKey   = "claude_usage_cache_scope_source"
+	ClaudeUsageCacheShapeKey         = "claude_usage_cache_shape"
+	ClaudeUsageCacheShapeActionKey   = "claude_usage_cache_shape_action"
+	ClaudeUsageCacheDedupedTokensKey = "claude_usage_cache_deduped_tokens"
+)

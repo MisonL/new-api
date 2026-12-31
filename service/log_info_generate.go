@@ -115,6 +115,8 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	AppendChannelHealthRoutingAdminInfo(ctx, adminInfo)
 
 	other["admin_info"] = adminInfo
+	// Claude usage 缓存判重的取证：渠道声明状态、上游形状与实际扣减量。
+	AppendClaudeUsageCacheAuditInfo(ctx, other)
 	appendRequestPath(ctx, relayInfo, other)
 	appendRequestConversionChain(relayInfo, other)
 	appendFinalRequestFormat(relayInfo, other)
@@ -336,6 +338,27 @@ func appendResponsesChannelCapabilityAdminInfo(relayInfo *relaycommon.RelayInfo,
 	if snapshotInfo.ObservedTools != nil {
 		adminInfo := getOrCreateAdminInfo(other)
 		adminInfo["responses_channel_tool_capability_observed"] = snapshotInfo.ObservedTools
+	}
+}
+
+// AppendClaudeUsageCacheAuditInfo 把 relay/channel/claude 在 usage 入库点记录的
+// 上游口径取证写进日志行的 admin_info：渠道声明状态、可疑形状、网关动作与实际
+// 扣减量。claude 侧只在「已声明」或「形状可疑」时写入，这里也只在有值时落盘，
+// 绝大多数请求的账单结构不变。
+func AppendClaudeUsageCacheAuditInfo(ctx *gin.Context, other map[string]interface{}) {
+	if ctx == nil || other == nil {
+		return
+	}
+	scopeSource := ctx.GetString(constant.ClaudeUsageCacheScopeSourceKey)
+	if scopeSource == "" {
+		return
+	}
+	adminInfo := getOrCreateAdminInfo(other)
+	adminInfo["claude_usage_cache"] = map[string]interface{}{
+		"scope_source":   scopeSource,
+		"shape":          ctx.GetString(constant.ClaudeUsageCacheShapeKey),
+		"action":         ctx.GetString(constant.ClaudeUsageCacheShapeActionKey),
+		"deduped_tokens": ctx.GetInt(constant.ClaudeUsageCacheDedupedTokensKey),
 	}
 }
 

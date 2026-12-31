@@ -50,6 +50,9 @@
 - 前端运行时依赖告警清理，两个前端用 `overrides` 钉住修复版：`axios` 1.20.0 → 1.23.0（GHSA-6746-99mh-37fc、GHSA-26pv-57r2-4g6r）、`es-toolkit` 1.52.0 → 1.54.0（GHSA-mc5p-3gj7-h877）、`parse5` 7.3.0 → 8.1.1（GHSA-wp8c-jm64-5g84）。`bun audit --production` 在两前端均为零漏洞。
 - 工具价格索引的预分配容量夹紧（CodeQL `go/allocation-size-overflow`，告警 #60）：`buildToolPriceIndex` 原先把三个 `len()` 直接相加传给 `make`，在 32 位平台可溢出为负数导致 panic；现经 `toolPriceIndexCapacity` 逐个累加、负数按 0、超过 `1<<16` 夹到上限，`make` 的容量参数有常数上界。
 
+- 修复部分 Anthropic 兼容上游把缓存折进 `usage.input_tokens` 又单列 `cache_read_input_tokens` 时缓存段被计两遍的问题（实测命中渠道客户端上下文约 2 倍、tiered 表达式实收约 3.4 倍）：新增渠道设置 `claude_usage_cache_scope`（留空 / `cache_read` / `cache_read_and_creation`，默认留空即完全不改现有行为），声明后在上游 usage 入库点判重，使计费基数、日志 usage、转 OpenAI 的 `prompt_tokens` 与原生 Claude 客户端读到的 `usage.input_tokens`（含 `total_tokens`）同源；不按比例自动识别（守规范上游在「新输入不少于缓存且估算偏低」时形状无法区分），只把判定证据写进日志行 `other.admin_info.claude_usage_cache` 供按渠道核对，渠道开启透传时不改对客响应体、只改计费基数；OpenRouter 的 Claude 计费分支会看「本次是否已判重」跳过它自己的第二次缓存扣减，避免从超收翻成漏收。
+- 新旧前端的渠道编辑表单已提供该字段（下拉三项，默认「不判重」）：此前只能通过 `PUT /api/channel` 提交整份 `settings`，而漏写的键会被静默清掉。
+
 ## [1.3.0] - 2026-12-18
 
 ### Added

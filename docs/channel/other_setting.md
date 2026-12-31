@@ -53,6 +53,64 @@
 | `system_prompt`             | `string` | 渠道级系统提示词                                 |
 | `system_prompt_override`    | `bool`   | 是否强制覆盖请求中的系统提示词                   |
 
+## Claude usage 缓存口径判重
+
+Anthropic 规范定义 `usage.input_tokens` 不含 `cache_read_input_tokens` 与
+`cache_creation_input_tokens`，网关据此在转换与计费时再加一次缓存段。个别
+兼容上游把缓存折进 `input_tokens` 又单列 `cache_read_input_tokens`，命中时
+缓存段被计两遍：客户端读到的上下文约 2 倍，计费基数与 tiered 表达式的 `p`
+变量同时重复计缓存。
+
+| 字段                       | 类型     | 取值                                                  | 说明                                                       |
+| -------------------------- | -------- | ----------------------------------------------------- | ---------------------------------------------------------- |
+| `claude_usage_cache_scope` | `string` | 留空 / `cache_read` / `cache_read_and_creation`       | 声明上游 `input_tokens` 已经折进了哪几组缓存，默认不判重   |
+
+- 留空（默认）：完全保持上游原值，守规范渠道必须留空。
+- `cache_read`：只从 `input_tokens` 里扣掉 `cache_read_input_tokens`。
+- `cache_read_and_creation`：两组都扣，`cache_creation` 按聚合值（缺失时取
+  5m/1h 拆分之和）计算，口径与「转成 OpenAI usage 时加回多少」严格一致。
+- 其他取值在保存渠道时报错；库里遗留的坏值在请求时按留空处理并记一条错误日志，
+  不会静默生效。
+
+归一化发生在上游 usage 入库点，四条出口同源：计费基数、日志行 usage、转成
+OpenAI 语义的 `prompt_tokens`、以及原生 Claude 客户端读到的
+`usage.input_tokens`（流式 `message_start`/`message_delta` 与非流式响应体）。
+渠道开启 `pass_through_body_enabled` 或全局透传时不改对客 payload，只改计费基数。
+上游自相矛盾（`input_tokens` 小于缓存段）时钳到 0，不出现负数。
+
+不自动识别：形状检测只举证不改数。守规范上游若同时满足「新输入不少于缓存」与
+「网关 token 估算偏低至少一半」，其上报形状与已折入完全一致，逐请求无法区分，
+因此扣减必须由渠道显式声明。每笔请求的判定结果写进日志行
+`other.admin_info.claude_usage_cache`：
+
+| 键               | 含义                                                                     |
+| ---------------- | ------------------------------------------------------------------------ |
+| `scope_source`   | `off` / `declared` / `unknown`：该渠道是否声明了口径，声明值是否合法     |
+| `shape`          | `none` / `inclusive_suspected` / `estimate_missing`：按估算锚点判定的形状 |
+| `action`         | `none` / `suspected` / `deduped` / `declared_but_not_deduped`            |
+| `deduped_tokens` | 本笔实际扣掉的 token 数                                                  |
+
+排查某渠道是否属于该形态：先按渠道聚合日志里的 `shape=inclusive_suspected`，
+与上游控制台或第二家代理对账确认，再决定是否声明。声明后同一渠道的
+`prompt_tokens` 应下降恰好 `cache_read`（或加 `cache_creation`）的量。
+
+注意事项：
+
+- 不要用 `PUT /api/channel` 提交「只有这一个键」的 settings。后端保存渠道时是按
+  提交上来的整份 `settings` 重新序列化落库的，没写进去的键会被静默清掉，等于顺手
+  删了该渠道的其它其他设置。请走渠道编辑表单（两前端已提供该字段），或先读回现有
+  `settings`、合并后再整体提交。
+- 无论走表单还是走接口，改完都要回读核对键集合：表单在解析该渠道既有 `settings`
+  失败时会退回空对象再提交，同样会清掉其它键。改前先留一份原值（只读账号
+  `SELECT id, other FROM channels WHERE id IN (...)`），保存后用同一条查询回读、
+  逐键比对，缺键按原值回填。
+- 计费侧还有一条重复扣减的要防：`service/text_quota.go` 对 OpenRouter 的
+  Claude 语义渠道本来就会从 prompt 里减一次缓存。渠道声明口径后，响应入口已经
+  扣过，计费侧会看这笔 usage 自带的 `ClaudeUsageCacheDeduped` 标记跳过自己那次扣减，
+  避免同一笔缓存被减两遍（那会把 prompt 夹到 0，从超收翻成漏收）。标记挂在 usage
+  上而不是 `RelayInfo` 上：选渠重试会复用同一个 `RelayInfo`，请求级状态会串到下一
+  条渠道。
+
 ## Responses 流启动恢复
 
 `responses_stream_bootstrap_recovery_enabled` 控制该渠道是否参与 `/v1/responses` 流式请求首包前的启动恢复窗口。

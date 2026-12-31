@@ -118,6 +118,9 @@ export interface ChannelOtherSettings {
   upstream_model_update_ignored_models?: string[]
   upstream_model_update_last_check_time?: number
   upstream_model_update_last_detected_models?: string[]
+  // 渠道声明上游 input_tokens 已折入哪几组缓存；缺省不判重。取值必须与
+  // dto/channel_settings.go 一致。
+  claude_usage_cache_scope?: 'cache_read' | 'cache_read_and_creation'
 }
 
 // ============================================================================

@@ -157,6 +157,10 @@ import {
   validateModelMappingJson,
 } from '../../lib'
 import {
+  CLAUDE_USAGE_CACHE_SCOPE_OPTIONS,
+  CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT,
+} from '../../lib/channel-utils'
+import {
   applyHeaderProfileStrategyToChannelInputs,
   clearParamOverridePreservingUserAgentPassHeaders,
   disableEmptyHeaderProfileStrategy,
@@ -3312,6 +3316,49 @@ export function ChannelMutateDrawer({
                               <FormDescription>
                                 {t(
                                   'Requests whose estimated prompt tokens exceed this value skip this channel during routing (0 = no limit). Use it for upstreams that reject or miscount long contexts.'
+                                )}
+                              </FormDescription>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={form.control}
+                          name='claude_usage_cache_scope'
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>
+                                {t('Claude usage cache scope')}
+                              </FormLabel>
+                              <Select
+                                onValueChange={field.onChange}
+                                value={
+                                  field.value ??
+                                  CLAUDE_USAGE_CACHE_SCOPE_UI_DEFAULT
+                                }
+                                disabled={isSubmitting}
+                              >
+                                <FormControl>
+                                  <SelectTrigger>
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                  {CLAUDE_USAGE_CACHE_SCOPE_OPTIONS.map(
+                                    (option) => (
+                                      <SelectItem
+                                        key={option.value}
+                                        value={option.value}
+                                      >
+                                        {t(option.label)}
+                                      </SelectItem>
+                                    )
+                                  )}
+                                </SelectContent>
+                              </Select>
+                              <FormDescription>
+                                {t(
+                                  'Anthropic reports cache tokens outside input_tokens; some upstreams fold the cache into input_tokens and still report it separately, so the cached portion is counted twice (about 2x context, billing scaled the same way). Declare what this upstream already folds: billing, logs and the input_tokens your client reads are then corrected on the same basis. Keep the no-dedupe option for spec-compliant upstreams.'
                                 )}
                               </FormDescription>
                               <FormMessage />

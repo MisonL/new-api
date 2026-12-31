@@ -345,7 +345,11 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		relayInfo.ChannelType == constant.ChannelTypeOpenRouter &&
 		summary.IsClaudeUsageSemantic
 
-	if isOpenRouterClaudeBilling {
+	// 渠道声明 claude_usage_cache_scope 后，缓存段已在响应入库点从 prompt 里移出，
+	// 这个分支再减一次就是二次扣减（同一笔缓存减两遍，prompt 夹到 0 会从超收翻成
+	// 漏收）。标记读这笔 usage 自己，不读 RelayInfo：选渠循环跨重试复用同一个
+	// RelayInfo，上一条渠道的标记会残留到本轮尝试，导致该扣的没扣。
+	if isOpenRouterClaudeBilling && !usage.ClaudeUsageCacheDeduped {
 		summary.PromptTokens -= summary.CacheTokens
 		isUsingCustomSettings := relayInfo.PriceData.UsePrice || hasCustomModelRatio(summary.ModelName, relayInfo.PriceData.ModelRatio)
 		if summary.CacheCreationTokens == 0 && relayInfo.PriceData.CacheCreationRatio != 1 && usage.Cost != 0 && !isUsingCustomSettings {

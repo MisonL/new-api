@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -367,6 +368,89 @@ type ChannelOtherSettings struct {
 	// working, not a hole in it. Values above MaxPromptTokensGuardCeiling are
 	// rejected on save.
 	MaxPromptTokens int `json:"max_prompt_tokens,omitempty"`
+	// ClaudeUsageCacheScope declares which Anthropic cache token groups an
+	// upstream already folds into usage.input_tokens while still reporting
+	// them separately, violating the spec definition that input_tokens
+	// excludes both. Claude response handlers deduct exactly the declared
+	// groups before client usage conversion, billing and logging, so the
+	// cached portion is not counted twice. Empty (default) keeps
+	// spec-abiding upstreams byte-identical; declaring a group the upstream
+	// did not fold would undercount genuinely new input, so set it only
+	// after observing the double-reported shape. Channel save rejects
+	// unknown values; a stale row with one disables the dedupe and is
+	// reported per request instead of silently guessing a scope.
+	ClaudeUsageCacheScope string `json:"claude_usage_cache_scope,omitempty"`
+}
+
+// ClaudeUsageCacheScopeKey is the settings JSON key for
+// ChannelOtherSettings.ClaudeUsageCacheScope, shared by the channel API,
+// documentation and the frontend form.
+const ClaudeUsageCacheScopeKey = "claude_usage_cache_scope"
+
+const (
+	// ClaudeUsageCacheScopeCacheRead: input_tokens already includes
+	// cache_read_input_tokens only.
+	ClaudeUsageCacheScopeCacheRead = "cache_read"
+	// ClaudeUsageCacheScopeCacheReadAndCreation: input_tokens already
+	// includes both cache_read_input_tokens and
+	// cache_creation_input_tokens.
+	ClaudeUsageCacheScopeCacheReadAndCreation = "cache_read_and_creation"
+)
+
+// NormalizeClaudeUsageCacheScope trims, lower-cases and underscore-normalizes
+// a stored scope. Empty means the dedupe is off. Anything outside the two
+// declared scopes is an error: a boolean or a free-text value cannot say
+// which cache group the upstream folded, and guessing would change billed
+// tokens.
+func NormalizeClaudeUsageCacheScope(raw string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(raw))
+	normalized = strings.ReplaceAll(normalized, "-", "_")
+	switch normalized {
+	case "":
+		return "", nil
+	case ClaudeUsageCacheScopeCacheRead, ClaudeUsageCacheScopeCacheReadAndCreation:
+		return normalized, nil
+	default:
+		return "", fmt.Errorf("%s 取值 %q 无效，只支持 %q 或 %q（留空表示不判重）",
+			ClaudeUsageCacheScopeKey, raw, ClaudeUsageCacheScopeCacheRead, ClaudeUsageCacheScopeCacheReadAndCreation)
+	}
+}
+
+// GetClaudeUsageCacheScope returns the effective scope, or empty when unset or
+// unrecognized. Use ClaudeUsageCacheScopeUnknown to report a bad stored value.
+func (s *ChannelOtherSettings) GetClaudeUsageCacheScope() string {
+	if s == nil {
+		return ""
+	}
+	scope, err := NormalizeClaudeUsageCacheScope(s.ClaudeUsageCacheScope)
+	if err != nil {
+		return ""
+	}
+	return scope
+}
+
+// ClaudeUsageCacheScopeUnknown reports a non-empty stored scope that is not one
+// of the declared values, so callers can log it instead of treating the channel
+// as "dedupe off" by accident.
+func (s *ChannelOtherSettings) ClaudeUsageCacheScopeUnknown() bool {
+	if s == nil {
+		return false
+	}
+	_, err := NormalizeClaudeUsageCacheScope(s.ClaudeUsageCacheScope)
+	return err != nil && strings.TrimSpace(s.ClaudeUsageCacheScope) != ""
+}
+
+// ClaudeUsageDedupeCacheRead reports that the upstream folds
+// cache_read_input_tokens into input_tokens.
+func (s *ChannelOtherSettings) ClaudeUsageDedupeCacheRead() bool {
+	return s.GetClaudeUsageCacheScope() == ClaudeUsageCacheScopeCacheRead ||
+		s.GetClaudeUsageCacheScope() == ClaudeUsageCacheScopeCacheReadAndCreation
+}
+
+// ClaudeUsageDedupeCacheCreation reports that the upstream folds
+// cache_creation_input_tokens into input_tokens.
+func (s *ChannelOtherSettings) ClaudeUsageDedupeCacheCreation() bool {
+	return s.GetClaudeUsageCacheScope() == ClaudeUsageCacheScopeCacheReadAndCreation
 }
 
 // MaxPromptTokensGuardCeiling bounds the configurable value of MaxPromptTokens.
