@@ -11,6 +11,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 中继 HTTP Transport 的空闲连接不再永不过期：新增 `RELAY_IDLE_CONN_TIMEOUT`（默认 90 秒）与 `RELAY_MAX_CONNS_PER_HOST`（默认 0，表示不限制在途连接数）。此前直连、显式 http/https 代理与 socks5 代理三处各自复制了一份 `http.Transport` 字面量，都只设 `MaxIdleConns` / `MaxIdleConnsPerHost`，没有设 `IdleConnTimeout`——Go 的语义是空闲连接永不过期，上游 keep-alive 连接会一直占着 fd 与读写缓冲，直到进程重启或人工重置代理客户端缓存。三处现在统一走 `applyRelayTransportPoolSettings`，空闲回收、每主机在途上限、空闲连接数与等待响应头超时共用同一入口，任一处不会再单独漂走（改动前实测：代理 Transport 的 `IdleConnTimeout` 为 0，直连同样为 0）。`RELAY_MAX_CONNS_PER_HOST` 默认 0，本次不改变现网并发上限，只提供把单上游在途连接压下来的可调项。取值前注意两条实测边界：上游经 ALPN 协商到 HTTP/2 时它限制的是连接而不是流（真实渠道 16 路并发只占两条连接，cap 收到 1 既不限流也不增延迟），因此不构成流级并发保护；取值过小还会把换渠道拖慢，因为请求要先在坏渠道主机的连接队列里排队才拿到失败（cap=1 时一次 3 秒的慢失败被放大成 47 秒首字）。数据与口径见 `docs/reviews/CR-RELAY-CONN-POOL-MAX-CONNS-2026-12-29.md`。已开始的流不受影响：`IdleConnTimeout` 只回收空闲连接，`RELAY_RESPONSE_HEADER_TIMEOUT` 只限制等待响应头。
+- 另外 `NewProxyHttpClient("")` 不再在共享 client 未初始化时回落 `http.DefaultClient`（该回落无连接池、无响应头超时、无 SSRF 防护），改为显式返回 `relay HTTP client is not initialized`，与同文件 `NewSearchBackendHTTPClient` 的口径一致；不做「临时建一个配好的客户端」是因为那会把连接池按调用打散，把积压从上游侧搬到网关侧。
+
 ### Fixed
 
 - 流式请求在「只写过保活心跳」时仍然换渠道重试：`doRequestWithClient` 在发出上游请求之前就设好 SSE 头并启动心跳（默认 `ping_interval_seconds=60`），旧的重试判定把「响应已写出任何字节」等同于「响应已交给客户端」，于是任何耗时超过一个心跳周期的上游失败一次备选渠道都不试（正式网关 2026-12-29 最近 100 条错误日志里，`use_time>60` 的 80 条全部只尝试了 1 个渠道）。判定改为按字节核算：客户端只收到心跳注释帧时放行换渠道，出现过任何真实帧后立即禁止，重放不会把两条上游的输出拼进同一个响应流。代价是这类失败现在最多消耗 `RetryTimes` 轮长尝试（现网 `RetryTimes=3`，样本里单轮可达 300s）；另外若响应头块已上线（写过心跳或只 flush 过头），本轮上游的 `X-Codex-Turn-State` / `X-Reasoning-Included` 无法再送达客户端，网关会记一条警告日志而不是静默丢弃。

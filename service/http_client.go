@@ -547,16 +547,35 @@ func checkRedirectForFetch(req *http.Request, via []*http.Request) error {
 // 接受连接后迟迟不发响应头会让请求一直挂住。
 func newRelayTransport() *http.Transport {
 	transport := &http.Transport{
-		MaxIdleConns:        common.RelayMaxIdleConns,
-		MaxIdleConnsPerHost: common.RelayMaxIdleConnsPerHost,
-		ForceAttemptHTTP2:   true,
-		Proxy:               http.ProxyFromEnvironment, // Support HTTP_PROXY, HTTPS_PROXY, NO_PROXY env vars
+		ForceAttemptHTTP2: true,
+		Proxy:             http.ProxyFromEnvironment, // Support HTTP_PROXY, HTTPS_PROXY, NO_PROXY env vars
 	}
-	applyRelayResponseHeaderTimeout(transport)
+	applyRelayTransportPoolSettings(transport)
 	if common.TLSInsecureSkipVerify {
 		transport.TLSClientConfig = common.InsecureTLSConfig
 	}
 	return transport
+}
+
+// applyRelayTransportPoolSettings 把连接池与超时口径一次性应用到中继 Transport：
+// 空闲连接数、每主机空闲上限、每主机在途上限与等待响应头的期限。直连与显式代理
+// （http/https、socks5）必须走同一个入口：改之前三处各自复制一份字面量，且三处都
+// 没有设 IdleConnTimeout，Go 的语义是空闲连接永不过期，上游 keep-alive 连接会一直
+// 占着 fd 与读写缓冲，直到进程重启或人工 ResetProxyClientCache。
+// IdleConnTimeout 取 0 表示「不设」，与 RELAY_RESPONSE_HEADER_TIMEOUT 的 0 同义。
+func applyRelayTransportPoolSettings(transport *http.Transport) {
+	if transport == nil {
+		return
+	}
+	transport.MaxIdleConns = common.RelayMaxIdleConns
+	transport.MaxIdleConnsPerHost = common.RelayMaxIdleConnsPerHost
+	transport.MaxConnsPerHost = constant.RelayMaxConnsPerHost
+	if constant.RelayIdleConnTimeout > 0 {
+		transport.IdleConnTimeout = time.Duration(constant.RelayIdleConnTimeout) * time.Second
+	} else {
+		transport.IdleConnTimeout = 0
+	}
+	applyRelayResponseHeaderTimeout(transport)
 }
 
 func applyRelayResponseHeaderTimeout(transport *http.Transport) {
@@ -657,7 +676,10 @@ func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
 		if client := GetHttpClient(); client != nil {
 			return client, nil
 		}
-		return http.DefaultClient, nil
+		// 不回落 http.DefaultClient：它没有连接池口径、没有响应头超时、没有 SSRF
+		// 防护与统一 UA，等于把一次中继换成完全不受控的出站请求。与
+		// NewSearchBackendHTTPClient 同口径——未初始化就显式失败，让调用方看到原因。
+		return nil, errors.New("relay HTTP client is not initialized")
 	}
 
 	proxyClientLock.Lock()
@@ -675,12 +697,10 @@ func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
 	switch parsedURL.Scheme {
 	case "http", "https":
 		transport := &http.Transport{
-			MaxIdleConns:        common.RelayMaxIdleConns,
-			MaxIdleConnsPerHost: common.RelayMaxIdleConnsPerHost,
-			ForceAttemptHTTP2:   true,
-			Proxy:               http.ProxyURL(parsedURL),
+			ForceAttemptHTTP2: true,
+			Proxy:             http.ProxyURL(parsedURL),
 		}
-		applyRelayResponseHeaderTimeout(transport)
+		applyRelayTransportPoolSettings(transport)
 		if common.TLSInsecureSkipVerify {
 			transport.TLSClientConfig = common.InsecureTLSConfig
 		}
@@ -715,9 +735,7 @@ func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
 		}
 
 		transport := &http.Transport{
-			MaxIdleConns:        common.RelayMaxIdleConns,
-			MaxIdleConnsPerHost: common.RelayMaxIdleConnsPerHost,
-			ForceAttemptHTTP2:   true,
+			ForceAttemptHTTP2: true,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if contextDialer, ok := dialer.(proxy.ContextDialer); ok {
 					return contextDialer.DialContext(ctx, network, addr)
@@ -748,7 +766,7 @@ func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
 				}
 			},
 		}
-		applyRelayResponseHeaderTimeout(transport)
+		applyRelayTransportPoolSettings(transport)
 		if common.TLSInsecureSkipVerify {
 			transport.TLSClientConfig = common.InsecureTLSConfig
 		}

@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/service"
+
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/require"
@@ -18,6 +20,9 @@ import (
 // bearer form; the channel "fetch models" button used to send only x-api-key
 // and therefore failed with 401 against such gateways.
 func TestGetClaudeAuthHeaderSendsBothAnthropicAuthHeaders(t *testing.T) {
+	// 这些用例通过真实 HTTP 客户端打到 httptest 上游，需要先初始化共享中继 client；
+	// 此前它们靠 NewProxyHttpClient 回落 http.DefaultClient 才能跑，而那条回落没有连接池与超时口径。
+	service.InitHttpClient()
 	h := GetClaudeAuthHeader("sk-ant-test-key")
 
 	require.Equal(t, "sk-ant-test-key", h.Get("x-api-key"))
@@ -29,6 +34,9 @@ func TestGetClaudeAuthHeaderSendsBothAnthropicAuthHeaders(t *testing.T) {
 // bearer token disagrees with the channel key would authenticate as the wrong
 // principal against gateways that read Authorization first.
 func TestGetClaudeAuthHeaderAnthropicAuthHeadersAgree(t *testing.T) {
+	// 这些用例通过真实 HTTP 客户端打到 httptest 上游，需要先初始化共享中继 client；
+	// 此前它们靠 NewProxyHttpClient 回落 http.DefaultClient 才能跑，而那条回落没有连接池与超时口径。
+	service.InitHttpClient()
 	h := GetClaudeAuthHeader("channel-key-123")
 
 	bearer, ok := h["Authorization"]
@@ -41,6 +49,9 @@ func TestGetClaudeAuthHeaderAnthropicAuthHeadersAgree(t *testing.T) {
 // Anthropic-compatible forms are alternatives, and dropping either would break
 // the gateways that implement only that one.
 func TestGetClaudeAuthHeaderKeepsLegacyApiKeyHeader(t *testing.T) {
+	// 这些用例通过真实 HTTP 客户端打到 httptest 上游，需要先初始化共享中继 client；
+	// 此前它们靠 NewProxyHttpClient 回落 http.DefaultClient 才能跑，而那条回落没有连接池与超时口径。
+	service.InitHttpClient()
 	h := GetClaudeAuthHeader("k")
 
 	require.Contains(t, h, "X-Api-Key", "the legacy x-api-key header must still be sent")
@@ -52,6 +63,9 @@ func TestGetClaudeAuthHeaderKeepsLegacyApiKeyHeader(t *testing.T) {
 // which the upstream rejects with an ordinary auth error; the important part
 // is that no header becomes malformed.
 func TestGetClaudeAuthHeaderHandlesEmptyChannelKey(t *testing.T) {
+	// 这些用例通过真实 HTTP 客户端打到 httptest 上游，需要先初始化共享中继 client；
+	// 此前它们靠 NewProxyHttpClient 回落 http.DefaultClient 才能跑，而那条回落没有连接池与超时口径。
+	service.InitHttpClient()
 	h := GetClaudeAuthHeader("")
 
 	require.Equal(t, "Bearer ", h.Get("Authorization"))
@@ -67,6 +81,9 @@ func TestGetClaudeAuthHeaderHandlesEmptyChannelKey(t *testing.T) {
 // above cover the header builder; this one covers the wiring that carries its
 // result to the upstream request.
 func TestFetchModelsSendsBothAnthropicAuthHeadersOnTheWire(t *testing.T) {
+	// 这些用例通过真实 HTTP 客户端打到 httptest 上游，需要先初始化共享中继 client；
+	// 此前它们靠 NewProxyHttpClient 回落 http.DefaultClient 才能跑，而那条回落没有连接池与超时口径。
+	service.InitHttpClient()
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Clone()
