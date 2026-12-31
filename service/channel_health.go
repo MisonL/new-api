@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,6 +69,19 @@ const (
 	ChannelHealthFailureClassParameter = "parameter"
 	ChannelHealthFailureClassCanceled  = "canceled"
 	ChannelHealthFailureClassProtocol  = "protocol"
+)
+
+// ChannelHealthFailureClassModelUnavailable marks an upstream that answered that
+// the model name it received is not one it serves - unknown to that provider, or
+// disabled on that key/plan. Each channel maps the client model to its own
+// upstream model id, so this says something about that route, not about the
+// client request: the health layer keeps RequestRetry at "retry" (it does not add
+// a route exclusion) and cools the route for later requests. Whether this request
+// actually fails over is still decided by shouldRetry, whose deterministic
+// model-not-found gate keeps some 400/404 wordings on the current channel; that
+// divergence is recorded in docs/reviews/CR-RELAY-FAILOVER-KEEPALIVE-2026-12-29.md.
+const (
+	ChannelHealthFailureClassModelUnavailable = "model_unavailable"
 )
 
 type ChannelHealthFailureDecision struct {
@@ -1148,6 +1162,93 @@ func isUpstreamEOFOrReset(err *types.NewAPIError) bool {
 		strings.Contains(message, "server sent goaway")
 }
 
+// modelUnavailablePhrases 是上游直说「这个模型名我不认识 / 已停用」的完整短语。
+// 复数形式（no such models / unknown model names / disabled models）是有意收下：上游说
+// "这些模型不存在" 与单数同义。
+// 注意：表内条目是按正则片段拼进 modelUnavailablePattern 的，`?` 表示「可无 s」。
+// 新增词条时不要写未转义的元字符（`(`、`[`、`{`、`*`、`+`）——拼错会让 MustCompile 在包
+// 初始化直接 panic，不是静默降级，但会让整个网关起不来。
+var modelUnavailablePhrases = []string{
+	"unknown or disabled model",
+	"no such models?",
+	"unknown model names?",
+	"unrecognized model names?",
+	"model does not exist",
+	"model not found",
+	"model not exist",
+	"model is disabled",
+	"model was disabled",
+	"model has been disabled",
+	"disabled models?",
+}
+
+// modelUnavailablePattern 用一条正则承担三件事，不再另设"第二层防误伤"：
+//
+//  1. 短语支以 \b 收口。裸子串匹配会碰撞（"unknown model namespace" 含
+//     "unknown model name"，"no such model" 是 "no such model_name parameter" 的前缀），
+//     所以词边界是这张表能用子串匹配的前提，不是可选装饰。
+//  2. 窗口支要求 model 紧邻谓语。gap 允许模型名里常见的字符（字母数字、空格、单双引号、
+//     反引号、方括号、圆括号、@、冒号、斜杠、下划线、连字符）——方括号与圆括号是
+//     "Requested model [gpt-4o] not found"、"The model (claude-3-5) is not found" 这类
+//     真实写法，@ 是 "gemini-2.5-pro@1" 这类版本后缀。句号额外要求「后面紧跟单词字符」，
+//     也就是只允许模型名内部那种点（gpt-4.1）：Go 的 regexp 是 RE2，没有 (?! 向前否定，
+//     所以用「吃掉点号后面那个字符」表达同样的约束。句号后接空格（"… normally. The …"）
+//     因此不在 gap 内；逗号、分号、问号、叹号一律不在 gap 内。
+//     两个代价：句号后不留空格的写法（"… normally.The field not found"）仍会被缝上；
+//     上游把客户端文本回显进 error.message 时（"Your message contains disallowed text:
+//     'model not found'"）也会被当成线路死亡。两者都登记为保留项，见评审文档 §7。
+//  3. 窗口上限 120 而不是 60：Bedrock provisioned-model ARN、Vertex 全限定名很容易超过
+//     60 字节，压到 60 会把真实线路死亡判成漏判；跨句仍由「逗号/分号/句号+空格不在 gap」
+//     控制，放宽长度不会额外打开跨句面。
+//
+// 方向是单向的（只认 model 在前、谓语在后）：加反向交替会把
+// "upstream route not found for this model request" 这类路由错误重新吃进来，代价是
+// "Not found: model X" 式文案不冷却，该漏判面登记在
+// docs/reviews/CR-RELAY-FAILOVER-KEEPALIVE-2026-12-29.md §7。
+//
+// 判定只看消息文本，不看错误码：本仓库自己也在用 types.ErrorCodeModelNotFound 表达别
+// 的意思（middleware/distributor.go:311/315 的本地选路/容量失败，abortWithOpenAiMessage
+// 还会把它写进客户端错误的 code 字段）。代价是上游只回码不回文案时不冷却，方向保守。
+var modelUnavailablePattern = regexp.MustCompile(
+	`(?i)\b(?:` + strings.Join(modelUnavailablePhrases, "|") + `)\b` +
+		`|\bmodel\b(?:[\w '/\[\]()@` + "`" + `:"_-]|\.\w){0,120}?\b(?:not found|not exist|does not exist|is disabled|was disabled|has been disabled)\b`)
+
+// clauseSeparators 把换行折成子句边界。必须在本判定折叠空白之前做：`strings.Fields` 会把
+// 换行直接摊平成空格，于是多行错误体里「上一行尾的 model」与「下一行首的 not found」会被
+// 邻接窗口缝成相邻（形如 "The model is supported\nvalidation error\nfield 'x' not found"）。
+// 代价是真正的 "Error: model\nnot found" 不再冷却——上游 `error.message` 里带裸换行的
+// 情况极少，而多行格式化正文很多，方向取保守。
+var clauseSeparators = strings.NewReplacer("\r\n", "; ", "\n", "; ", "\r", "; ")
+
+func isUpstreamModelUnavailableError(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	// 状态码白名单：401/403 属凭证类、429 属限流类（要保留上游 Retry-After）、
+	// 408/504/524 属超时类，这些仍由后面的分支判定，不能被这里抢走。
+	switch upstreamStatusCode(err) {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity,
+		http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable:
+	default:
+		return false
+	}
+	openAIError := err.ToOpenAIError()
+	// 用 "; " 而不是空格拼接：WithOpenAIError 构造的错误里 err.Error() 与
+	// openAIError.Message 常是同一段文字，空格拼接会把上一句尾部的 model 与下一句开头的
+	// not found 缝成"相邻"，让窗口判定跨句命中。两份文本各自先过 clauseSeparators 折行。
+	message := strings.ToLower(strings.Join(strings.Fields(strings.Join([]string{
+		clauseSeparators.Replace(err.Error()),
+		clauseSeparators.Replace(openAIError.Message),
+	}, "; ")), " "))
+	if message == "" {
+		return false
+	}
+	// 前置条件：本判定只在确实发出过上游请求之后调用（controller/relay.go 的
+	// processChannelError 与渠道健康尝试账本）。把网关本地错误（选路失败、容量告警）
+	// 送进健康观测之前，先确认其文案不会与本表碰撞。
+	return modelUnavailablePattern.MatchString(message)
+}
+
 // ClassifyChannelHealthFailure is deliberately independent from status-code
 // mapping. It returns separate actions for health state, request retry and
 // permanent auto-ban decisions.
@@ -1177,6 +1278,17 @@ func ClassifyChannelHealthFailure(c *gin.Context, info *relaycommon.RelayInfo, e
 	if info != nil && info.StreamStatus != nil && info.StreamStatus.IsCanceled() {
 		decision.Class = ChannelHealthFailureClassCanceled
 		decision.Scope = "client_cancel"
+		return decision
+	}
+	// 上游回答"这个模型我不认识/已停用"是该线路的属性，不是客户端参数错误。放在
+	// parameter 分支之前：所有上游 400 都会被下面那条规则归成 request/ignore，于是一
+	// 条已停用该模型的线路永远不会被冷却，每个新请求都要重新撞一次同样的失败。
+	if isUpstreamModelUnavailableError(err) {
+		decision.Class = ChannelHealthFailureClassModelUnavailable
+		decision.HealthAction = "cooldown"
+		decision.AutoBanAction = "suppress"
+		decision.Scope = "model_unavailable"
+		decision.Immediate = true
 		return decision
 	}
 	openAIError := err.ToOpenAIError()

@@ -238,6 +238,15 @@ docker compose -f docker-compose.yml -f deploy/compose/prod-env-exact.yml --env-
   - `docs/reviews/CR-AI-TOOLS-SEARCH-PLAN-2026-10-10.md`
   - `docs/reviews/CR-AI-TOOLS-SEARCH-PLAN-REVIEW-2026-12-16.md`（内置搜索方案多路复核：第 1 轮 3 P0 / 5 P1 / 15 P2 / 4 P3；第 2 轮 7 项与第 3 轮 R17-R23 已修入；v2.3 全量移植后第 4 轮记录计价快照、结算部分提交与重定向安全，v2.4 第 5/6 轮记录 Magpie 选择性吸收及其收口；方案已升级 v2.4（M1-M17：dsh 全量移植、显式引擎白名单、Magpie 选择性吸收，29 个后端），执行依据 `docs/architecture/ai-tools-search-support-plan-v2.md`，作业单 `docs/architecture/ai-tools-search-support-handoff.md`）
   - `docs/reviews/CR-DSH-UNION-SEARCH-RESEARCH-2026-12-17.md`（dsh-union-search 聚合搜索插件调研与本机实测，§8 对照 guotree/magpie-websearch；方案 v2.3/v2.4 移植依据：29 个后端 + 显式回退链 + 通道 D `/v1/search*` + 平台/视频/抓取全量）
+  - `docs/reviews/CR-GATEWAY-WHOLE-SYSTEM-PERF-2026-12-11.md`（全系统性能审计与 Go 热路径优化落地，含 pprof 复测方法与未覆盖项）
+  - `docs/reviews/CR-MULTI-DIM-REVIEW-2026-12-12.md`（性能之外的全维独立评审：正确性 / 计费 / 安全 / 并发资源）
+  - `docs/reviews/CR-MULTI-DIM-FIX-2026-12-12.md`（上述评审发现的修复记录与逐项反向验证；前端、desktop、部署脚本与 CI 未评审为保留开口）
+  - `docs/reviews/CR-CODEX-HEADER-PASSTHROUGH-PHASE1-2026-12-20.md`（Codex 动态头三档透传阶段一落地；阶段二未实现，前置条件是先采到真实上游身份拒绝样本）
+  - `docs/reviews/CR-PROD-ANOMALY-RECHECK-2026-12-23.md`（生产异常复核；生产口令与密钥轮换为未执行保留项）
+  - `docs/reviews/CR-THINK-TAG-BLOCK-THINKING-2026-12-23.md`（块级 thinking 提取与标签透进 content 的修复）
+  - `docs/reviews/CR-RELAYKIT-MERGE-READINESS-2026-12-23.md`（relaykit 分支合并就绪核验；文中 relaykit/** 路径只存在于 `feat/relaykit-migration`，尚未进 dev）
+  - `docs/reviews/CR-TERMINAL-ERROR-LEDGER-2026-12-24.md`（重试终态保留真实上游错误的错误账本）
+  - `docs/reviews/CR-HOME-LOAD-PERF-2026-12-24.md`（首页首屏性能与语言包按需加载；classic 首屏剩余项为未收口开口）
   - 历史索引（已归档至 `docs/reviews/archive/`）：CR-DEV-ISOLATED-VERIFY-2026-05-11、CR-UPSTREAM-UI-INTAKE-PHASE-1-2026-05-11、CR-HEADER-PROFILE-STRATEGY-2026-04-21、CR-DESKTOP-OAUTH-HANDOFF-STORE-2026-04-17、CR-DEPLOY-BUILD-TRACEABILITY-2026-05-01
   - `docs/architecture/enterprise-auth-three-phase-plan.md`
 

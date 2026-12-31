@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/service"
@@ -80,6 +82,12 @@ func SetEventStreamHeaders(c *gin.Context) {
 
 	// 设置标志，表示头部已经设置过
 	c.Set("event_stream_headers_set", true)
+
+	// 心跳字节计数器必须在 startPingKeepAlive 起 goroutine 之前装好：ping 路径
+	// 只对 atomic 做累加，不写 c.Keys，否则与主 goroutine 的 context 读写竞争。
+	if _, installed := common.GetContextKey(c, constant.ContextKeyStreamKeepAlivePingBytes); !installed {
+		common.SetContextKey(c, constant.ContextKeyStreamKeepAlivePingBytes, new(atomic.Int64))
+	}
 
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
@@ -201,8 +209,12 @@ func PingData(c *gin.Context) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	if _, err := c.Writer.Write([]byte(": PING\n\n")); err != nil {
+	n, err := c.Writer.Write([]byte(": PING\n\n"))
+	if err != nil {
 		return fmt.Errorf("write ping data failed: %w", err)
+	}
+	if counter, ok := keepAlivePingCounter(c); ok && n > 0 {
+		counter.Add(int64(n))
 	}
 	return FlushWriter(c)
 }
@@ -428,4 +440,78 @@ func GenerateFinalUsageResponse(id string, createAt int64, model string, usage d
 		Choices:           make([]dto.ChatCompletionsStreamResponseChoice, 0),
 		Usage:             &usage,
 	}
+}
+
+// keepAlivePingCounter returns the per-request ping byte counter installed by
+// SetEventStreamHeaders, if this response ever started an SSE stream.
+func keepAlivePingCounter(c *gin.Context) (*atomic.Int64, bool) {
+	if c == nil {
+		return nil, false
+	}
+	value, exists := common.GetContextKey(c, constant.ContextKeyStreamKeepAlivePingBytes)
+	if !exists {
+		return nil, false
+	}
+	counter, ok := value.(*atomic.Int64)
+	return counter, ok
+}
+
+// OnlyStreamKeepAliveWritten reports whether everything written to the client on
+// this response so far is SSE keepalive commentary - no model output at all.
+//
+// doRequestWithClient sets the SSE headers and starts the keepalive pinger before
+// the upstream request goes out, so an upstream that fails after
+// general_setting.ping_interval_seconds leaves the response in "written" state
+// without having committed anything the retry would duplicate. shouldRetry reads
+// c.Writer.Written() as "the client already owns this response" and therefore
+// refuses to switch channels for every such attempt - the shape seen in
+// production where long upstream failures retried zero alternates.
+//
+// The check is byte accounting rather than a flag every writer must remember to
+// clear: any payload write makes the response size exceed the ping bytes, so an
+// adapter that knows nothing about this helper still keeps replay disabled. It is
+// also the only thing standing between per-request converter state (ClaudeConvertInfo
+// / GeminiConvertInfo are allocated once per request, not per attempt) and a channel
+// switch. It guarantees the client received no content frame, NOT that the previous
+// upstream pushed no frame into that state, so the residue question stays open until
+// the allocation moves to the attempt boundary (recorded as a follow-up); do not read
+// this as a closed guarantee.
+//
+// The counter covers every helper.PingData write on this response, not only the
+// keepalive pinger: the scanner's own ping goroutine and the Responses bootstrap
+// recovery probe (controller/relay.go, middleware/distributor.go) add to it too.
+// All of them emit SSE comment lines, which is why one counter is the right scope.
+//
+// Accepted cost: once any byte is on the wire the response header block is
+// committed, so a later attempt cannot add response headers. That already applies to
+// the pre-existing prelude-retry paths; copyCodexResponsesHeaders logs the drop
+// instead of losing it silently.
+func OnlyStreamKeepAliveWritten(c *gin.Context) bool {
+	counter, ok := keepAlivePingCounter(c)
+	if !ok || c == nil || c.Writer == nil {
+		return false
+	}
+	pingBytes := counter.Load()
+	if pingBytes <= 0 {
+		return false
+	}
+	written := c.Writer.Size()
+	if written < 0 {
+		return false
+	}
+	return int64(written) == pingBytes
+}
+
+// StreamHeadersAlreadyCommitted reports whether the response header block is already
+// on the wire, so a header set now cannot reach the client.
+//
+// 这里要回答的问题和 OnlyStreamKeepAliveWritten 不是同一个：
+//   - "能不能换渠道重放" 需要字节核算，因为一个内容帧上线后重放就会重复内容；
+//   - "还能不能加响应头" 只看头块是否已序列化，零 body 字节也算已上线。
+//
+// gin v1.12.0 里 WriteHeaderNow 会把 size 从 -1 置 0 而 Written() 判 size != -1，所以
+// Written() 正是"头块已发出"的信号；用 ping 计数会漏掉前导帧路径（Claude message_start、
+// Responses bootstrap 探测）——那些路径写完头就换渠道，从不写 ping。
+func StreamHeadersAlreadyCommitted(c *gin.Context) bool {
+	return c != nil && c.Writer != nil && c.Writer.Written()
 }
