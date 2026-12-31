@@ -19,6 +19,7 @@
 | --- | --- |
 | [CR-DEV-BRANCH-CHANGE-INVENTORY-2026-09-20.md](CR-DEV-BRANCH-CHANGE-INVENTORY-2026-09-20.md) | dev 分支已提交与未提交改动清单、提交拆分建议 |
 | [CR-CODEX-HEADER-PASSTHROUGH-PHASE1-2026-12-20.md](CR-CODEX-HEADER-PASSTHROUGH-PHASE1-2026-12-20.md) | Codex 动态头三档透传阶段一：来源标记、运行时注入、存量拆分迁移、两前端与全量门禁；2026-12-22 合入 origin/dev 后重跑门禁并完成隔离环境真实浏览器验收；未发布、未升级生产 |
+| [CR-DEV-BACKLOG-2026-12-31.md](CR-DEV-BACKLOG-2026-12-31.md) | 主线待开发小项收口：max_prompt_tokens 值域校验与路由层用例、影子路由指标隔离、搜索回显编码剥离、日志审计值净化、classic 能力面板三条；含对两条既有 P3 记录的推翻与改判 |
 | [CR-CURRENT-WORKTREE-CLOSEOUT-2026-09-14.md](CR-CURRENT-WORKTREE-CLOSEOUT-2026-09-14.md) | 工作区收口状态 |
 | [CR-DOC-CODE-CONSISTENCY-2026-09-20.md](CR-DOC-CODE-CONSISTENCY-2026-09-20.md) | 文档与代码一致性复核与修复 |
 | [CR-DOCKER-CLEANUP-PERF-2026-09-21.md](CR-DOCKER-CLEANUP-PERF-2026-09-21.md) | Docker 资源清理与性能排查（日志/备份/索引/参数） |
@@ -110,6 +111,7 @@
 | [CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md](CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md) | 真实渠道 + 真实 Agent CLI 的协议转换复验（两模型 × 四协议 × type 1/14） |
 | [CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md](CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md) | JSON Schema 键序丢失问题与修复方案（对齐上游 d0b840e75） |
 | [CR-JSON-V2-DECODE-2026-11-06.md](CR-JSON-V2-DECODE-2026-11-06.md) | common 的 Unmarshal/DecodeJson 切到 go-json v2 的接入与语义核对 |
+| [CR-RELAY-FAILOVER-KEEPALIVE-2026-12-29.md](CR-RELAY-FAILOVER-KEEPALIVE-2026-12-29.md) | 流式保活心跳与「模型停用」文案两道关掉跨渠道重试的门：判定改按字节核算（只写过心跳仍换渠道、出现真实帧即禁止），停用模型文案按消息文本归入新的 model_unavailable 类做线路级即时冷却；现网 100 条错误日志采样支撑，冷却依赖 channel_health_enabled（现网 false） |
 | [CR-RUNTIME-FLAG-RACES-2026-11-26.md](CR-RUNTIME-FLAG-RACES-2026-11-26.md) | 运行期开关与竞态复核（采样当日 dev） |
 
 ### 渠道与路由

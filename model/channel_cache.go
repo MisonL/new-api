@@ -656,7 +656,10 @@ type SatisfiedChannelSelectionOptions struct {
 	// CandidatePreflight is an optional request-aware eligibility check. It runs
 	// before priority/weight selection and can return a real error; the caller
 	// must not observe a candidate that failed request-shape compatibility.
-	CandidatePreflight func(*Channel) (bool, error)
+	// The CandidateEvaluation argument tells the callback whether its verdict
+	// decides the request, so a pass kept only for comparison stays side-effect
+	// free.
+	CandidatePreflight func(*Channel, CandidateEvaluation) (bool, error)
 	// RouteModelResolver resolves and validates the effective upstream model for
 	// a concrete channel/candidate. The caller may memoize a prepared mapping
 	// snapshot so legacy and V2 selection paths share one request-scoped result.
@@ -670,6 +673,24 @@ type SatisfiedChannelSelectionOptions struct {
 	// metadata for administrator routing traces and shadow comparisons.
 	Diagnostics *dto.ChannelRouteSelectionDiagnostics
 }
+
+// CandidateEvaluation tells a request-aware preflight whether its verdict decides
+// the request. Shadow routing (CHANNEL_ROUTING_SHADOW_ENABLED) runs the selector
+// twice for one request and keeps only the legacy result, so a callback that
+// counts skips, fills a routing trace or records a failure reason must be able to
+// tell the discarded comparison pass apart from the pass whose verdict is applied.
+type CandidateEvaluation bool
+
+const (
+	// CandidateEvaluationApplied means a false verdict excludes this candidate
+	// from the request, so the callback's own bookkeeping applies.
+	CandidateEvaluationApplied CandidateEvaluation = true
+	// CandidateEvaluationDiscarded means the selection result is only compared
+	// for diagnostics. Counting a skip here would credit a channel that was
+	// never skipped, and storing the failure reason would overwrite the reason
+	// the applied pass already produced.
+	CandidateEvaluationDiscarded CandidateEvaluation = false
+)
 
 // CandidatePreflightError preserves the distinction between an unavailable
 // candidate and a malformed request or failed request-shape prerequisite. The
@@ -853,7 +874,7 @@ func GetRandomSatisfiedChannelWithOptions(
 	// error-capable request preflight boundary. Each selector path gets its own
 	// closure-captured error slot: shadow comparison must never let a discarded
 	// V2 preflight failure change the primary legacy result (or vice versa).
-	withPreflight := func(base SatisfiedChannelSelectionOptions) (SatisfiedChannelSelectionOptions, func() error) {
+	withPreflight := func(base SatisfiedChannelSelectionOptions, evaluation CandidateEvaluation) (SatisfiedChannelSelectionOptions, func() error) {
 		if base.CandidatePreflight == nil {
 			return base, func() error { return nil }
 		}
@@ -864,7 +885,7 @@ func GetRandomSatisfiedChannelWithOptions(
 			if preflightErr != nil {
 				return false
 			}
-			allowed, err := preflight(channel)
+			allowed, err := preflight(channel, evaluation)
 			if err != nil {
 				preflightErr = err
 				return false
@@ -883,7 +904,7 @@ func GetRandomSatisfiedChannelWithOptions(
 	// configured default, then the environment flag. Shadow comparison stays an
 	// environment-only diagnostic for legacy-mode requests.
 	if ChannelRoutingUsesScope(options.UserID, group) {
-		pathOptions, preflightError := withPreflight(options)
+		pathOptions, preflightError := withPreflight(options, CandidateEvaluationApplied)
 		channel, err = getRandomSatisfiedChannelV2(group, model, retry, excluded, pathOptions)
 		if err := preflightError(); err != nil {
 			return nil, &CandidatePreflightError{Err: err}
@@ -891,9 +912,13 @@ func GetRandomSatisfiedChannelWithOptions(
 	} else if IsChannelRoutingShadowEnabled() {
 		legacyDiagnostics := &dto.ChannelRouteSelectionDiagnostics{}
 		shadowDiagnostics := &dto.ChannelRouteSelectionDiagnostics{}
-		legacyOptions, legacyPreflightError := withPreflight(options)
+		legacyOptions, legacyPreflightError := withPreflight(options, CandidateEvaluationApplied)
 		legacyOptions.Diagnostics = legacyDiagnostics
-		shadowOptions, shadowPreflightError := withPreflight(options)
+		// The V2 result is only logged as a diff, so its preflight is told its
+		// verdict is discarded: otherwise the comparison pass would count skips
+		// for channels this request never skipped and overwrite the failure
+		// reason the legacy pass produced.
+		shadowOptions, shadowPreflightError := withPreflight(options, CandidateEvaluationDiscarded)
 		shadowOptions.Diagnostics = shadowDiagnostics
 		legacyChannel, legacyErr := getRandomSatisfiedChannelLegacy(group, model, retry, excluded, legacyOptions)
 		populateLegacyRouteSelectionDiagnosticsWithResolver(legacyDiagnostics, group, model, legacyChannel, excluded, legacyOptions.RouteModelResolver)
@@ -914,7 +939,7 @@ func GetRandomSatisfiedChannelWithOptions(
 			return nil, &CandidatePreflightError{Err: legacyPreflightErr}
 		}
 	} else {
-		pathOptions, preflightError := withPreflight(options)
+		pathOptions, preflightError := withPreflight(options, CandidateEvaluationApplied)
 		channel, err = getRandomSatisfiedChannelLegacy(group, model, retry, excluded, pathOptions)
 		if pathOptions.Diagnostics != nil {
 			populateLegacyRouteSelectionDiagnosticsWithResolver(pathOptions.Diagnostics, group, model, channel, excluded, pathOptions.RouteModelResolver)

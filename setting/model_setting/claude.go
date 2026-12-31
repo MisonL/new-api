@@ -70,18 +70,26 @@ func ClaudeSettingsSnapshot() ClaudeSettings {
 	return claudeSettings
 }
 
-// credentialHeaderNames are headers whose value is a single credential rather
-// than a list. Merging them with the value already on the request would join two
-// credentials into one malformed value, so they are replaced instead.
-var credentialHeaderNames = map[string]struct{}{
+// singleValueCredentialHeaderNames are headers whose value is a single credential
+// rather than a list. Merging them with the value already on the request would
+// join two credentials into one malformed value, so they are replaced instead.
+//
+// This is not the same question as relay/common.IsCredentialHeader, which lists
+// headers whose value belongs to the caller and must never be copied upstream.
+// The member sets differ on purpose: `cookie` is a mergeable list of pairs here
+// (merging cookies is the intended behaviour) while the upstream-copy guard must
+// block it outright, and plain `api-key` is an upstream credential name the
+// Claude header merge never sees. Keep the names distinct so a future reader does
+// not collapse two different policies into one list.
+var singleValueCredentialHeaderNames = map[string]struct{}{
 	"authorization":       {},
 	"proxy-authorization": {},
 	"x-api-key":           {},
 	"x-goog-api-key":      {},
 }
 
-func isCredentialHeader(name string) bool {
-	_, exists := credentialHeaderNames[strings.ToLower(strings.TrimSpace(name))]
+func isSingleValueCredentialHeader(name string) bool {
+	_, exists := singleValueCredentialHeaderNames[strings.ToLower(strings.TrimSpace(name))]
 	return exists
 }
 
@@ -122,7 +130,7 @@ func (c *ClaudeSettings) WriteHeaders(originModel string, httpHeader *http.Heade
 			// here would put the two back out of step.
 			continue
 		}
-		if isCredentialHeader(headerKey) {
+		if isSingleValueCredentialHeader(headerKey) {
 			replacement := normalizeHeaderListValues(headerValues)
 			if len(replacement) == 0 {
 				continue

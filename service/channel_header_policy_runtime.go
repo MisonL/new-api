@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -56,6 +58,48 @@ type AppliedHeaderAuditEntry struct {
 }
 
 const AppliedHeaderAuditRedactedValue = "[redacted]"
+
+const (
+	// headerAuditValueMaxRunes bounds a header value stored in the request log.
+	// Six audit keys are kept verbatim by design (originator, session_id,
+	// user-agent, x-client-request-id, x-codex-beta-features,
+	// x-codex-window-id), and those are exactly the headers the Codex
+	// passthrough copies from the client, so without a bound an authenticated
+	// caller can attach arbitrarily large text to its own log row, which the log
+	// page then renders. 256 runes stays above any real value of those headers.
+	headerAuditValueMaxRunes = 256
+	// headerAuditValueTruncatedMarker is ASCII on purpose: it also appears inside
+	// log fields that must stay plain text.
+	headerAuditValueTruncatedMarker = "..."
+)
+
+// sanitizeHeaderAuditValue collapses control characters to single spaces and caps
+// the length of a header value before it reaches the request log. A passed-through
+// header arrives verbatim from the client, so CR/LF would otherwise let the caller
+// split its own log line, and escape sequences would reach the log UI. The cap
+// slices runes, never bytes, so a multibyte value cannot be cut into an invalid
+// sequence.
+func sanitizeHeaderAuditValue(value string) string {
+	if value == "" {
+		return ""
+	}
+	kept := make([]rune, 0, len(value))
+	for _, current := range value {
+		if unicode.IsControl(current) {
+			if len(kept) > 0 && kept[len(kept)-1] != ' ' {
+				kept = append(kept, ' ')
+			}
+			continue
+		}
+		kept = append(kept, current)
+	}
+	trimmed := strings.TrimSpace(string(kept))
+	if utf8.RuneCountInString(trimmed) <= headerAuditValueMaxRunes {
+		return trimmed
+	}
+	runes := []rune(trimmed)
+	return string(runes[:headerAuditValueMaxRunes]) + headerAuditValueTruncatedMarker
+}
 
 var visibleHeaderAuditValueKeys = map[string]struct{}{
 	"originator":            {},
@@ -356,7 +400,7 @@ func BuildChannelRuntimeHeaderOverrideWithAudit(channel *model.Channel) (map[str
 		finalizeRuntimeHeaderPolicyAudit(audit, finalHeaders)
 		return finalHeaders, audit, nil
 	}
-	audit.SelectedUserAgent = selectedUA
+	audit.SelectedUserAgent = sanitizeHeaderAuditValue(selectedUA)
 
 	if hasRuntimeHeaderKey(finalHeaders, "User-Agent") {
 		if shouldOverride {
@@ -943,8 +987,10 @@ func collectRuntimeHeaderAuditEntries(source map[string]any) []AppliedHeaderAudi
 			continue
 		}
 		entries = append(entries, AppliedHeaderAuditEntry{
-			Key:   key,
-			Value: RedactHeaderAuditValue(key, text),
+			Key: key,
+			// Redaction first: a credential must never survive as a sanitized
+			// prefix of itself.
+			Value: sanitizeHeaderAuditValue(RedactHeaderAuditValue(key, text)),
 		})
 	}
 	return entries
@@ -988,7 +1034,7 @@ func finalizeRuntimeHeaderPolicyAudit(audit *RuntimeHeaderPolicyAudit, headers m
 	}
 	audit.AppliedHeaderKeys = collectRuntimeHeaderKeys(headers)
 	audit.AppliedHeaders = collectRuntimeHeaderAuditEntries(headers)
-	audit.AppliedUserAgent = getRuntimeHeaderStringValue(headers, "User-Agent")
+	audit.AppliedUserAgent = sanitizeHeaderAuditValue(getRuntimeHeaderStringValue(headers, "User-Agent"))
 }
 
 func getRuntimeHeaderStringValue(source map[string]any, target string) string {

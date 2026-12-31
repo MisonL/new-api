@@ -1583,6 +1583,10 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 type responsesCandidatePreflightKey struct {
 	channelID    int
 	attemptIndex int
+	// evaluation separates the pass whose verdict decides the request from the
+	// shadow comparison pass. Sharing one memo entry would let the discarded
+	// pass pre-empt the applied pass's bookkeeping (or the other way round).
+	evaluation model.CandidateEvaluation
 }
 
 type responsesCandidatePreflightResult struct {
@@ -1591,7 +1595,7 @@ type responsesCandidatePreflightResult struct {
 }
 
 type responsesCandidatePreflightMemo struct {
-	base        func(*model.Channel) (bool, error)
+	base        func(*model.Channel, model.CandidateEvaluation) (bool, error)
 	initialized bool
 	results     map[responsesCandidatePreflightKey]responsesCandidatePreflightResult
 }
@@ -1605,7 +1609,10 @@ func installChannelCandidatePreflight(c *gin.Context, info *relaycommon.RelayInf
 	if retryParam == nil || info == nil || !shouldTrackResponsesRouting(info) {
 		return
 	}
-	compatibilityPreflight := func(channel *model.Channel) (bool, error) {
+	compatibilityPreflight := func(channel *model.Channel, evaluation model.CandidateEvaluation) (bool, error) {
+		if evaluation == model.CandidateEvaluationDiscarded {
+			defer suppressResponsesRoutingSkipRecording(c)()
+		}
 		skip, err := shouldSkipChannelForResponsesToChatCompatibility(c, info, channel)
 		return !skip, err
 	}
@@ -1621,14 +1628,14 @@ func installChannelCandidatePreflight(c *gin.Context, info *relaycommon.RelayInf
 		// A nil context is only used by low-level tests/callers. Preserve any
 		// caller-provided preflight without introducing request-local state.
 		previous := retryParam.CandidatePreflight
-		retryParam.CandidatePreflight = func(channel *model.Channel) (bool, error) {
+		retryParam.CandidatePreflight = func(channel *model.Channel, evaluation model.CandidateEvaluation) (bool, error) {
 			if previous != nil {
-				allowed, err := previous(channel)
+				allowed, err := previous(channel, evaluation)
 				if err != nil || !allowed {
 					return allowed, err
 				}
 			}
-			return compatibilityPreflight(channel)
+			return compatibilityPreflight(channel, evaluation)
 		}
 		return
 	}
@@ -1636,21 +1643,25 @@ func installChannelCandidatePreflight(c *gin.Context, info *relaycommon.RelayInf
 		memo.base = retryParam.CandidatePreflight
 		memo.initialized = true
 	}
-	retryParam.CandidatePreflight = func(channel *model.Channel) (bool, error) {
+	retryParam.CandidatePreflight = func(channel *model.Channel, evaluation model.CandidateEvaluation) (bool, error) {
 		if channel == nil {
 			return false, nil
 		}
-		key := responsesCandidatePreflightKey{channelID: channel.Id, attemptIndex: retryParam.GetRetry()}
+		key := responsesCandidatePreflightKey{
+			channelID:    channel.Id,
+			attemptIndex: retryParam.GetRetry(),
+			evaluation:   evaluation,
+		}
 		if result, ok := memo.results[key]; ok {
 			return result.allowed, result.err
 		}
 		allowed := true
 		var err error
 		if memo.base != nil {
-			allowed, err = memo.base(channel)
+			allowed, err = memo.base(channel, evaluation)
 		}
 		if err == nil && allowed {
-			allowed, err = compatibilityPreflight(channel)
+			allowed, err = compatibilityPreflight(channel, evaluation)
 		}
 		memo.results[key] = responsesCandidatePreflightResult{allowed: allowed, err: err}
 		return allowed, err
@@ -1659,7 +1670,7 @@ func installChannelCandidatePreflight(c *gin.Context, info *relaycommon.RelayInf
 
 func evaluateChannelCandidatePreflight(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam, channel *model.Channel) (bool, error) {
 	if retryParam != nil && retryParam.CandidatePreflight != nil {
-		allowed, err := retryParam.CandidatePreflight(channel)
+		allowed, err := retryParam.CandidatePreflight(channel, model.CandidateEvaluationApplied)
 		return !allowed, err
 	}
 	return shouldSkipChannelForResponsesToChatCompatibility(c, info, channel)
@@ -2298,9 +2309,37 @@ func markResponsesCompactionChannelSkip(c *gin.Context, info *relaycommon.RelayI
 
 func markResponsesCompatibilityChannelSkip(c *gin.Context, info *relaycommon.RelayInfo, channel *model.Channel, reason string, channelError *types.NewAPIError) {
 	recordResponsesRoutingChannelSkip(c, channel, reason)
+	if responsesRoutingSkipRecordingSuppressed(c) {
+		// Shadow comparison: this verdict is discarded, so it must not replace
+		// the failure reason the applied selection produced.
+		return
+	}
 	if info != nil {
 		info.LastError = channelError
 	}
+}
+
+// suppressResponsesRoutingSkipRecording marks the request as evaluating candidates
+// whose verdict only feeds the routing shadow diff, and returns the restore
+// callback. Selection runs inline in the request goroutine, so a context flag is
+// enough to scope this to the evaluation call itself.
+func suppressResponsesRoutingSkipRecording(c *gin.Context) func() {
+	if c == nil {
+		return func() {}
+	}
+	previous, _ := common.GetContextKeyType[bool](c, constant.ContextKeyResponsesRoutingDiscardedEvaluation)
+	common.SetContextKey(c, constant.ContextKeyResponsesRoutingDiscardedEvaluation, true)
+	return func() {
+		common.SetContextKey(c, constant.ContextKeyResponsesRoutingDiscardedEvaluation, previous)
+	}
+}
+
+func responsesRoutingSkipRecordingSuppressed(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	suppressed, _ := common.GetContextKeyType[bool](c, constant.ContextKeyResponsesRoutingDiscardedEvaluation)
+	return suppressed
 }
 
 func opaqueResponsesReplayParamOverride(c *gin.Context, channel *model.Channel) map[string]interface{} {
@@ -2326,6 +2365,12 @@ func recordResponsesRoutingChannelSkip(c *gin.Context, channel *model.Channel, r
 	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
+		return
+	}
+	if responsesRoutingSkipRecordingSuppressed(c) {
+		// A discarded shadow-comparison evaluation must not add to the 24h skip
+		// counters, the request skip summary or the routing trace: the channel was
+		// never actually skipped for this request.
 		return
 	}
 	existing, _ := common.GetContextKeyType[[]dto.ResponsesRoutingChannelSkip](c, constant.ContextKeyResponsesRoutingChannelSkips)
