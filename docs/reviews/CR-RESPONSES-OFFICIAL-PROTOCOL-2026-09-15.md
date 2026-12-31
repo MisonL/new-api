@@ -24,7 +24,14 @@
 - Chat 兼容转换路径保留其既有 `response.done` 兼容行为，避免把兼容适配器误当成原生 Responses 协议。
 - 观测日志只把 `response.completed` / `response.incomplete` 标记为完成确认；`[DONE]` 仅记录收到结束标记。
 - usage 在事件间合并，重试 attempt 保留，敏感字段和日志大小受限。
-- 代理生成的 Responses `error` 事件使用当前流的下一个连续 `sequence_number`；若上游没有提供序号，则从 1 开始。
+- 代理自己生成的 Responses `error` 事件**不带** `sequence_number`：`relay/helper/common.go`
+  的 `OpenAIErrorEvent` 载荷只有 `type` 与 `error` 两个字段。本轮回填时按代码更正本条，
+  原文写的「使用当前流的下一个连续序号，上游没有序号则从 1 开始」在 `origin/dev`
+  （`v1.4.0`）上找不到对应实现：`ContextKeyResponsesStreamSequenceNumber` 只有一个置零写入、
+  全仓无读取点，已随该键一并删除（`constant/context_key.go`、`controller/relay.go`）。
+- 唯一自增下游序号的是 Codex 折叠流：`relay/channel/codex/folded_sse.go` 的
+  `codexFoldedSend` 用 `state.downstreamSequence` 逐事件写入并自增。该 state 在
+  `runCodexFoldedSSE` 内按次新建，因此换渠道重试天然从 0 重新计数，不存在跨流高水位泄漏。
 
 ## 验证证据
 
