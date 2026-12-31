@@ -96,6 +96,8 @@
 - 能力面板仅对渠道类型 [1,3,57] 显示（后端解析覆盖全部类型）；classic
   智能展开未包含 max_prompt_tokens；classic 枚举展示英文原文；classic 清除
   按钮无 try/catch 与 pending 态。
+  （2026-12-31 收口见 `CR-DEV-BACKLOG-2026-12-31.md`：后三条已修；第一条核对后不成立，
+  `web/default/.../channel-mutate-drawer.tsx:3531` 同样按这三种渠道类型整段门控，两端一致。）
 - max_prompt_tokens 无上限校验；无路由层集成测试与前端序列化测试；
   GetSubscription 测试只断言 error 非空。
 - 影子路由（环境开关诊断模式）的候选预检会给未真正跳过的渠道写入 24h 跳过
