@@ -67,6 +67,24 @@ func readTokenQuotaCache(t *testing.T, key string) string {
 	return value
 }
 
+// pollTokenQuotaCache is the polling form for require.Eventually. The condition
+// runs on its own goroutine, and testify can dispatch one more tick after the
+// deadline expires, by which time the test's t.Cleanup has already restored
+// common.RDB to the package default (nil, because TestMain runs with Redis
+// disabled). So this form must neither require nor dereference common.RDB: a nil
+// dereference there panics the whole test binary and turns a locatable timeout
+// into a crash with no failing test named.
+func pollTokenQuotaCache(key string) (string, bool) {
+	if common.RDB == nil {
+		return "", false
+	}
+	value, err := common.RDB.HGet(context.Background(), fmt.Sprintf("token:%s", common.GenerateHMAC(key)), constant.TokenFiledRemainQuota).Result()
+	if err != nil {
+		return "", false
+	}
+	return value, true
+}
+
 // IncreaseTokenQuota/DecreaseTokenQuota 与已修复的 IncreaseUserQuota/
 // DecreaseUserQuota 是同构缺陷：先异步改缓存、再写数据库。写库失败时缓存
 // 已动过且不回滚——增加路径多出一笔永不落库的额度，用户可据此超额消费；
@@ -105,7 +123,11 @@ func TestIncreaseTokenQuotaUpdatesCacheAfterDBWrite(t *testing.T) {
 
 	require.NoError(t, IncreaseTokenQuota(tokenId, fmt.Sprintf("token-quota-order-key-%d", tokenId), 100))
 
+	// 3 秒而不是 1 秒：`go test ./...` 并发跑满 70 个包时，缓存写入的 goroutine
+	// 会被挤到 1 秒之外（实测在满载机器上出现过 "Condition never satisfied"）。
+	// 这里等的是调度，不是被测逻辑变慢。
 	require.Eventually(t, func() bool {
-		return readTokenQuotaCache(t, fmt.Sprintf("token-quota-order-key-%d", tokenId)) == "1100"
-	}, time.Second, 20*time.Millisecond, "DB 成功后缓存必须加上增量")
+		value, ok := pollTokenQuotaCache(fmt.Sprintf("token-quota-order-key-%d", tokenId))
+		return ok && value == "1100"
+	}, 3*time.Second, 20*time.Millisecond, "DB 成功后缓存必须加上增量")
 }
