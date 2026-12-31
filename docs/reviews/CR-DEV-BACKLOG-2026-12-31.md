@@ -18,8 +18,25 @@
 | `1580ee565` | 来源迁移完成后回收断点游标 | 完成路径用例先红（游标行仍为 1）后绿；`go test ./model` 全绿（21.033s） |
 | `4838a4380` | classic 能力面板枚举可翻译、智能展开补 `max_prompt_tokens`、清除观测加 pending 与异常 | `bun run lint`（0）、`bun test` 295 pass / 0 fail、`i18n:coverage`（0）、`i18n:complete`（0）、`bun run build`（0，41.85s） |
 | `6e386468a` | `max_prompt_tokens` 的路由层集成用例 | 估算从 250 扰动到 50 后转红（1，返回限额渠道 20810），还原后绿（0） |
+| `c59068fc9` | 修稳令牌配额缓存用例的 goroutine panic 与超时预算（满载 `./...` 暴露的既有 flaky） | `go test ./model -run TokenQuota`（0）；期望值改成 1200 后转红且不再 panic（1），还原后绿 |
 
-全仓 Go 门禁：见文末采样。
+## 满载门禁里暴露的既有 flaky
+
+首轮 `go test ./...`：70 包 ok，两处失败。
+
+- 根包 `[setup failed]`：`main.go:45` 嵌入 `all:web/default/dist`，新工作树未构建
+  web/default 产物。CI 会先构建前端，故非缺陷；基线分支同 profile 同样失败（71 包 ok +
+  同一处 setup failed），可确认与本分支改动无关。
+- `model` 包 `TestIncreaseTokenQuotaUpdatesCacheAfterDBWrite`：先 "Condition never
+  satisfied"，随后 `common.RDB.HGet` nil 解引用 panic 打断测试二进制。机制见 `c59068fc9`
+  提交信息：`require.Eventually` 的条件跑在独立 goroutine，deadline 之后仍可能补跑一次，
+  那时用例的 cleanup 已把 `common.RDB` 还原为 nil（TestMain 以 `RedisEnabled=false` 启动），
+  条件里既解引用又 `require`。属负载相关 flaky（单跑、整包复跑均绿），不是本分支引入；
+  按「定位原因而不是重跑盖过去」修稳，窗口从 1 秒放宽到 3 秒。
+
+修稳后复跑 `go test ./... -count=1`：71 包 ok，唯一失败仍是根包 `[setup failed]`
+（同一个缺 `web/default/dist` 的环境原因），令牌配额用例不再复现。
+首轮为 70 包 ok + 上述两处失败；基线分支同 profile 为 71 包 ok + 同一处 setup failed。
 
 ## 核对后推翻或改判的两条既有记录
 
@@ -61,3 +78,5 @@
   用例不是空转；两者的红都必须只红在该红的条目上。
 - 门禁类修复优先复用同文件已有的隔离思路。影子选型早有「每条路径独立错误槽」的注释与做法，
   把「结论是否被采纳」显式交给回调，比在记录器里加特判更难走样。
+- `require.Eventually` 的条件里不要 `require`、不要解引用包级单例：deadline 之后那次补跑
+  可能落在 `t.Cleanup` 之后，把一次超时升级成整包 panic，反而看不出是哪个用例失败。
