@@ -270,4 +270,4 @@ service/convert.go
 | 本地分叉逐条（含 dto） | `relaykit/LOCAL_PATCHES.md` |
 | 某轮修复的具体判断依据 | 直接 `git show <提交号>`，提交信息里写了为什么与影响 |
 | 评审者报告原文 | 不在仓库里（各轮只落摘要 + 可复算证据）；复现按 §7 的命令与反向变异方法 |
-| 分支离线备份 | `ls -1 ~/new-api-evidence/relaykit-migration-branch-*.bundle`（文件名即打包时的 tip；本文件最后一次同步备份时 tip = `d88a90b75`） |
+| 分支离线备份 | `ls -1 ~/new-api-evidence/relaykit-migration-branch-*.bundle`（文件名即打包时的分支 tip；每次交接或收口后重新打包一份，并在 `~/new-api-evidence/relaykit-handoff-pointer.md` 里记下最新文件名） |
