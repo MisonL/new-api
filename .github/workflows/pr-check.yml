@@ -2,24 +2,80 @@ name: PR Check
 
 permissions:
   contents: read
-  # anti-slop 的失败动作：打标签/评论/锁会话走 issues API（addLabels、
-  # createComment、lock），关 PR 走 pulls API（pulls.update）。只读 token 执行
-  # 不了这两类操作，而本 workflow 同时启用了 failure-add-pr-labels、
-  # failure-pr-message 与 close-pr，因此两类写权限都必须给。
-  issues: write
-  pull-requests: write
+  # 基线检查只读 PR 元数据；anti-slop 降级为观察位后也不再需要写 issues/pulls。
+  # 原配置给的是 issues: write + pull-requests: write 且 close-pr: true，即第三方
+  # 动作有权直接关本仓 PR——在它被证明能跑起来之前不保留这个权限。
+  issues: read
+  pull-requests: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 on:
-  pull_request_target:
+  # 触发方式改用 pull_request。对照实验（同一提交、同一时刻，run 51767805113 vs
+  # 51767805091）：pull_request 的 Repo Gates 正常起 8 个 job，pull_request_target
+  # 的 PR Check 起 0 个 job、startup_failure、无任何日志。本仓的 PR 全部来自同仓分支
+  # （MisonL/*、dependabot/*），不存在「需要 secrets 访问 fork 代码」的场景，
+  # pull_request 语义足够，而且不会执行不受信任的 PR 代码。
+  pull_request:
     types: [opened, reopened, synchronize]
 
 jobs:
-  pr-quality:
+  # 本仓自带的基线门禁：只读 PR 元数据，不检出、不执行 PR 代码；触发方式是
+  # pull_request（跑的是本仓的 workflow 文件），因此不存在第三方代码进入受信任上下文
+  # 的路径。失败即红、日志可读、不依赖第三方动作。
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 校验 PR 标题、描述与改动规模
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          fail=0
+
+          if ! printf '%s' "$PR_TITLE" | grep -Eq '^(feat|fix|docs|refactor|test|chore|perf|ci|security)(\([A-Za-z0-9._/ -]+\))?!?: .+'; then
+            echo "::error title=标题不合规::PR 标题必须用 Conventional Commits 前缀（feat/fix/docs/refactor/test/chore/perf/ci/security），当前：$PR_TITLE"
+            fail=1
+          fi
+
+          body_bytes=$(printf '%s' "$PR_BODY" | wc -c | tr -d '[:space:]')
+          if [ "${body_bytes:-0}" -lt 80 ]; then
+            echo "::error title=描述过短::PR 描述需写清做了什么、为什么、怎么验证（至少 80 字节），当前 ${body_bytes} 字节。"
+            fail=1
+          fi
+
+          # 不用 pulls API 的 changed_files：GitHub 把 PR 的 base.sha 冻结在建 PR 那一刻，
+          # base 分支前移后它不重算（实测 PR #44 base.sha 停在 cf7f75b37，真实 diff 13 个
+          # 文件却被报成 130）。这里按当前 base 分支头自己算差异。
+          changed_files=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_REF}...${HEAD_SHA}" \
+            --jq '(.files // []) | length' 2>/dev/null || echo "")
+          if [ -z "$changed_files" ] || [ "$changed_files" = "null" ]; then
+            echo "::warning title=改动规模未判定::compare API 没返回文件清单，跳过规模检查。"
+          elif [ "$changed_files" -gt 60 ]; then
+            echo "::error title=改动过大::单个 PR 改了 ${changed_files} 个文件，超过 60 个的上限，请按任务拆分（一个 PR 只做一件事）。"
+            fail=1
+          fi
+
+          if [ "$fail" -ne 0 ]; then
+            echo "基线检查未通过。"
+            exit 1
+          fi
+          echo "基线检查通过：标题合规、描述 ${body_bytes} 字节、改动 ${changed_files:-未判定} 个文件。"
+
+  # anti-slop 自 2026-12-14 起 41/41 startup_failure 且无任何 job 日志（最后一次成功
+  # 2026-07-09），12-16 两次升级动作未修复。换成本 workflow 的触发方式后它是否能跑尚未
+  # 验证，因此保持观察位：不决定 PR 能否合、不自动关 PR、permissions 收成只读。
+  # 对照实验与后续处置见 docs/reviews/CR-CI-GATE-HYGIENE-2026-12-25.md。
+  anti-slop:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    continue-on-error: true
     steps:
       - uses: peakoss/anti-slop@5de8894f2b5a196bd261fd7a4cdd275218c0284e # v0.4.0
         with:
@@ -34,4 +90,4 @@ jobs:
 
           failure-add-pr-labels: "pr-check-failed"
           failure-pr-message: "该 PR 未通过基础门禁检查。项目接受 AI 协助开发，但提交人必须核对结果并对后续修复负责。/ This PR did not pass the baseline checks. AI-assisted development is allowed, but the submitter must verify the result and remain responsible for follow-up fixes."
-          close-pr: true
+          close-pr: false

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import type { AxiosAdapter } from 'axios'
+import { i18nextMock } from './i18next-mock'
 
 const toastError = mock(() => undefined)
 const translate = mock((key: string) => key)
@@ -10,11 +11,7 @@ mock.module('sonner', () => ({
   },
 }))
 
-mock.module('i18next', () => ({
-  default: {
-    t: translate,
-  },
-}))
+mock.module('i18next', i18nextMock(translate))
 
 const { api } = await import('../src/lib/api')
 const { useAuthStore } = await import('../src/stores/auth-store')

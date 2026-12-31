@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
 import type { AxiosAdapter, AxiosRequestConfig } from 'axios'
+import { i18nextMock } from './i18next-mock'
 
 // The guard reads its flag on every call, but the module still has to be
 // imported after the env is set so the axios instance it patches is the one
@@ -15,11 +16,7 @@ mock.module('sonner', () => ({
   },
 }))
 
-mock.module('i18next', () => ({
-  default: {
-    t: translate,
-  },
-}))
+mock.module('i18next', i18nextMock(translate))
 
 // The guard patches the global fetch, so the stub has to be installed before
 // the module that installs it is loaded.

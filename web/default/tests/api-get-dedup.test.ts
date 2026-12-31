@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test'
 import axios, { type AxiosAdapter, type AxiosRequestConfig } from 'axios'
+import { i18nextMock } from './i18next-mock'
 
 mock.module('sonner', () => ({ toast: { error: () => undefined } }))
-mock.module('i18next', () => ({ default: { t: (key: string) => key } }))
+mock.module('i18next', i18nextMock((key: string) => key))
 
 // 不 mock @/stores/auth-store：bun 的 mock.module 对同进程的其他测试文件同样生效，
 // mock 掉真实 store 会让 api-session-expired.test.ts 的 setState 失效。

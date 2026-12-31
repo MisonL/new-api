@@ -11,6 +11,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 流式请求在「只写过保活心跳」时仍然换渠道重试：`doRequestWithClient` 在发出上游请求之前就设好 SSE 头并启动心跳（默认 `ping_interval_seconds=60`），旧的重试判定把「响应已写出任何字节」等同于「响应已交给客户端」，于是任何耗时超过一个心跳周期的上游失败一次备选渠道都不试（正式网关 2026-12-29 最近 100 条错误日志里，`use_time>60` 的 80 条全部只尝试了 1 个渠道）。判定改为按字节核算：客户端只收到心跳注释帧时放行换渠道，出现过任何真实帧后立即禁止，重放不会把两条上游的输出拼进同一个响应流。代价是这类失败现在最多消耗 `RetryTimes` 轮长尝试（现网 `RetryTimes=3`，样本里单轮可达 300s）；另外若响应头块已上线（写过心跳或只 flush 过头），本轮上游的 `X-Codex-Turn-State` / `X-Reasoning-Included` 无法再送达客户端，网关会记一条警告日志而不是静默丢弃。
+- 上游回答「模型不认识或已停用」不再算作客户端参数错误：这类文案原先在 400 上被一律归为 `parameter` / `request` / `ignore`（完全不冷却），在 500 上虽归为 `gateway` 但要 60s 窗口内连续 3 次才冷却——现网单条尝试就要 300s，永远凑不满（同一批样本里该形态占 28%）。现在按消息文本归入新的 `model_unavailable` 类：命中即线路级 `cooldown` + 立即生效（`Immediate`），不禁用整个渠道、也不给本请求追加线路排除。判定只看消息文本（不看错误码，因为网关自己也用 `model_not_found` 表达本地选路失败），状态码限 400/404/409/422/500/502/503（401/403/429 与超时类仍归原有分支，保留凭证归因与 `Retry-After`）；短语匹配以词边界收口（`unknown model namespace`、`no such model_name parameter` 这类同前缀单词不再命中），插名写法走「`model` 紧邻谓语、120 字节窗口内、不跨逗号/分号/句号/换行子句」的邻接匹配，因此 `prompt is too long`、`reasoning_effort` 不支持、`unknown model_name field`、`Previous response ... not found for model gpt-5`、`Tool ... not found in the model's tool list` 与网关自己的「没有可用渠道」都不再落入该类，而 `Model not found. Available models: ... (128000 tokens)`、`The model gpt-6x was not found or not supported`、`This model is disabled for your plan` 会命中。冷却效果依赖 `general_setting.channel_health_enabled`（现网为 `false`）。
+
+## [1.4.0] - 2026-12-27
+
 ### Added
 
 - `/v1/chat/completions` 的 `reasoning_effort` 接受 `none` / `minimal` / `xhigh` / `max` / `ultra`：别名按上游官方表归一（minimal 归 low、xhigh 归 high、ultra 归 max），`max` 在支持 `output_config.effort` 的模型渠道（DeepSeek 的 Anthropic 兼容端点、`claude-opus-4-7`）直接透传，`none` 表示不思考。
@@ -20,6 +27,7 @@
 - 渠道 Header Profile 的 Codex 动态请求头透传拆成 `none` / `passthrough` / `auto` 三档；预设清单不再由前端写回 `param_override`，改为运行时按模式与当前内置预设注入，存量 `pass_headers` 按来源标记拆分。
 - 行为变更：`allow_missing_codex_dynamic_request_headers` 不再短路渠道的显式档位——显式 `none` / `passthrough` 优先于该开关，只有未设置或 `auto` 且开关为 `true` 时才等价于 `none`（对已把模板头迁移为 `source=template` 的渠道，开启该开关会停止透传动态头）。
 - 两个前端的语言包改为按需加载：入口只打包各自的兜底语言（classic 中文、default 英文），其余语言在首次使用时用动态 import 取回，语言包加载失败会记录日志并在下次切换重试。classic 首屏关键 JS（`index.html` 直接引用的 19 个脚本）由 6,389,750 字节降到 3,584,384 字节（gzip 后 1,851,919 → 1,010,091），入口脚本从含 7 种语言缩到只含中文；default 入口不再打包 zh / fr / ru / ja / vi 五个语言包（语言文件本身 gzip 合计 572,638 字节）。
+- 仓库门禁与依赖机器人：`PR Check` 的触发方式由 `pull_request_target` 改为 `pull_request`（前者自 12-14 起 41 次运行全部 `startup_failure`、零作业零日志，门禁形同静默失效），并拆成只读权限的 `baseline`（标题、描述、改动文件数）加观察位的 `anti-slop`；两个前端的 Dependabot 生态由 `npm` 改为 `bun`（`npm` 在只有 `bun.lock` 时以 `misconfigured_tooling` 失败，12-20 起的 PR #35–#40 因此拿不到有效检查）；`.gitignore` 的裸 `plans` 规则收窄为 `/plans/`，让 `docs/superpowers/plans/` 下的实施计划能入库。
 - 首页首屏不再等内容类接口：classic 首访直接渲染内置落地页，系统名称与自定义首页文案在后台补齐；default 根路由不再 `await /api/setup`，并只发一次 `/api/status` 同时供路由判定与系统配置使用，回访时品牌配置从持久化状态直接渲染、不再先出骨架；classic 首页已预取的公告直接交给公告弹窗，不再重复请求 `/api/notice`。
 
 ### Fixed
@@ -30,6 +38,12 @@
 - 修复 OpenAI 转 Anthropic Messages 时 `reasoning_effort: max` 被判 500 且标记为不重试的问题：档位有效但当前模型渠道表达不了时返回 400 并继续换渠道，档位本身无效才按客户端错误终止；此前 DeepSeek 的 Anthropic 型高优先级渠道会稳定命中该白名单，客户端只能反复重试同一个错误。
 - 修复保存渠道时旧前端把过时 Codex 动态头清单写回 `param_override` 导致高优先级渠道被选渠预检跳过的问题；参数覆盖编辑器保留 `source=template`，切到 `none` 档可以真正关闭模板头。
 - 修复上游把整段思考以 `<thinking>...</thinking>` 写进 `content` 时 OpenAI 协议客户端直接显示原始标签的问题：识别内容开头或连续块的 `<thinking>` 成对标记（正文中的引用保持可见），并接入 OpenAI 协议流式（含末帧 flush）与非流式路径；Claude 请求历史转换同步识别该变体，`thinking_to_content` 渠道保持原样。
+- 修复 `web/default` 完成初始化向导后被旧的 `/api/status` 缓存弹回 `/setup` 的问题：向导提交成功、向导查到已初始化、`/setup` 已初始化重定向三处都会把状态缓存的 `setup` 置为 `true` 并让后台重新拉取。此前缓存里那份 `setup:false` 在 `staleTime` 内仍算新鲜，根路由按它跳 `/setup`、`/setup` 现取 `/api/setup` 又跳回 `/`，来回弹跳到缓存过期或手动刷新为止（classic 向导成功后整页 reload，不受影响）。
+
+### Security
+
+- 前端运行时依赖告警清理，两个前端用 `overrides` 钉住修复版：`axios` 1.20.0 → 1.23.0（GHSA-6746-99mh-37fc、GHSA-26pv-57r2-4g6r）、`es-toolkit` 1.52.0 → 1.54.0（GHSA-mc5p-3gj7-h877）、`parse5` 7.3.0 → 8.1.1（GHSA-wp8c-jm64-5g84）。`bun audit --production` 在两前端均为零漏洞。
+- 工具价格索引的预分配容量夹紧（CodeQL `go/allocation-size-overflow`，告警 #60）：`buildToolPriceIndex` 原先把三个 `len()` 直接相加传给 `make`，在 32 位平台可溢出为负数导致 panic；现经 `toolPriceIndexCapacity` 逐个累加、负数按 0、超过 `1<<16` 夹到上限，`make` 的容量参数有常数上界。
 
 - 修复部分 Anthropic 兼容上游把缓存折进 `usage.input_tokens` 又单列 `cache_read_input_tokens` 时缓存段被计两遍的问题（实测命中渠道客户端上下文约 2 倍、tiered 表达式实收约 3.4 倍）：新增渠道设置 `claude_usage_cache_scope`（留空 / `cache_read` / `cache_read_and_creation`，默认留空即完全不改现有行为），声明后在上游 usage 入库点判重，使计费基数、日志 usage、转 OpenAI 的 `prompt_tokens` 与原生 Claude 客户端读到的 `usage.input_tokens`（含 `total_tokens`）同源；不按比例自动识别（守规范上游在「新输入不少于缓存且估算偏低」时形状无法区分），只把判定证据写进日志行 `other.admin_info.claude_usage_cache` 供按渠道核对，渠道开启透传时不改对客响应体、只改计费基数；OpenRouter 的 Claude 计费分支会看「本次是否已判重」跳过它自己的第二次缓存扣减，避免从超收翻成漏收。
 - 新旧前端的渠道编辑表单已提供该字段（下拉三项，默认「不判重」）：此前只能通过 `PUT /api/channel` 提交整份 `settings`，而漏写的键会被静默清掉。
@@ -235,7 +249,8 @@
 - 解耦 `Responses` 首包恢复逻辑与共享渠道 DTO，降低通道适配耦合风险
 - 收敛若干已在本仓库持续维护的稳定性修复，包括分发缓存反同步、负延迟保护等
 
-[Unreleased]: https://github.com/MisonL/new-api/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/MisonL/new-api/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/MisonL/new-api/tree/v1.4.0
 [1.3.0]: https://github.com/MisonL/new-api/tree/v1.3.0
 [1.2.1]: https://github.com/MisonL/new-api/tree/v1.2.1
 [1.2.0]: https://github.com/MisonL/new-api/tree/v1.2.0
