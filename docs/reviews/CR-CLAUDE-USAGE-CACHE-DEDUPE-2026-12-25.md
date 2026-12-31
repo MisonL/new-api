@@ -328,3 +328,15 @@ classic / default 的解析、写入 settings、回到不判重时删键、提�
 - 举证阈值 50% 是本轮拍的常数，`claudeCacheShapeOvershootPercent` 未做全局配置。
 - `clearCachedHomePageContent` 等首页性能轮遗留项见
   `CR-HOME-LOAD-PERF-2026-12-24.md`，与本文件无关。
+
+## 2026-12-31 合并 dev 的处理记录（本会话补，非原开发会话）
+
+PR 合并前 dev 已前进到 v1.4.0 之后的提交，本分支两次并入 dev，冲突与处置如下。
+
+- `constant/context_key.go`：两侧在同一位置各加了一个 `const` 块（本分支的 Claude usage
+  观测键、dev 侧的 `ContextKeyStreamKeepAlivePingBytes`），属并列新增，两块都保留，
+  `go build ./constant` 通过。
+- `docs/reviews/README.md`：dev 侧回填了索引行，本分支新增本 CR 的索引行，同一节同表，
+  两侧都保留；逐份 basename 比对索引缺口为 0。
+- 合并后 `make verify-versioning` 通过（版本清单一致、CHANGELOG 结构有效）。
+- 未改任何功能代码；本分支的验证仍按上文记录，CI 门禁以 PR 运行为准。
