@@ -42,7 +42,10 @@ backups/
 .playwright-mcp
 scripts/__pycache__/
 
-data/
+# 只锚定仓库根的运行时数据目录。裸 `data/` 会匹配任意层级，曾把
+# web/default/src/features/usage-logs/data/ 罩住：该目录里已有受跟踪文件，
+# 但同目录新建的文件不进 `git status`、`git add` 默认也收不到。
+/data/
 .gomodcache/
 .gocache-temp
 .gopath

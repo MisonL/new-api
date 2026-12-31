@@ -46,6 +46,25 @@
 | [ORCHESTRATION-AUDIT-SUMMARY-2026-10-01.md](ORCHESTRATION-AUDIT-SUMMARY-2026-10-01.md) | 编排式复核（Orca，5 个只读 worker）：4 个完成、1 个启动即失败无产出；完成者复核的是已含修复的工作区；遗留项已在 `b0f0bfb4e`、`de563706d`、`10c6316d2` 处理 |
 | [CR-FULL-SCENARIO-AUDIT-2026-09-29.md](CR-FULL-SCENARIO-AUDIT-2026-09-29.md) | 全场景全维度审查（6 个只读子代理 + 真实 codex/claude/grok/omp 客户端 + 主代理逐条独立复现）：确认 10 条 P1，推翻或更正 10 条子代理结论，计费/认证/流式/畸形输入/并发验证正常，另出生产升级风险清单；详见该文件 |
 | [CR-FULL-SCENARIO-AUDIT-FIXES-2026-09-30.md](CR-FULL-SCENARIO-AUDIT-FIXES-2026-09-30.md) | 上述审查发现的修复落地（A/B/C 三组共 19 条，逐条反向验证），并连带修 `/v1/models` 分组、MySQL 保留字 `key` 未加引号导致冷启动失败等问题；未提交，详见该文件 |
+| [CR-DEV-ISOLATED-VERIFY-2026-09-20.md](CR-DEV-ISOLATED-VERIFY-2026-09-20.md) | 隔离开发环境场景验证（本轮修复后重建，跨 09-20/09-21） |
+| [CR-DEV-SERVICE-AUDIT-2026-10-08.md](CR-DEV-SERVICE-AUDIT-2026-10-08.md) | 最新源码与已部署隔离开发服务的全维度、全场景审查 |
+| [CR-FULL-AUDIT-2026-10-05.md](CR-FULL-AUDIT-2026-10-05.md) | 用户指示下用最新源码部署隔离环境后的全维度审计 |
+| [CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-10.md](CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-10.md) | 最新源码与隔离开发服务的全维度审查（10-10） |
+| [CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-14.md](CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-14.md) | 全场景全维度审查（基线 52d63c24e 至 HEAD 52972c7cf，容器期只读） |
+| [CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-14-2.md](CR-FULL-AUDIT-LATEST-SOURCE-AND-DEV-SERVICE-2026-10-14-2.md) | 全场景全维度审查第二轮（本会话增量 + 生产升级全景） |
+| [CR-MULTI-ROUND-AUDIT-2026-10-16.md](CR-MULTI-ROUND-AUDIT-2026-10-16.md) | 多轮全场景全维度审查与修复记录（第五轮至第八轮） |
+| [CR-AUDIT-ROUND-2026-10-19.md](CR-AUDIT-ROUND-2026-10-19.md) | 代理层阻断、登录跳转、流式响应体与方言兼容四条线索复核 |
+| [CR-AUDIT-FIXES-2026-10-11.md](CR-AUDIT-FIXES-2026-10-11.md) | 全维度审查问题的修复记录（10-11） |
+| [CR-AUDIT-FIX-ROUND-2026-10-30.md](CR-AUDIT-FIX-ROUND-2026-10-30.md) | 第二轮审计 12 项修完后，回查「已修缺陷类是否还在别处复现」 |
+| [CR-AUDIT-FIXES-PACK-2026-10-27.md](CR-AUDIT-FIXES-PACK-2026-10-27.md) | 20 项审计发现集中修复；每项独立提交、先写失败测试再修 |
+| [CR-FULL-SCENARIO-AUDIT-FIXES-SUMMARY.md](CR-FULL-SCENARIO-AUDIT-FIXES-SUMMARY.md) | CR-FULL-SCENARIO-AUDIT-2026-09-29 的 19 项问题修复执行总结 |
+| [CR-MULTI-DIM-REVIEW-2026-12-12.md](CR-MULTI-DIM-REVIEW-2026-12-12.md) | 全维独立评审（性能之外：正确性 / 计费 / 安全 / 并发资源），P1 2、P2 15、P3 16 |
+| [CR-MULTI-DIM-FIX-2026-12-12.md](CR-MULTI-DIM-FIX-2026-12-12.md) | 上述全维评审问题的修复记录与逐项反向验证 |
+| [CR-RELEASE-REVIEW-2026-12-10.md](CR-RELEASE-REVIEW-2026-12-10.md) | 发布差集多路评审（通配递归 P0、选路循环、计价绑定、观测归因） |
+| [CR-REVIEW-AND-FIX-2026-12-13.md](CR-REVIEW-AND-FIX-2026-12-13.md) | 第八轮全量复审与修复、第九轮 CodeRabbit 区间复审 |
+| [CR-GATEWAY-WHOLE-SYSTEM-PERF-2026-12-11.md](CR-GATEWAY-WHOLE-SYSTEM-PERF-2026-12-11.md) | 全系统性能审计与 Go 内热路径优化落地（选渠探测切 jsontext、EstimateToken） |
+| [CR-UPSTREAM-FIXES-PACK-2026-10-24.md](CR-UPSTREAM-FIXES-PACK-2026-10-24.md) | 上游 P0/P1 修复批量移植与取舍记录 |
+| [CR-DEPS-LATEST-RELEASE-2026-10-24.md](CR-DEPS-LATEST-RELEASE-2026-10-24.md) | 四端依赖升级到最新 release（Go / npm / bun / 基础镜像） |
 
 ### 协议与中继
 
@@ -87,6 +106,11 @@
 | [CR-RESPONSES-PROTOCOL-CAPABILITY-GATE-2026-11-27.md](CR-RESPONSES-PROTOCOL-CAPABILITY-GATE-2026-11-27.md) | F1 修复：Responses 候选预检增加协议能力闸门（原生支持 OR responses-to-chat 桥可用），非原生类型跳过并返回 503 哨兵（SkipRetry、reason `unsupported_responses_protocol`，已登记 isProtocolIncompatibleSkip）；覆盖首跳/重试/selector 三入口，grok-4.6/glm-5.3/全 type14/桥启用四形态测试 + handler 级全链路（type14 零调用）+ 两组反向验证；记录 specific_channel_id 与 OnlyWhenToolBridgeRequired 边界、F4 仍在；生产未部署 |
 | [CR-FULL-REVIEW-2026-11-29.md](CR-FULL-REVIEW-2026-11-29.md) | 六路（4 子代理 + 2 个 Codex worker）全维度审查最新源码与隔离环境：构建/静态检查/Go 全量测试/双前端 lint-build-typecheck-node 测试全绿，govulncheck 与生产依赖审计 0 可达漏洞；修复 4 项确认缺陷（Responses 能力表补 13 类 openai adaptor 渠道 + 结构性防漂移用例、6 个 rerank 哨兵、工具审计单条截断、classic 漏清参数开关）；F2 负 retry 索引的 P1 断言经端到端复现推翻并保留回归用例；uid 清理、i18n 跨行漏检、hono/katex 覆盖等确认未改并说明理由。§24-§25 追加 2026-12-03 生产升级与热修复、看板卡片紧凑化、classic 日志保留策略接线与生产清理落地 |
 | [CR-RESIDUAL-PROTOCOL-ISSUES-2026-11-28.md](CR-RESIDUAL-PROTOCOL-ISSUES-2026-11-28.md) | F1/F3 交付后的残留复查：探针实测 F1 闸门误伤 ali/perplexity/cloudflare/deepseek/volcengine/xai 六类原生 Responses 渠道（生产仅 type1/14 无现网影响），已修——能力默认表扩入六类并补三组回归用例（六类预检放行、ali/xai getChannel 选渠、Azure/ali compact 同构）；另记录 F2 type14 其它原生端点仍不可用（渠道 215/226/227 承载 embed/rerank/tts/图像模型名）、16 个 adaptor 的 rerank 转换已修（表驱动扩到 19 渠道）、F4/F5 未变 |
+| [CR-CHANNEL-THINKING-SIGNATURE-ROUNDTRIP-2026-11-26.md](CR-CHANNEL-THINKING-SIGNATURE-ROUNDTRIP-2026-11-26.md) | thinking 签名在渠道往返中的保留与丢失复核 |
+| [CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md](CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md) | 真实渠道 + 真实 Agent CLI 的协议转换复验（两模型 × 四协议 × type 1/14） |
+| [CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md](CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md) | JSON Schema 键序丢失问题与修复方案（对齐上游 d0b840e75） |
+| [CR-JSON-V2-DECODE-2026-11-06.md](CR-JSON-V2-DECODE-2026-11-06.md) | common 的 Unmarshal/DecodeJson 切到 go-json v2 的接入与语义核对 |
+| [CR-RUNTIME-FLAG-RACES-2026-11-26.md](CR-RUNTIME-FLAG-RACES-2026-11-26.md) | 运行期开关与竞态复核（采样当日 dev） |
 
 ### 渠道与路由
 
@@ -96,6 +120,10 @@
 | [CR-DEV-ROUTING-CONCURRENCY-2026-08-27.md](CR-DEV-ROUTING-CONCURRENCY-2026-08-27.md) | 路由并发 |
 | [CR-TASK-ROUTING-504-RECHECK-2026-09-02.md](CR-TASK-ROUTING-504-RECHECK-2026-09-02.md) | 任务路由 504 复核 |
 | [CR-CHANNEL-224-REASONING-ECHO-2026-11-25.md](CR-CHANNEL-224-REASONING-ECHO-2026-11-25.md) | 渠道 224 的 `400 The reasoning_content in the thinking mode must be passed back`：直连上游确认触发条件是带 `tool_calls` 的 assistant 消息缺该键（空串合法、null 不合法），生产提交的 Claude→OpenAI 转换不会补；用渠道 param override 的 `set` + `keep_origin` 补齐并实测生效，含缓存命中、流式、三模型与 `/v1/responses` 验证，另记两张 401 截图不属于本机网关的核对结论 |
+| [CR-ENCRYPTED-REPLAY-CAPABILITY-OBSERVATION-RETRY-2026-12-08.md](CR-ENCRYPTED-REPLAY-CAPABILITY-OBSERVATION-RETRY-2026-12-08.md) | 加密推理回放能力观测、诊断接口与传输级重试白名单 |
+| [CR-CHANNEL-PROMPT-TOKEN-LIMIT-AND-CLASSIC-PARITY-2026-12-09.md](CR-CHANNEL-PROMPT-TOKEN-LIMIT-AND-CLASSIC-PARITY-2026-12-09.md) | 渠道级 max_prompt_tokens 上限与 classic 前端功能补齐 |
+| [CR-MIGRATION-LOCK-TIMEOUT-2026-11-26.md](CR-MIGRATION-LOCK-TIMEOUT-2026-11-26.md) | runDBMigration 启动取迁移锁的超时与并发行为 |
+| [CR-AI-TOOLS-SEARCH-PHASE-1B-2026-12-18.md](CR-AI-TOOLS-SEARCH-PHASE-1B-2026-12-18.md) | 内置搜索阶段 1b 交付（通道 D、advance_fetch 全量、平台/视频/手册/引擎测试） |
 
 ### 计费与价格
 
@@ -108,6 +136,9 @@
 | [CR-CACHE-STATS-CLOSEOUT-2026-09-07.md](CR-CACHE-STATS-CLOSEOUT-2026-09-07.md) | 缓存统计 |
 | [CR-LOG-CACHE-TOKEN-STATS-2026-09-01.md](CR-LOG-CACHE-TOKEN-STATS-2026-09-01.md) | 日志缓存 token 统计 |
 | [CR-AUDIT-FIXES-2026-10-21.md](CR-AUDIT-FIXES-2026-10-21.md) | 计费、方言兼容与 OAuth 回调修复：订阅预扣幂等回退在 PG 上真正生效（ON CONFLICT 分派）、tiered 保留聚合 cache creation、订阅超额结算落账、realtime 逐轮定价改用冻结快照、MySQL prefill 部分唯一索引用生成列等价实现、桌面 OAuth 登录 CSRF、前端 format/bun audit/映射丢焦点/OAuth 回调判定 |
+| [CR-HISTORICAL-PRICING-REPAIR-2026-08-29.md](CR-HISTORICAL-PRICING-REPAIR-2026-08-29.md) | 正式库历史 type=2 钱包日志按已确认官方价回算 |
+| [CR-HISTORICAL-PRICING-REPAIR-2026-09-12.md](CR-HISTORICAL-PRICING-REPAIR-2026-09-12.md) | 正式库历史价格金额复核与 quota_data 聚合修正 |
+| [CR-OPENAI-12H-CACHE-EVALUATION-2026-10-24.md](CR-OPENAI-12H-CACHE-EVALUATION-2026-10-24.md) | OpenAI 12 小时 prompt cache 计费支持评估 |
 | [CR-CLAUDE-USAGE-CACHE-DEDUPE-2026-12-25.md](CR-CLAUDE-USAGE-CACHE-DEDUPE-2026-12-25.md) | Anthropic 兼容上游把缓存折进 `input_tokens` 又单列 cache 造成缓存段重复计费（实测约 3.4 倍超收，217/205 现网 98.8%/98.5% 命中该形状）：新增渠道声明 `claude_usage_cache_scope`（默认留空不改行为），判重移到上游 usage 入库点使计费、日志、转 OpenAI 与原生 Claude 对客 payload 四条出口同源，OpenRouter 计费分支按「是否已判重」跳过二次扣减，形状检测只举证不改数并落进日志行 `admin_info.claude_usage_cache`；两前端渠道表单补齐入口，35 个新用例 + 十二处反向注入，未 push、未部署、未改生产渠道 |
 
 价格维护的现行口径见 `docs/operations/pricing-maintenance.md`，本目录记录只作为过程证据。
@@ -125,6 +156,10 @@
 | [CR-DEFAULT-PERSISTED-VISIBILITY-REQUIRED-COLUMN-2026-09-20.md](CR-DEFAULT-PERSISTED-VISIBILITY-REQUIRED-COLUMN-2026-09-20.md) | 隐藏列持久化会永久隐藏必需列 |
 | [CR-CHANNELS-BATCH-TOGGLE-DEFAULT-2026-09-20.md](CR-CHANNELS-BATCH-TOGGLE-DEFAULT-2026-09-20.md) | 渠道批量操作开关默认值 |
 | [CR-HOME-LOAD-PERF-2026-12-24.md](CR-HOME-LOAD-PERF-2026-12-24.md) | 新旧前端首页加载性能优化：首屏请求路径（首页内容不阻塞首帧、根路由不 await setup、公告不重复请求、首屏 /api/status 合并为一次）与语言包按需加载（classic 首屏关键 JS gz 1,851,919→1,010,091、入口 975,995→134,167；default 入口不再打包 5 个非兜底语言包）；两前端门禁与构建、反向验证、隔离环境真实浏览器验收；复核轮修掉完成初始化后被旧 status 缓存弹回 /setup 的重定向循环与 classic 带地区后缀不预取语言包，并更正一次把 HEAD 探测当成「容器不压缩静态资源」的误判；classic 切语言回弹为既有行为 |
+| [CR-DEFAULT-CLASSIC-FULL-PARITY-2026-09-20.md](CR-DEFAULT-CLASSIC-FULL-PARITY-2026-09-20.md) | Classic 与 Default 前端完整功能复核 |
+| [CR-DEFAULT-CLASSIC-PARITY-COLUMN-ORDER-2026-09-19.md](CR-DEFAULT-CLASSIC-PARITY-COLUMN-ORDER-2026-09-19.md) | 前端 parity：用量日志列顺序 |
+| [CR-DEFAULT-CLASSIC-PARITY-MODEL-TEST-RUNTIME-2026-09-19.md](CR-DEFAULT-CLASSIC-PARITY-MODEL-TEST-RUNTIME-2026-09-19.md) | 前端 parity：模型测试运行期配置 |
+| [CR-DEFAULT-CLASSIC-PARITY-PLAYGROUND-2026-09-19.md](CR-DEFAULT-CLASSIC-PARITY-PLAYGROUND-2026-09-19.md) | 前端 parity：Playground |
 
 ### 部署与运维
 
@@ -145,6 +180,7 @@
 | --- | --- |
 | [CR-AUTH-SESSION-AND-CACHE-HARDENING-2026-11-11.md](CR-AUTH-SESSION-AND-CACHE-HARDENING-2026-11-11.md) | 会话签发端点补 `no-store`、会话世代缓存只增不减；三项已知风险裁决 |
 | [CR-SSRF-OLLAMA-RECHECK-2026-09-09.md](CR-SSRF-OLLAMA-RECHECK-2026-09-09.md) | SSRF 复核 |
+| [CR-MODEL-RATE-LIMIT-ATOMIC-2026-11-26.md](CR-MODEL-RATE-LIMIT-ATOMIC-2026-11-26.md) | 模型限流「仅成功请求」配额的原子性与回退复核 |
 
 ### 发布记录
 
@@ -153,6 +189,7 @@
 | [CR-PROD-UPGRADE-V1.3.0-2026-12-19.md](CR-PROD-UPGRADE-V1.3.0-2026-12-19.md) | 正式环境从 v1.2.1 升级到 v1.3.0：门禁 A-F 证据、427MB 逻辑备份与逐表行数对账、Time Machine 参数化报告、升级后探针与错误分类 |
 | [CR-RELEASE-REVIEW-2026-12-15.md](CR-RELEASE-REVIEW-2026-12-15.md) | v1.2.1 发布、dev 合回 main、隔离环境全维度评审与正式环境从 v1.1.0 升级到 v1.2.1 的证据与回滚口径 |
 | [CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md](CR-MYGO-DESKTOP-VALIDATION-2026-12-15.md) | MyGo 壳层 Task 10-14/16：服务管理、崩溃日志、更新器与看门狗；Linux/macOS 真机验证、CI 工作流与 Windows 待验证边界 |
+| [CR-BACKLOG-CLOSURE-2026-12-16.md](CR-BACKLOG-CLOSURE-2026-12-16.md) | 依赖更新、仓库告警面板、CodeQL 收口与桌面发布（Windows 真机除外） |
 
 ### 归档记录
 
