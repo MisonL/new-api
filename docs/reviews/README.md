@@ -111,6 +111,7 @@
 | [CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md](CR-REAL-AGENT-PROTOCOL-VERIFY-2026-12-11.md) | 真实渠道 + 真实 Agent CLI 的协议转换复验（两模型 × 四协议 × type 1/14） |
 | [CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md](CR-SCHEMA-ORDERED-PRESERVATION-2026-10-24.md) | JSON Schema 键序丢失问题与修复方案（对齐上游 d0b840e75） |
 | [CR-JSON-V2-DECODE-2026-11-06.md](CR-JSON-V2-DECODE-2026-11-06.md) | common 的 Unmarshal/DecodeJson 切到 go-json v2 的接入与语义核对 |
+| [CR-RELAY-FAILOVER-KEEPALIVE-2026-12-29.md](CR-RELAY-FAILOVER-KEEPALIVE-2026-12-29.md) | 流式保活心跳与「模型停用」文案两道关掉跨渠道重试的门：判定改按字节核算（只写过心跳仍换渠道、出现真实帧即禁止），停用模型文案按消息文本归入新的 model_unavailable 类做线路级即时冷却；现网 100 条错误日志采样支撑，冷却依赖 channel_health_enabled（现网 false） |
 | [CR-RUNTIME-FLAG-RACES-2026-11-26.md](CR-RUNTIME-FLAG-RACES-2026-11-26.md) | 运行期开关与竞态复核（采样当日 dev） |
 
 ### 渠道与路由
