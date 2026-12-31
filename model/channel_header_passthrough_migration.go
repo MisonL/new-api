@@ -149,6 +149,12 @@ func MigrateCodexPassthroughSources(dryRun bool) (CodexPassthroughMigrationRepor
 	if err := DB.Save(&Option{Key: migrationChannelCodexPassthroughSourceOptionKey, Value: "done"}).Error; err != nil {
 		return report, err
 	}
+	// 游标只服务断点续跑：marker 落下后它再没有读取方，也没有别的路径回收，留着
+	// 会让 options 里长期挂着一行看起来像「还有一轮没跑完」的进度。marker 已写成功
+	// 才删，中途失败时游标必须留在原位。
+	if err := DB.Where(KeyColumn()+" = ?", migrationChannelCodexPassthroughCursorOptionKey).Delete(&Option{}).Error; err != nil {
+		return report, err
+	}
 	return report, nil
 }
 
