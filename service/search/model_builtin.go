@@ -85,6 +85,10 @@ func bodyErrorText(probe map[string]any, query string) (string, bool) {
 // 完整词出现时删除，避免短查询（如 "q"）掏空 insufficient_quota 这类机器码。
 // 全程按 rune 比较与切片：部分字符的小写会改变字节长度（如 U+023A Ⱥ 的小写
 // U+2C65 ⱥ 由 2 字节变 3 字节），按 lower 文本的字节偏移切原文会越界。
+//
+// 上游常把查询拼进 URL 再回显，那时它呈现的是编码形态（%20 / + / %E5%8C%97），
+// 与请求里的原文不同形，整词剥离一条也删不掉，所以原文剥离之后再过一遍编码形态
+// （见 stripQueryEchoEncoded）。
 func stripQueryEcho(text, query string) string {
 	query = strings.TrimSpace(query)
 	if query == "" || text == "" {
@@ -117,6 +121,59 @@ func stripQueryEcho(text, query string) string {
 		cursor = match + len(queryRunes)
 	}
 	out.WriteString(string(textRunes[cursor:]))
+	return stripQueryEchoEncoded(out.String(), query)
+}
+
+// stripQueryEchoEncoded removes the percent-encoded shapes of the query. Both
+// escape styles appear in upstream messages: url.QueryEscape writes a space as
+// '+', while a path-style escape writes %20, and the hex digits of a UTF-8 byte
+// are upper case in some upstreams and lower case in others (hence the fold
+// comparison). Only shapes that actually differ from the raw query are removed
+// here - a query that escapes to itself stays governed by the whole-word rule
+// above, so a single-letter query still cannot hollow out a machine code.
+//
+// Still uncovered: a query that the upstream echoed only partially encoded
+// (spaces literal, non-ASCII escaped, or the reverse) does not match either
+// whole-string shape and leaves its residue. Removing per-word escapes would
+// also delete ordinary words, so the gap is left open rather than guessed at.
+func stripQueryEchoEncoded(text, query string) string {
+	for _, variant := range queryEchoEncodedVariants(query) {
+		text = removeRunesFold(text, variant)
+	}
+	return text
+}
+
+func queryEchoEncodedVariants(query string) []string {
+	plusEscaped := url.QueryEscape(query)
+	variants := make([]string, 0, 2)
+	for _, variant := range []string{plusEscaped, strings.ReplaceAll(plusEscaped, "+", "%20")} {
+		if variant == "" || variant == query {
+			continue
+		}
+		variants = append(variants, variant)
+	}
+	return variants
+}
+
+// removeRunesFold deletes every case-insensitive occurrence of literal. It walks
+// runes rather than a lowered byte copy so a lowering that changes byte length
+// cannot misalign the slice.
+func removeRunesFold(text, literal string) string {
+	source := []rune(text)
+	target := []rune(literal)
+	if len(source) == 0 || len(target) == 0 {
+		return text
+	}
+	var out strings.Builder
+	for index := 0; index < len(source); {
+		if index+len(target) <= len(source) && runesEqualFold(source[index:index+len(target)], target) {
+			out.WriteString(" ")
+			index += len(target)
+			continue
+		}
+		out.WriteRune(source[index])
+		index++
+	}
 	return out.String()
 }
 
